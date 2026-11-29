@@ -17938,25 +17938,36 @@ def _stp_selftest():
 
 
 # --------------------------------------------------------------------------
-# MRP Watch: passive MVRP / MMRP / GVRP / GMRP registration-protocol monitor.
+# MRP Watch: passive MVRP / MMRP / GVRP / GMRP / MSRP registration-protocol monitor.
 #
 # The standards-based siblings of Cisco's VTP (vtpwatch): the 802.1ak Multiple
 # Registration Protocols — MVRP (EtherType 0x88F5, dst 01:80:C2:00:00:21) and
 # MMRP (0x88F6, dst ...:20) — plus the legacy 802.1D GARP applications GVRP/GMRP
-# (no EtherType, LLC/802.3-length framed to the same two MACs). This is NOT the
-# IEC 62439-2 ring-redundancy "MRP"; it is the VLAN/multicast registration plane.
+# (no EtherType, LLC/802.3-length framed to the same two MACs), and (v2) the
+# 802.1Qat Stream Reservation Protocol MSRP (0x22EA, dst ...:0E) that AVB / TSN
+# talkers and listeners use to reserve bandwidth. This is NOT the IEC 62439-2
+# ring-redundancy "MRP"; it is the VLAN / multicast / stream registration plane.
 # MVRP and MMRP use DIFFERENT EtherTypes, so a filter on 0x88F5 alone silently
-# drops 100% of MMRP — the capture admits both plus the whole GARP application
-# block 01:80:C2:00:00:20-2F. Detection-only; never transmits. Vendored pure-
-# python engine python/mrpwatch.py (21 codes, no CVEs — the four protocols have
-# none, same shape as stpwatch). verdict: clean / observed / suspicious / attack.
+# drops 100% of MMRP — the capture admits all three EtherTypes plus the whole
+# GARP application block 01:80:C2:00:00:20-2F. MSRP shares the nearest-bridge
+# MAC :0E with LLDP and PTP peer-delay, so it is admitted by EtherType ONLY.
+# Detection-only; never transmits. Vendored pure-python engine python/mrpwatch.py
+# (35 codes, no CVEs — none exist for these five protocols, same shape as
+# stpwatch). verdict: clean / observed / suspicious / attack.
 # --------------------------------------------------------------------------
 _MRP_PY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'python')
-# Both EtherTypes, plus the GARP application block bound purely by destination MAC
-# (GARP has no EtherType). Boundary-tested in the engine: matches :20-:2f, rejects
-# :00 (STP) / :02 (LACP) / :0e (LLDP) / :30.
-_MRP_BPF = ('ether proto 0x88f5 or ether proto 0x88f6 or '
+# All three EtherTypes, plus the GARP application block bound purely by destination
+# MAC (GARP has no EtherType). Must stay byte-identical to the engine's documented
+# BPF_FILTER_TEXT (python/mrpwatch_capture.py) — the self-test asserts it. Matches
+# :20-:2f, rejects :00 (STP) / :02 (LACP) / :30; on the shared :0E address admits
+# MSRP by EtherType while rejecting LLDP (0x88cc) and PTP peer-delay (0x88f7).
+_MRP_BPF = ('ether proto 0x88f5 or ether proto 0x88f6 or ether proto 0x22ea or '
             '(ether[0:4] = 0x0180c200 and ether[4:2] >= 0x0020 and ether[4:2] <= 0x002f)')
+# Full frames. A multi-stream MSRPDU (TalkerAdvertise = 2+25+1 bytes per stream,
+# several messages per PDU) passes 256 bytes on a busy AVB segment, and a truncated
+# PDU decodes as an AttributeListLength / vector overrun (MRP-241/120) — a false
+# MEDIUM on clean traffic. The registration plane is low-rate, so full frames are cheap.
+_MRP_SNAPLEN = 1600
 _MRP_SEV_TO_GUARD = {'HIGH': 'high', 'MEDIUM': 'medium', 'LOW': 'low', 'INFO': 'info'}
 _MRP_SEV_RANK = {'info': 0, 'low': 1, 'medium': 2, 'high': 3}
 
@@ -17970,28 +17981,49 @@ def _mrp_import():
     return _w
 
 
-def _mrp_scan_frames(frames, known_vlans=None):
+def _mrp_norm_streams(values):
+    """Normalise operator StreamIDs (8 bytes: talker MAC + 16-bit unique id) to the
+    engine's 16-hex-digit form. Accepts 00:11:22:33:44:55:00:01, 001122334455:0001,
+    00-11-...; anything that is not exactly 16 hex digits is dropped."""
+    out = set()
+    for v in values or ():
+        h = re.sub(r'[^0-9a-fA-F]', '', str(v)).lower()
+        if len(h) == 16:
+            out.add(h)
+    return out
+
+
+def _mrp_scan_frames(frames, known_vlans=None, known_streams=None):
     """Feed (ts, raw) frames through the engine and collapse its per-frame Findings
-    into one row per (code, src, proto) with a count. Returns (rows, verdict).
+    into one row per (code, src, proto, stream) with a count. Returns (rows, verdict).
+    Stream-scoped MSRP findings (MRP-201 inventory, 205, 221, 222) keep one row per
+    StreamID instead of folding every stream from one talker into a single row.
     Separated from capture so the self-test drives the exact same path."""
     W = _mrp_import()
-    cfg = W.Config(known_vlans=set(known_vlans) if known_vlans else None)
+    ks = _mrp_norm_streams(known_streams)
+    cfg = W.Config(known_vlans=set(known_vlans) if known_vlans else None,
+                   msrp_known_streams=ks or None)
     watch = W.MrpWatch(cfg)
     rows = {}
     for ts, raw in frames:
         for f in watch.feed(raw, ts):
             sev = _MRP_SEV_TO_GUARD.get(f.severity, 'info')
-            k = (f.code, f.src, f.proto)
+            stream = f.detail.get('stream')
+            k = (f.code, f.src, f.proto, stream)
             r = rows.get(k)
             if r is None:
                 rows[k] = {'code': f.code, 'severity': sev, 'src': f.src,
                            'proto': f.proto, 'title': f.title,
                            'detail': {kk: str(vv) for kk, vv in f.detail.items()},
                            'count': 1}
+                if stream:
+                    rows[k]['stream'] = stream
             else:
                 r['count'] += 1
+                if _MRP_SEV_RANK.get(sev, 0) > _MRP_SEV_RANK.get(r['severity'], 0):
+                    r['severity'] = sev
     out = sorted(rows.values(), key=lambda r: (-_MRP_SEV_RANK.get(r['severity'], 0),
-                                               r['code'], r['src']))
+                                               r['code'], r['src'], r.get('stream') or ''))
     if any(r['severity'] == 'high' for r in out):
         verdict = 'attack'
     elif any(r['severity'] == 'medium' for r in out):
@@ -18003,9 +18035,31 @@ def _mrp_scan_frames(frames, known_vlans=None):
     return out, verdict
 
 
+def _mrp_streams(rows):
+    """MSRP stream inventory from the MRP-201 per-stream rows: one entry per StreamID
+    with the attribute that first carried it, the stream DA / VLAN, the speaker and
+    whether it sits outside the operator's known_streams baseline."""
+    inv = []
+    for r in rows:
+        if r['code'] != 'MRP-201' or not r.get('stream'):
+            continue
+        d = r.get('detail') or {}
+        da = d.get('da')
+        vlan = d.get('vlan')
+        inv.append({'stream': r['stream'], 'attr': d.get('attr'), 'src': r['src'],
+                    'da': None if da in (None, 'None') else da,
+                    'vlan': None if vlan in (None, 'None') else vlan,
+                    'event': d.get('event'),
+                    'outside_baseline': d.get('outside_baseline') == 'True'})
+    inv.sort(key=lambda s: s['stream'])
+    return inv
+
+
 def _mrp_capture(interface, seconds):
-    """One passive tcpdump window over MRP/GARP frames -> (frames, error). Writes a
-    pcap and reads raw Ethernet frames back; emits nothing on the wire."""
+    """One passive tcpdump window over MRP/GARP/MSRP frames -> (frames, error). Writes
+    a pcap and reads raw Ethernet frames back; emits nothing on the wire. libpcap
+    re-inserts a kernel-stripped 802.1Q tag into the saved frame; the v2 engine
+    skips up to two tags, so tagged MRPDUs are no longer a silent miss."""
     if not _have('tcpdump'):
         return [], 'tcpdump is not installed. Click Install to add it.'
     import tempfile
@@ -18013,7 +18067,7 @@ def _mrp_capture(interface, seconds):
     os.close(fd)
     try:
         res = _run(['timeout', str(seconds), 'tcpdump', '-i', interface, '-p',
-                    '-nn', '-s', '256', '-c', '20000', '-w', path, _MRP_BPF],
+                    '-nn', '-s', str(_MRP_SNAPLEN), '-c', '20000', '-w', path, _MRP_BPF],
                    timeout=seconds + 8)
         try:
             empty = os.path.getsize(path) < 25        # pcap global header is 24 bytes
@@ -18034,15 +18088,19 @@ def _mrp_capture(interface, seconds):
             pass
 
 
-def do_mrp_watch(interface=None, seconds=20, known_vlans=None):
-    """Passive MVRP / MMRP / GVRP / GMRP registration-protocol monitor
-    (detection-only). Captures both modern EtherTypes AND the legacy GARP
-    application block, feeds the vendored engine, and folds its MRP-0xx findings
-    into a clean/observed/suspicious/attack verdict. A LeaveAll flood (MRP-101/
-    103/105/107) is the standards-based sibling of the VTP bomb; a burst of
-    never-before-seen VLANs/groups (MRP-102/104/106/108) is a VLAN-hopping
-    setup signal. known_vlans (operator baseline) only escalates severity — it
-    never gates detection."""
+def do_mrp_watch(interface=None, seconds=20, known_vlans=None, known_streams=None):
+    """Passive MVRP / MMRP / GVRP / GMRP / MSRP registration-protocol monitor
+    (detection-only). Captures all three modern EtherTypes AND the legacy GARP
+    application block, feeds the vendored engine, and folds its findings into a
+    clean/observed/suspicious/attack verdict. A LeaveAll flood (MRP-101/103/105/
+    107) is the standards-based sibling of the VTP bomb; a burst of
+    never-before-seen VLANs/groups (MRP-102/104/106/108) is a VLAN-hopping setup
+    signal. MSRP (802.1Qat, v2): stream inventory (MRP-201), a LeaveAll rate above
+    the spec's LeaveAllTime bound (MRP-220), a forged declaration direction on a
+    point-to-point link (MRP-221), a third speaker on a link armed as
+    point-to-point (MRP-224), contradictory talker declarations (MRP-222) and an
+    SR-class domain flip (MRP-223). known_vlans / known_streams (operator
+    baselines) only escalate severity — they never gate detection."""
     iface = interface if _valid_iface(interface or '') else _capture_iface()
     if not iface:
         return {'success': False, 'error': 'no interface to capture on'}
@@ -18053,18 +18111,23 @@ def do_mrp_watch(interface=None, seconds=20, known_vlans=None):
     if err:
         return {'success': False, 'interface': iface, 'error': err,
                 'missing_tool': 'tcpdump' if 'not installed' in err else None}
-    rows, verdict = _mrp_scan_frames(frames, known_vlans=known_vlans)
+    rows, verdict = _mrp_scan_frames(frames, known_vlans=known_vlans,
+                                     known_streams=known_streams)
     reasons = [f"{r['code']} {r['proto']} {r['title']}"
                + (f" (x{r['count']})" if r['count'] > 1 else '')
+               + (f" — stream {r['stream']}" if r.get('stream') else '')
                + (f" — src {r['src']}" if r['src'] else '')
                for r in rows if r['severity'] != 'info']
+    streams = _mrp_streams(rows)
     return {
         'success': True, 'interface': iface, 'seconds': seconds,
         'verdict': verdict, 'findings': rows, 'reasons': reasons,
+        'streams': streams,
         'summary': {'frames': len(frames), 'findings': len(rows),
                     'high': sum(1 for r in rows if r['severity'] == 'high'),
                     'medium': sum(1 for r in rows if r['severity'] == 'medium'),
-                    'protocols': sorted({r['proto'] for r in rows})},
+                    'protocols': sorted({r['proto'] for r in rows}),
+                    'msrp_streams': len(streams)},
         'source': f'passive capture on {iface}',
     }
 
@@ -18079,70 +18142,238 @@ def _mrp_pcap_bytes(frames):
     return blob
 
 
+def _mrp_msrp_frame(src, msgs):
+    """MSRPDU (802.1Qat): ProtocolVersion 0, messages, PDU EndMark, to the
+    nearest-bridge address on EtherType 0x22EA."""
+    import struct as _st
+    return (bytes.fromhex('0180c200000e') + bytes.fromhex(src.replace(':', ''))
+            + _st.pack('!H', 0x22EA) + b'\x00' + b''.join(msgs) + b'\x00\x00')
+
+
+def _mrp_msrp_ta(sid, event=1, leaveall=False, vid=2, da='91:e0:f0:00:fe:01'):
+    """One TalkerAdvertise message (AttributeType 1, AttributeLength 25) declaring a
+    single stream. FirstValue = StreamID(8) DA(6) VID(2) MaxFrameSize(2)
+    MaxIntervalFrames(2) PriorityAndRank(1) AccumulatedLatency(4); one three-packed
+    event byte (event x 36: first event in the most-significant base-6 digit).
+    AttributeListLength counts the vector bytes PLUS the 2-byte message EndMark."""
+    import struct as _st
+    fv = (sid + bytes.fromhex(da.replace(':', '')) + _st.pack('!HHH', vid, 100, 1)
+          + bytes([0x60]) + _st.pack('!I', 1000))
+    vec = _st.pack('!H', 1 | (0x2000 if leaveall else 0)) + fv + bytes([event * 36])
+    body = vec + b'\x00\x00'
+    return bytes([1, 25]) + _st.pack('!H', len(body)) + body
+
+
 def _mrp_selftest():
-    """MRP Watch self-test: the vendored module's own 65-check tier (its own
-    interpreter — it needs no root), plus an in-app leg that writes crafted MVRP /
-    MMRP frames to a real pcap and reads them back through the capture->engine path,
-    asserting the codes and verdict. No root, no wire."""
+    """MRP Watch self-test: the vendored module's own 170-check tier and its
+    33-vector conformance table (each in its own interpreter — no root), plus an
+    in-app leg that writes crafted MVRP / MMRP / MSRP frames (incl. 802.1Q-tagged
+    ones) to a real pcap and reads them back through the capture->engine path,
+    asserting the codes and verdict, and runs the real capture filter through
+    tcpdump offline. No root, no wire."""
+    import struct as _st
     scenarios = []
 
     def sc(name, ok, expect='', got=''):
         scenarios.append({'name': name, 'expect': expect, 'got': str(got), 'pass': bool(ok)})
 
-    # 1. The vendored module's own tier (subprocess; prints 'N passed, F failed').
-    res = _run([sys.executable or 'python3', os.path.join(_MRP_PY_DIR, 'test_mrpwatch.py')],
-               timeout=120)
-    out = (res.get('out') or '') + (res.get('err') or '')
-    m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', out)
-    if m:
-        passed, failed = int(m.group(1)), int(m.group(2))
-        for i in range(passed):
-            scenarios.append({'name': 'mrpwatch check %d' % (i + 1), 'pass': True,
-                              'expect': 'pass', 'got': 'pass'})
-        if failed:
-            sc('mrpwatch module self-test', False, '0 failed', '%d failed' % failed)
-    else:
-        sc('mrpwatch module self-test', False, 'N passed, 0 failed',
-           'rc %s %s' % (res.get('rc'), out.strip()[-160:]))
+    # 1. The vendored module's own tiers (subprocess; each prints 'N passed, F failed').
+    for script, label in (('test_mrpwatch.py', 'check'),
+                          ('mrpwatch_conformance.py', 'conformance')):
+        res = _run([sys.executable or 'python3', os.path.join(_MRP_PY_DIR, script)],
+                   timeout=120)
+        out = (res.get('out') or '') + (res.get('err') or '')
+        m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', out)
+        if m:
+            passed, failed = int(m.group(1)), int(m.group(2))
+            for i in range(passed):
+                scenarios.append({'name': 'mrpwatch %s %d' % (label, i + 1), 'pass': True,
+                                  'expect': 'pass', 'got': 'pass'})
+            if failed:
+                sc('mrpwatch module %s' % label, False, '0 failed', '%d failed' % failed)
+        else:
+            sc('mrpwatch module %s' % label, False, 'N passed, 0 failed',
+               'rc %s %s' % (res.get('rc'), out.strip()[-160:]))
 
     # 2. In-app leg: craft frames, write a pcap, read + analyze through the adapter.
     src = 'aa:bb:cc:00:00:01'
     sb = bytes.fromhex(src.replace(':', ''))
     # MVRP LeaveAll-only vector (lenflags 0x2000): version0, VLAN msg, msg+pdu endmarks.
-    mvrp_la = bytes.fromhex('0180c2000021') + sb + b'\x88\xf5' + \
-        bytes([0x00, 0x01, 0x02, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00])
+    mvrp_body = bytes([0x00, 0x01, 0x02, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00])
+    mvrp_la = bytes.fromhex('0180c2000021') + sb + b'\x88\xf5' + mvrp_body
     # MMRP (different EtherType — the "half-blind filter" case): group-MAC msg.
     mmrp = bytes.fromhex('0180c2000020') + sb + b'\x88\xf6' + \
         bytes([0x00, 0x02, 0x06, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00])
     benign = bytes.fromhex('ffffffffffff') + sb + b'\x08\x00' + b'\x00' * 40  # IPv4, not ours
 
+    def _codes(rows):
+        return {r['code'] for r in rows}
+
+    def _via_pcap(frames, **kw):
+        import tempfile
+        fd, p = tempfile.mkstemp(suffix='.pcap')
+        try:
+            os.write(fd, _mrp_pcap_bytes(frames))
+            os.close(fd)
+            return _mrp_scan_frames(list(_lldp_read_pcap(p)), **kw)
+        finally:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
     # (a) MVRP LeaveAll flood -> MRP-101 (HIGH) + MRP-001 presence, verdict attack.
     la_frames = [(1000.0 + i, mvrp_la) for i in range(6)]
     rows, verdict = _mrp_scan_frames(la_frames)
-    codes = {r['code'] for r in rows}
+    codes = _codes(rows)
     sc('mrp-mvrp-leaveall-flood', 'MRP-101' in codes and 'MRP-001' in codes
        and verdict == 'attack', 'MRP-101+MRP-001 attack', f'{sorted(codes)}/{verdict}')
     # (b) MMRP must be seen despite the different EtherType (half-blind-filter guard).
     rows2, _ = _mrp_scan_frames([(2000.0, mmrp)])
-    sc('mrp-mmrp-distinct-ethertype', 'MRP-002' in {r['code'] for r in rows2},
-       'MRP-002', sorted(r['code'] for r in rows2))
+    sc('mrp-mmrp-distinct-ethertype', 'MRP-002' in _codes(rows2),
+       'MRP-002', sorted(_codes(rows2)))
     # (c) Benign non-MRP traffic is ignored.
     rows3, v3 = _mrp_scan_frames([(3000.0, benign)])
     sc('mrp-benign-ignored', not rows3 and v3 == 'clean', 'clean/none', f'{len(rows3)}/{v3}')
     # (d) Full capture->pcap->read->engine path (the real adapter wiring).
-    import tempfile
-    fd, p = tempfile.mkstemp(suffix='.pcap')
+    rows4, v4 = _via_pcap(la_frames)
+    sc('mrp-pcap-roundtrip', 'MRP-101' in _codes(rows4) and v4 == 'attack',
+       'MRP-101 attack via pcap', f'{sorted(_codes(rows4))}/{v4}')
+
+    # (e) v2: an 802.1Q-tagged MVRP flood read back from a pcap. libpcap re-inserts the
+    #     kernel-stripped tag into the saved frame; the v1 engine read the 0x8100 as the
+    #     EtherType and silently dropped every tagged MRPDU on this path.
+    tagged = bytes.fromhex('0180c2000021') + sb + b'\x81\x00' + _st.pack('!H', 10) \
+        + b'\x88\xf5' + mvrp_body
+    rows5, v5 = _via_pcap([(1100.0 + i, tagged) for i in range(6)])
+    sc('mrp-vlan-tagged-mvrp-via-pcap', 'MRP-101' in _codes(rows5) and v5 == 'attack',
+       'MRP-101 attack (tag skipped)', f'{sorted(_codes(rows5))}/{v5}')
+
+    # MSRP (802.1Qat) — v2. Two StreamIDs; talker T, listener-side L, intruder X.
+    sid_a = bytes.fromhex('0011223344550001')
+    sid_b = bytes.fromhex('0011223344550002')
+    t_src, l_src, x_src = 'aa:bb:cc:00:10:01', 'aa:bb:cc:00:10:02', 'aa:bb:cc:00:10:03'
+    ta_a = _mrp_msrp_frame(t_src, [_mrp_msrp_ta(sid_a)])
+    # (f) Stream inventory: one TalkerAdvertise -> MRP-201 presence + per-stream row,
+    #     surfaced in the streams list; INFO only, verdict observed.
+    rows6, v6 = _via_pcap([(5000.0, ta_a)])
+    inv6 = _mrp_streams(rows6)
+    sc('mrp-msrp-stream-inventory',
+       v6 == 'observed' and [s['stream'] for s in inv6] == [sid_a.hex()]
+       and inv6[0]['da'] == '91:e0:f0:00:fe:01' and inv6[0]['vlan'] == '2'
+       and inv6[0]['attr'] == 'TalkerAdvertise',
+       'observed, 1 stream 0011223344550001 vid 2', f'{v6} {inv6}')
+    # (g) Two streams from ONE talker stay two inventory rows (keyed by stream).
+    two = _mrp_msrp_frame(t_src, [_mrp_msrp_ta(sid_a), _mrp_msrp_ta(sid_b, vid=3)])
+    rows7, _ = _mrp_scan_frames([(5100.0, two)])
+    inv7 = _mrp_streams(rows7)
+    sc('mrp-msrp-two-streams-two-rows', [s['stream'] for s in inv7] == sorted(
+       [sid_a.hex(), sid_b.hex()]) and not any(r['code'].startswith('MRP-24') for r in rows7),
+       '2 streams, no structural', f'{[s["stream"] for s in inv7]} {sorted(_codes(rows7))}')
+    # (h) known_streams escalates an out-of-baseline stream INFO -> LOW, both directions;
+    #     it never gates detection (the stream is reported either way).
+    rows8, v8 = _mrp_scan_frames([(5200.0, ta_a)], known_streams=['00:11:22:33:44:55:00:02'])
+    rows8b, v8b = _mrp_scan_frames([(5200.0, ta_a)], known_streams=['001122334455:0001'])
+    s8 = _mrp_streams(rows8)
+    s8b = _mrp_streams(rows8b)
+    sc('mrp-msrp-known-streams-scoping',
+       s8 and s8[0]['outside_baseline'] and v8 == 'observed'
+       and any(r['code'] == 'MRP-201' and r['severity'] == 'low' for r in rows8)
+       and s8b and not s8b[0]['outside_baseline']
+       and all(r['severity'] == 'info' for r in rows8b),
+       'outside -> low; inside -> info', f'{s8} {v8} | {s8b} {v8b}')
+    # (i) MRP-220: 3 LeaveAll rounds from one speaker inside LeaveAllTime (10 s) — a
+    #     conforming participant emits at most one per 10 s. One round every 11 s is clean.
+    la_ta = _mrp_msrp_frame(t_src, [_mrp_msrp_ta(sid_a, leaveall=True)])
+    rows9, v9 = _mrp_scan_frames([(6000.0 + i, la_ta) for i in range(3)])
+    rows9b, _ = _mrp_scan_frames([(6000.0 + 11 * i, la_ta) for i in range(4)])
+    sc('mrp-msrp-leaveall-rate',
+       'MRP-220' in _codes(rows9) and v9 == 'attack' and 'MRP-220' not in _codes(rows9b),
+       'MRP-220 attack at 3/10s; silent at 1/11s',
+       f'{sorted(_codes(rows9))}/{v9} | {sorted(_codes(rows9b))}')
+    # (j) MRP-221 on a two-speaker (point-to-point) link: the far end re-declaring the
+    #     SAME stream as Talker (JoinIn) is a forged direction. The registrar echo —
+    #     the far end reporting the talker's stream as ev=Mt (state, not ownership) —
+    #     must stay silent (the false positive the reference-stack lab found).
+    echo = _mrp_msrp_frame(l_src, [_mrp_msrp_ta(sid_a, event=4)])      # Mt
+    forged = _mrp_msrp_frame(l_src, [_mrp_msrp_ta(sid_a, event=1)])    # JoinIn
+    rows10, _ = _mrp_scan_frames([(7000.0, ta_a), (7001.0, echo)])
+    rows10b, v10b = _mrp_scan_frames([(7000.0, ta_a), (7001.0, echo), (7002.0, forged)])
+    sc('mrp-msrp-direction-violation',
+       'MRP-221' not in _codes(rows10) and 'MRP-221' in _codes(rows10b) and v10b == 'attack',
+       'echo silent; forged JoinIn -> MRP-221 attack',
+       f'{sorted(_codes(rows10))} | {sorted(_codes(rows10b))}/{v10b}')
+    # (k) MRP-224: a third MSRP speaker appears on a link armed as point-to-point.
+    third = _mrp_msrp_frame(x_src, [_mrp_msrp_ta(sid_b)])
+    rows11, v11 = _mrp_scan_frames([(8000.0, ta_a), (8001.0, echo), (8002.0, third)])
+    sc('mrp-msrp-third-speaker', 'MRP-224' in _codes(rows11) and v11 == 'attack',
+       'MRP-224 attack', f'{sorted(_codes(rows11))}/{v11}')
+    # (l) MSRP is admitted by EtherType only: LLDP (0x88cc) and PTP peer-delay (0x88f7)
+    #     on the SAME nearest-bridge :0E address are not ours.
+    lldp = bytes.fromhex('0180c200000e') + sb + b'\x88\xcc' + b'\x02\x07\x04' + b'\x00' * 40
+    ptp = bytes.fromhex('0180c200000e') + sb + b'\x88\xf7' + b'\x02\x02' + b'\x00' * 40
+    rows12, v12 = _mrp_scan_frames([(9000.0, lldp), (9001.0, ptp)])
+    sc('mrp-msrp-ethertype-only', not rows12 and v12 == 'clean', 'clean/none',
+       f'{sorted(_codes(rows12))}/{v12}')
+    # (m) Snaplen: a 10-stream MSRPDU is > 256 bytes. Cut at the v1 snaplen (256) it loses
+    #     streams AND raises a structural finding (EndMark / overrun) on clean traffic;
+    #     whole it inventories all ten with no structural finding.
+    big = _mrp_msrp_frame(t_src, [_mrp_msrp_ta(bytes.fromhex('00112233445500%02x' % i))
+                                  for i in range(1, 11)])
+
+    def _structural(rows):
+        return sorted(c for c in _codes(rows) if c[4:6] in ('12', '24'))
+    rows13, _ = _mrp_scan_frames([(9100.0, big)])
+    rows13b, _ = _mrp_scan_frames([(9100.0, big[:256])])
+    n13, n13b = len(_mrp_streams(rows13)), len(_mrp_streams(rows13b))
+    sc('mrp-msrp-snaplen-full-frame',
+       _MRP_SNAPLEN >= 1518 and len(big) > 256 and n13 == 10 and not _structural(rows13)
+       and n13b < 10 and _structural(rows13b),
+       f'snaplen>=1518; {len(big)}B PDU: 10 streams clean whole; cut at 256 loses streams + structural',
+       f'snaplen={_MRP_SNAPLEN} whole={n13}/{_structural(rows13)} cut={n13b}/{_structural(rows13b)}')
+
+    # (n) The in-app BPF is the engine's documented filter, character for character.
     try:
-        os.write(fd, _mrp_pcap_bytes(la_frames))
-        os.close(fd)
-        rows4, v4 = _mrp_scan_frames(list(_lldp_read_pcap(p)))
-        sc('mrp-pcap-roundtrip', 'MRP-101' in {r['code'] for r in rows4} and v4 == 'attack',
-           'MRP-101 attack via pcap', f'{sorted(r["code"] for r in rows4)}/{v4}')
-    finally:
+        if _MRP_PY_DIR not in sys.path:
+            sys.path.insert(0, _MRP_PY_DIR)
+        import mrpwatch_capture as _mc
+        eng = ' '.join(_mc.BPF_FILTER_TEXT.split())
+        sc('mrp-bpf-matches-engine', ' '.join(_MRP_BPF.split()) == eng,
+           eng, ' '.join(_MRP_BPF.split()))
+    except Exception as e:  # noqa: BLE001
+        sc('mrp-bpf-matches-engine', False, 'importable mrpwatch_capture', repr(e))
+    # (o) The real filter, compiled by libpcap: tcpdump -r (offline, no root) over a pcap
+    #     of MVRP / MSRP / GVRP / LLDP@:0E / PTP@:0E / STP must keep exactly MVRP, MSRP, GVRP.
+    gvrp = bytes.fromhex('0180c2000021') + sb + _st.pack('!H', 9) + b'\x42\x42\x03' \
+        + b'\x00\x01\x01\x00\x00\x00' + b'\x00' * 34
+    stp = bytes.fromhex('0180c2000000') + sb + _st.pack('!H', 38) + b'\x42\x42\x03' + b'\x00' * 40
+    fixture = [(9200.0, mvrp_la), (9201.0, ta_a), (9202.0, gvrp), (9203.0, lldp),
+               (9204.0, ptp), (9205.0, stp)]
+    if _have('tcpdump'):
         try:
-            os.remove(p)
-        except OSError:
-            pass
+            r = subprocess.run(['tcpdump', '-r', '-', '-w', '-', _MRP_BPF],
+                               input=_mrp_pcap_bytes(fixture), capture_output=True,
+                               timeout=20)
+            import tempfile
+            fd, p = tempfile.mkstemp(suffix='.pcap')
+            try:
+                os.write(fd, r.stdout)
+                os.close(fd)
+                kept = [raw for _ts, raw in _lldp_read_pcap(p)]
+            finally:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            want = [mvrp_la, ta_a, gvrp]
+            sc('mrp-bpf-tcpdump-offline', kept == want,
+               'MVRP+MSRP+GVRP kept; LLDP/PTP@:0E + STP dropped',
+               f'kept {len(kept)}/{len(fixture)} rc={r.returncode} '
+               f'{(r.stderr or b"").decode(errors="replace").strip()[-120:]}')
+        except Exception as e:  # noqa: BLE001
+            sc('mrp-bpf-tcpdump-offline', False, 'tcpdump -r - -w - runs', repr(e))
+    else:
+        sc('mrp-bpf-tcpdump-offline', True, 'tcpdump present', 'skipped: tcpdump not installed')
 
     return {'success': all(s['pass'] for s in scenarios), 'scenarios': scenarios}
 
@@ -34077,9 +34308,11 @@ def register_network_diagnostics(app, logger=None):
         secs = _clamp_int(request.args.get('seconds'), 20, 5, 50)
         kv = [int(v) for v in re.split(r'[,\s]+', request.args.get('known_vlans') or '')
               if v.strip().isdigit()]
+        ks = [v for v in re.split(r'[,\s]+', request.args.get('known_streams') or '')
+              if v.strip()][:256]
         _log(f"net/mrp-watch iface={iface or 'default-route'} secs={secs}")
         return jsonify(do_mrp_watch(interface=iface, seconds=secs,
-                                    known_vlans=kv or None))
+                                    known_vlans=kv or None, known_streams=ks or None))
 
     @app.route('/api/net/dtp-watch', methods=['GET'])
     def net_dtp_watch():
@@ -36966,13 +37199,15 @@ def _cli(argv=None):
     stst = sub.add_parser('stp-selftest', help='self-test the STP/BPDU detectors (no root)')
     stst.add_argument('--json', action='store_true', help='emit JSON')
 
-    mrw = sub.add_parser('mrp-watch', help='passive MVRP/MMRP/GVRP/GMRP registration scan')
+    mrw = sub.add_parser('mrp-watch', help='passive MVRP/MMRP/GVRP/GMRP/MSRP registration scan')
     mrw.add_argument('--iface', '-i', default=None, help='interface (default: route)')
     mrw.add_argument('--seconds', '-s', type=int, default=20, help='capture window (5-50)')
     mrw.add_argument('--known-vlans', default=None, help='operator VLAN baseline, comma-separated (scoping only)')
+    mrw.add_argument('--known-streams', default=None,
+                     help='operator MSRP StreamID baseline, comma-separated 8-byte ids (scoping only)')
     mrw.add_argument('--json', action='store_true', help='emit JSON')
 
-    mrst = sub.add_parser('mrp-selftest', help='self-test the MRP (MVRP/MMRP/GVRP/GMRP) detectors (no root)')
+    mrst = sub.add_parser('mrp-selftest', help='self-test the MRP (MVRP/MMRP/GVRP/GMRP/MSRP) detectors (no root)')
     mrst.add_argument('--json', action='store_true', help='emit JSON')
 
     dt = sub.add_parser('dtp-watch', help='passive DTP / VLAN-hopping scan (Cisco)')
@@ -37897,7 +38132,9 @@ def _cli(argv=None):
 
     if args.cmd == 'mrp-watch':
         kv = [int(v) for v in re.split(r'[,\s]+', args.known_vlans or '') if v.strip().isdigit()]
-        r = do_mrp_watch(interface=args.iface, seconds=args.seconds, known_vlans=kv or None)
+        ks = [v for v in re.split(r'[,\s]+', args.known_streams or '') if v.strip()]
+        r = do_mrp_watch(interface=args.iface, seconds=args.seconds, known_vlans=kv or None,
+                         known_streams=ks or None)
         if args.json:
             print(json.dumps(r, indent=2))
         elif not r.get('success'):
@@ -37909,8 +38146,9 @@ def _cli(argv=None):
                   f"{', '.join(sm.get('protocols', [])) or 'none'})")
             for f in r.get('findings', []):
                 src = f" src {f['src']}" if f.get('src') else ''
+                stream = f" stream {f['stream']}" if f.get('stream') else ''
                 print(f"  [{f['code']}] {f['severity'].upper()} {f['proto']}: {f['title']}"
-                      + (f" (x{f['count']})" if f.get('count', 1) > 1 else '') + src)
+                      + (f" (x{f['count']})" if f.get('count', 1) > 1 else '') + stream + src)
         return 0 if r.get('success') else 1
 
     if args.cmd == 'mrp-selftest':
@@ -37919,7 +38157,8 @@ def _cli(argv=None):
             print(json.dumps(r, indent=2))
         else:
             for s in r['scenarios']:
-                if not s['pass'] or not s['name'].startswith('mrpwatch check'):
+                if not s['pass'] or not s['name'].startswith(('mrpwatch check',
+                                                               'mrpwatch conformance')):
                     print(f"  [{'PASS' if s['pass'] else 'FAIL'}] {s['name']}: "
                           f"expect={s['expect']} got={s['got']}")
             print(f"MRP self-test: {'OK' if r['success'] else 'FAILED'} "

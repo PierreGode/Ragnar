@@ -16,6 +16,9 @@ Sources:
   [A]  OpenAvnu daemons/mrpd/{mvrp,mmrp}.h       (attribute types, EtherTypes)
   [W]  Wireshark epan/etypes.h                   (EtherType registry)
   [S]  scapy.contrib.gxrp                        (GARP grammar)
+  [M]  OpenAvnu daemons/mrpd/msrp.{h,c}           (MSRP constants, emit path)
+  [WM] Wireshark epan/dissectors/packet-mrp-msrp.c (MSRP message stepping)
+  [T]  tshark 4.2.2 observed behaviour            (MSRP v0 dissection)
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mrpwatch import decode_garp, decode_mrp  # noqa: E402
+from mrpwatch import decode_garp, decode_mrp, decode_msrp  # noqa: E402
 
 PASS, FAIL = [], []
 
@@ -216,6 +219,180 @@ VECTORS = [
 ]
 
 
+
+# ---- MSRP (802.1Qat), modern ----
+# AttributeListLength spans the VectorAttribute list AND the 2-byte message
+# EndMark. Every list length below is stated as a literal and was cross-checked
+# against tshark: with the endmark-excluding value, tshark loses every message
+# after the first in a multi-message PDU.
+MSRP_VECTORS = [
+    (
+        "MSRP TalkerAdvertise, one value, JoinIn",
+        "[M][T]",
+        # ver=00 | type=01 len=19(25) listlen=001e(30)
+        # FirstValue: StreamID 8 | DA 6 | VID 2 | MFS 2 | MIF 2 | PaR 1 | AccLat 4
+        # vector: lenflags=0001 + FirstValue(25) + 3packed 24 = 28, +2 endmark = 30
+        "00" "0119" "001e"
+        "0001" "0011223344556677" "91e0f000fe01" "0002" "0064" "0001" "60" "000003e8"
+        "24" "0000" "0000",
+        {"streams": ["0011223344556677"], "vlans": [2], "lat": [1000],
+         "events": ["JoinIn"], "prio": [3], "rank": [0], "la": 0, "structural": []},
+    ),
+    (
+        "MSRP two messages in one PDU (the length semantics that desync)",
+        "[M][WM][T]",
+        "00"
+        "0119" "001e" "0001" "0011223344556677" "91e0f000fe01" "0002" "0064" "0001"
+               "60" "000003e8" "24" "0000"
+        "0119" "001e" "0001" "8899aabbccddeeff" "91e0f000fe02" "0003" "0064" "0001"
+               "60" "000007d0" "24" "0000"
+        "0000",
+        {"streams": ["0011223344556677", "8899aabbccddeeff"], "vlans": [2, 3],
+         "lat": [1000, 2000], "la": 0, "structural": []},
+    ),
+    (
+        "MSRP TalkerAdvertise, three values, StreamID walks and nothing else does",
+        "[M]",
+        # 3 JoinIn = 1*36+1*6+1 = 43 = 0x2b; listlen = 2+25+1 +2 = 30
+        "00" "0119" "001e"
+        "0003" "00112233445566fe" "91e0f000fe01" "0007" "0064" "0001" "60" "00001092"
+        "2b" "0000" "0000",
+        {"streams": ["00112233445566fe", "00112233445566ff", "0011223344556700"],
+         "vlans": [7, 7, 7], "lat": [4242, 4242, 4242], "la": 0, "structural": []},
+    ),
+    (
+        "MSRP Listener with four-packed declarations",
+        "[M][T]",
+        # 2 values: lenflags 0002 + StreamID 8 + 3packed(1) + 4packed(1) = 12, +2 = 14
+        # 3packed: JoinIn,JoinIn = 1*36+1*6 = 42 = 0x2a
+        # 4packed: Ready(2)<<6 | ReadyFailed(3)<<4 = 0xb0
+        "00" "0308" "000e" "0002" "0011223344556677" "2a" "b0" "0000" "0000",
+        {"streams": ["0011223344556677", "0011223344556678"],
+         "decls": ["Ready", "ReadyFailed"], "la": 0, "structural": []},
+    ),
+    (
+        "MSRP TalkerFailed carries BridgeID + FailureCode",
+        "[M]",
+        # len=22(34); vector = 2+34+1 = 37, +2 endmark = 39 = 0x27
+        "00" "0222" "0027"
+        "0001" "0011223344556677" "91e0f000fe01" "0002" "0064" "0001" "60" "000003e8"
+        "aabbccddeeff0011" "01"
+        "24" "0000" "0000",
+        {"streams": ["0011223344556677"], "fcode": [1],
+         "bridge": ["aabbccddeeff0011"], "la": 0, "structural": []},
+    ),
+    (
+        "MSRP Domain, class A defaults (SRclassID 6, priority 3)",
+        "[M]",
+        # len=04; vector = 2+4+1 = 7, +2 = 9
+        "00" "0404" "0009" "0001" "06" "03" "0002" "24" "0000" "0000",
+        {"domains": [(6, 3, 2)], "la": 0, "structural": []},
+    ),
+    (
+        "MSRP LeaveAll-only vector is ONE round",
+        "[M]",
+        # lenflags = 0x2000: LA set, zero values, no FirstValue, no vector
+        "00" "0119" "0004" "2000" "0000" "0000",
+        {"streams": [], "la": 1, "structural": []},
+    ),
+    (
+        "MSRP one LeaveAll round across three attribute types is still ONE",
+        "[M]",
+        "00"
+        "0119" "0004" "2000" "0000"
+        "0308" "0004" "2000" "0000"
+        "0404" "0004" "2000" "0000"
+        "0000",
+        {"streams": [], "la": 1, "structural": []},
+    ),
+    # ---- MSRP, malformed ----
+    (
+        "MSRP AttributeListLength excluding the EndMark -> MRP-241",
+        "[M][WM]",
+        # listlen 001c(28) is the naive reading; correct is 001e(30)
+        "00" "0119" "001c"
+        "0001" "0011223344556677" "91e0f000fe01" "0002" "0064" "0001" "60" "000003e8"
+        "24" "0000" "0000",
+        # MRP-120 follows by design: a declared region two bytes short also
+        # starves the three-packed byte, so the overrun is real as well as the
+        # length disagreement. Both are pinned so a drift in either is caught.
+        {"structural": ["MRP-241", "MRP-120"]},
+    ),
+    (
+        "MSRP AttributeLength wrong for the type -> MRP-240",
+        "[M]",
+        "00" "0118" "001e"
+        "0001" "0011223344556677" "91e0f000fe01" "0002" "0064" "0001" "60" "000003e8"
+        "24" "0000" "0000",
+        {"structural": ["MRP-240"]},
+    ),
+    (
+        "MSRP unknown AttributeType at ProtocolVersion 0 -> MRP-243",
+        "[M]",
+        "00" "0904" "0009" "0001" "00000000" "24" "0000" "0000",
+        {"structural": ["MRP-243"]},
+    ),
+    (
+        "MSRP three-packed byte 216 out of range -> MRP-125",
+        "[M]",
+        "00" "0119" "001e"
+        "0003" "0011223344556677" "91e0f000fe01" "0002" "0064" "0001" "60" "000003e8"
+        "d8" "0000" "0000",
+        {"structural": ["MRP-125"]},
+    ),
+]
+
+
+def run_msrp():
+    print("\nTier 6b - MSRP conformance vectors")
+    for name, src, hexstr, exp in MSRP_VECTORS:
+        raw = bytes.fromhex(hexstr)
+        pdu = decode_msrp(raw)
+        ok, why = True, []
+
+        def cmp(label, got, want):
+            nonlocal ok
+            if got != want:
+                ok = False
+                why.append(f"{label} {got} != {want}")
+
+        if "streams" in exp:
+            cmp("streams", [a.stream_hex() for a in pdu.attributes
+                            if a.stream_hex()], exp["streams"])
+        if "vlans" in exp:
+            cmp("vlans", [a.vlan_id for a in pdu.attributes
+                          if a.vlan_id is not None], exp["vlans"])
+        if "lat" in exp:
+            cmp("lat", [a.accumulated_latency for a in pdu.attributes
+                        if a.accumulated_latency is not None], exp["lat"])
+        if "events" in exp:
+            cmp("events", [a.event for a in pdu.attributes], exp["events"])
+        if "decls" in exp:
+            cmp("decls", [a.declaration for a in pdu.attributes], exp["decls"])
+        if "prio" in exp:
+            cmp("prio", [a.priority for a in pdu.attributes
+                         if a.priority is not None], exp["prio"])
+        if "rank" in exp:
+            cmp("rank", [a.rank for a in pdu.attributes
+                         if a.rank is not None], exp["rank"])
+        if "fcode" in exp:
+            cmp("fcode", [a.failure_code for a in pdu.attributes
+                          if a.failure_code is not None], exp["fcode"])
+        if "bridge" in exp:
+            cmp("bridge", [a.failure_bridge_id.hex() for a in pdu.attributes
+                           if a.failure_bridge_id], exp["bridge"])
+        if "domains" in exp:
+            cmp("domains", [(a.sr_class_id, a.sr_class_priority, a.sr_class_vid)
+                            for a in pdu.attributes
+                            if a.sr_class_id is not None], exp["domains"])
+        if "la" in exp:
+            cmp("leaveall_rounds", pdu.leaveall_rounds, exp["la"])
+        if "structural" in exp:
+            cmp("structural", [c for c, _ in pdu.structural], exp["structural"])
+
+        check(f"{src} {name}", ok, "; ".join(why))
+
+
 def run():
     print("Tier 6 - conformance vectors (frozen, primary-source derived)")
     for name, src, hexstr, proto, exp in VECTORS:
@@ -246,6 +423,7 @@ def run():
 
         check(f"{src} {name}", ok, "; ".join(why))
 
+    run_msrp()
     print(f"\n  {len(PASS)} passed, {len(FAIL)} failed")
     return 1 if FAIL else 0
 

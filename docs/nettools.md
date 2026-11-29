@@ -2529,18 +2529,26 @@ downstream switches, plus pinning your real root/backup-root to priority 0/4096.
 ### MRP Watch
 A **passive** monitor for the standards-based **dynamic registration** protocols —
 the siblings of Cisco's VTP: 802.1ak **MVRP** (EtherType `0x88F5`, dst
-`01:80:C2:00:00:21`) and **MMRP** (`0x88F6`, dst `...:20`), plus legacy 802.1D
-**GVRP/GMRP** (no EtherType, LLC/802.3-length framed to the same two MACs).
+`01:80:C2:00:00:21`) and **MMRP** (`0x88F6`, dst `...:20`), legacy 802.1D
+**GVRP/GMRP** (no EtherType, LLC/802.3-length framed to the same two MACs), and
+(**v2**) the 802.1Qat Stream Reservation Protocol **MSRP** (`0x22EA`, dst `...:0E`)
+that AVB / TSN talkers and listeners use to reserve bandwidth for a stream.
 **Detection-only** — it never transmits. This is **not** IEC 62439-2 ring-redundancy
-"MRP"; it is the VLAN/multicast registration plane. Vendored pure-python engine
-`python/mrpwatch.py` (**21 codes**, **no CVEs** — none exist for any of the four
-protocols, same shape as STP).
+"MRP"; it is the VLAN / multicast / stream registration plane. Vendored pure-python
+engine `python/mrpwatch.py` (**35 codes**, **no CVEs** — none exist for any of the
+five protocols, same shape as STP).
 
-**MVRP and MMRP use different EtherTypes**, so the capture admits **both** plus the
-whole GARP application block — `ether proto 0x88f5 or ether proto 0x88f6 or (ether[0:4]
-= 0x0180c200 and ether[4:2] >= 0x0020 and ether[4:2] <= 0x002f)` — a filter on `0x88F5`
-alone would silently drop 100% of MMRP. Findings fold into a
-**clean / observed / suspicious / attack** verdict:
+**MVRP and MMRP use different EtherTypes**, so the capture admits **all three**
+EtherTypes plus the whole GARP application block — `ether proto 0x88f5 or ether proto
+0x88f6 or ether proto 0x22ea or (ether[0:4] = 0x0180c200 and ether[4:2] >= 0x0020 and
+ether[4:2] <= 0x002f)` — a filter on `0x88F5` alone would silently drop 100% of MMRP.
+MSRP shares the nearest-bridge address `:0E` with LLDP and PTP peer-delay, so it is
+admitted **by EtherType only**; `:0E` sits outside the GARP block, so neither arm pulls
+in LLDP or PTP. Frames are captured whole (a multi-stream MSRPDU passes 256 bytes, and a
+cut PDU would decode as a false structural fault), and the engine skips up to two
+802.1Q / QinQ tags, so tagged MRPDUs read back from the capture file are decoded rather
+than silently dropped. Findings fold into a **clean / observed / suspicious / attack**
+verdict:
 
 - **Posture (`MRP-001..007`)** — which protocol(s) are in use (INFO/LOW), a
   mixed-generation note, a `known_vlans` baseline note, and an unknown GARP
@@ -2553,12 +2561,34 @@ alone would silently drop 100% of MMRP. Findings fold into a
 - **Structural (`MRP-120..125`)** — VectorAttribute / GARP-attribute overruns, missing
   end marks (strict mode), unexpected ProtocolVersion, and base-6 vector-byte
   violations.
+- **MSRP posture (`MRP-201..205`)** — a **stream inventory** (StreamID, destination MAC,
+  VLAN, which attribute carried it and who sent it), a non-default SR-class priority
+  or VLAN, 802.1Qcc-enhanced MSRP (ProtocolVersion 1, reported and carried as opaque),
+  a TalkerFailed FailureCode outside the known table, and a StreamID whose MAC part
+  has the multicast bit set.
+- **MSRP attack / contradiction (`MRP-220..224`)** — a **LeaveAll rate above the
+  spec's LeaveAllTime** (`220`, HIGH: a conforming participant sends at most one per
+  10 s), a **forged declaration direction** on a point-to-point link (`221`, HIGH: the
+  same stream declared as Talker from both ends, or Listener from the talker's side),
+  TalkerAdvertise and TalkerFailed for one stream in one PDU (`222`), an **SR-class
+  domain flip** (`223`, with whether a withdrawal preceded it), and a **third speaker**
+  on a link that was point-to-point (`224`, HIGH). Every rule is spec-derived or
+  self-arming; none carries a tuned constant. `221` counts only declaring events
+  (New / JoinIn / JoinMt), because the far end of a link routinely reports the
+  talker's stream back as registration state.
+- **MSRP structural (`MRP-240..243`)** — AttributeLength not the fixed value for the
+  type, AttributeListLength disagreeing with the message, a four-packed declaration
+  count mismatch, and an unknown AttributeType at ProtocolVersion 0.
 
 Optionally supply your **known VLANs** as an operator baseline: it escalates an
-out-of-baseline registration burst from MEDIUM to HIGH, but **never gates detection**.
-On a predominantly Cisco segment (VTP/DTP preferred) this may legitimately see no
-traffic — an environment fact, not a fault. **API:** `GET /api/net/mrp-watch`
-(`?seconds=&interface=&known_vlans=`). **CLI:** `mrp-watch`, `mrp-selftest`.
+out-of-baseline registration burst from MEDIUM to HIGH. Your **known MSRP StreamIDs**
+(8 bytes each, `00:11:22:33:44:55:00:01` or `001122334455:0001`) raise an unlisted
+stream from INFO to LOW. Neither baseline **gates detection**. On a predominantly Cisco
+segment (VTP/DTP preferred) this may legitimately see no MVRP traffic, and MSRP appears
+only where AVB / Milan / TSN gear runs — an environment fact, not a fault. **API:**
+`GET /api/net/mrp-watch` (`?seconds=&interface=&known_vlans=&known_streams=`); the
+response adds a `streams` list. **CLI:** `mrp-watch` (`--known-vlans`,
+`--known-streams`), `mrp-selftest`.
 
 ### SMB Watch
 A **passive** Windows-endpoint attack-surface scanner in three parts (one capture),

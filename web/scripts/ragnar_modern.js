@@ -10011,12 +10011,12 @@ async function stpTrustBaseline() {
     }
 }
 
-// ---- MRP Watch (MVRP / MMRP / GVRP / GMRP registration protocols) ----
+// ---- MRP Watch v2 (MVRP / MMRP / GVRP / GMRP / MSRP registration protocols) ----
 const _MRP_VERDICT_STYLE = {
-    clean:      ['bg-green-950/40 border-green-900 text-green-400', '✓ No MVRP / MMRP / GVRP / GMRP registration traffic observed'],
+    clean:      ['bg-green-950/40 border-green-900 text-green-400', '✓ No MVRP / MMRP / GVRP / GMRP / MSRP registration traffic observed'],
     observed:   ['bg-sky-950/40 border-sky-900 text-sky-300', 'ℹ Registration protocol(s) in use — inventory only, nothing abusive'],
-    suspicious: ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ Registration burst / structural anomaly — possible VLAN-hopping setup'],
-    attack:     ['bg-red-950/60 border-red-800 text-red-300', '🛑 LeaveAll flood — forced network-wide re-registration (the standards-based VTP bomb)'],
+    suspicious: ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ Registration burst, SR-class flip or malformed PDU — possible VLAN-hopping or stream-reservation tampering'],
+    attack:     ['bg-red-950/60 border-red-800 text-red-300', '🛑 Registration attack — LeaveAll flood (the standards-based VTP bomb) or a forged MSRP stream declaration'],
     unknown:    ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _MRP_SEV_STYLE = { high: 'text-red-300', medium: 'text-amber-300', low: 'text-sky-300', info: 'text-gray-400' };
@@ -10041,13 +10041,15 @@ async function runMrpWatch() {
     const iface = (document.getElementById('mrp-iface') || {}).value || '';
     const secs = (document.getElementById('mrp-secs') || {}).value || '20';
     const kv = ((document.getElementById('mrp-known-vlans') || {}).value || '').trim();
+    const ks = ((document.getElementById('mrp-known-streams') || {}).value || '').trim();
     _ndBusy(btn, true, 'Listening…');
     out.classList.remove('hidden');
-    out.innerHTML = '<p class="text-sm text-gray-400">Passively capturing MVRP / MMRP / GVRP / GMRP…</p>';
+    out.innerHTML = '<p class="text-sm text-gray-400">Passively capturing MVRP / MMRP / GVRP / GMRP / MSRP…</p>';
     try {
         _mrpFillIfaces();
         let qs = '?seconds=' + encodeURIComponent(secs) + (iface ? '&interface=' + encodeURIComponent(iface) : '');
         if (kv) qs += '&known_vlans=' + encodeURIComponent(kv);
+        if (ks) qs += '&known_streams=' + encodeURIComponent(ks);
         const d = await fetchAPI('/api/net/mrp-watch' + qs);
         if (!d || d.success === false) {
             let extra = '';
@@ -10066,12 +10068,24 @@ async function runMrpWatch() {
             html += '<p class="text-xs uppercase text-red-400 mt-2 mb-1">Findings</p><ul class="text-xs text-gray-300 list-disc pl-5">' +
                 abuse.map(f => {
                     const scls = _MRP_SEV_STYLE[f.severity] || 'text-gray-300';
-                    return `<li><span class="font-mono ${scls}">[${escapeHtml(f.code)}]</span> <span class="text-gray-500">${escapeHtml(f.proto)}</span> ${escapeHtml(f.title)}${f.count > 1 ? ` <span class="text-gray-500">(x${f.count})</span>` : ''}${f.src ? ` <span class="text-gray-500">src ${escapeHtml(f.src)}</span>` : ''}</li>`;
+                    return `<li><span class="font-mono ${scls}">[${escapeHtml(f.code)}]</span> <span class="text-gray-500">${escapeHtml(f.proto)}</span> ${escapeHtml(f.title)}${f.count > 1 ? ` <span class="text-gray-500">(x${f.count})</span>` : ''}${f.stream ? ` <span class="text-gray-500">stream <span class="font-mono break-all">${escapeHtml(f.stream)}</span></span>` : ''}${f.src ? ` <span class="text-gray-500">src ${escapeHtml(f.src)}</span>` : ''}</li>`;
                 }).join('') + '</ul>';
         }
-        if (inv.length) {
+        // Protocol-presence inventory; per-stream MRP-201 rows go in the stream list below.
+        const invShown = inv.filter(f => !f.stream);
+        if (invShown.length) {
             html += '<p class="text-xs uppercase text-sky-400 mt-3 mb-1">In use (inventory)</p><ul class="text-xs text-gray-400 list-disc pl-5">' +
-                inv.map(f => `<li><span class="font-mono text-sky-300">[${escapeHtml(f.code)}]</span> ${escapeHtml(f.title)}${f.src ? ` <span class="text-gray-500">src ${escapeHtml(f.src)}</span>` : ''}</li>`).join('') + '</ul>';
+                invShown.map(f => `<li><span class="font-mono text-sky-300">[${escapeHtml(f.code)}]</span> ${escapeHtml(f.title)}${f.src ? ` <span class="text-gray-500">src ${escapeHtml(f.src)}</span>` : ''}</li>`).join('') + '</ul>';
+        }
+        const streams = d.streams || [];
+        if (streams.length) {
+            html += `<p class="text-xs uppercase text-sky-400 mt-3 mb-1">MSRP streams (${streams.length})</p><ul class="text-xs text-gray-400 space-y-1">` +
+                streams.map(s => `<li class="border-l-2 ${s.outside_baseline ? 'border-sky-500' : 'border-slate-700'} pl-2"><span class="font-mono text-gray-200 break-all">${escapeHtml(s.stream)}</span>` +
+                    ` <span class="text-gray-500">${escapeHtml(s.attr || '')}</span>` +
+                    (s.da ? ` · DA <span class="font-mono">${escapeHtml(s.da)}</span>` : '') +
+                    (s.vlan ? ` · VLAN ${escapeHtml(String(s.vlan))}` : '') +
+                    (s.src ? ` · from <span class="font-mono">${escapeHtml(s.src)}</span>` : '') +
+                    (s.outside_baseline ? ' <span class="text-sky-300">· not in your stream baseline</span>' : '') + '</li>').join('') + '</ul>';
         }
         if (!fnd.length) html += '<p class="text-xs text-gray-500 mt-2">Capture ran — no registration traffic observed in the window.</p>';
         out.innerHTML = html;
