@@ -2,6 +2,34 @@
 
 ## Releases
 
+### 2026-11-29
+
+#### feat(net): MRP Watch v2 — MSRP stream reservations (802.1Qat) and 802.1Q-tagged frames
+*branch `feature/mrp-watch-v2`*
+
+- **MRP Watch v2** (engine re-vendored, 21 → 35 codes). It now decodes **MSRP**, the 802.1Qat Stream Reservation Protocol AVB / TSN gear uses to reserve bandwidth (EtherType `0x22EA`):
+  - a **stream inventory** on the card and in the API (`streams`: StreamID, destination MAC, VLAN, sender);
+  - **LeaveAll rate** above the spec's 10-second LeaveAllTime (`MRP-220`, HIGH);
+  - a **forged declaration direction** on a point-to-point link (`MRP-221`, HIGH), counting only declaring events so the far end's registration echo stays silent;
+  - a **third speaker** on a point-to-point link (`MRP-224`, HIGH), contradictory talker declarations (`MRP-222`) and an **SR-class domain flip** (`MRP-223`);
+  - MSRP posture (`MRP-201..205`) and structural checks (`MRP-240..243`).
+- **Tagged frames.** libpcap writes a kernel-stripped 802.1Q tag back into the capture file, and the v1 engine read that tag as the EtherType. Tagged MVRP / MMRP / GVRP / GMRP frames were therefore dropped without a finding. The v2 engine skips up to two tags (802.1Q + QinQ).
+- **Capture:**
+  - The filter admits MSRP by EtherType only; LLDP and PTP peer-delay share its `:0E` address and stay out.
+  - It now matches the engine's documented filter exactly.
+  - Frames are captured whole instead of cut at 256 bytes, because a cut multi-stream MSRPDU lost streams and raised a false structural finding.
+- **Operator baseline:** `known_streams` (API `?known_streams=`, CLI `--known-streams`, a new card field) raises an unlisted stream from INFO to LOW. Like `known_vlans`, it never gates detection.
+- **No CVEs** — none exist for MSRP or the four registration protocols, so the CVE index is unchanged (509 named / 419 detected).
+- **Docs:** [nettools.md › MRP Watch](nettools.md#mrp-watch), [knowledgebase.md](knowledgebase.md) (+1 entry), card text.
+- **Validation:**
+  - Detector self-test MRP 69 → 218: the vendored 170-check suite and 33-vector conformance table, plus 15 Ragnar scenarios. The new scenarios cover a tagged MVRP flood read from a pcap, stream inventory, MRP-220 / 221 / 224 with the registrar-echo guard, EtherType-only admission and full-frame capture. They also run the real filter through `tcpdump` offline.
+  - Mutation checks on the Ragnar integration caught 6/6. The v1 engine fails the tagged-frame scenario, which confirms the old silent miss.
+  - Aggregate 62/62 suites.
+  - Live on this box in a sealed netns, through the real `tcpdump` path: a tagged MVRP LeaveAll flood fires `MRP-101`, a forged MSRP declaration fires `MRP-221` and a third speaker `MRP-224`, and LLDP / PTP on `:0E` are dropped.
+  - Module tiers on this box, all passing:
+    - 170 unit / 33 conformance / 60 README + systemd unit (incl. the privilege model) / 36 tshark MSRP cross-check / 20 sealed netns lab / bite 12/12.
+    - Tier 10: 24 against two OpenAvnu `mrpd` instances built from source.
+
 ### 2026-11-28
 
 #### feat(net): AD CS and credential-dump wave — RPC / NetLogon Watch v9, LDAP Watch v9, HTTP Watch v8, SMB Watch v6, TLS Watch v12

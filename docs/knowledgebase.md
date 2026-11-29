@@ -493,6 +493,11 @@ Yes, in pieces, each watcher seeing its own half on the wire. **RPC / NetLogon W
 Source: nettools.md
 <!-- proof: docs/nettools.md | **v6 — SMB file operations, secretsdump's SMB half.** -->
 
+### Does Ragnar see AVB / TSN stream reservations (MSRP)?
+Yes, with **MRP Watch** (Network > Diagnostics, L2). It decodes 802.1Qat MSRP and lists every stream (StreamID, destination MAC, VLAN). It flags a LeaveAll rate above the spec's 10-second bound, a stream declared from the wrong end of a point-to-point link, a third speaker on that link, contradictory talker declarations and an SR-class flip. It only listens. Most office networks carry no MSRP at all.
+Source: nettools.md
+<!-- proof: docs/nettools.md | that AVB / TSN talkers and listeners use to reserve bandwidth for a stream. -->
+
 ### Does Ragnar detect Apache Struts attacks?
 Yes, as attempts, with **HTTP Watch**. It flags the S2-045 / S2-046 OGNL shapes, file-upload property overwrites (S2-066 / S2-067), and OGNL in `redirect:` / `action:` / `method:` parameter names (S2-016 / S2-032) in cleartext HTTP. It cannot tell whether the server runs a vulnerable Struts.
 Source: nettools.md
