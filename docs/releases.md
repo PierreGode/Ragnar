@@ -4,6 +4,43 @@
 
 ### 2026-11-29
 
+#### feat(desktop): Desktop Launcher — start and stop Ragnar from the Pi desktop, off at boot
+*branch `feature/desktop-launcher`*
+
+- **Ragnar in the application menu** (Raspberry Pi OS: **Internet → Ragnar**) for a Pi that is also somebody's desktop: Hackberry Pi and other cyberdecks, Pi 4 / Pi 5 on a monitor. It opens a small window (`scripts/ragnar_desktop_control.py`, Python + Tk) with:
+  - status: running since when, starting, stopping, stopped, stopped after an error, and whether Ragnar starts at boot;
+  - one **Start / Stop Ragnar** button;
+  - **Open dashboard**, which reads *Dashboard loading…* until the web UI answers;
+  - a **Start Ragnar at boot** checkbox.
+- **Off at boot.** Opting in runs `systemctl disable ragnar.service` once; Ragnar keeps running until stopped or rebooted. After that the checkbox decides.
+- **Opt-in:**
+  - `install_ragnar.sh` asks on a Pi that qualifies (`RAGNAR_DESKTOP_LAUNCHER=y` unattended);
+  - existing installs run `sudo bash scripts/install_desktop_launcher.sh [--user NAME]`.
+  - Same gate as the kiosk: a desktop environment plus 2 GB RAM / 2 cores; Pi Zero class refused. `--force` skips it.
+- **Privileges:** a `visudo`-validated rule per desktop account (`/etc/sudoers.d/ragnar-control-<user>`) allows exactly `systemctl start|stop|enable|disable ragnar.service`. If the rule is missing, the window falls back to polkit, then says which command grants access.
+- **Choice kept on later runs:**
+  - re-running `install_ragnar.sh` no longer re-enables the service on a launcher box;
+  - `update_ragnar.sh` (both copies) leaves a Ragnar that was stopped before the update stopped;
+  - both updaters refresh the window and menu entry without touching start-at-boot;
+  - the kiosk wrapper does not open full-screen at login while Ragnar is off and not set to start at boot.
+- **Undo:** `scripts/uninstall_desktop_launcher.sh` removes everything and turns start-at-boot back on. `uninstall_ragnar.sh` calls it.
+- **Docs:** [desktop-launcher.md](desktop-launcher.md) (new), [kiosk.md](kiosk.md#handheld-decks--escape-hatch--scaling-hackberry-pi-cm5), [knowledgebase.md](knowledgebase.md) (+3 entries), [README (root)](../README.md), [docs index](README.md)
+- **Validation:**
+  - `tests/test_desktop_launcher.py`: 48 tests. They cover window logic, the menu entry through `desktop-file-validate`, the sudoers rule through `visudo` (exactly 8 commands), and every guard. A behavioural test covers the update start rule.
+  - Mutation checks caught 10/10: each guard removed, the sudoers rule widened, `sudo` without `-n`, and a stop timeout shown as an error.
+  - Live on a Pi 5 with labwc / Xwayland:
+    - install: off at boot, still running;
+    - the real window's buttons pressed through Tk `send`, with screenshots at each state:
+      - Stop shows *Stopping…* and then *Stopped*;
+      - Start shows *Dashboard loading…* and then *Open dashboard*;
+      - the boot checkbox went off and back on;
+      - a refused action shows its hint;
+    - kiosk wrapper exits while Ragnar is off;
+    - a throwaway non-admin account: refused with the hint, then after `--user` allowed to enable and disable; `restart`, other units and extra flags denied;
+    - a second `--user` install left start-at-boot alone;
+    - uninstall closed the window, removed every file and re-enabled boot.
+- **Found during testing:** `ragnar.service` has `TimeoutStopSec=5`, so systemd SIGKILLs Ragnar's slower workers on every stop and records result `timeout` (unit `failed`). The window counts that as an ordinary **Stopped**; the unit is unchanged.
+
 #### feat(net): MRP Watch v2 — MSRP stream reservations (802.1Qat) and 802.1Q-tagged frames
 *branch `feature/mrp-watch-v2`*
 

@@ -27,6 +27,17 @@ if : > >(tee -a "$WRAPPER_LOG" 2>/dev/null) 2>/dev/null; then
 fi
 echo "[kiosk-run] start $(date -Iseconds) user=$(id -un) HOME=${HOME:-unset} DISPLAY=${DISPLAY:-unset} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"
 
+# Desktop launcher mode (scripts/install_desktop_launcher.sh): Ragnar is off at
+# boot and started from the application menu. While it is off and not set to
+# start at boot, don't open a full-screen browser on a dashboard that isn't
+# there; the Ragnar window's "Open dashboard" button opens it once it runs.
+if [[ -f /usr/share/applications/ragnar-control.desktop ]] && command -v systemctl >/dev/null 2>&1 \
+   && ! systemctl is-enabled --quiet ragnar.service 2>/dev/null \
+   && ! systemctl is-active --quiet ragnar.service 2>/dev/null; then
+    echo "[kiosk-run] Ragnar is off at boot (desktop launcher) and not running — not opening the kiosk"
+    exit 0
+fi
+
 # Pi model + RAM — used to tune Chromium for low-memory boards (Pi Zero 2 W has
 # only 512 MB, where Chromium OOM-crashes without the low-end flags below).
 PI_MODEL="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)"

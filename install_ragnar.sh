@@ -76,6 +76,9 @@ IS_ARM=false
 #   RAGNAR_INSTALL_ADVANCED  auto | yes | no  (default: auto = RAM-gated)
 #   RAGNAR_REBOOT            y/n  (default: n)
 #   RAGNAR_MESH_AUTHKEY …    see setup_ragnar_mesh (already unattended-aware)
+#   RAGNAR_DESKTOP_LAUNCHER  y/n  (default: n) — on a Pi with a desktop, put
+#                            Ragnar in the application menu and keep it off at
+#                            boot (see setup_desktop_launcher)
 UNATTENDED=false
 IMAGE_BUILD=false
 
@@ -99,7 +102,7 @@ if [[ "$1" == "--help" ]]; then
     echo ""
     echo "Unattended env vars: RAGNAR_PROFILE, RAGNAR_DISPLAY, RAGNAR_INSTALL_PISUGAR,"
     echo "  RAGNAR_INSTALL_ADVANCED, RAGNAR_INSTALL_ALL_DISPLAYS, RAGNAR_REBOOT,"
-    echo "  RAGNAR_MESH_AUTHKEY (see comments at the top of this script)."
+    echo "  RAGNAR_MESH_AUTHKEY, RAGNAR_DESKTOP_LAUNCHER (see comments at the top of this script)."
     echo ""
     echo "Make sure you have the necessary permissions and that all dependencies are met."
     exit 0
@@ -2036,7 +2039,14 @@ EOF
 
     # Enable and start services
     systemctl daemon-reload 2>/dev/null || true
-    systemctl enable ragnar.service 2>/dev/null || true
+    # A box set up with the desktop launcher chose when Ragnar starts (off at
+    # boot by default, or the window's "Start Ragnar at boot" checkbox), so a
+    # re-install must not quietly turn start-at-boot back on.
+    if [ -f /usr/share/applications/ragnar-control.desktop ]; then
+        log "INFO" "Desktop launcher installed — start-at-boot left as it is ($(systemctl is-enabled ragnar.service 2>/dev/null || echo unknown))"
+    else
+        systemctl enable ragnar.service 2>/dev/null || true
+    fi
     if [ "$IMAGE_BUILD" = true ]; then
         log "INFO" "Image build — ragnar.service enabled; it will start on the device's first boot"
     elif systemctl start ragnar.service; then
@@ -2541,6 +2551,47 @@ setup_cellular_fallback() {
         else
             log "WARNING" "Cellular uplink fallback hook install failed (the service retries at start)"
         fi
+    fi
+}
+
+# Optional desktop menu launcher (Hackberry Pi / Pi 4-5 with a desktop): Ragnar
+# in the application menu, off at boot, started and stopped from a small window.
+# Offered only where scripts/install_desktop_launcher.sh --check passes (a
+# desktop plus a 2GB+ / 2-core board). A box that already has it gets refreshed.
+setup_desktop_launcher() {
+    local script="$ragnar_PATH/scripts/install_desktop_launcher.sh"
+    [ -f "$script" ] || return 0
+    [ "$IMAGE_BUILD" = true ] && return 0
+
+    if [ -f /usr/share/applications/ragnar-control.desktop ]; then
+        bash "$script" --refresh || log "WARNING" "Desktop launcher refresh reported a problem"
+        return 0
+    fi
+    if ! bash "$script" --check >/dev/null 2>&1; then
+        return 0    # no desktop here, or a board too small to share with one
+    fi
+
+    local choice
+    if [ "$UNATTENDED" = true ]; then
+        choice="${RAGNAR_DESKTOP_LAUNCHER:-n}"
+    else
+        echo -e "\n${CYAN}═══════════════════════════════════════════════════════════════${NC}"
+        echo -e "${CYAN}  Desktop menu launcher (optional)${NC}"
+        echo -e "${CYAN}═══════════════════════════════════════════════════════════════${NC}"
+        echo -e "This Pi has a desktop. Ragnar can live in the application menu instead"
+        echo -e "of starting at boot: use the Pi as a normal computer, and start or stop"
+        echo -e "Ragnar from a small window when you need it."
+        echo ""
+        read -p "Add Ragnar to the desktop menu and keep it off at boot? (y/n): " choice
+    fi
+    if [[ ! "$choice" =~ ^[Yy] ]]; then
+        log "INFO" "Desktop launcher not installed (add it later: sudo bash scripts/install_desktop_launcher.sh)"
+        return 0
+    fi
+    if bash "$script"; then
+        log "SUCCESS" "Ragnar is in the desktop menu (Internet → Ragnar) and off at boot"
+    else
+        log "WARNING" "Desktop launcher setup reported a problem (retry: sudo bash scripts/install_desktop_launcher.sh)"
     fi
 }
 
@@ -3194,6 +3245,9 @@ except:
     # unattended deployment supplies a key, so a stock single-box install never
     # gains a network dependency it did not ask for.
     setup_ragnar_mesh
+
+    # ── Desktop menu launcher (optional, desktop + 2GB+ boards only) ─────
+    setup_desktop_launcher
 
     # Git repository is preserved for updates
     # Use .gitignore to protect runtime data and configurations

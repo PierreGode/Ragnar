@@ -37,6 +37,15 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# Desktop launcher boxes (scripts/install_desktop_launcher.sh) start Ragnar from
+# the application menu. If it was stopped when the update began, it stays
+# stopped afterwards; the update does not start it on its own.
+RAGNAR_WAS_ACTIVE=false
+if systemctl is-active --quiet ragnar.service 2>/dev/null; then RAGNAR_WAS_ACTIVE=true; fi
+ragnar_should_start() {
+    [ "$RAGNAR_WAS_ACTIVE" = true ] || [ ! -f /usr/share/applications/ragnar-control.desktop ]
+}
+
 echo -e "\n${BLUE}Step 1: Stopping ragnar service...${NC}"
 systemctl stop ragnar.service
 
@@ -183,7 +192,7 @@ else
         echo -e "${RED}Update failed. Attempting to restore backup...${NC}"
         git "${GIT_ID[@]}" stash pop 2>/dev/null || true
         echo -e "${YELLOW}Backup restored. Please check for conflicts manually.${NC}"
-        systemctl start ragnar.service
+        if ragnar_should_start; then systemctl start ragnar.service; fi
         exit 1
     fi
 fi
@@ -352,16 +361,30 @@ LLDPEOF
     echo -e "  ${GREEN}✓${NC} lldpd configured for switch discovery"
 fi
 
-echo -e "${BLUE}Step 7: Starting ragnar service...${NC}"
-systemctl start ragnar.service
+echo -e "${BLUE}Step 6.99: Refreshing desktop launcher (if installed)...${NC}"
+if [ -f /usr/share/applications/ragnar-control.desktop ] && [ -f "$ragnar_PATH/scripts/install_desktop_launcher.sh" ]; then
+    if bash "$ragnar_PATH/scripts/install_desktop_launcher.sh" --refresh >/dev/null 2>&1; then
+        echo -e "  ${GREEN}✓${NC} Desktop launcher refreshed"
+    else
+        echo -e "  ${YELLOW}⚠${NC} Desktop launcher refresh needs attention (run: sudo bash scripts/install_desktop_launcher.sh --refresh)"
+    fi
+fi
 
-# Check if service started successfully
-sleep 3
-if systemctl is-active --quiet ragnar.service; then
-    echo -e "${GREEN}ragnar service started successfully!${NC}"
+echo -e "${BLUE}Step 7: Starting ragnar service...${NC}"
+if ! ragnar_should_start; then
+    echo -e "  ${GREEN}✓${NC} Ragnar was stopped before the update, so it stays stopped (desktop launcher)."
+    echo -e "    Start it from the application menu (Internet → Ragnar) when you need it."
 else
-    echo -e "${RED}Warning: ragnar service failed to start. Check logs with:${NC}"
-    echo -e "${YELLOW}sudo journalctl -u ragnar.service -f${NC}"
+    systemctl start ragnar.service
+
+    # Check if service started successfully
+    sleep 3
+    if systemctl is-active --quiet ragnar.service; then
+        echo -e "${GREEN}ragnar service started successfully!${NC}"
+    else
+        echo -e "${RED}Warning: ragnar service failed to start. Check logs with:${NC}"
+        echo -e "${YELLOW}sudo journalctl -u ragnar.service -f${NC}"
+    fi
 fi
 
 echo -e "\n${GREEN}Update completed!${NC}"

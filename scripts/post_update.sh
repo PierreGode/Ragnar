@@ -152,6 +152,16 @@ if [ -f /usr/local/bin/ragnar-kiosk-run ] && [ -f "$REPO/scripts/ragnar_kiosk_ru
     fi
 fi
 
+# --- desktop launcher refresh ----------------------------------------------
+# Boxes set up with scripts/install_desktop_launcher.sh keep a copy of the
+# control window at /usr/local/bin/ragnar-control; refresh it and the menu entry
+# so the in-app updater matches the CLI updater (update_ragnar.sh Step 6.99).
+# Never changes the start-at-boot setting.
+if [ -f /usr/share/applications/ragnar-control.desktop ] && [ -f "$REPO/scripts/install_desktop_launcher.sh" ]; then
+    step "desktop launcher"
+    bash "$REPO/scripts/install_desktop_launcher.sh" --refresh || fail "desktop launcher refresh reported errors"
+fi
+
 # --- zram swap self-heal ----------------------------------------------------
 # The installer's zram config is inert without systemd-zram-generator, which
 # Kali/Ulfberht and plain Debian lack - a 512 MB Pi Zero 2 W there ran with no

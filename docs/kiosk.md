@@ -170,6 +170,12 @@ desktop session (autostart mode) when you want a per-box override. Existing kios
 installs pick up the escape hatch on a plain `git pull` + update — no re-install
 needed.
 
+**Ragnar off at boot (desktop launcher):** on a deck that is also your everyday
+computer, the [Desktop Launcher](desktop-launcher.md) keeps Ragnar off at boot
+and starts it from the application menu. With it installed, the kiosk opens at
+login only when Ragnar is running or set to start at boot, so it never opens
+full-screen on a dashboard that isn't there.
+
 ## Troubleshooting
 
 **"Kiosk state did not settle"** in the web UI means the poll gave up: no

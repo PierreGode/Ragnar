@@ -103,6 +103,14 @@ stop_services() {
 # Function to remove service files
 remove_service_files() {
     log "INFO" "Removing service files..."
+    # Desktop launcher (menu entry, control window, start/stop sudoers rules).
+    # --keep-boot: the service itself is removed just below.
+    if [ -f "$REPO_DIR/scripts/uninstall_desktop_launcher.sh" ]; then
+        bash "$REPO_DIR/scripts/uninstall_desktop_launcher.sh" --keep-boot >/dev/null 2>&1 || true
+    else
+        rm -f /usr/share/applications/ragnar-control.desktop /usr/local/bin/ragnar-control \
+              /etc/sudoers.d/ragnar-control-*
+    fi
     rm -f /etc/systemd/system/ragnar.service
     rm -f /etc/systemd/system/usb-gadget.service
     rm -f /usr/local/bin/usb-gadget.sh

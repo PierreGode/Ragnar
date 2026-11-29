@@ -910,6 +910,21 @@ Turn on **On-screen Display** in **Config → System**, on supported boards.
 Source: kiosk.md
 <!-- proof: docs/kiosk.md | Turn on **On-screen Display** in the **Config** tab -->
 
+### How do I start and stop Ragnar from the Pi desktop?
+Install the desktop launcher. **Internet → Ragnar** in the application menu then opens a small window that starts or stops Ragnar with one click and opens the dashboard.
+Source: desktop-launcher.md
+<!-- proof: docs/desktop-launcher.md | shows whether it is running and starts or stops it with one click -->
+
+### Can Ragnar stay off at boot on a Hackberry Pi or other cyberdeck?
+Yes. The desktop launcher turns start-at-boot off, so the Pi boots to a normal desktop and you start Ragnar from the menu. Its **Start Ragnar at boot** checkbox turns it back on.
+Source: desktop-launcher.md
+<!-- proof: docs/desktop-launcher.md | Turning the launcher on switches start-at-boot off once -->
+
+### How do I add Ragnar to the desktop menu?
+Answer **y** when `install_ragnar.sh` offers it, or run `sudo bash scripts/install_desktop_launcher.sh` on an existing install. It needs a desktop and a 2 GB, 2-core board.
+Source: desktop-launcher.md
+<!-- proof: docs/desktop-launcher.md | sudo bash /home/ragnar/Ragnar/scripts/install_desktop_launcher.sh -->
+
 ### What is the Pwnagotchi swap?
 It switches a device between running Ragnar and running Pwnagotchi. Only one can run at a time on a display build.
 Source: PWNAGOTCHI.md
