@@ -131,6 +131,9 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
         _f("HTTP-102", "adcs_enroll_cleartext", "C", HIGH, EXACT,
            "AD CS Web Enrollment reached over cleartext HTTP (the ESC8 "
            "precondition)"),
+        _f("HTTP-103", "docker_api_cleartext", "C", HIGH, EXACT,
+           "Docker Engine API answering over cleartext HTTP "
+           "(unauthenticated root on the host)"),
         # ---- Tier D: h2c / gRPC -------------------------------------------
         _f("HTTP-060", "h2c_cleartext", "D", INFO, EXACT,
            "Cleartext HTTP/2 (h2c) in use; warn when the path is gNMI/gNOI"),
@@ -226,6 +229,21 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
         _f("HTTP-101", "adcs_esc8_template_claim", "F", CRITICAL, EXACT,
            "Web Enrollment submission names a privileged certificate "
            "template (ESC8 outcome)"),
+        _f("HTTP-104", "docker_host_escape_request", "F", HIGH, EXACT,
+           "Host-escape container configuration requested over an "
+           "unauthenticated cleartext Docker API"),
+        _f("HTTP-105", "runc_leaky_vessels_workdir", "F", CRITICAL, EXACT,
+           "Container working directory references a leaked runc file "
+           "descriptor under /proc/self/fd (Leaky Vessels)",
+           ["CVE-2024-21626"]),
+        _f("HTTP-106", "docker_authz_chunked_json", "E", HIGH, EXACT,
+           "Chunked JSON body to a Docker API route, the framing that "
+           "walked past a pre-fix AuthZ plugin",
+           ["CVE-2024-41110"]),
+        _f("HTTP-107", "docker_authz_auth_suffix", "E", HIGH, EXACT,
+           "Raw request target ends in /auth on a non-auth Docker route, "
+           "the partial-match that withheld the body from the AuthZ plugin",
+           ["CVE-2024-41110"]),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -286,6 +304,39 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "patched server. It is the entry point CVE-2026-86207 "
                 "needs, which is why covering it covers that one's "
                 "doorway.",
+    },
+    "CVE-2024-21626": {
+        "score": 8.6,
+        "vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H",
+        "kev": False, "cwe": "CWE-403",
+        "note": "runc \"Leaky Vessels\" file-descriptor escape, fixed in "
+                "runc 1.1.12. httpwatch covers the LITERAL-PATH variant "
+                "only: a container or exec create whose WorkingDir "
+                "references /proc/self/fd/<n>. The malicious-image variant, "
+                "where an innocuous WORKDIR is a symlink into "
+                "/proc/self/fd, never crosses the wire as that path and is "
+                "host-internal. NOT in the CISA KEV catalog (the preflight "
+                "checked catalog 2026.11.27). OSV also lists CWE-668.",
+    },
+    "CVE-2024-41110": {
+        "score": 9.9,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H",
+        "kev": False, "cwe": "CWE-187",
+        "note": "Docker Engine AuthZ plugin bypass, fixed in 23.0.14, "
+                "25.0.6, 26.1.5 and 27.1.1 - those commits (fc274cd2, "
+                "5282cb25, Nov/Dec 2018) finally cherry-picked onto the "
+                "19.03-and-later branches. Two wire legs, both measured "
+                "against moby v26.1.4 and v27.1.1: chunked framing, because "
+                "the pre-fix gate was r.ContentLength > 0 and Go reports -1 "
+                "for chunked (HTTP-106); and a raw target ending in /auth, "
+                "because the pre-fix endpoint test was "
+                "strings.HasSuffix(r.RequestURI, \"/auth\") (HTTP-107). The "
+                "advisories' \"Content-Length set to 0\" is not a bypass: "
+                "measured, Go hands the handler an empty body and treats "
+                "the trailing bytes as the next pipelined request. Exploiting "
+                "it needs an AuthZ plugin loaded, which is not visible on "
+                "the wire. NOT in the CISA KEV catalog. OSV also lists "
+                "CWE-444 and CWE-863; CWE-444 fits the chunked leg.",
     },
     "CVE-2026-90436": {
         "score": 9.8, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
@@ -1741,11 +1792,12 @@ ATTACK_CODES = frozenset({
     "HTTP-093", "HTTP-094", "HTTP-095",
     "HTTP-096", "HTTP-097", "HTTP-098", "HTTP-099",
     "HTTP-100", "HTTP-101",
+    "HTTP-104", "HTTP-105", "HTTP-106", "HTTP-107",
 })
 
 # Codes whose claim is about the server, not the request. Rate-limited per
 # server address:port rather than per client/server pair.
-POSTURE_DEDUP_CODES = frozenset({"HTTP-048", "HTTP-102"})
+POSTURE_DEDUP_CODES = frozenset({"HTTP-048", "HTTP-102", "HTTP-103"})
 
 _PCT_ESCAPE_RE = re.compile(rb"%([0-9A-Fa-f]{2})")
 
@@ -1804,6 +1856,13 @@ class WatchConfig:
     # enrollment. Lowercased "user" or "domain\\user". Empty by default:
     # an allowlist nobody filled in must not silence the rule.
     adcs_enroll_allow: FrozenSet[str] = frozenset()
+    # HTTP-103..107. Ports where request-schema arming is attempted first;
+    # recognition elsewhere still works through the response triad, so these
+    # are a hint and never a gate - 4243 and custom ports are common.
+    docker_port_hints: Tuple[int, ...] = (2375, 4243)
+    # Allows arming a Docker server from a request alone, for a one-way tap
+    # that never sees a response. Turn off to require the response triad.
+    docker_arm_on_request_schema: bool = True
 
 
 WATCH_DEFAULTS = WatchConfig()
@@ -7042,6 +7101,807 @@ def check_adcs_esc8(msg: ParsedMessage, body: bytes,
 
 
 # ---------------------------------------------------------------------------
+# HTTP-103..107: Docker Engine API over cleartext HTTP
+# ---------------------------------------------------------------------------
+# An exposed Docker Engine API is unauthenticated root on the host, and it has
+# been mass-exploited: the 2025 Dero-miner and the Akamai-tracked campaigns
+# both walk straight in. It is an httpwatch TIER rather than a module because
+# the API is plain HTTP/1.1 and this module already owns that parser, its
+# dual-stack capture and its framing rules.
+#
+# Two CVEs ride it: CVE-2024-21626 (runc Leaky Vessels) and CVE-2024-41110
+# (AuthZ plugin bypass). Neither is in the CISA KEV catalog; the tier gets in
+# on the bar and on the active exploitation of the exposed API itself.
+#
+# EVERYTHING BELOW WAS MEASURED, and four of those measurements contradict or
+# sharpen the preflight that commissioned the tier. They are recorded here
+# because each one changes a rule:
+#
+# 1. THE FOLD SET IS CLOSED AT TWO RUNES. moby reads request bodies with a
+#    plain json.NewDecoder into typed structs, so key matching follows Go's
+#    rules: case-insensitive with Unicode simple folding. Rather than assume
+#    which lookalikes fold, every rune in Unicode was run through Go's
+#    foldRune: EXACTLY TWO non-ASCII runes fold to an ASCII letter, U+212A
+#    KELVIN SIGN to K and U+017F LATIN SMALL LETTER LONG S to S. U+0131
+#    DOTLESS I does NOT fold to i. So the fold here is provably complete
+#    rather than a guess, and it does not over-fold - an over-wide fold set
+#    would be a false-positive route, an under-wide one an evasion route.
+#
+# 2. D3's CLEANED-CONTAINMENT TEST WAS A FALSE NEGATIVE ON THE REAL PAYLOAD.
+#    The preflight asks for "WorkingDir, after decode and path.Clean, is
+#    /proc/self/fd/<n> or below". Measured against Go's path.Clean,
+#    "/proc/self/fd/7/../../.." cleans to "/proc" - which is NOT at or below
+#    /proc/self/fd/7, so the containment test DROPS the canonical Leaky
+#    Vessels escape, where the ".." walk up from the leaked descriptor is the
+#    whole exploit. This tier therefore tests whether the path REFERENCES
+#    /proc/self/fd/<n>, normalising only the harmless syntax (duplicate
+#    slashes, "." segments, a trailing slash) and leaving ".." unresolved.
+#
+# 3. D5 MUST NOT PERCENT-DECODE. Pre-fix moby ran
+#    strings.HasSuffix(r.RequestURI, "/auth"), and Go never percent-decodes
+#    RequestURI, so only a LITERAL "/auth" tail reaches that comparison.
+#    Decoding first would match "%2Fauth" - which the real daemon would not -
+#    and dockerode percent-encodes "/" as %2F in query values, so a decoding
+#    rule would fire on a legitimate client. Measured below.
+#
+# 4. THE BODY IS AUTHORITATIVE; THE QUERY STRING IS NOT. dockerode 5.0.1 was
+#    measured sending the container config in the query string AS WELL AS the
+#    body - a real request from it carries
+#    "?Image=alpine&WorkingDir=%2Fproc%2Fself%2Ffd%2F7". /containers/create
+#    takes only name and platform as query parameters, so the daemon ignores
+#    those; a rule reading them would fire on an ordinary dockerode call.
+#    D2 and D3 read the decoded body and nothing else.
+#
+# A fifth measurement governs severity rather than matching: moby's
+# httputils.ReadJSON returns WITHOUT DECODING when ContentLength == 0, 400s on
+# any decode error, and 400s on trailing content after the first JSON value
+# (dec.More()). A body the daemon would refuse created no container, so a
+# finding that reported it at critical would overstate what happened. Such a
+# request is still reported - an attempt is an attempt - but it is capped and
+# carries daemon_verdict, see docker_body_verdict.
+
+# The response triad. Set by moby's version middleware on EVERY response
+# (api/server/middleware/version.go sets "Server", "API-Version", "OSType";
+# Go canonicalises those to the Api-Version and Ostype seen on the wire).
+# Matched case-insensitively, as HTTP header names are.
+DOCKER_SERVER_PREFIX = b"docker/"
+DOCKER_TRIAD_HEADERS = (b"api-version", b"ostype")
+
+# Exactly the two runes that fold to an ASCII letter, measured across all of
+# Unicode against Go's foldRune. ASCII folds to upper case, as Go's canonical
+# form does.
+DOCKER_FOLD_RUNES = {0x212A: "K", 0x017F: "S"}
+
+# /containers/create takes the config in its BODY. These are the route tails
+# whose bodies this tier reads; both the versioned and unversioned forms
+# reach them, because moby registers every route twice -
+# m.Path(versionMatcher + r.Path()) and m.Path(r.Path()) in CreateMux - and
+# dockerode was measured using the unversioned form.
+DOCKER_CREATE_TAIL = b"/containers/create"
+DOCKER_EXEC_TAIL = b"/exec"
+DOCKER_VERSION_SEG_RE = re.compile(rb"^v[0-9.]+$")
+DOCKER_PROC_FD_ROOTS = ((b"proc", b"self", b"fd"),
+                        # /proc/thread-self/fd/<n> is the same leaked
+                        # descriptor by another kernel-provided name. The
+                        # preflight scopes D3 to /proc/self/fd; this widens it
+                        # by one path, which costs nothing in false positives
+                        # because no legitimate workload sets its working
+                        # directory under either.
+                        (b"proc", b"thread-self", b"fd"))
+
+# Host paths whose bind into a container is a host takeover rather than a
+# mount. /run/docker.sock is included because /var/run is a symlink to /run on
+# every current systemd distribution, so both spellings reach one socket.
+DOCKER_HOST_ROOT = b"/"
+DOCKER_SOCK_PATHS = (b"/var/run/docker.sock", b"/run/docker.sock")
+
+# CVE-2024-41110 was fixed in 23.0.14, 25.0.6, 26.1.5 and 27.1.1. Expressed as
+# half-open ranges over release series, because 24.0.x reached end of life
+# without a fix and so is affected for its whole range.
+DOCKER_AUTHZ_FIXED = ((None, (23, 0, 14)),
+                      ((24, 0, 0), (25, 0, 6)),
+                      ((26, 0, 0), (26, 1, 5)),
+                      ((27, 0, 0), (27, 1, 1)))
+
+
+def docker_fold(name: str) -> str:
+    """Go's canonical fold of a field name, for ASCII target names.
+
+    Go's encoding/json matches an object key to a struct field by exact
+    comparison first and then by foldName, which maps each rune to the
+    smallest member of its Unicode simple-fold orbit. Every rune in Unicode
+    was tested against that function: only U+212A and U+017F fold into the
+    ASCII range, so for the ASCII field names Docker uses this mapping is
+    exactly equivalent to Go's and cannot over-fold.
+    """
+    out = []
+    for ch in name:
+        cp = ord(ch)
+        if 0x61 <= cp <= 0x7A:          # a-z -> A-Z, Go's canonical form
+            out.append(chr(cp - 32))
+        elif cp in DOCKER_FOLD_RUNES:
+            out.append(DOCKER_FOLD_RUNES[cp])
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def docker_json_decode(body: bytes) -> Tuple[Any, Optional[str]]:
+    """Decode a request body the way moby's httputils.ReadJSON does.
+
+    Returns (value, reject_reason). A non-None reason is the daemon's answer,
+    not this parser's opinion: moby would return 400 InvalidParameter and
+    create nothing. The three refusals are measured from
+    api/server/httputils/httputils.go at v27.1.1:
+
+      * a decode error            -> 400 "invalid JSON"
+      * content after the value   -> 400 "unexpected content after JSON"
+                                     (its dec.More() check)
+      * ContentLength == 0        -> returns nil WITHOUT decoding, so the
+                                     body never reaches the handler at all;
+                                     that case is handled by the caller,
+                                     which passes no body.
+
+    Python's json keeps the LAST of two identical keys, which is what Go does
+    too, so duplicate handling needs no special code here - only the
+    case-variant duplicate does, in docker_go_field.
+    """
+    text = body.decode("utf-8", "replace")
+    # Go's decoder skips leading whitespace; Python's raw_decode requires the
+    # value to begin at the index given, so a body indented by a client would
+    # look like a decode error - a 400 the daemon would never return, and so
+    # a severity cap the request did not earn.
+    start = len(text) - len(text.lstrip(" \t\r\n"))
+    try:
+        value, end = json.JSONDecoder().raw_decode(text, start)
+    except ValueError as exc:
+        return None, f"decode_error: {str(exc)[:80]}"
+    if text[end:].strip():
+        # moby's dec.More(): anything but whitespace after the first value is
+        # a 400, so a second JSON object smuggled after the first is refused
+        # rather than merged.
+        return value, "unexpected_content_after_json"
+    return value, None
+
+
+def docker_go_field(obj: Any, name: str) -> Tuple[Any, bool]:
+    """One field of a decoded object, under Go's matching rules.
+
+    Returns (value, present). The LAST key in document order whose fold
+    matches wins, which is what Go does: it walks the object's keys in order
+    and assigns each to the field it maps to, so a later case-variant key
+    overwrites an earlier exact one. Measured:
+    {"WorkingDir":"/app","workingdir":"/proc/self/fd/7"} decodes to the
+    second value.
+    """
+    if not isinstance(obj, dict):
+        return None, False
+    want = docker_fold(name)
+    found, present = None, False
+    for key, value in obj.items():
+        if not isinstance(key, str):
+            continue
+        if docker_fold(key) == want:
+            found, present = value, True
+    return found, present
+
+
+def docker_go_typed(obj: Any, name: str,
+                    kind: type) -> Tuple[Any, Optional[str]]:
+    """A field plus the type error moby's decode would have raised.
+
+    moby decodes into typed structs, so a field of the wrong JSON type is an
+    UnmarshalTypeError, which ReadJSON turns into a 400. Reporting the
+    dangerous VALUE of a body the daemon refused would overstate it, so the
+    type mismatch is returned and the caller records it.
+    """
+    value, present = docker_go_field(obj, name)
+    if not present or value is None:
+        return None, None
+    if kind is bool:
+        if not isinstance(value, bool):
+            return None, f"{name}: want bool"
+        return value, None
+    if kind is str:
+        if not isinstance(value, str):
+            return None, f"{name}: want string"
+        return value, None
+    if kind is list:
+        if not isinstance(value, list):
+            return None, f"{name}: want array"
+        return value, None
+    if kind is dict:
+        if not isinstance(value, dict):
+            return None, f"{name}: want object"
+        return value, None
+    return value, None
+
+
+def docker_path_segments(raw: str) -> Optional[List[bytes]]:
+    """Segment a decoded filesystem path, normalising only what is harmless.
+
+    Duplicate slashes, "." segments and a trailing slash carry no meaning and
+    are dropped. ".." IS KEPT, which is the whole point: Go's path.Clean
+    resolves it, and resolving it turns the Leaky Vessels payload
+    "/proc/self/fd/7/../../.." into "/proc" and loses the finding. The
+    exploit IS the walk upward from the leaked descriptor, so the test is
+    whether the path reaches /proc/self/fd/<n> at all, not where it ends up.
+
+    Returns None for a relative path: WorkingDir must be absolute for the
+    daemon to accept it, and a relative path cannot name the host's /proc.
+    """
+    if not raw.startswith("/"):
+        return None
+    segs: List[bytes] = []
+    for part in raw.split("/"):
+        if part == "" or part == ".":
+            continue
+        segs.append(part.encode("utf-8", "replace"))
+    return segs
+
+
+def docker_proc_fd_reference(raw: Optional[str]) -> Optional[str]:
+    """Does this working directory reference a leaked runc descriptor?
+
+    Returns the normalised /proc/.../fd/<n> prefix it references, or None.
+    Case-sensitive, because Linux paths are: "/PROC/SELF/FD/7" names nothing
+    and must not match.
+    """
+    if not raw:
+        return None
+    segs = docker_path_segments(raw)
+    if segs is None or len(segs) < 4:
+        return None
+    for root in DOCKER_PROC_FD_ROOTS:
+        if tuple(segs[:3]) != root:
+            continue
+        fd = segs[3]
+        if fd and fd.isdigit() and fd.isascii():
+            return "/" + "/".join(
+                s.decode("utf-8", "replace") for s in segs[:4])
+    return None
+
+
+def docker_bind_host_side(entry: str) -> Optional[str]:
+    """The host side of a HostConfig.Binds entry.
+
+    A bind is "host:container[:opts]", so the host path is the text before
+    the first colon. An entry with no colon is a named volume, not a host
+    path, and names nothing on the host.
+    """
+    if ":" not in entry:
+        return None
+    return entry.split(":", 1)[0]
+
+
+def docker_dangerous_host_path(raw: Optional[str]) -> Optional[str]:
+    """Is this host path a takeover of the host rather than a mount?
+
+    The host root gives the whole filesystem; the daemon socket gives the API
+    that is being watched, which is a container-to-root escape in one step.
+    Normalised through the same segmenter, so "//" and "/." reach the same
+    verdict, and ".." is left unresolved for the same reason as above.
+    """
+    if not raw:
+        return None
+    segs = docker_path_segments(raw)
+    if segs is None:
+        return None
+    if not segs:
+        return "host_root"
+    joined = b"/" + b"/".join(segs)
+    if joined in DOCKER_SOCK_PATHS:
+        return "docker_socket"
+    return None
+
+
+def docker_canonical_host(addr: str) -> str:
+    """RFC 5952 canonical form of a server address, for the arming key.
+
+    Arming is remembered per server, so two spellings of one address must
+    not arm two servers: 2001:db8::1 and 2001:0db8:0:0::1 are the same node.
+    This is the lesson the juniperwatch VXLAN work recorded, applied to the
+    key rather than to a finding. IPv4 and hostnames pass through unchanged
+    (a hostname is lowercased, since DNS is case-insensitive).
+    """
+    text = addr.strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    if not _is_ipv6_literal(text):
+        return text.lower()
+    zone = ""
+    if "%" in text:
+        text, _, zone = text.partition("%")
+        zone = "%" + zone
+    # Expand to eight 16-bit groups, taking an embedded IPv4 tail as two.
+    head, _, tail = text.rpartition(":")
+    groups: List[int] = []
+    body = text
+    if "." in tail and _is_ipv4_literal(tail):
+        octets = [int(o) for o in tail.split(".")]
+        body = head + ":0:0"
+        suffix = [(octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]]
+    else:
+        suffix = []
+    left, sep, right = body.partition("::")
+    lparts = [p for p in left.split(":") if p != ""]
+    rparts = [p for p in right.split(":") if p != ""]
+    if suffix:
+        rparts = rparts[:-2] if len(rparts) >= 2 else []
+    try:
+        lv = [int(p, 16) for p in lparts]
+        rv = [int(p, 16) for p in rparts]
+    except ValueError:
+        return text.lower() + zone
+    fill = 8 - len(lv) - len(rv) - len(suffix)
+    if sep:
+        groups = lv + [0] * max(0, fill) + rv + suffix
+    else:
+        groups = lv + rv + suffix
+    if len(groups) != 8:
+        return text.lower() + zone
+    # Longest run of two or more zero groups becomes "::", leftmost on a tie.
+    best_start, best_len, run_start = -1, 0, -1
+    for i, g in enumerate(groups + [1]):
+        if i < 8 and g == 0:
+            if run_start < 0:
+                run_start = i
+        else:
+            if run_start >= 0:
+                run = i - run_start
+                if run > best_len:
+                    best_start, best_len = run_start, run
+                run_start = -1
+    parts = [format(g, "x") for g in groups]
+    if best_len >= 2:
+        out = (":".join(parts[:best_start]) + "::"
+               + ":".join(parts[best_start + best_len:]))
+    else:
+        out = ":".join(parts)
+    return out + zone
+
+
+def docker_server_key(addr: Optional[str], port: int) -> str:
+    """The identity a Docker API server is armed under."""
+    return f"{docker_canonical_host(addr or '')}:{int(port or 0)}"
+
+
+def docker_parse_engine_version(
+        server_value: bytes) -> Optional[Tuple[int, int, int]]:
+    """The engine version out of a Server: Docker/<ver> (<os>) header."""
+    if not server_value:
+        return None
+    text = server_value.decode("latin-1", "replace").strip()
+    if not text.lower().startswith("docker/"):
+        return None
+    ver = text[len("docker/"):].split(" ", 1)[0].strip()
+    bits = ver.split("+", 1)[0].split("-", 1)[0].split(".")
+    nums: List[int] = []
+    for b in bits[:3]:
+        if not b.isdigit() or not b.isascii():
+            break
+        nums.append(int(b))
+    if not nums:
+        return None
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def docker_authz_version_screen(
+        version: Optional[Tuple[int, int, int]]) -> Optional[bool]:
+    """Is this engine in the CVE-2024-41110 range?
+
+    A SCREEN, never a verdict. It says "verify this engine", because whether
+    an AuthZ plugin is loaded at all cannot be seen on the wire, and without
+    one there is nothing for the bypass to bypass. None means the version
+    could not be read.
+    """
+    if version is None:
+        return None
+    for low, high in DOCKER_AUTHZ_FIXED:
+        if (low is None or version >= low) and version < high:
+            return True
+    return False
+
+
+class DockerArmory:
+    """Which (address, port) pairs have been seen speaking the Docker API.
+
+    Arming is per server and outlives the flow that proved it: a response
+    triad on one connection arms the server for requests seen on later ones,
+    which is what makes a one-sided or sampled capture usable. Rules D2-D5
+    evaluate only against armed servers, so an unrelated application exposing
+    a /containers/create path cannot trip them.
+    """
+
+    def __init__(self) -> None:
+        self.armed: Dict[str, Dict[str, Any]] = {}
+
+    def arm(self, key: str, how: str,
+            version: Optional[Tuple[int, int, int]] = None) -> bool:
+        """Record a server as Docker. True the first time it is armed."""
+        entry = self.armed.get(key)
+        if entry is None:
+            self.armed[key] = {"how": how, "version": version}
+            return True
+        if version is not None and entry.get("version") is None:
+            entry["version"] = version
+        if how == "response_triad" and entry.get("how") != "response_triad":
+            # A triad is the stronger proof; let it replace a schema arm.
+            entry["how"] = "response_triad"
+        return False
+
+    def is_armed(self, key: str) -> bool:
+        return key in self.armed
+
+    def version(self, key: str) -> Optional[Tuple[int, int, int]]:
+        entry = self.armed.get(key)
+        return entry.get("version") if entry else None
+
+
+def docker_response_triad(
+        msg: ParsedMessage) -> Optional[Tuple[int, int, int]]:
+    """Is this response from a Docker daemon?
+
+    All three headers, and a Server value beginning "Docker/". Set by the
+    version middleware on every response, so a daemon cannot answer without
+    them, and a non-Docker server would have to forge all three. Returns the
+    engine version, which may be (0,0,0) if the value is unparseable but the
+    triad is present.
+    """
+    server = msg.get(b"server")
+    if not server or not server.lower().startswith(DOCKER_SERVER_PREFIX):
+        return None
+    for name in DOCKER_TRIAD_HEADERS:
+        if msg.get(name) is None:
+            return None
+    return docker_parse_engine_version(server) or (0, 0, 0)
+
+
+def docker_route(target: bytes) -> Dict[str, Any]:
+    """Classify a request target as a Docker API route.
+
+    Both route forms are recognised because moby registers each route twice,
+    versioned and bare, and dockerode 5.0.1 was measured using the bare form.
+    The RAW target is kept beside the path: D5 compares against the raw form,
+    since Go never percent-decodes r.RequestURI.
+    """
+    raw = target or b""
+    q = raw.find(b"?")
+    path = raw[:q] if q >= 0 else raw
+    query = raw[q + 1:] if q >= 0 else b""
+    segs = [s for s in path.split(b"/") if s]
+    versioned = bool(segs and DOCKER_VERSION_SEG_RE.match(segs[0]))
+    route = b"/" + b"/".join(segs[1:] if versioned else segs)
+    low = route.lower()
+    return {
+        "raw": raw, "path": path, "query": query, "route": route,
+        "versioned": versioned,
+        "is_create": low == DOCKER_CREATE_TAIL,
+        "is_exec_create": low.startswith(b"/containers/")
+                          and low.endswith(DOCKER_EXEC_TAIL),
+        # The auth endpoint itself. Pre-fix moby withheld the body for any
+        # target ENDING in /auth; post-fix it anchors the match to the front
+        # with ^[^\/]*\/(v\d[\d\.]*\/)?auth.* - so a route that genuinely IS
+        # the auth endpoint is the one case D5 must not report.
+        "is_auth_route": low == b"/auth" or low.startswith(b"/auth/"),
+        "looks_docker": low.startswith((
+            b"/containers/", b"/images/", b"/networks/", b"/volumes/",
+            b"/exec/", b"/swarm", b"/services/", b"/tasks", b"/secrets",
+            b"/configs", b"/nodes", b"/plugins", b"/build", b"/auth",
+            b"/info", b"/version", b"/_ping", b"/events", b"/system/")),
+    }
+
+
+def docker_body_verdict(body: bytes, content_length: Optional[int],
+                        chunked: bool) -> Dict[str, Any]:
+    """Decode a body and say whether the daemon would have acted on it.
+
+    The three refusals are moby's, measured from ReadJSON, and each one means
+    the request created nothing:
+
+      * ContentLength == 0: ReadJSON returns before decoding, so the handler
+        receives an empty config no matter what bytes followed. Go's server
+        treats those bytes as the next pipelined request, and so does
+        httpwatch, which is why this is a verdict rather than a parse.
+      * a decode error, or content after the first JSON value: 400.
+
+    A refused body is still REPORTED, because sending it was an attempt, but
+    the caller caps the severity and puts daemon_verdict in the evidence. The
+    alternative - staying silent - would hide a real attempt; claiming
+    critical would describe a container that was never created.
+    """
+    if content_length == 0 and not chunked:
+        return {"decoded": None, "verdict": "not_decoded_content_length_zero",
+                "acted": False}
+    if not body:
+        return {"decoded": None, "verdict": "empty_body", "acted": False}
+    value, reason = docker_json_decode(body)
+    if reason is not None:
+        return {"decoded": value, "verdict": reason, "acted": False}
+    if not isinstance(value, dict):
+        return {"decoded": value, "verdict": "not_a_json_object",
+                "acted": False}
+    return {"decoded": value, "verdict": None, "acted": True}
+
+
+def check_docker_api_response(
+        msg: ParsedMessage, armory: Optional[DockerArmory] = None,
+        server_key: str = "", cfg: WatchConfig = WATCH_DEFAULTS,
+        stats: Optional[Dict[str, int]] = None,
+        flow_id: Optional[str] = None,
+        transport: str = "http/1.1") -> List[Finding]:
+    """HTTP-103: a Docker Engine API answering over cleartext.
+
+    Arming happens here, and the finding is the posture claim: this server is
+    an unauthenticated root API in the clear. httpwatch only ever parses
+    cleartext, so a parsed Docker response IS cleartext by construction - the
+    same reasoning HTTP-040 and HTTP-102 run on, with the same standing
+    caveat for a TLS-terminating tap, recorded in the README.
+    """
+    findings: List[Finding] = []
+    if msg.kind != "response":
+        return findings
+    version = docker_response_triad(msg)
+    if version is None:
+        return findings
+    if armory is not None:
+        armory.arm(server_key, "response_triad", version)
+    if stats is not None:
+        stats["docker_servers_armed"] = stats.get(
+            "docker_servers_armed", 0) + 1
+    screen = docker_authz_version_screen(version)
+    ev: Dict[str, Any] = {
+        "server": (msg.get(b"server") or b"").decode("latin-1", "replace")[:80],
+        "api_version": (msg.get(b"api-version") or b"").decode(
+            "latin-1", "replace")[:32],
+        "ostype": (msg.get(b"ostype") or b"").decode("latin-1", "replace")[:32],
+        "engine_version": ".".join(str(n) for n in version) if version else None,
+        "server_key": server_key,
+        "transport": transport,
+        "authz_version_screen": screen,
+        "note": "Docker Engine API reachable over cleartext HTTP. An exposed "
+                "daemon API is unauthenticated root on the host and is "
+                "actively mass-exploited. The three headers are set by the "
+                "daemon's version middleware on every response, so this is "
+                "the daemon identifying itself, not an inference.",
+    }
+    if screen:
+        ev["authz_note"] = (
+            "This engine version falls in the CVE-2024-41110 range (fixed in "
+            "23.0.14, 25.0.6, 26.1.5, 27.1.1). That is a version SCREEN "
+            "saying verify this engine, not a vulnerable verdict: whether an "
+            "AuthZ plugin is loaded cannot be seen on the wire, and without "
+            "one there is nothing for the bypass to bypass.")
+    findings.append(make_finding("HTTP-103", ev, flow=flow_id))
+    return findings
+
+
+def _docker_cap(severity: str, acted: bool) -> str:
+    """Hold a finding below critical when the daemon refused the body."""
+    if acted:
+        return severity
+    return HIGH if severity == CRITICAL else severity
+
+
+def check_docker_api_request(
+        target: bytes, method: bytes, ctype: bytes, body: bytes,
+        content_length: Optional[int] = None, chunked: bool = False,
+        armory: Optional[DockerArmory] = None, server_key: str = "",
+        cfg: WatchConfig = WATCH_DEFAULTS,
+        stats: Optional[Dict[str, int]] = None,
+        flow_id: Optional[str] = None, body_visible: bool = True,
+        transport: str = "http/1.1") -> List[Finding]:
+    """HTTP-104..107 over one request to an armed Docker API server."""
+    findings: List[Finding] = []
+    rt = docker_route(target or b"")
+    if not rt["looks_docker"]:
+        return findings
+
+    armed = armory.is_armed(server_key) if armory is not None else False
+    verdict: Dict[str, Any] = {"decoded": None, "verdict": None,
+                               "acted": False}
+    is_json = ctype == b"application/json"
+
+    # Request-schema arming, for a one-way tap that never sees a response.
+    # Deliberately narrow: a create body carrying both an Image string and a
+    # HostConfig object. Nothing else arms on a request.
+    if (not armed and cfg.docker_arm_on_request_schema
+            and method.upper() == b"POST" and rt["is_create"] and is_json
+            and body and body_visible):
+        verdict = docker_body_verdict(body, content_length, chunked)
+        decoded = verdict["decoded"]
+        image, _ = docker_go_typed(decoded, "Image", str)
+        hostcfg, _ = docker_go_typed(decoded, "HostConfig", dict)
+        if image is not None and hostcfg is not None:
+            armed = True
+            if armory is not None:
+                armory.arm(server_key, "request_schema")
+            if stats is not None:
+                stats["docker_armed_on_schema"] = stats.get(
+                    "docker_armed_on_schema", 0) + 1
+    if not armed:
+        if stats is not None:
+            stats["docker_unarmed_route_seen"] = stats.get(
+                "docker_unarmed_route_seen", 0) + 1
+        return findings
+
+    reads_body = (rt["is_create"] or rt["is_exec_create"]) and is_json
+    if reads_body and verdict["decoded"] is None and body and body_visible:
+        verdict = docker_body_verdict(body, content_length, chunked)
+    decoded = verdict["decoded"] if isinstance(verdict["decoded"], dict) else None
+    acted = bool(verdict["acted"])
+
+    # Everything the body says is read FIRST, because a type error anywhere
+    # in it is a 400 from the daemon and therefore caps every finding below:
+    # moby decodes into typed structs, so {"Privileged":"yes"} is an
+    # UnmarshalTypeError, ReadJSON wraps it as InvalidParameter and the
+    # container is never created. Emitting a critical before knowing that
+    # would describe a container that does not exist.
+    fd_refs: List[Tuple[str, str]] = []
+    escapes: List[Dict[str, Any]] = []
+    type_errors: List[str] = []
+    if decoded is not None:
+        wd, terr = docker_go_typed(decoded, "WorkingDir", str)
+        if terr:
+            type_errors.append(terr)
+        ref = docker_proc_fd_reference(wd)
+        if ref:
+            fd_refs.append(("WorkingDir", ref))
+        if rt["is_exec_create"]:
+            priv, terr = docker_go_typed(decoded, "Privileged", bool)
+            if terr:
+                type_errors.append(terr)
+            if priv:
+                escapes.append({"kind": "exec_privileged", "critical": False})
+        hostcfg, terr = docker_go_typed(decoded, "HostConfig", dict)
+        if terr:
+            type_errors.append(terr)
+        if isinstance(hostcfg, dict):
+            priv, terr = docker_go_typed(hostcfg, "Privileged", bool)
+            if terr:
+                type_errors.append(terr)
+            if priv:
+                escapes.append({"kind": "privileged", "critical": False})
+            pid, terr = docker_go_typed(hostcfg, "PidMode", str)
+            if terr:
+                type_errors.append(terr)
+            if isinstance(pid, str) and pid.strip().lower() == "host":
+                escapes.append({"kind": "pid_mode_host", "critical": False})
+            binds, terr = docker_go_typed(hostcfg, "Binds", list)
+            if terr:
+                type_errors.append(terr)
+            for entry in (binds or []):
+                if not isinstance(entry, str):
+                    continue
+                danger = docker_dangerous_host_path(
+                    docker_bind_host_side(entry))
+                if danger:
+                    escapes.append({"kind": f"bind_{danger}",
+                                    "host_path": entry[:160],
+                                    "critical": True})
+            mounts, terr = docker_go_typed(hostcfg, "Mounts", list)
+            if terr:
+                type_errors.append(terr)
+            for entry in (mounts or []):
+                if not isinstance(entry, dict):
+                    continue
+                mtype, _m = docker_go_typed(entry, "Type", str)
+                if not isinstance(mtype, str) or mtype.lower() != "bind":
+                    continue
+                src, _m = docker_go_typed(entry, "Source", str)
+                danger = docker_dangerous_host_path(src)
+                if danger:
+                    escapes.append({"kind": f"mount_{danger}",
+                                    "host_path": (src or "")[:160],
+                                    "critical": True})
+    if type_errors:
+        # The daemon refuses the whole body, so nothing in it was applied.
+        acted = False
+        if stats is not None:
+            stats["docker_body_type_errors"] = stats.get(
+                "docker_body_type_errors", 0) + 1
+
+    base: Dict[str, Any] = {
+        "route": rt["route"].decode("latin-1", "replace")[:160],
+        "versioned": rt["versioned"],
+        "method": (method or b"").decode("latin-1", "replace")[:16],
+        "server_key": server_key,
+        "transport": transport,
+        "engine_version": (".".join(str(n) for n in armory.version(server_key))
+                           if armory is not None
+                           and armory.version(server_key) else None),
+    }
+    if verdict["verdict"]:
+        base["daemon_verdict"] = verdict["verdict"]
+    if type_errors:
+        base["daemon_verdict"] = "decode_type_error_400"
+        base["body_type_errors"] = type_errors[:6]
+
+    # ---- HTTP-105 (D3): the runc Leaky Vessels working directory ----
+    # Read from the DECODED body only. dockerode was measured putting
+    # WorkingDir in the query string too, where the daemon ignores it, so a
+    # rule reading the query would fire on an ordinary dockerode call.
+    for field, ref in fd_refs:
+        findings.append(make_finding("HTTP-105", dict(
+            base, field=field, references=ref,
+            working_dir=(docker_go_field(decoded, "WorkingDir")[0]
+                         if decoded else None),
+            exec_create=rt["is_exec_create"],
+            note="The working directory references a leaked runc file "
+                 "descriptor under /proc/self/fd. No legitimate workload "
+                 "sets one there. Matched on a REFERENCE rather than on a "
+                 "cleaned containment: Go's path.Clean turns the canonical "
+                 "escape payload /proc/self/fd/7/../../.. into /proc, so a "
+                 "containment test would drop the exploit shape it exists "
+                 "to catch. This is the literal-path variant; the "
+                 "malicious-image variant, where an innocuous WORKDIR is a "
+                 "symlink into /proc/self/fd, never crosses the wire."),
+            severity=_docker_cap(CRITICAL, acted), flow=flow_id))
+
+    # ---- HTTP-104 (D2): a host-escape container request ----
+    if escapes:
+        critical = any(e["critical"] for e in escapes)
+        findings.append(make_finding("HTTP-104", dict(
+            base, escapes=escapes, exec_create=rt["is_exec_create"],
+            note="A host-escape configuration was requested over an "
+                 "unauthenticated cleartext Docker API. This states a fact "
+                 "about the request, not an intent: legitimate "
+                 "Docker-in-Docker CI also asks for Privileged, which is "
+                 "why only a bind of the host root or of the daemon socket "
+                 "reaches critical - those two hand over the host in one "
+                 "step."),
+            severity=_docker_cap(CRITICAL if critical else HIGH, acted),
+            flow=flow_id))
+    # D4 and D5 escalate when the same request also carries an escape, which
+    # is the actual attack: get past the AuthZ plugin in order to create a
+    # privileged or escaping container.
+    chain = bool(escapes or fd_refs)
+
+    # ---- HTTP-106 (D4): chunked JSON past a pre-fix AuthZ plugin ----
+    # The application/json gate is load-bearing, not decoration: docker-java
+    # streams build contexts and image loads chunked, and those carry a tar
+    # media type or none at all. Without this gate they would be reported.
+    if (method.upper() == b"POST" and chunked and is_json
+            and not rt["is_auth_route"]):
+        findings.append(make_finding("HTTP-106", dict(
+            base, content_length_present=content_length is not None,
+            chained_with_escape=chain,
+            note="A chunked JSON body to a Docker API route. Pre-fix moby "
+                 "gated the body it handed its AuthZ plugin on "
+                 "r.ContentLength > 0; chunked framing makes Go report -1, "
+                 "so the plugin was asked to authorize a request whose body "
+                 "it never saw. Measured against moby v26.1.4 and v27.1.1. "
+                 "No mainstream client sends chunked JSON: the official Go "
+                 "client, docker-py 7.2.0 and dockerode 5.0.1 all frame JSON "
+                 "with Content-Length. Whether an AuthZ plugin is loaded "
+                 "cannot be seen on the wire, so this stays high on its own."),
+            severity=CRITICAL if chain else HIGH, flow=flow_id))
+
+    # ---- HTTP-107 (D5): an /auth-suffixed target past the same plugin ----
+    # Compared against the RAW target. Go never percent-decodes
+    # r.RequestURI, so only a literal tail reached pre-fix moby's HasSuffix;
+    # decoding first would match %2Fauth, which the daemon would not, and
+    # dockerode percent-encodes "/" in query values.
+    if rt["raw"].endswith(b"/auth") and not rt["is_auth_route"]:
+        findings.append(make_finding("HTTP-107", dict(
+            base, raw_target=rt["raw"].decode("latin-1", "replace")[:200],
+            in_query=bool(rt["query"]), chained_with_escape=chain,
+            note="The raw request target ends in /auth on a route that is "
+                 "not the auth endpoint. Pre-fix moby decided whether to "
+                 "hand the body to its AuthZ plugin with "
+                 "strings.HasSuffix(r.RequestURI, \"/auth\"), so appending "
+                 "that tail - in the path or the query string - made the "
+                 "daemon treat any route as the auth endpoint and withhold "
+                 "the body. The post-fix regex is anchored at the front. "
+                 "The official client and dockerode both percent-encode "
+                 "\"/\" in queries, so a literal tail has no client source."),
+            severity=CRITICAL if chain else HIGH, flow=flow_id))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Tier G: content-coding validation
 # ---------------------------------------------------------------------------
 # HTTP-090 Node2Shell / HTTP2Shell / Brotli2Shell (CVE-2026-111497).
@@ -7541,6 +8401,8 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           server_banner: Optional[bytes] = None,
                           cfg: WatchConfig = WATCH_DEFAULTS,
                           stats: Optional[Dict[str, int]] = None,
+                          docker_armory: Optional["DockerArmory"] = None,
+                          server_key: str = "",
                           ) -> List[Finding]:
     """Run every Tier A/B/C rule over one parsed message."""
     findings: List[Finding] = []
@@ -7669,6 +8531,15 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
             findings.append(make_finding("HTTP-010", {
                 "anomalies": sorted(set(anomalies))}))
 
+    # HTTP-103. Its own statement rather than a branch of the chain below:
+    # the response leg is where a Docker server identifies itself, and
+    # arming here is what lets the request rules run against a capture
+    # whose requests arrive on other connections.
+    if msg.kind == "response" and docker_armory is not None:
+        findings.extend(check_docker_api_response(
+            msg, armory=docker_armory, server_key=server_key, cfg=cfg,
+            stats=stats))
+
     if msg.kind == "request":
         findings.extend(check_host(msg))
         findings.extend(check_range_overflow(msg))
@@ -7711,6 +8582,20 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
         # HTTP-100's critical grade needs the decoded body.
         findings.extend(check_adcs_esc8(msg, decoded, body_info, cfg,
                                         stats, flow_id=None))
+        # HTTP-104..107. Dispatched here for the same reason as the ADCS
+        # tier: the create and exec-create bodies are what D2 and D3 read.
+        # The route, the framing and the raw target come from the message.
+        if docker_armory is not None:
+            docker_ctype, _dkparams = parse_content_type(
+                msg.get(b"content-type"))
+            findings.extend(check_docker_api_request(
+                msg.target or b"", msg.method or b"", docker_ctype or b"",
+                decoded, content_length=cl_value,
+                chunked=bool(te["chunked"]),
+                armory=docker_armory, server_key=server_key, cfg=cfg,
+                stats=stats,
+                body_visible=not (body_info or {}).get(
+                    "inspect_truncated", False)))
         # --- Tier G ---
         findings.extend(check_brotli(msg, decoded, body_info, cfg.brotli,
                                      stats))
@@ -8298,6 +9183,11 @@ class HttpWatch:
             cfg = replace(cfg, php=php_cfg)
         self.cfg = cfg
         self.leak_dedup = LeakDedup()
+        # Which servers have identified themselves as the Docker Engine API.
+        # Lives on the analyzer rather than the flow: a response triad on one
+        # connection has to arm the server for requests seen on later ones,
+        # which is what makes a sampled or one-sided capture usable.
+        self.docker_armory = DockerArmory()
         self.attack_dedup = LeakDedup(ATTACK_DEDUP_WINDOW)
         self._last_expire = 0.0
         self.stats: Dict[str, int] = {
@@ -8576,14 +9466,18 @@ class HttpWatch:
                     findings.extend(analyse_http1_message(
                         msg, raw, service=fl.service,
                         server_banner=fl.server_banner, cfg=self.cfg,
-                        stats=self.stats))
+                        stats=self.stats,
+                        docker_armory=self.docker_armory,
+                        server_key=docker_server_key(fl.dst, fl.port)))
                 break
 
             if not d.head_analysed:
                 findings.extend(analyse_http1_message(
                     msg, raw, service=fl.service,
                     server_banner=fl.server_banner, cfg=self.cfg,
-                        stats=self.stats))
+                        stats=self.stats,
+                    docker_armory=self.docker_armory,
+                    server_key=docker_server_key(fl.dst, fl.port)))
             d.head_analysed = False
             d.php_reported = 0
             d.php_scanned_len = -1
@@ -8728,6 +9622,11 @@ def cfg_from_args(args) -> Tuple[WatchConfig, List[Dict[str, Any]]]:
         log_attack_payload=bool(getattr(args, "log_attack_payload", False)),
         adcs_privileged_templates=adcs_template_config(
             getattr(args, "adcs_privileged_template", None)),
+        docker_port_hints=tuple(
+            getattr(args, "docker_port_hint", None)
+            or WATCH_DEFAULTS.docker_port_hints),
+        docker_arm_on_request_schema=not bool(
+            getattr(args, "no_docker_request_arming", False)),
         adcs_enroll_allow=frozenset(
             a.strip().lower()
             for a in (getattr(args, "adcs_enroll_allow", None) or ())
@@ -8953,6 +9852,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         "HTTP with NTLM, as 'user' or 'DOMAIN\\user' "
                         "(repeatable). Use this instead of disabling the "
                         "rule where a legacy client really does this")
+    p.add_argument("--docker-port-hint", action="append", default=None,
+                   type=int, metavar="PORT",
+                   help="HTTP-103..107: a port where a Docker Engine API is "
+                        "expected (repeatable; default 2375 and 4243). A "
+                        "hint only - recognition is by grammar, so a daemon "
+                        "on any port is still found through its response "
+                        "headers")
+    p.add_argument("--no-docker-request-arming", action="store_true",
+                   help="HTTP-104..107: require a Docker response triad "
+                        "before evaluating the request rules. The default "
+                        "also arms on a create-schema request body, which is "
+                        "what makes a one-way tap usable")
     p.add_argument("--print-bpf", action="store_true",
                    help="print the generated capture filter and exit")
     p.add_argument("--registry", action="store_true",

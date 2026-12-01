@@ -2,6 +2,24 @@
 
 ## Releases
 
+### 2026-12-01
+
+#### feat(net): HTTP Watch v9 — the Docker Engine API (Leaky Vessels, AuthZ plugin bypass)
+*branch `feature/http-watch-v9`*
+
+- **HTTP Watch v9** (engine re-vendored, 52 → 57 codes) adds a **Docker Engine API** tier. An exposed Docker API is unauthenticated root on the host and is mass-exploited; the API is plain HTTP/1.1, so it rides HTTP Watch's parser, framing rules and dual-stack capture:
+  - `HTTP-103` — a daemon answering over cleartext. A server counts as Docker only when it sends the three headers the daemon sets on every response (`Server: Docker/<ver>`, `Api-Version`, `Ostype`), or, for a one-way tap, a container-create body with an `Image` string and a `HostConfig` object. The engine version is screened against the CVE-2024-41110 fix range as a "verify this engine" note.
+  - `HTTP-104` — a container create or exec asking for a host escape: privileged or the host PID namespace (high), a bind / mount of the host root or `docker.sock` (critical).
+  - `HTTP-105` — **runc Leaky Vessels** (`CVE-2024-21626`, critical): a working directory referencing a leaked runc descriptor under `/proc/self/fd`, with the `..` walk deliberately left unresolved (resolving it is what hides the escape).
+  - `HTTP-106` / `HTTP-107` — the **Docker AuthZ plugin bypass** (`CVE-2024-41110`): chunked JSON, and a raw target ending in `/auth`, the two framings that kept the body away from a pre-fix plugin.
+  - Bodies are decoded with Go's JSON rules, as the daemon decodes them, and only recognised daemons are judged, so another app with a `/containers/create` path stays silent. A body the daemon would refuse (HTTP 400) is still reported, held below critical, and names the refusal.
+- **Docker's ports are watched by default.** The engine recognises a daemon on any port, but a flow only reaches it through the port list, and the engine's own defaults leave out 2375 / 4243 (its lab adds 2375 by hand). With those defaults the tier never saw a daemon on its standard ports, on IPv4 or IPv6. Ragnar's default list now adds 2375 and 4243; an explicit port list still wins.
+- **Verdict:** an exposed daemon with no attack request is `exposure` (an existing Net Integrity token); the request-side Docker codes are `attack`. Watchtower gets HTTP-103 as `EXPOSURE`.
+- **Card:** lists each recognised daemon (address, engine version, how it was recognised), notes Docker-style requests to servers that never identified themselves, and notes bodies the daemon would refuse. Checked at 390 px and 1000 px with no horizontal overflow; findings collapse to cards on phones.
+- **CVE index 509 / 419 → 511 / 421 detected** (`CVE-2024-21626`, `CVE-2024-41110`).
+- **Validation:** vendored self-test 2716/2716; conformance 639/639; dual-stack parity 597/597; cross-check 957/957 with 17 skipped (Mono, Java jars, Ruby rack and Node fixtures not installed here). The drop's new **moby AuthZ oracle** — moby's own pre- and post-fix gate code — runs under Go on this box: 44/44 (it needs root, for `unshare -n`). Bite (mutation) tier 258/259: the one escape, a bare IPv6 literal rejected by the .NET `CheckHostName` model, is caught only by the Mono oracle (not installed), and Ragnar's own `http086_bare_ipv6_backend_silent` scenario fails under exactly that mutation, so it is covered here. Adapter suite 77 → 93 scenarios, all 62 Detector Self-Test suites green; the two integration choices (Docker default ports, `exposure` verdict) were mutation-checked and each breaks its own scenarios. Live: a real `tcpdump` capture on loopback against a stand-in daemon on 127.0.0.1:2375 raised `HTTP-105` (critical) from a Leaky Vessels create.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-11-29
 
 #### feat(net): MRP Watch v2 — MSRP stream reservations (802.1Qat) and 802.1Q-tagged frames

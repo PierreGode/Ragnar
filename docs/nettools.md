@@ -743,7 +743,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v8). **52 codes** in seven tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v9). **57 codes** in seven tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -907,6 +907,35 @@ name-matched field) or `posture`:
   C) — Web Enrollment reached over cleartext at all. Relay itself is not distinguishable from a
   legitimate Type 3 and is not claimed. Useful on port 80 or wherever TLS is terminated; silent on
   443, which is most deployments.
+- **Docker Engine API** (*v9*; `HTTP-103..107`). An exposed Docker API is unauthenticated root on
+  the host and is mass-exploited. A server is recognised as a Docker daemon by **grammar, not
+  port**: the response triad `Server: Docker/<ver> (<os>)` + `Api-Version` + `Ostype`, which the
+  daemon's version middleware sets on every response; or, for a one-way tap that never sees a
+  response, a `POST` to a create route whose JSON body has an `Image` string and a `HostConfig`
+  object. Recognition is remembered per server (RFC 5952 canonical address, so two spellings of one
+  IPv6 daemon are one server) and outlives the connection that proved it. The request rules only
+  judge recognised daemons, so another application with a `/containers/create` path cannot trip
+  them. `HTTP-103` (high, Tier C) — the daemon answering over cleartext; it also screens the engine
+  version against the `CVE-2024-41110` fix range as a *verify this engine* note, never a vulnerable
+  verdict (whether an AuthZ plugin is loaded cannot be seen on the wire). `HTTP-104` — a container
+  create or exec that asks for a host escape: privileged, the host PID namespace (high), or a bind /
+  mount of the host root or `docker.sock` (critical). `HTTP-105` (critical) — **runc Leaky Vessels**
+  (`CVE-2024-21626`): a working directory referencing `/proc/self/fd/<n>` or
+  `/proc/thread-self/fd/<n>`; `..` is deliberately *not* resolved, because the escape *is* the walk
+  up from the leaked descriptor and `path.Clean` would turn it into `/proc`. `HTTP-106` / `HTTP-107`
+  (high, critical when chained with 104 / 105) — the two framings that kept the request body away
+  from a pre-fix **AuthZ plugin** (`CVE-2024-41110`): chunked JSON to a Docker route (the pre-fix
+  gate checked `ContentLength > 0`, which Go reports as `-1` for chunked) and a raw request target
+  ending in `/auth` on a non-auth route (compared raw, because Go never decodes `RequestURI` and
+  dockerode sends `%2F`). Both are checked against moby's own pre- and post-fix gate code, run as an
+  oracle under Go; the `application/json` gate keeps `docker build` tar streams out. Bodies are decoded with **Go's JSON rules** (case-insensitive keys, the two Unicode runes that
+  fold to ASCII, a later case-variant overwriting an earlier key, escapes), and the tier asks moby's
+  own question first: a body the daemon would refuse (empty Content-Length, trailing data, or a type
+  error such as `"Privileged":"yes"`) is still reported but held below critical with
+  `daemon_verdict` naming the refusal. HTTP/1.1 only — moby's REST routes never use h2c. Not built:
+  the oversized-body AuthZ bypass (`CVE-2026-34040`, no pathognomonic threshold), the
+  malicious-image Leaky Vessels variant (its path never crosses the wire), `docker build` contexts
+  (a tar, often gzipped) and Docker over TLS on 2376 (TLS Watch's).
 - **Tier F — attack-shaped request bodies** (*v3*; `HTTP-082`, `083`, `085`). Bodies are dechunked
   and parsed as multipart (each part decoded with its declared charset, UTF-8 and the wide
   encodings) or as form / query parameters, so a body any affected server accepts cannot slip past.
@@ -943,12 +972,17 @@ name-matched field) or `posture`:
 `Upgrade: h2c` answered by `101`), so h2c on port 80 is read as h2c. The capture filter keeps IPv4
 port-scoped and admits IPv6 with a bare `ip6` term — `(tcp port 80 or …) or ip6` — because libpcap's
 `tcp port N` misses any IPv6 packet carrying an extension header; the port decision for IPv6 is made
-after dissection. Default ports: 80, 8080, 8000, 8888 (HTTP), 5985 (WinRM), 50051 (gRPC), 9339 /
-6030 / 57400 (gNMI); the card takes a custom comma-separated list.
+after dissection. Default ports: 80, 8080, 8000, 8888 (HTTP), 2375 / 4243 (Docker Engine API),
+5985 (WinRM), 50051 (gRPC), 9339 / 6030 / 57400 (gNMI); the card takes a custom comma-separated
+list. The Docker ports are Ragnar's addition: the engine recognises a daemon on any port, but the
+port decision is made for both address families before a flow reaches it, and the engine's own
+default list leaves 2375 / 4243 out — without them the Docker tier would never see a daemon on its
+standard ports.
 
 **Verdicts**: `attack` (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request,
-Brotli or h2c / gRPC finding) ·
-`credential-exposure` (high cleartext-credential findings) · `anomaly` (warn posture) · `observed`
+Docker host-escape / Leaky Vessels / AuthZ-bypass request, Brotli or h2c / gRPC finding) ·
+`credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
+answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
 (info only — h2c in use, TRACE, bare LF) · `clean` · `no-traffic`. The same finding on the same
 client → server pair is folded into one row with a count. HTTP Watch runs in the **Network Integrity**
 rotation, and its HIGH / CRITICAL findings stream to **Watchtower** (`/var/log/ragnar/http_watch.jsonl`).
@@ -957,18 +991,23 @@ the 6.5 bar, a local-API defect, host configuration rather than wire bytes (the 
 session-handler `CVE-2026-115560`; phpAfterShell `CVE-2026-126714` was here until v5 found its
 wire shape), a free-form OGNL location (Struts
 `CVE-2017-9791` / `CVE-2018-11776` / `CVE-2020-17530`), or another watcher's — so the CVE count never
-quietly overstates. Detector Self-Test runs the engine's 2494-check suite plus smuggling, redaction,
+quietly overstates. Detector Self-Test runs the engine's 2716-check suite plus smuggling, redaction,
 WinRM-suppression, Range-boundary, Shellshock / S2-045 / Spring4Shell, ProxyLogon / ProxyShell /
-ToolShell, phpAfterShell / Log4Shell / Text4Shell, Struts / Rack / Axis / SOAP / N-central and ESC8
-trigger-and-near-miss, Brotli-arming and verdict scenarios, and a Scapy pcap leg carrying an IPv6
-Hop-by-Hop header.
+ToolShell, phpAfterShell / Log4Shell / Text4Shell, Struts / Rack / Axis / SOAP / N-central, ESC8
+and Docker (triad exposure, host-root bind, the Leaky Vessels `..` walk, both AuthZ framings, the
+`%2Fauth` and `docker build` near-misses, an unrecognised server, the 400 type-error cap, IPv6
+canonical arming, one-way schema arming, the default ports) trigger-and-near-miss, Brotli-arming
+and verdict scenarios, and a Scapy pcap leg carrying an IPv6 Hop-by-Hop header and a Docker daemon
+on 2375 replayed with the default ports.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
   client / server / port / address family, count), `by_severity`, flow / message counts,
   `brotli` (Tier G arming status), the corroborating counters `toolshell_signout_nonallowlisted`
-  and `php_scalar_record_shape`, and `walker_budget_exceeded` (Log4Shell / Text4Shell values the
-  walker could not finish)
+  and `php_scalar_record_shape`, `walker_budget_exceeded` (Log4Shell / Text4Shell values the
+  walker could not finish), and `docker` — the recognised daemons (`server`, how recognised, engine
+  version), `armed_on_schema`, `unarmed_route_requests` (Docker-style requests to a server that never
+  identified itself) and `body_type_errors` (bodies the daemon would refuse)
 
 ### MAC Watch
 **Detection-only** MAC-spoofing + randomization monitor — it *never spoofs or

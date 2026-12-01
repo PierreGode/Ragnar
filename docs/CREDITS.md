@@ -14,8 +14,8 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **419 CVEs detected from the wire.** 509 distinct CVE IDs are named across Ragnar's
-  code; 419 of them a passive detector actually identifies. The rest are named, not detected:
+- **421 CVEs detected from the wire.** 511 distinct CVE IDs are named across Ragnar's
+  code; 421 of them a passive detector actually identifies. The rest are named, not detected:
   81 as context (the four Juniper ARP control-plane CVEs attached to a shared request-rate
   shape, the SR-MPLS `CVE_REFERENCES` table, the BGP / OSPF **malformed-attribute posture
   advisories** — byte-level parser CVEs the passive text watchers name for patch guidance but
@@ -211,7 +211,13 @@ behind them is Solarflere's work.
   (**CVE-2026-132825**); an Apache Axis 1.x inbound SOAP Fault with an `exceptionName`
   (**CVE-2026-90436**, CISA KEV); and the N-central `;` path parameter + escaped `Forwarded`
   access-control bypass (**CVE-2026-86206**) — plus a no-CVE rule for a DOCTYPE in a SOAP
-  request (the XXE shape, never dereferenced).
+  request (the XXE shape, never dereferenced). **HTTP Watch v9** (57 codes) adds the **Docker
+  Engine API**, a daemon recognised by the headers it sets on every response rather than by its
+  port: runc **Leaky Vessels** (**CVE-2024-21626**), a container working directory inside a
+  leaked runc descriptor, with the `..` walk deliberately left unresolved; and the Docker
+  **AuthZ plugin bypass** (**CVE-2024-41110**), the chunked-JSON and raw-`/auth` framings that kept
+  the body away from a pre-fix plugin, checked against moby's own gate code — plus no-CVE rules
+  for the exposed daemon itself and for host-escape container configurations.
 - **SNMP / multicast / time-plane** — the in-app **SNMP Watch** now reads raw BER off the
   wire for **USM HMAC truncation** (CVE-2008-0960), **Cisco SNMP RCE** (CVE-2017-6736..6744,
   CISA KEV), **snmptrapd overflow** (CVE-2025-68615) and **net-snmp VACM malformed-OID**
