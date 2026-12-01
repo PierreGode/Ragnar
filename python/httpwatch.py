@@ -30,6 +30,7 @@ import re
 import sys
 import unicodedata
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import (Any, Callable, Dict, FrozenSet, Iterable, List,
                     Optional, Sequence, Tuple)
@@ -244,6 +245,10 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "Raw request target ends in /auth on a non-auth Docker route, "
            "the partial-match that withheld the body from the AuthZ plugin",
            ["CVE-2024-41110"]),
+        _f("HTTP-108", "buildkit_entitlement_bypass", "F", CRITICAL, EXACT,
+           "BuildKit interactive container asks for a privileged mode its "
+           "own Solve was never granted (Leaky Vessels)",
+           ["CVE-2024-23653"]),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -317,6 +322,30 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "/proc/self/fd, never crosses the wire as that path and is "
                 "host-internal. NOT in the CISA KEV catalog (the preflight "
                 "checked catalog 2026.11.27). OSV also lists CWE-668.",
+    },
+    "CVE-2024-23653": {
+        "score": 9.8,
+        "vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": False, "cwe": "CWE-863",
+        "note": "BuildKit \"Leaky Vessels\" entitlement bypass, fixed in "
+                "BuildKit v0.12.5. The gateway's interactive container API "
+                "(Run and Exec) performed no entitlement check, so a build "
+                "could start a privileged or host-network process without "
+                "having been granted security.insecure or network.host at "
+                "Solve time. The fix adds validateEntitlements in "
+                "solver/llbsolver/bridge.go, and HTTP-108 is that same "
+                "comparison read off the wire. Scoring disagrees and the "
+                "difference matters for triage: NVD carries 9.8 with the "
+                "3.0 vector recorded above, while Red Hat's draft entry "
+                "gives 7.0 at CVSS:3.1/AV:L/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H "
+                "on the view that reaching the gateway API already implies "
+                "local access to a build. Which is right depends on whether "
+                "the daemon's gRPC port is exposed, which is the thing "
+                "httpwatch can see. The three other Leaky Vessels CVEs are "
+                "not covered: CVE-2024-21626 is HTTP-105, and "
+                "CVE-2024-23651 and CVE-2024-23652 are mount-cache and "
+                "path-traversal bugs with no wire-visible discriminator "
+                "that clears the false-positive bar.",
     },
     "CVE-2024-41110": {
         "score": 9.9,
@@ -785,6 +814,25 @@ CVE_CATALOG.update({
 # self-test asserts this is disjoint from the detected set and that every
 # reason is substantive (ciscoguard DEFERRED_CVES pattern).
 DEFERRED_CVES: Dict[str, str] = {
+    "CVE-2024-23651": (
+        "BuildKit \"Leaky Vessels\", the cache-mount race. The wire "
+        "carries two ordinary mount requests inside the LLB graph; "
+        "whether they collide is timing inside the daemon, not a "
+        "property of either request. There is no condition to test, "
+        "and a rule keyed on concurrent cache mounts would fire on "
+        "ordinary parallel builds. The sibling CVE-2024-23653 is "
+        "HTTP-108 and CVE-2024-21626 is HTTP-105."
+    ),
+    "CVE-2024-23652": (
+        "BuildKit \"Leaky Vessels\", the container-teardown traversal. "
+        "The malicious path is a mount destination inside the build "
+        "definition, and a mount destination containing .. is not by "
+        "itself abnormal - the daemon's own cleanup is what resolves it "
+        "outside the container. Nothing on the wire separates a "
+        "triggering request from a legitimate one, so detecting it "
+        "would mean guessing. Out on the false-positive bar, not for "
+        "want of a decoder."
+    ),
     "CVE-2026-86207": (
         "N-central's second stage, which the published analysis says is "
         "only reachable through the CVE-2026-86206 bypass. HTTP-099 "
@@ -1669,6 +1717,26 @@ def parse_frames(buf: bytes, pos: int = 0) -> Tuple[List[H2Frame], int]:
     return frames, pos
 
 
+def strip_data_padding(frame: H2Frame) -> bytes:
+    """Return the application bytes of a DATA frame.
+
+    RFC 9113 6.1: when PADDED is set the first octet is the pad length and
+    that many octets at the end are padding. A pad length that overruns the
+    frame is a connection error, and yields nothing here rather than a
+    negative slice.
+    """
+    data = frame.payload
+    if not frame.flags & FLAG_PADDED:
+        return bytes(data)
+    if not data:
+        return b""
+    pad = data[0]
+    end = len(data) - pad
+    if end < 1:
+        return b""
+    return bytes(data[1:end])
+
+
 def strip_header_padding(frame: H2Frame) -> bytes:
     """Return the header block fragment of a HEADERS frame."""
     data = frame.payload
@@ -1793,6 +1861,7 @@ ATTACK_CODES = frozenset({
     "HTTP-096", "HTTP-097", "HTTP-098", "HTTP-099",
     "HTTP-100", "HTTP-101",
     "HTTP-104", "HTTP-105", "HTTP-106", "HTTP-107",
+    "HTTP-108",
 })
 
 # Codes whose claim is about the server, not the request. Rate-limited per
@@ -8611,6 +8680,504 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
 
 
 # ---------------------------------------------------------------------------
+# BuildKit gRPC: protobuf field reader and the CVE-2024-23653 correlator
+# ---------------------------------------------------------------------------
+#
+# Why a hand-rolled protobuf reader rather than a generated stub: a passive
+# module must decode bytes an attacker chose, and a generated stub carries a
+# schema dependency plus allocation driven by declared lengths. This reader
+# extracts five fields by number, bounds-checks before every slice, and
+# never allocates on a length it has not already seen bytes for.
+#
+# The rule it feeds is the gateway patch read backwards. BuildKit v0.12.5
+# added, in solver/llbsolver/bridge.go:
+#
+#     func (b *llbBridge) validateEntitlements(p executor.ProcessInfo) error {
+#         ent, err := loadEntitlements(b.builder)
+#         ...
+#         v := entitlements.Values{
+#             NetworkHost:      p.Meta.NetMode == pb.NetMode_HOST,
+#             SecurityInsecure: p.Meta.SecurityMode == pb.SecurityMode_INSECURE,
+#         }
+#         return ent.Check(v)
+#     }
+#
+# called from Run and from Exec, which before the fix called neither. The
+# entitlements in `ent` are the ones granted at Solve time; Meta.NetMode
+# comes from NewContainerRequest.Network and Meta.SecurityMode from
+# InitMessage.Security (frontend/gateway/container/container.go Start, and
+# gateway.go:1353). So the condition this module tests is the condition the
+# daemon's own patch tests, with the verdict inverted: a build that did not
+# ask for an entitlement at Solve time, then asked for the matching mode on
+# the interactive container API, is a request a patched daemon refuses.
+#
+# That is also why the correlation is mandatory rather than decorative. A
+# NetMode of HOST on its own is a legitimate, documented build option; it
+# is only the absence of the matching grant in the same build that has no
+# conforming form, because a conforming client asks at Solve time.
+
+PB_VARINT, PB_I64, PB_LEN, PB_SGROUP, PB_EGROUP, PB_I32 = 0, 1, 2, 3, 4, 5
+
+# A protobuf varint is at most ten base-128 groups (64 bits). Go's decoder
+# rejects an eleventh group, so this reader stops there too.
+PB_MAX_VARINT_SHIFT = 63
+# A ceiling on fields scanned per message. BuildKit's largest request here
+# has eleven fields; this is three orders of magnitude of headroom and
+# exists only so a crafted message cannot spin the scanner.
+PB_MAX_FIELDS = 4096
+
+
+def pb_varint(buf: bytes, i: int) -> Optional[Tuple[int, int]]:
+    """Read a base-128 varint at *i*; return (value, next index) or None.
+
+    None means the encoding is not a varint Go would accept: it ran off the
+    end of the buffer, or it carried an eleventh continuation group.
+    """
+    val = 0
+    shift = 0
+    n = len(buf)
+    while i < n:
+        b = buf[i]
+        i += 1
+        val |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return val, i
+        shift += 7
+        if shift > PB_MAX_VARINT_SHIFT:
+            return None
+    return None
+
+
+def pb_parse(buf: bytes,
+             limit: int = PB_MAX_FIELDS) -> Tuple[List[Tuple[int, int, Any]], bool]:
+    """Scan a protobuf message into (fields, clean).
+
+    Each field is (number, wire type, value): an int for varint/I64/I32 and
+    bytes for a length-delimited field. *clean* is True only when the scan
+    consumed the whole buffer with every field well-formed, which is the
+    condition under which Go's Unmarshal returns a populated struct. A
+    partial scan returns what it read with clean False, and the rules
+    decline to act on it - the daemon acted on nothing, so neither do we.
+    """
+    out: List[Tuple[int, int, Any]] = []
+    i = 0
+    n = len(buf)
+    while i < n:
+        if len(out) >= limit:
+            return out, False
+        head = pb_varint(buf, i)
+        if head is None:
+            return out, False
+        key, i = head
+        wt = key & 7
+        fnum = key >> 3
+        if fnum == 0:
+            # Field number zero is reserved and no encoder emits it.
+            return out, False
+        if wt == PB_VARINT:
+            got = pb_varint(buf, i)
+            if got is None:
+                return out, False
+            val, i = got
+            out.append((fnum, wt, val))
+        elif wt == PB_I64:
+            if i + 8 > n:
+                return out, False
+            out.append((fnum, wt, int.from_bytes(buf[i:i + 8], "little")))
+            i += 8
+        elif wt == PB_I32:
+            if i + 4 > n:
+                return out, False
+            out.append((fnum, wt, int.from_bytes(buf[i:i + 4], "little")))
+            i += 4
+        elif wt == PB_LEN:
+            got = pb_varint(buf, i)
+            if got is None:
+                return out, False
+            ln, i = got
+            # Bounds check before the slice, so a declared length of 2**40
+            # costs a comparison rather than a copy.
+            if ln > n - i:
+                return out, False
+            out.append((fnum, wt, bytes(buf[i:i + ln])))
+            i += ln
+        else:
+            # Wire types 3 and 4 are groups, removed in proto3. BuildKit's
+            # messages are proto3 and Go's decoder errors on a group it has
+            # no field for, so stopping here is what the daemon does.
+            return out, False
+    return out, True
+
+
+def pb_enum(val: Optional[int]) -> Optional[int]:
+    """Read a varint as a protobuf enum, which is an int32 field.
+
+    This is not cosmetic. A proto3 enum is stored in an int32, and both Go
+    and the reference C++ implementation truncate the decoded varint to 32
+    bits with wraparound, so Security = 2**32 + 1 arrives at the daemon as
+    1 - which is SecurityMode INSECURE. A reader that compared the full
+    varint against 1 would see 4294967297, call it "not INSECURE" and stay
+    silent on the exact request the daemon honours. Found by the Google
+    protobuf oracle, which disagreed with this module on 2**31.
+    """
+    if val is None:
+        return None
+    v = val & 0xFFFFFFFF
+    return v - (1 << 32) if v & 0x80000000 else v
+
+
+def pb_first(fields: Sequence[Tuple[int, int, Any]], number: int,
+             wire: int) -> Optional[Any]:
+    """The LAST value for *number* at wire type *wire*, or None.
+
+    Last, not first: protobuf's merge semantics give a repeated appearance
+    of a scalar field the final value, which is what Go's Unmarshal leaves
+    in the struct.
+    """
+    found = None
+    for fnum, wt, val in fields:
+        if fnum == number and wt == wire:
+            found = val
+    return found
+
+
+def pb_all(fields: Sequence[Tuple[int, int, Any]], number: int,
+           wire: int) -> List[Any]:
+    return [val for fnum, wt, val in fields if fnum == number and wt == wire]
+
+
+# -- gRPC length-prefixed message framing -----------------------------------
+
+GRPC_PREFIX_LEN = 5
+# Our buffering ceiling, not a protocol limit: gRPC's default maximum
+# receive size is 4 MiB, and a frame declaring more than that is dropped
+# rather than accumulated.
+GRPC_MAX_MESSAGE = 4 << 20
+
+
+def grpc_messages(buf: bytes) -> Tuple[List[Tuple[int, bytes]], int,
+                                       Optional[str]]:
+    """Split a gRPC data stream into messages.
+
+    Returns (messages, consumed, defect). Each message is (compressed flag,
+    payload). *consumed* is how many bytes are finished with, so a caller
+    can keep the tail for the next DATA frame. A message still arriving
+    stops the walk without being consumed; a malformed or oversized one
+    stops it with a defect named.
+    """
+    out: List[Tuple[int, bytes]] = []
+    i = 0
+    n = len(buf)
+    while i + GRPC_PREFIX_LEN <= n:
+        flag = buf[i]
+        ln = int.from_bytes(buf[i + 1:i + 5], "big")
+        if flag not in (0, 1):
+            # The compressed-flag byte is 0 or 1; anything else means this
+            # is not gRPC framing and the walk cannot be trusted onward.
+            return out, i, "grpc_bad_compressed_flag"
+        if ln > GRPC_MAX_MESSAGE:
+            return out, n, "grpc_message_over_cap"
+        if i + GRPC_PREFIX_LEN + ln > n:
+            break
+        out.append((flag, bytes(buf[i + GRPC_PREFIX_LEN:
+                                    i + GRPC_PREFIX_LEN + ln])))
+        i += GRPC_PREFIX_LEN + ln
+    return out, i, None
+
+
+# -- BuildKit wire constants ------------------------------------------------
+#
+# Every number below is read off BuildKit v0.12.5's own .proto files rather
+# than inferred: api/services/control/control.proto (SolveRequest),
+# frontend/gateway/pb/gateway.proto (NewContainerRequest, ExecMessage,
+# InitMessage) and solver/pb/ops.proto (the two enums).
+
+BUILDKIT_BUILDID_HEADER = b"buildkit-controlapi-buildid"
+BUILDKIT_SOLVE = b"/moby.buildkit.v1.Control/Solve"
+BUILDKIT_NEWCONTAINER = (
+    b"/moby.buildkit.v1.frontend.LLBBridge/NewContainer")
+BUILDKIT_EXECPROCESS = (
+    b"/moby.buildkit.v1.frontend.LLBBridge/ExecProcess")
+BUILDKIT_METHODS = (BUILDKIT_SOLVE, BUILDKIT_NEWCONTAINER,
+                    BUILDKIT_EXECPROCESS)
+
+SOLVE_F_REF = 1
+SOLVE_F_ENTITLEMENTS = 9
+NEWCONTAINER_F_CONTAINERID = 1
+NEWCONTAINER_F_NETWORK = 3
+EXEC_F_PROCESSID = 1
+EXEC_F_INIT = 2
+INIT_F_CONTAINERID = 1
+INIT_F_SECURITY = 5
+
+NETMODE_UNSET, NETMODE_HOST, NETMODE_NONE = 0, 1, 2
+SECURITYMODE_SANDBOX, SECURITYMODE_INSECURE = 0, 1
+NETMODE_NAMES = {0: "UNSET", 1: "HOST", 2: "NONE"}
+SECURITYMODE_NAMES = {0: "SANDBOX", 1: "INSECURE"}
+
+ENT_SECURITY_INSECURE = "security.insecure"
+ENT_NETWORK_HOST = "network.host"
+# util/entitlements/entitlements.go Parse accepts exactly these two.
+BUILDKIT_ENTITLEMENTS = (ENT_SECURITY_INSECURE, ENT_NETWORK_HOST)
+
+
+def buildkit_solve_grants(payload: bytes) -> Optional[Dict[str, Any]]:
+    """Decode a Control/Solve request's Ref and Entitlements.
+
+    None when the message does not decode cleanly: an unparsed Solve tells
+    us nothing about what was granted, and guessing an empty grant set
+    there would manufacture the exact condition the rule fires on.
+    """
+    fields, clean = pb_parse(payload)
+    if not clean:
+        return None
+    ref = pb_first(fields, SOLVE_F_REF, PB_LEN)
+    ents: List[str] = []
+    for raw in pb_all(fields, SOLVE_F_ENTITLEMENTS, PB_LEN):
+        try:
+            ents.append(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            # Go would fail the whole Unmarshal on an invalid UTF-8 string
+            # field, so the message granted nothing.
+            return None
+    return {
+        # The RAW bytes are the join key, because the gateway calls carry
+        # this same value as an HTTP/2 header and a lossy decode on one
+        # side only would stop the two matching.
+        "ref_raw": ref or b"",
+        "ref": ref.decode("utf-8", "replace")[:128] if ref else None,
+        "granted": frozenset(ents),
+    }
+
+
+def buildkit_newcontainer(payload: bytes) -> Optional[Dict[str, Any]]:
+    """Decode a NewContainerRequest's ContainerID and Network."""
+    fields, clean = pb_parse(payload)
+    if not clean:
+        return None
+    cid = pb_first(fields, NEWCONTAINER_F_CONTAINERID, PB_LEN)
+    net = pb_first(fields, NEWCONTAINER_F_NETWORK, PB_VARINT)
+    return {
+        "container_id": (cid.decode("utf-8", "replace")[:128]
+                         if cid else None),
+        # Absent means proto3's zero value, which is NetMode UNSET.
+        # Present means an int32, so the varint is truncated the way the
+        # daemon's enum field truncates it.
+        "netmode": NETMODE_UNSET if net is None else pb_enum(net),
+    }
+
+
+def buildkit_exec_init(payload: bytes) -> Optional[Dict[str, Any]]:
+    """Decode an ExecMessage carrying an InitMessage.
+
+    Returns None when the message does not decode, and a dict with
+    ``init`` False when it decodes but carries one of the other oneof arms
+    (File, Resize, Signal): those start no process and ask for no mode.
+    """
+    fields, clean = pb_parse(payload)
+    if not clean:
+        return None
+    pid = pb_first(fields, EXEC_F_PROCESSID, PB_LEN)
+    init = pb_first(fields, EXEC_F_INIT, PB_LEN)
+    out: Dict[str, Any] = {
+        "process_id": pid.decode("utf-8", "replace")[:128] if pid else None,
+        "init": False, "container_id": None,
+        "security": SECURITYMODE_SANDBOX,
+    }
+    if init is None:
+        return out
+    ifields, iclean = pb_parse(init)
+    if not iclean:
+        return None
+    cid = pb_first(ifields, INIT_F_CONTAINERID, PB_LEN)
+    sec = pb_first(ifields, INIT_F_SECURITY, PB_VARINT)
+    out["init"] = True
+    out["container_id"] = cid.decode("utf-8", "replace")[:128] if cid else None
+    out["security"] = (SECURITYMODE_SANDBOX if sec is None
+                       else pb_enum(sec))
+    return out
+
+
+# A build id is a UUID in practice, but it is attacker-supplied, so it is
+# treated as an opaque key with a length bound.
+BUILDKIT_BUILDID_MAX = 128
+# Per-connection ceiling on buffered gRPC DATA. A Solve carries the whole
+# LLB definition and is the only large message of the three, and there is
+# one Solve per build; the gateway messages are a few hundred bytes.
+BUILDKIT_BUFFER_BUDGET = 8 << 20
+# Grants are held per (server, build id) because buildx issues the Solve and
+# the gateway calls on the same gRPC connection, but a reconnect inside one
+# build would otherwise lose the grant and silence the rule.
+BUILDKIT_ARMORY_MAX = 512
+
+
+class BuildkitArmory:
+    """Per-server record of what each build was granted at Solve time.
+
+    The rule needs both halves of the correlation, and only ever fires when
+    it has seen the Solve. A build whose Solve happened before the capture
+    started has no entry, so it is not reported: an unknown grant set is
+    not an empty one.
+    """
+
+    def __init__(self, limit: int = BUILDKIT_ARMORY_MAX):
+        self.limit = limit
+        self.grants: "OrderedDict[Tuple[str, bytes], Dict[str, Any]]" = \
+            OrderedDict()
+        self.containers: "OrderedDict[Tuple[str, bytes, str], int]" = \
+            OrderedDict()
+
+    def _trim(self, od: "OrderedDict") -> None:
+        while len(od) > self.limit:
+            od.popitem(last=False)
+
+    def record_solve(self, server: str, build_id: bytes,
+                     info: Dict[str, Any]) -> None:
+        key = (server, build_id[:BUILDKIT_BUILDID_MAX])
+        prior = self.grants.get(key)
+        if prior is not None:
+            # One build id, two Solve requests: keep the union, so a
+            # re-sent Solve cannot be used to shrink the recorded grant
+            # set and conjure a finding.
+            info = dict(info)
+            info["granted"] = prior["granted"] | info["granted"]
+        self.grants[key] = info
+        self.grants.move_to_end(key)
+        self._trim(self.grants)
+
+    def granted(self, server: str,
+                build_id: bytes) -> Optional[FrozenSet[str]]:
+        info = self.grants.get((server, build_id[:BUILDKIT_BUILDID_MAX]))
+        return None if info is None else info["granted"]
+
+    def solve_ref(self, server: str, build_id: bytes) -> Optional[str]:
+        info = self.grants.get((server, build_id[:BUILDKIT_BUILDID_MAX]))
+        return None if info is None else info.get("ref")
+
+    def record_container(self, server: str, build_id: bytes,
+                         container_id: Optional[str], netmode: int) -> None:
+        if not container_id:
+            return
+        key = (server, build_id[:BUILDKIT_BUILDID_MAX], container_id)
+        self.containers[key] = netmode
+        self.containers.move_to_end(key)
+        self._trim(self.containers)
+
+    def container_netmode(self, server: str, build_id: bytes,
+                          container_id: Optional[str]) -> Optional[int]:
+        if not container_id:
+            return None
+        return self.containers.get(
+            (server, build_id[:BUILDKIT_BUILDID_MAX], container_id))
+
+
+def check_buildkit_gateway(method: bytes, payload: bytes,
+                           build_id: Optional[bytes],
+                           armory: Optional[BuildkitArmory],
+                           server: str,
+                           flow_id: Optional[str] = None,
+                           transport: str = "h2c") -> List[Finding]:
+    """Correlate a BuildKit gateway container request with its Solve grants.
+
+    HTTP-108 (CVE-2024-23653). The Solve leg only records; the two gateway
+    legs compare what they ask for against what the recorded Solve granted
+    and report the mismatch, which is what the v0.12.5 patch refuses.
+    """
+    findings: List[Finding] = []
+    if armory is None:
+        return findings
+
+    if method == BUILDKIT_SOLVE:
+        # A Solve carries NO build-id metadata header - measured on a real
+        # buildx session, and the reason is in BuildKit's own client:
+        # buildid.AppendToOutgoingContext is applied by
+        # gatewayClientForBuild (client/build.go), so only the LLBBridge
+        # calls are tagged. The join key is the Solve's own Ref, which
+        # client/build.go:51 hands to gatewayClientForBuild as the build
+        # id. Keying the Solve on a header it never sends would record no
+        # grants at all, and HTTP-108 could never fire on real traffic.
+        info = buildkit_solve_grants(payload)
+        if info is None or not info["ref_raw"]:
+            return findings
+        armory.record_solve(server, info["ref_raw"], info)
+        return findings
+
+    if not build_id:
+        # A gateway call with no build-id metadata: the second half of the
+        # pair is unavailable, so nothing is decidable.
+        return findings
+
+    granted = armory.granted(server, build_id)
+    if granted is None:
+        # Solve not seen on this capture. Reporting here would be a guess
+        # about what the build was allowed to do.
+        return findings
+
+    bid = build_id.decode("latin-1", "replace")[:BUILDKIT_BUILDID_MAX]
+    base = {
+        "attack": "BuildKit interactive-container entitlement bypass",
+        "cve": "CVE-2024-23653",
+        "transport": transport,
+        "build_id": bid,
+        "solve_ref": armory.solve_ref(server, build_id),
+        "granted_entitlements": sorted(granted),
+        "note": "BuildKit v0.12.5 added validateEntitlements to the "
+                "gateway's Run and Exec, which before the fix performed "
+                "no entitlement check at all. This finding is that same "
+                "comparison: a mode asked for on the interactive "
+                "container API that the build's own Solve did not request. "
+                "A conforming client asks at Solve time, so the mismatch "
+                "has no benign form.",
+    }
+
+    if method == BUILDKIT_NEWCONTAINER:
+        info = buildkit_newcontainer(payload)
+        if info is None:
+            return findings
+        armory.record_container(server, build_id, info["container_id"],
+                                info["netmode"])
+        if (info["netmode"] == NETMODE_HOST
+                and ENT_NETWORK_HOST not in granted):
+            ev = dict(base)
+            ev.update({
+                "method": "NewContainer",
+                "container_id": info["container_id"],
+                "requested": "NetMode=HOST",
+                "missing_entitlement": ENT_NETWORK_HOST,
+                "daemon_check": "entitlements.Values{NetworkHost: true} "
+                                "fails Set.Check without network.host",
+            })
+            findings.append(make_finding("HTTP-108", ev, flow=flow_id))
+        return findings
+
+    if method == BUILDKIT_EXECPROCESS:
+        info = buildkit_exec_init(payload)
+        if info is None or not info["init"]:
+            return findings
+        if (info["security"] == SECURITYMODE_INSECURE
+                and ENT_SECURITY_INSECURE not in granted):
+            ev = dict(base)
+            ev.update({
+                "method": "ExecProcess",
+                "process_id": info["process_id"],
+                "container_id": info["container_id"],
+                "requested": "SecurityMode=INSECURE",
+                "missing_entitlement": ENT_SECURITY_INSECURE,
+                "daemon_check": "entitlements.Values{SecurityInsecure: "
+                                "true} fails Set.Check without "
+                                "security.insecure",
+            })
+            net = armory.container_netmode(server, build_id,
+                                          info["container_id"])
+            if net is not None:
+                ev["container_netmode"] = NETMODE_NAMES.get(net, net)
+            findings.append(make_finding("HTTP-108", ev, flow=flow_id))
+        return findings
+
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Tier D: cleartext HTTP/2 and gRPC
 # ---------------------------------------------------------------------------
 
@@ -8626,6 +9193,12 @@ class H2Stream:
     reset: bool = False
     path: Optional[bytes] = None
     is_grpc: bool = False
+    # Set only for the three BuildKit methods HTTP-108 reads, so an
+    # ordinary gRPC stream costs no buffering at all.
+    grpc_method: Optional[bytes] = None
+    build_id: Optional[bytes] = None
+    grpc_buf: Optional[bytearray] = None
+    grpc_saturated: bool = False
 
 
 class H2ConnectionState:
@@ -8633,7 +9206,9 @@ class H2ConnectionState:
 
     def __init__(self, flow_id: str, synced: bool = True,
                  cfg: WatchConfig = WATCH_DEFAULTS,
-                 php_cfg: Optional[PhpCookieConfig] = None):
+                 php_cfg: Optional[PhpCookieConfig] = None,
+                 buildkit_armory: Optional[BuildkitArmory] = None,
+                 server_key: str = ""):
         self.flow_id = flow_id
         self.synced = synced
         if php_cfg is not None:
@@ -8649,6 +9224,20 @@ class H2ConnectionState:
         self.grpc_seen = False
         self.gnmi_seen = False
         self.rapid_reset_reported = False
+        # Whether the client's connection preface has been dealt with.
+        # It is NOT always already gone by the time frames start arriving:
+        # on an h2c upgrade the client sends the preface only AFTER the
+        # server's 101, so anything that strips it at upgrade time strips
+        # an empty buffer. See _feed_h2.
+        self.client_preface_done = False
+        self.buildkit_armory = buildkit_armory
+        self.server_key = server_key
+        # One budget for the whole connection rather than a cap per stream:
+        # a per-stream cap multiplied by a crafted number of streams is not
+        # a bound. Exhausting it stops buffering, which can only cost a
+        # detection - never invent one, because an unrecorded Solve leaves
+        # the grant set unknown and HTTP-108 declines to fire on unknown.
+        self.grpc_budget = BUILDKIT_BUFFER_BUDGET
 
     # -- helpers ----------------------------------------------------------
     def _once(self, key: str) -> bool:
@@ -8720,6 +9309,10 @@ class H2ConnectionState:
                         f"interrupted_by_{FRAME_NAMES.get(fr.ftype, fr.ftype)}"))
                     pending_block = None
 
+            # --- HTTP-108: gRPC DATA sink for the BuildKit methods ---
+            if fr.ftype == FRAME_DATA and from_client:
+                findings.extend(self._grpc_data(fr))
+
             # --- stream bookkeeping for HTTP-061 ---
             if fr.ftype == FRAME_HEADERS and from_client:
                 self.streams.setdefault(
@@ -8741,6 +9334,59 @@ class H2ConnectionState:
             # block left open at the end of this batch: not an error by
             # itself, the next segment may continue it.
             pass
+        return findings
+
+    def _grpc_data(self, fr: H2Frame) -> List[Finding]:
+        """Accumulate and dispatch gRPC messages on a BuildKit stream.
+
+        Only streams whose :path was one of the three BuildKit methods have
+        a buffer at all, so every other DATA frame on the connection is a
+        dictionary lookup and a return.
+        """
+        st = self.streams.get(fr.stream_id)
+        if st is None or st.grpc_buf is None or st.grpc_method is None:
+            return []
+        payload = strip_data_padding(fr)
+        if not payload:
+            return []
+        if st.grpc_saturated:
+            return []
+        if len(payload) > self.grpc_budget:
+            # Mark the stream rather than truncating: a truncated Solve
+            # would decode to a smaller grant set than was really sent,
+            # which is the one error that could manufacture a finding.
+            self.grpc_budget += len(st.grpc_buf)
+            st.grpc_saturated = True
+            st.grpc_buf = bytearray()
+            return []
+        self.grpc_budget -= len(payload)
+        st.grpc_buf.extend(payload)
+
+        msgs, consumed, defect = grpc_messages(bytes(st.grpc_buf))
+        if consumed:
+            self.grpc_budget += consumed
+            del st.grpc_buf[:consumed]
+        if defect is not None:
+            # Not gRPC framing after all, or a message past the cap: stop
+            # reading this stream. Reported nowhere, because a framing
+            # defect on a stream we only opportunistically decode is not
+            # evidence of anything.
+            self.grpc_budget += len(st.grpc_buf)
+            st.grpc_saturated = True
+            st.grpc_buf = bytearray()
+
+        findings: List[Finding] = []
+        for flag, body in msgs:
+            if flag:
+                # grpc-encoding compression. BuildKit's client does not
+                # compress, and decompressing an attacker-chosen stream in
+                # a passive module is a trade this module does not make, so
+                # this is a stated evasion route rather than a guess.
+                continue
+            findings.extend(check_buildkit_gateway(
+                st.grpc_method, body, st.build_id,
+                self.buildkit_armory, self.server_key,
+                flow_id=self.flow_id))
         return findings
 
     def _continuation_finding(self, block: Dict[str, Any],
@@ -8820,6 +9466,31 @@ class H2ConnectionState:
         is_grpc = ctype.startswith(b"application/grpc")
         if is_grpc:
             self.grpc_seen = True
+        if is_grpc and from_client and path in BUILDKIT_METHODS:
+            # The build id travels as gRPC metadata, which on the wire is an
+            # ordinary header (client/buildid/metadata.go sets the key
+            # "buildkit-controlapi-buildid"), so it is already decoded here
+            # and the correlator needs nothing from the protobuf.
+            st = self.streams.setdefault(
+                block["stream"], H2Stream(block["stream"], 0.0))
+            st.is_grpc = True
+            st.path = path
+            st.grpc_method = path
+            # Exactly one, not the first. BuildKit's own
+            # buildid.FromIncomingContext is
+            #     if ids := md.Get(metadataKey); len(ids) == 1 { ... }
+            #     return ""
+            # so two build-id headers leave the daemon with NO build id at
+            # all. Taking the first would have httpwatch name a build the
+            # daemon never associated the call with - a finding whose
+            # stated reason would be wrong, and a way to point the rule at
+            # someone else's grant set.
+            bids = [hv.strip(b" \t") for hn, hv in headers
+                    if hn.lower() == BUILDKIT_BUILDID_HEADER]
+            if len(bids) == 1 and bids[0]:
+                st.build_id = bids[0][:BUILDKIT_BUILDID_MAX]
+            if st.grpc_buf is None:
+                st.grpc_buf = bytearray()
         is_gnmi = any(m in path for m in GNMI_PATH_MARKERS)
         if is_gnmi:
             self.gnmi_seen = True
@@ -9188,6 +9859,7 @@ class HttpWatch:
         # connection has to arm the server for requests seen on later ones,
         # which is what makes a sampled or one-sided capture usable.
         self.docker_armory = DockerArmory()
+        self.buildkit_armory = BuildkitArmory()
         self.attack_dedup = LeakDedup(ATTACK_DEDUP_WINDOW)
         self._last_expire = 0.0
         self.stats: Dict[str, int] = {
@@ -9245,8 +9917,10 @@ class HttpWatch:
                 return []
             fl.protocol = proto
             if proto == "h2c":
-                fl.h2 = H2ConnectionState(flow_id, synced=True,
-                                          cfg=self.cfg)
+                fl.h2 = H2ConnectionState(
+                    flow_id, synced=True, cfg=self.cfg,
+                    buildkit_armory=self.buildkit_armory,
+                    server_key=docker_server_key(fl.dst, fl.port))
                 del d.buf[:len(H2_PREFACE)]
 
         if fl.protocol == "h2c":
@@ -9352,13 +10026,36 @@ class HttpWatch:
     # -- per-protocol -----------------------------------------------------
     def _feed_h2(self, fl: Flow, d: Direction, from_client: bool,
                  now: float) -> List[Finding]:
+        assert fl.h2 is not None
+        if from_client and not fl.h2.client_preface_done:
+            # The client's connection preface is consumed here rather than
+            # at the point the connection became h2c, because on an
+            # upgraded connection it has not arrived yet at that point: the
+            # client sends POST /grpc, the server answers 101, and only
+            # then does the client send the preface. Stripping it eagerly
+            # on the 101 therefore strips nothing, and the 24 preface bytes
+            # stay at the head of the frame parser, where "PRI * HTTP/2.0"
+            # reads as a frame header and every real frame after it is
+            # lost. That is exactly what a captured buildx session showed.
+            head = bytes(d.buf[:len(H2_PREFACE)])
+            if head == H2_PREFACE:
+                del d.buf[:len(H2_PREFACE)]
+                fl.h2.client_preface_done = True
+            elif len(head) >= len(H2_PREFACE) or not H2_PREFACE.startswith(head):
+                # Enough bytes to decide, and they are not a preface: this
+                # connection was handed over with it already consumed, as
+                # the prior-knowledge path does.
+                fl.h2.client_preface_done = True
+            else:
+                # A partial preface. Waiting is the only safe option: half
+                # a preface parsed as a frame header desyncs the stream.
+                return []
         frames, consumed = parse_frames(bytes(d.buf))
         if consumed:
             del d.buf[:consumed]
         if not frames:
             return []
         self.stats["h2_frames"] += len(frames)
-        assert fl.h2 is not None
         findings = fl.h2.feed(frames, from_client, now)
         self.stats["findings"] += len(findings)
         return findings
@@ -9428,11 +10125,13 @@ class HttpWatch:
                     consumed = msg.body_offset
                     del d.buf[:consumed]
                     fl.protocol = "h2c"
-                    fl.h2 = H2ConnectionState(fl.flow_id, synced=True,
-                                              cfg=self.cfg)
-                    other = fl.direction(True)
-                    if bytes(other.buf).startswith(H2_PREFACE):
-                        del other.buf[:len(H2_PREFACE)]
+                    fl.h2 = H2ConnectionState(
+                        fl.flow_id, synced=True, cfg=self.cfg,
+                        buildkit_armory=self.buildkit_armory,
+                        server_key=docker_server_key(fl.dst, fl.port))
+                    # The preface is NOT stripped here. It usually has
+                    # not arrived yet - the client sends it after this 101 -
+                    # so _feed_h2 owns it for both orderings.
                     break
 
             consumed = self._message_length(msg, raw)

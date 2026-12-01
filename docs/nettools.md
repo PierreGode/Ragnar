@@ -743,7 +743,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v9). **57 codes** in seven tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v10). **58 codes** in seven tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -936,6 +936,25 @@ name-matched field) or `posture`:
   the oversized-body AuthZ bypass (`CVE-2026-34040`, no pathognomonic threshold), the
   malicious-image Leaky Vessels variant (its path never crosses the wire), `docker build` contexts
   (a tar, often gzipped) and Docker over TLS on 2376 (TLS Watch's).
+- **BuildKit gateway entitlement bypass** (*v10*; `HTTP-108`, critical, **Leaky Vessels**
+  `CVE-2024-23653`). BuildKit runs on the Docker daemon as gRPC over cleartext HTTP/2 on
+  `POST /grpc` — moby's only h2c path, so it arrives on the same 2375 / 4243 ports as the REST API.
+  BuildKit v0.12.5 fixed the gateway's interactive container API, which skipped the entitlement
+  check: a build is granted `network.host` / `security.insecure` when it starts (its `Solve`),
+  and `NewContainer` with host networking or an `ExecProcess` init in insecure mode must match
+  that grant. HTTP-108 reads both halves off the wire and fires only on the mismatch — a build
+  granted those modes (`docker build --allow network.host`) is silent, because the mode alone is
+  legitimate. It correlates per daemon and build (the `Solve`'s `Ref` is the build id; the gateway
+  calls carry it as `buildkit-controlapi-buildid` gRPC metadata), and it stays **silent whenever the
+  grant set is unknown**: a `Solve` not captured, no or duplicate build-id metadata, the gateway
+  call on another daemon, a protobuf that does not decode cleanly, a compressed gRPC message, or a
+  `Solve` larger than the per-connection buffer budget — none of these can invent a finding. A
+  re-sent `Solve` keeps the union of grants. Messages are read with a bounded protobuf field
+  reader (no schema, no allocation on a declared length) checked against Go's `protowire` and
+  Google's protobuf runtime over BuildKit's own `.proto` files. The process environment and
+  argv in `InitMessage.Meta` are never read. The other BuildKit Leaky Vessels CVEs —
+  `CVE-2024-23651` (a cache-mount race) and `CVE-2024-23652` (teardown traversal) — have no
+  request shape a conforming client never sends, so they are named as context only.
 - **Tier F — attack-shaped request bodies** (*v3*; `HTTP-082`, `083`, `085`). Bodies are dechunked
   and parsed as multipart (each part decoded with its declared charset, UTF-8 and the wide
   encodings) or as form / query parameters, so a body any affected server accepts cannot slip past.
@@ -980,7 +999,8 @@ default list leaves 2375 / 4243 out — without them the Docker tier would never
 standard ports.
 
 **Verdicts**: `attack` (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request,
-Docker host-escape / Leaky Vessels / AuthZ-bypass request, Brotli or h2c / gRPC finding) ·
+Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Brotli or
+h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
 (info only — h2c in use, TRACE, bare LF) · `clean` · `no-traffic`. The same finding on the same
@@ -991,14 +1011,16 @@ the 6.5 bar, a local-API defect, host configuration rather than wire bytes (the 
 session-handler `CVE-2026-115560`; phpAfterShell `CVE-2026-126714` was here until v5 found its
 wire shape), a free-form OGNL location (Struts
 `CVE-2017-9791` / `CVE-2018-11776` / `CVE-2020-17530`), or another watcher's — so the CVE count never
-quietly overstates. Detector Self-Test runs the engine's 2716-check suite plus smuggling, redaction,
+quietly overstates. Detector Self-Test runs the engine's 2914-check suite plus smuggling, redaction,
 WinRM-suppression, Range-boundary, Shellshock / S2-045 / Spring4Shell, ProxyLogon / ProxyShell /
 ToolShell, phpAfterShell / Log4Shell / Text4Shell, Struts / Rack / Axis / SOAP / N-central, ESC8
 and Docker (triad exposure, host-root bind, the Leaky Vessels `..` walk, both AuthZ framings, the
 `%2Fauth` and `docker build` near-misses, an unrecognised server, the 400 type-error cap, IPv6
-canonical arming, one-way schema arming, the default ports) trigger-and-near-miss, Brotli-arming
-and verdict scenarios, and a Scapy pcap leg carrying an IPv6 Hop-by-Hop header and a Docker daemon
-on 2375 replayed with the default ports.
+canonical arming, one-way schema arming, the default ports) and BuildKit (both gateway legs, IPv6,
+and silence for a granted build, an unseen `Solve`, missing build id, a compressed message and a
+`Solve` on another daemon) trigger-and-near-miss, Brotli-arming and verdict scenarios, and a Scapy
+pcap leg carrying an IPv6 Hop-by-Hop header, a Docker daemon on 2375 and a BuildKit session over
+h2c on 2375, replayed with the default ports.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1007,7 +1029,9 @@ on 2375 replayed with the default ports.
   and `php_scalar_record_shape`, `walker_budget_exceeded` (Log4Shell / Text4Shell values the
   walker could not finish), and `docker` — the recognised daemons (`server`, how recognised, engine
   version), `armed_on_schema`, `unarmed_route_requests` (Docker-style requests to a server that never
-  identified itself) and `body_type_errors` (bodies the daemon would refuse)
+  identified itself) and `body_type_errors` (bodies the daemon would refuse), and `buildkit` —
+  `builds_seen` and, per build, the daemon and the entitlements its `Solve` was granted (the builds
+  HTTP-108 can judge; build ids are left out)
 
 ### MAC Watch
 **Detection-only** MAC-spoofing + randomization monitor — it *never spoofs or

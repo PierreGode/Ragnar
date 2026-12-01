@@ -16966,6 +16966,15 @@ def _http_normalize(f):
                        'count': f.get('count')}}
 
 
+def _http_server_label(key):
+    """The engine keys servers "<canonical addr>:<port>"; bracket an IPv6 address so
+    "2001:db8::1:2375" reads unambiguously as [2001:db8::1]:2375."""
+    host, _, port = str(key).rpartition(':')
+    shown = ('[%s]:%s' % (host, port) if ':' in host and port.isdigit()
+             else str(key))
+    return shown[:80]
+
+
 def _http_analyze(packets, ports):
     """Feed scapy packets (any iterable — a PcapReader streams) through the vendored
     engine. dissect_packet() makes the port + direction decision after dissection
@@ -17052,18 +17061,24 @@ def _http_analyze(packets, ports):
     armory = getattr(watch, 'docker_armory', None)
     for key, ent in sorted(((getattr(armory, 'armed', None) or {}).items()))[:20]:
         ver = (ent or {}).get('version')
-        # the engine keys "<canonical addr>:<port>"; bracket an IPv6 address so
-        # "2001:db8::1:2375" reads unambiguously as [2001:db8::1]:2375.
-        host, _, port = str(key).rpartition(':')
-        shown = ('[%s]:%s' % (host, port) if ':' in host and port.isdigit()
-                 else str(key))
-        daemons.append({'server': shown[:80], 'how': (ent or {}).get('how'),
+        daemons.append({'server': _http_server_label(key), 'how': (ent or {}).get('how'),
                         'engine': ('.'.join(str(n) for n in ver)
                                    if ver and any(ver) else None)})
     docker = {'daemons': daemons, 'daemon_count': len(getattr(armory, 'armed', None) or {}),
               'armed_on_schema': int(st.get('docker_armed_on_schema', 0)),
               'unarmed_route_requests': int(st.get('docker_unarmed_route_seen', 0)),
               'body_type_errors': int(st.get('docker_body_type_errors', 0))}
+    # v10 BuildKit (HTTP-108). The rule compares an interactive-container request
+    # with what that build was granted at Solve time, and stays silent for a build
+    # whose Solve it never saw (an unknown grant set is not an empty one). So the
+    # result says which builds it could judge and what each was granted; the build
+    # ids themselves are opaque tokens and are left out.
+    bk_grants = getattr(getattr(watch, 'buildkit_armory', None), 'grants', None) or {}
+    buildkit = {'builds_seen': len(bk_grants),
+                'builds': [{'server': _http_server_label(k[0]),
+                            'entitlements': sorted(str(e) for e in
+                                                   ((v or {}).get('granted') or ()))}
+                           for k, v in list(bk_grants.items())[-20:]]}
     return {'success': True, 'module': 'http_watch', 'verdict': verdict,
             'reasons': reasons, 'findings': findings[:_HTTP_MAX_FINDINGS],
             'finding_total': len(findings), 'by_severity': by_sev,
@@ -17083,7 +17098,7 @@ def _http_analyze(packets, ports):
             # walker cap hits - a capped walk is reported, never a silent pass.
             'php_scalar_record_shape': int(st.get('php_scalar_record_shape', 0)),
             'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
-            'docker': docker}
+            'docker': docker, 'buildkit': buildkit}
 
 
 def _http_capture(iface, seconds, ports):
@@ -17128,7 +17143,9 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     Forwarded bypass), AD CS Web Enrollment over NTLM (ESC8), the Docker Engine API
     tier (an exposed daemon answering over cleartext, host-escape container configs,
     runc Leaky Vessels CVE-2024-21626 and the AuthZ-plugin bypass CVE-2024-41110;
-    see result['docker']), Brotli block-switch
+    see result['docker']), the BuildKit gateway entitlement bypass over h2c gRPC
+    (CVE-2024-23653: an interactive container asking for a mode its build was never
+    granted; see result['buildkit']), Brotli block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
     CONTINUATION, HPACK, gRPC header and metadata). Dual-stack. HIGH / CRITICAL
@@ -17176,14 +17193,15 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
 
 
 def _http_selftest():
-    """Self-test HTTP Watch: the vendored engine's own 2716-check suite, focused
+    """Self-test HTTP Watch: the vendored engine's own 2914-check suite, focused
     smuggling / clean / credential-redaction / WinRM-suppression / HTTP.sys Range
     boundary scenarios, the v3 attack-shaped request rules (Shellshock, Struts
     S2-045, Spring4Shell), the v4 Exchange / SharePoint rules (ProxyLogon,
     ProxyShell / ProxyNotShell, ToolShell), the v5 phpAfterShell / Log4Shell /
     Text4Shell rules, the v7 Struts / Rack / Axis / SOAP / N-central rules, the
-    v8 AD CS ESC8 rules and the v9 Docker Engine API tier (including the default
-    ports that let it see 2375/4243), each with a near-miss, Brotli arming, the
+    v8 AD CS ESC8 rules, the v9 Docker Engine API tier (including the default
+    ports that let it see 2375/4243) and the v10 BuildKit gateway entitlement
+    bypass, each with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
     through do_http_watch carrying an IPv6 extension header."""
@@ -17641,6 +17659,106 @@ def _http_selftest():
        {2375, 4243} <= set(_http_ports()) and set(hw.DEFAULT_TCP_PORTS) <= set(_http_ports())
        and _http_ports('80,8080') == (80, 8080))
 
+    # v10: BuildKit gateway entitlement bypass (HTTP-108, CVE-2024-23653), over h2c
+    # gRPC on the Docker daemon's /grpc path. The rule compares an interactive
+    # container's requested mode with what that build's Solve was granted, so it is
+    # silent on a legitimately privileged build and on any build whose Solve it never
+    # saw. Real-traffic shape, measured on a captured buildx run: the Solve carries no
+    # build-id header and its Ref IS the build id; the gateway calls carry the build
+    # id as gRPC metadata. Each case was measured against the engine first.
+    def bk_vi(n):
+        out = bytearray()
+        while True:
+            b, n = n & 0x7f, n >> 7
+            out.append(b | 0x80 if n else b)
+            if not n:
+                return bytes(out)
+
+    def bk_str(f, s):
+        return bk_vi((f << 3) | 2) + bk_vi(len(s)) + s
+
+    def bk_var(f, v):
+        return bk_vi(f << 3) + bk_vi(v)
+
+    def bk_hl(n, v):        # HPACK literal without indexing (short names / values)
+        return b'\x00' + bytes([len(n)]) + n + bytes([len(v)]) + v
+
+    def bk_frame(ftype, flags, sid, payload):
+        return (len(payload).to_bytes(3, 'big') + bytes([ftype, flags])
+                + sid.to_bytes(4, 'big') + payload)
+    bk_id = b'ragnarbuild0001'
+
+    def bk_call(sid, path, msg, build_id=None, compressed=0):
+        blk = (bk_hl(b':method', b'POST') + bk_hl(b':scheme', b'http')
+               + bk_hl(b':path', path) + bk_hl(b':authority', b'dockerd:2375')
+               + bk_hl(b'content-type', b'application/grpc') + bk_hl(b'te', b'trailers'))
+        if build_id is not None:
+            blk += bk_hl(hw.BUILDKIT_BUILDID_HEADER, build_id)
+        grpc = bytes([compressed]) + len(msg).to_bytes(4, 'big') + msg
+        return (bk_frame(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, sid, blk)
+                + bk_frame(hw.FRAME_DATA, 0, sid, grpc))
+
+    def bk_solve(ents=()):
+        return bk_str(hw.SOLVE_F_REF, bk_id) + b''.join(
+            bk_str(hw.SOLVE_F_ENTITLEMENTS, e) for e in ents)
+
+    def bk_newc(net=None):
+        body = bk_str(hw.NEWCONTAINER_F_CONTAINERID, b'ctr1')
+        return body + (bk_var(hw.NEWCONTAINER_F_NETWORK, net) if net is not None else b'')
+
+    def bk_exec(sec):
+        init = bk_str(hw.INIT_F_CONTAINERID, b'ctr1') + bk_var(hw.INIT_F_SECURITY, sec)
+        return (bk_str(hw.EXEC_F_PROCESSID, b'p1')
+                + bk_vi((hw.EXEC_F_INIT << 3) | 2) + bk_vi(len(init)) + init)
+
+    def bk_run(calls, client='10.0.0.9', server='10.0.0.2', gw_server=None):
+        """calls: (path, msg, build_id, compressed). The last call goes to gw_server
+        on a second connection when given (grants do not travel between daemons)."""
+        w = hw.HttpWatch()
+        out = []
+        w.feed('bk', client, server, 2375, hw.H2_PREFACE, True, now=1.0)
+        for i, (path, msg, bid, comp) in enumerate(calls):
+            fid, srv = 'bk', server
+            if gw_server and i == len(calls) - 1:
+                fid, srv = 'bk2', gw_server
+                w.feed(fid, client, srv, 2375, hw.H2_PREFACE, True, now=1.5)
+            out += w.feed(fid, client, srv, 2375,
+                          bk_call(2 * i + 1, path, msg, bid, comp), True, now=2.0 + i)
+        return out, w
+    S, N, E = hw.BUILDKIT_SOLVE, hw.BUILDKIT_NEWCONTAINER, hw.BUILDKIT_EXECPROCESS
+    host_ctr = (N, bk_newc(hw.NETMODE_HOST), bk_id, 0)
+    ck('http108_newcontainer_host_without_grant',
+       {(f.code, f.severity) for f in bk_run([(S, bk_solve(), None, 0), host_ctr])[0]}
+       >= {('HTTP-108', 'critical')})
+    ck('http108_exec_insecure_without_grant',
+       'HTTP-108' in {f.code for f in bk_run(
+           [(S, bk_solve(), None, 0),
+            (E, bk_exec(hw.SECURITYMODE_INSECURE), bk_id, 0)])[0]})
+    ck('http108_ipv6_parity',
+       'HTTP-108' in {f.code for f in bk_run([(S, bk_solve(), None, 0), host_ctr],
+                                            client='fd00::9', server='fd00::2')[0]})
+    # a legitimately privileged build (`docker build --allow network.host`) is silent
+    ck('http108_granted_build_silent',
+       'HTTP-108' not in {f.code for f in bk_run(
+           [(S, bk_solve([b'network.host']), None, 0), host_ctr])[0]})
+    # an unknown grant set is not an empty one
+    ck('http108_unseen_solve_silent',
+       'HTTP-108' not in {f.code for f in bk_run([host_ctr])[0]})
+    ck('http108_no_build_id_silent',
+       'HTTP-108' not in {f.code for f in bk_run(
+           [(S, bk_solve(), None, 0), (N, bk_newc(hw.NETMODE_HOST), None, 0)])[0]})
+    # httpwatch never runs an attacker-chosen decompressor
+    ck('http108_compressed_message_silent',
+       'HTTP-108' not in {f.code for f in bk_run(
+           [(S, bk_solve(), None, 0), (N, bk_newc(hw.NETMODE_HOST), bk_id, 1)])[0]})
+    ck('http108_grants_do_not_travel_between_daemons',
+       'HTTP-108' not in {f.code for f in bk_run(
+           [(S, bk_solve(), None, 0), host_ctr], gw_server='10.0.0.3')[0]})
+    _out, _w = bk_run([(S, bk_solve([b'security.insecure']), None, 0)])
+    ck('buildkit_solve_grants_recorded',
+       [sorted(v['granted']) for v in _w.buildkit_armory.grants.values()]
+       == [['security.insecure']])
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -17683,11 +17801,11 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 57 codes over tiers A-G (v9); every attributed CVE is pinned in
+    # catalog shape: 58 codes over tiers A-G (v10); every attributed CVE is pinned in
     # the catalog with a score; nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 57
+       len(hw.FINDING_REGISTRY) == 58
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -17706,7 +17824,7 @@ def _http_selftest():
        and _http_normalize({'code': 'HTTP-105', 'severity': 'critical',
                             'confidence': 'exact'})['klass'] == 'ATTACK')
 
-    # the vendored engine's own full suite (2716 checks). Its counters are module
+    # the vendored engine's own full suite (2914 checks). Its counters are module
     # globals, so reset them first or a second panel run would accumulate; it
     # prints a report, so capture that so do_routing_selftest stays quiet.
     try:
@@ -17767,6 +17885,14 @@ def _http_selftest():
             / TCP(sport=40011, dport=2375, flags='PA')
             / Raw(load=dk_req(dkj(Image='alpine', WorkingDir='/proc/self/fd/8/../../..',
                                   HostConfig={}))),
+            # v10: a BuildKit session over h2c on 2375, IPv6 behind a Hop-by-Hop
+            # header: a Solve granting nothing, then a host-network container.
+            Ether(**em) / IPv6(src='fd00::40', dst='fd00::41') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40020, dport=2375, flags='PA')
+            / Raw(load=hw.H2_PREFACE + bk_call(1, S, bk_solve())),
+            Ether(**em) / IPv6(src='fd00::40', dst='fd00::41') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40020, dport=2375, flags='PA')
+            / Raw(load=bk_call(3, N, bk_newc(hw.NETMODE_HOST), bk_id)),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -17803,6 +17929,13 @@ def _http_selftest():
            and (dkr.get('daemons') or [{}])[0].get('how') == 'response_triad'
            and (dkr.get('daemons') or [{}])[0].get('engine') == '26.1.4'
            and (dkr.get('daemons') or [{}])[0].get('server') == '192.168.1.40:2375')
+        ck('pcap_http108_buildkit_ipv6_exthdr',
+           any(f['code'] == 'HTTP-108' and f['af'] == 'ipv6' and f['port'] == 2375
+               and f['severity'] == 'critical' for f in rr.get('findings', [])))
+        bkr = rr.get('buildkit') or {}
+        ck('pcap_buildkit_builds_reported',
+           bkr.get('builds_seen') == 1
+           and bkr.get('builds') == [{'server': '[fd00::41]:2375', 'entitlements': []}])
         scapy_result = {'ran': True, 'findings': len(rr.get('findings', []))}
     except ImportError as e:
         scapy_result = {'ran': False, 'reason': str(e)}

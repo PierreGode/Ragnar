@@ -12502,7 +12502,7 @@ const _HTTP_VERDICT_STYLE = {
     anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
     exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Docker Engine API exposed — a daemon is answering over cleartext HTTP, which is unauthenticated root on that host'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, Shellshock…) or h2c/gRPC abuse'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Shellshock…) or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };
@@ -12568,6 +12568,11 @@ async function runHttpWatch() {
         }
         if (dk.unarmed_route_requests && !dk.daemon_count) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">Docker: ${dk.unarmed_route_requests} Docker-style request(s) went to a server that did not identify itself as a Docker daemon. The Docker checks run once a daemon is recognised by its response headers or by a container-create request.</p>`;
+        }
+        const bk = d.buildkit || {};
+        if (bk.builds_seen) {
+            const bl = (bk.builds || []).map(b => escapeHtml(b.server || '') + ': ' + ((b.entitlements || []).length ? escapeHtml(b.entitlements.join(', ')) : 'no entitlements')).join('; ');
+            html += `<p class="text-xs text-gray-500 mb-2 break-words">BuildKit: ${bk.builds_seen} build(s) with their Solve request seen — ${bl}. Interactive containers in these builds are checked against what each build was granted (HTTP-108).</p>`;
         }
         if (dk.body_type_errors) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">Docker: ${dk.body_type_errors} request body(ies) the daemon would refuse (HTTP 400, no container created); those findings are held below critical and name the refusal.</p>`;
