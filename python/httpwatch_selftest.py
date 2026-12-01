@@ -2233,6 +2233,7 @@ def test_struts_attack_dedup():
                               "HTTP-098", "HTTP-099",
                               "HTTP-100", "HTTP-101",
                               "HTTP-104", "HTTP-105", "HTTP-106",
+                              "HTTP-108",
                               "HTTP-107"})
     check("attack dedup: and no posture code is",
           not (hw.ATTACK_CODES & {"HTTP-045", "HTTP-048", "HTTP-060",
@@ -2264,7 +2265,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 57 codes", len(hw.FINDING_REGISTRY) == 57)
+    check("registry: 58 codes", len(hw.FINDING_REGISTRY) == 58)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -7150,6 +7151,874 @@ def test_record_shape():
     check("record: findings carry code", rec["findings"][0]["code"] == "HTTP-045")
     import json
     check("record: json serialisable", isinstance(json.dumps(rec), str))
+
+
+# ---------------------------------------------------------------------------
+# HTTP-108: BuildKit gateway entitlement bypass (CVE-2024-23653)
+# ---------------------------------------------------------------------------
+
+def _vi(n):
+    """Encode a protobuf varint, including over-long forms when asked."""
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def _pb_tag(f, w):
+    return _vi((f << 3) | w)
+
+
+def _pb_str(f, s):
+    return _pb_tag(f, 2) + _vi(len(s)) + s
+
+
+def _pb_var(f, v):
+    return _pb_tag(f, 0) + _vi(v)
+
+
+def _pb_msg(f, m):
+    return _pb_tag(f, 2) + _vi(len(m)) + m
+
+
+def _grpc(m, flag=0):
+    return bytes([flag]) + len(m).to_bytes(4, "big") + m
+
+
+def _bk_solve(ents=(), ref=None):
+    # On real traffic the Solve carries no build-id header; its Ref IS the
+    # build id (client/build.go hands the Solve's ref to the gateway client
+    # as the build id). So a Solve that seeds a given gateway build must
+    # carry that build id as its Ref - measured on a captured buildx run.
+    # Default resolved at call time because BK_BUILD_ID is defined below.
+    if ref is None:
+        ref = BK_BUILD_ID
+    body = _pb_str(hw.SOLVE_F_REF, ref)
+    for e in ents:
+        body += _pb_str(hw.SOLVE_F_ENTITLEMENTS, e)
+    return body
+
+
+def _bk_newcontainer(cid=b"ctr1", net=None):
+    body = _pb_str(hw.NEWCONTAINER_F_CONTAINERID, cid)
+    if net is not None:
+        body += _pb_var(hw.NEWCONTAINER_F_NETWORK, net)
+    return body
+
+
+def _bk_exec(cid=b"ctr1", sec=None, pid=b"proc1", init=True):
+    body = _pb_str(hw.EXEC_F_PROCESSID, pid)
+    if not init:
+        return body
+    inner = _pb_str(hw.INIT_F_CONTAINERID, cid)
+    if sec is not None:
+        inner += _pb_var(hw.INIT_F_SECURITY, sec)
+    return body + _pb_msg(hw.EXEC_F_INIT, inner)
+
+
+BK_BUILD_ID = b"7f3c9a1e-0000-4000-8000-000000000001"
+
+
+def test_protobuf_varint_reader():
+    check("pb_varint: single byte", hw.pb_varint(b"\x05", 0) == (5, 1))
+    check("pb_varint: two groups, least significant first",
+          hw.pb_varint(b"\xac\x02", 0) == (300, 2))
+    check("pb_varint: reads at an offset",
+          hw.pb_varint(b"\xff\x05", 1) == (5, 2))
+    check("pb_varint: truncated continuation returns None",
+          hw.pb_varint(b"\x80", 0) is None)
+    check("pb_varint: empty buffer returns None",
+          hw.pb_varint(b"", 0) is None)
+    # Ten groups is the legal maximum for a 64-bit value.
+    ten = b"\xff" * 9 + b"\x01"
+    got = hw.pb_varint(ten, 0)
+    check("pb_varint: ten groups accepted", got is not None and got[1] == 10)
+    check("pb_varint: eleventh group rejected",
+          hw.pb_varint(b"\xff" * 10 + b"\x01", 0) is None)
+    # An over-long encoding of a small value is accepted, as Go accepts it.
+    check("pb_varint: over-long encoding of zero reads as zero",
+          hw.pb_varint(b"\x80\x80\x80\x00", 0) == (0, 4))
+
+
+def test_protobuf_parse():
+    fields, clean = hw.pb_parse(_pb_str(1, b"hi") + _pb_var(2, 7))
+    check("pb_parse: clean two-field message", clean)
+    check("pb_parse: length-delimited value", fields[0] == (1, 2, b"hi"))
+    check("pb_parse: varint value", fields[1] == (2, 0, 7))
+
+    f, clean = hw.pb_parse(_pb_tag(3, 5) + b"\x01\x00\x00\x00")
+    check("pb_parse: I32 read little-endian", clean and f[0] == (3, 5, 1))
+    f, clean = hw.pb_parse(_pb_tag(4, 1) + b"\x02" + b"\x00" * 7)
+    check("pb_parse: I64 read little-endian", clean and f[0] == (4, 1, 2))
+
+    _, clean = hw.pb_parse(_pb_tag(0, 0) + b"\x01")
+    check("pb_parse: field number zero is not clean", not clean)
+    _, clean = hw.pb_parse(_pb_tag(1, 3) + b"\x01")
+    check("pb_parse: a group (wire type 3) is not clean", not clean)
+    _, clean = hw.pb_parse(_pb_tag(1, 4))
+    check("pb_parse: a group end (wire type 4) is not clean", not clean)
+
+    # A declared length past the end must cost a comparison, not a slice.
+    _, clean = hw.pb_parse(_pb_tag(1, 2) + _vi(1 << 30) + b"ab")
+    check("pb_parse: declared length past the end is not clean", not clean)
+    f, clean = hw.pb_parse(_pb_tag(1, 2) + _vi(2) + b"ab")
+    check("pb_parse: exact-length field is clean", clean and f[0][2] == b"ab")
+    _, clean = hw.pb_parse(_pb_tag(1, 5) + b"\x00\x00")
+    check("pb_parse: truncated I32 is not clean", not clean)
+    _, clean = hw.pb_parse(_pb_tag(1, 0))
+    check("pb_parse: tag with no varint payload is not clean", not clean)
+    check("pb_parse: empty message is clean and empty",
+          hw.pb_parse(b"") == ([], True))
+
+    # The field ceiling stops a crafted message without raising.
+    many = _pb_var(1, 0) * (hw.PB_MAX_FIELDS + 10)
+    f, clean = hw.pb_parse(many)
+    check("pb_parse: field ceiling stops the scan", not clean)
+    check("pb_parse: field ceiling honoured exactly",
+          len(f) == hw.PB_MAX_FIELDS)
+
+
+def test_protobuf_field_selection():
+    # Protobuf merge semantics: a repeated scalar keeps the LAST value, so
+    # a trailing duplicate cannot be used to hide the value Go acts on.
+    fields, _ = hw.pb_parse(_pb_var(3, 0) + _pb_var(3, 1))
+    check("pb_first: last duplicate wins, as Go's Unmarshal leaves it",
+          hw.pb_first(fields, 3, hw.PB_VARINT) == 1)
+    fields, _ = hw.pb_parse(_pb_var(3, 1) + _pb_var(3, 0))
+    check("pb_first: last duplicate wins in the other order",
+          hw.pb_first(fields, 3, hw.PB_VARINT) == 0)
+    check("pb_first: wrong wire type is not matched",
+          hw.pb_first(fields, 3, hw.PB_LEN) is None)
+    check("pb_first: absent field is None",
+          hw.pb_first(fields, 9, hw.PB_VARINT) is None)
+    fields, _ = hw.pb_parse(_pb_str(9, b"a") + _pb_str(9, b"b"))
+    check("pb_all: repeated field keeps every value in order",
+          hw.pb_all(fields, 9, hw.PB_LEN) == [b"a", b"b"])
+
+
+def test_grpc_message_framing():
+    one = _grpc(b"abc")
+    msgs, consumed, defect = hw.grpc_messages(one)
+    check("grpc_messages: single message", msgs == [(0, b"abc")])
+    check("grpc_messages: consumes the whole frame", consumed == len(one))
+    check("grpc_messages: no defect", defect is None)
+
+    msgs, consumed, _ = hw.grpc_messages(_grpc(b"a") + _grpc(b"bb"))
+    check("grpc_messages: two messages in one buffer",
+          msgs == [(0, b"a"), (0, b"bb")])
+
+    # A message still arriving is left for the next DATA frame.
+    partial = _grpc(b"abcdef")[:-2]
+    msgs, consumed, defect = hw.grpc_messages(partial)
+    check("grpc_messages: incomplete message is not yielded", msgs == [])
+    check("grpc_messages: incomplete message is not consumed", consumed == 0)
+    check("grpc_messages: incomplete message is not a defect", defect is None)
+    msgs, consumed, _ = hw.grpc_messages(_grpc(b"a") + _grpc(b"bcdef")[:-2])
+    check("grpc_messages: complete prefix is consumed, tail kept",
+          msgs == [(0, b"a")] and consumed == len(_grpc(b"a")))
+
+    # A header shorter than the five-byte prefix waits.
+    msgs, consumed, defect = hw.grpc_messages(b"\x00\x00\x00")
+    check("grpc_messages: short prefix waits", msgs == [] and consumed == 0
+          and defect is None)
+
+    msgs, _, defect = hw.grpc_messages(b"\x02" + (3).to_bytes(4, "big") + b"abc")
+    check("grpc_messages: compressed-flag byte of 2 is a defect",
+          defect == "grpc_bad_compressed_flag" and msgs == [])
+    over = b"\x00" + (hw.GRPC_MAX_MESSAGE + 1).to_bytes(4, "big")
+    msgs, consumed, defect = hw.grpc_messages(over)
+    check("grpc_messages: oversized declared length is a defect",
+          defect == "grpc_message_over_cap")
+    check("grpc_messages: oversized frame is discarded, not buffered",
+          consumed == len(over))
+    msgs, _, defect = hw.grpc_messages(_grpc(b"abc", flag=1))
+    check("grpc_messages: compressed message is yielded with its flag",
+          msgs == [(1, b"abc")] and defect is None)
+
+
+def test_buildkit_message_decode():
+    info = hw.buildkit_solve_grants(
+        _bk_solve([b"security.insecure"], ref=b"ref-abc"))
+    check("solve: ref decoded", info is not None and info["ref"] == "ref-abc")
+    check("solve: entitlement decoded",
+          info["granted"] == frozenset({"security.insecure"}))
+    info = hw.buildkit_solve_grants(_bk_solve([b"network.host",
+                                               b"security.insecure"]))
+    check("solve: both entitlements decoded",
+          info["granted"] == frozenset({"network.host", "security.insecure"}))
+    check("solve: no entitlements is an empty grant set",
+          hw.buildkit_solve_grants(_bk_solve([]))["granted"] == frozenset())
+    check("solve: an unknown entitlement string is kept verbatim",
+          hw.buildkit_solve_grants(
+              _bk_solve([b"something.else"]))["granted"]
+          == frozenset({"something.else"}))
+    check("solve: an unclean message decodes to None, not an empty grant",
+          hw.buildkit_solve_grants(_bk_solve([]) + _pb_tag(1, 3)) is None)
+    check("solve: invalid UTF-8 in an entitlement decodes to None",
+          hw.buildkit_solve_grants(
+              _pb_str(hw.SOLVE_F_ENTITLEMENTS, b"\xff\xfe")) is None)
+
+    got = hw.buildkit_newcontainer(_bk_newcontainer(net=hw.NETMODE_HOST))
+    check("newcontainer: container id decoded", got["container_id"] == "ctr1")
+    check("newcontainer: NetMode HOST decoded",
+          got["netmode"] == hw.NETMODE_HOST)
+    check("newcontainer: absent Network is proto3 zero, NetMode UNSET",
+          hw.buildkit_newcontainer(_bk_newcontainer())["netmode"]
+          == hw.NETMODE_UNSET)
+    check("newcontainer: unclean message decodes to None",
+          hw.buildkit_newcontainer(_pb_tag(1, 2) + _vi(99)) is None)
+
+    got = hw.buildkit_exec_init(_bk_exec(sec=hw.SECURITYMODE_INSECURE))
+    check("exec: init arm recognised", got["init"] is True)
+    check("exec: SecurityMode INSECURE decoded",
+          got["security"] == hw.SECURITYMODE_INSECURE)
+    check("exec: container id decoded from the InitMessage",
+          got["container_id"] == "ctr1")
+    check("exec: process id decoded", got["process_id"] == "proc1")
+    check("exec: absent Security is proto3 zero, SANDBOX",
+          hw.buildkit_exec_init(_bk_exec())["security"]
+          == hw.SECURITYMODE_SANDBOX)
+    noinit = hw.buildkit_exec_init(_bk_exec(init=False))
+    check("exec: a non-Init oneof arm starts no process",
+          noinit is not None and noinit["init"] is False)
+    check("exec: an unclean InitMessage decodes to None",
+          hw.buildkit_exec_init(
+              _pb_msg(hw.EXEC_F_INIT, _pb_tag(1, 3))) is None)
+    # The other oneof arms (File=3, Resize=4, Signal=7) must not be read as
+    # an Init: they occupy different field numbers.
+    other = _pb_str(hw.EXEC_F_PROCESSID, b"p") + _pb_msg(3, _pb_str(1, b"x"))
+    check("exec: an FdMessage arm is not mistaken for an Init",
+          hw.buildkit_exec_init(other)["init"] is False)
+
+
+def _bk_check(method, payload, armory, build_id=BK_BUILD_ID,
+              server="10.0.0.2:2375"):
+    return hw.check_buildkit_gateway(method, payload, build_id, armory,
+                                     server, flow_id="f")
+
+
+def test_buildkit_correlation_fires():
+    for ents, method, payload, want in (
+            ((), hw.BUILDKIT_NEWCONTAINER,
+             _bk_newcontainer(net=hw.NETMODE_HOST), "network.host"),
+            ((b"security.insecure",), hw.BUILDKIT_NEWCONTAINER,
+             _bk_newcontainer(net=hw.NETMODE_HOST), "network.host"),
+            ((), hw.BUILDKIT_EXECPROCESS,
+             _bk_exec(sec=hw.SECURITYMODE_INSECURE), "security.insecure"),
+            ((b"network.host",), hw.BUILDKIT_EXECPROCESS,
+             _bk_exec(sec=hw.SECURITYMODE_INSECURE), "security.insecure"),
+    ):
+        arm = hw.BuildkitArmory()
+        _bk_check(hw.BUILDKIT_SOLVE, _bk_solve(ents), arm)
+        out = _bk_check(method, payload, arm)
+        label = method.rsplit(b"/", 1)[-1].decode()
+        check(f"HTTP-108: {label} asking a mode granted {sorted(ents)} fires",
+              [f.code for f in out] == ["HTTP-108"])
+        check(f"HTTP-108: {label} names the missing entitlement",
+              out and out[0].evidence["missing_entitlement"] == want)
+        check(f"HTTP-108: {label} records what the Solve did grant",
+              out and out[0].evidence["granted_entitlements"]
+              == sorted(e.decode() for e in ents))
+        check(f"HTTP-108: {label} carries the build id",
+              out and out[0].evidence["build_id"] == BK_BUILD_ID.decode())
+        check(f"HTTP-108: {label} carries the Solve ref, which is the "
+              "build id",
+              out and out[0].evidence["solve_ref"] == BK_BUILD_ID.decode())
+        check(f"HTTP-108: {label} is critical and exact",
+              out and out[0].severity == hw.CRITICAL
+              and out[0].confidence == hw.EXACT)
+        check(f"HTTP-108: {label} names the CVE",
+              out and out[0].evidence["cve"] == "CVE-2024-23653")
+
+
+def test_buildkit_correlation_silent():
+    def arm_with(ents):
+        a = hw.BuildkitArmory()
+        _bk_check(hw.BUILDKIT_SOLVE, _bk_solve(ents), a)
+        return a
+
+    a = arm_with([b"network.host"])
+    check("HTTP-108: NetMode HOST with network.host granted is silent",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_HOST), a) == [])
+    a = arm_with([b"security.insecure"])
+    check("HTTP-108: INSECURE with security.insecure granted is silent",
+          _bk_check(hw.BUILDKIT_EXECPROCESS,
+                    _bk_exec(sec=hw.SECURITYMODE_INSECURE), a) == [])
+    a = arm_with([])
+    check("HTTP-108: NetMode NONE is not a host request",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_NONE), a) == [])
+    check("HTTP-108: NetMode UNSET is not a host request",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_UNSET), a) == [])
+    check("HTTP-108: an absent Network field is not a host request",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER, _bk_newcontainer(), a) == [])
+    check("HTTP-108: SecurityMode SANDBOX is not a privilege request",
+          _bk_check(hw.BUILDKIT_EXECPROCESS,
+                    _bk_exec(sec=hw.SECURITYMODE_SANDBOX), a) == [])
+    # SecurityMode has exactly two members, so there is no third legal
+    # value - but the field is a varint and an attacker can put anything
+    # in it. Go stores the raw number and compares it against
+    # pb.SecurityMode_INSECURE, so only 1 is INSECURE. A truthiness test
+    # here would report every out-of-range value as privileged.
+    for bogus in (2, 3, 99, 255, 1 << 31, 1 << 32, (1 << 32) + 2):
+        check(f"HTTP-108: SecurityMode {bogus} is not INSECURE, because "
+              "the daemon compares against the enum constant",
+              _bk_check(hw.BUILDKIT_EXECPROCESS,
+                        _bk_exec(sec=bogus), a) == [])
+    for bogus in (3, 99, 255, 1 << 31, 1 << 32, (1 << 32) + 3):
+        check(f"HTTP-108: NetMode {bogus} is not HOST for the same reason",
+              _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                        _bk_newcontainer(net=bogus), a) == [])
+    # The other half of that: a proto3 enum is an int32, so a varint whose
+    # low 32 bits are the enum value IS that enum value at the daemon. A
+    # reader comparing the full varint would stay silent on a request the
+    # daemon honours, which is an evasion route rather than a miss.
+    for wrapped in ((1 << 32) + hw.SECURITYMODE_INSECURE,
+                    (1 << 33) + hw.SECURITYMODE_INSECURE,
+                    (1 << 63) + hw.SECURITYMODE_INSECURE):
+        out = _bk_check(hw.BUILDKIT_EXECPROCESS, _bk_exec(sec=wrapped), a)
+        check(f"HTTP-108: SecurityMode {wrapped} truncates to INSECURE and "
+              "fires, as the daemon's int32 enum field does",
+              [f.code for f in out] == ["HTTP-108"])
+    for wrapped in ((1 << 32) + hw.NETMODE_HOST,
+                    (1 << 33) + hw.NETMODE_HOST):
+        out = _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                        _bk_newcontainer(net=wrapped), a)
+        check(f"HTTP-108: NetMode {wrapped} truncates to HOST and fires",
+              [f.code for f in out] == ["HTTP-108"])
+    check("pb_enum: the sign bit makes an int32 negative",
+          hw.pb_enum(1 << 31) == -(1 << 31))
+    check("pb_enum: a value inside int32 is unchanged",
+          hw.pb_enum(99) == 99 and hw.pb_enum(0) == 0)
+    check("pb_enum: 2**32 + 1 is 1, which is what the daemon stores",
+          hw.pb_enum((1 << 32) + 1) == 1)
+    check("pb_enum: 2**32 is zero, which is the proto3 default",
+          hw.pb_enum(1 << 32) == 0)
+    check("pb_enum: None stays None", hw.pb_enum(None) is None)
+    check("HTTP-108: an Exec with no Init arm is silent",
+          _bk_check(hw.BUILDKIT_EXECPROCESS, _bk_exec(init=False), a) == [])
+
+    # The whole point of the correlation: without the Solve, the grant set
+    # is unknown, and unknown is not empty.
+    check("HTTP-108: no Solve seen means no finding",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_HOST),
+                    hw.BuildkitArmory()) == [])
+    check("HTTP-108: no Solve seen means no finding on the Exec leg",
+          _bk_check(hw.BUILDKIT_EXECPROCESS,
+                    _bk_exec(sec=hw.SECURITYMODE_INSECURE),
+                    hw.BuildkitArmory()) == [])
+    # A Solve for a different build id is not this build's grant set.
+    a = arm_with([])
+    check("HTTP-108: a different build id does not borrow the grant set",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_HOST), a,
+                    build_id=b"other-build") == [])
+    check("HTTP-108: a different server does not borrow the grant set",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_HOST), a,
+                    server="10.9.9.9:2375") == [])
+    check("HTTP-108: a gateway call with no build-id metadata is silent",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_HOST), a,
+                    build_id=None) == [])
+    check("HTTP-108: no armory means no rule",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_HOST), None) == [])
+    check("HTTP-108: an unrelated gRPC method is not read",
+          _bk_check(b"/moby.buildkit.v1.Control/Status",
+                    _bk_newcontainer(net=hw.NETMODE_HOST), a) == [])
+    # An undecodable gateway message: the daemon acted on nothing.
+    check("HTTP-108: an unclean NewContainer is not reported",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_HOST) + _pb_tag(1, 3),
+                    a) == [])
+    check("HTTP-108: an unclean Solve leaves the grant set unknown",
+          _bk_check(hw.BUILDKIT_NEWCONTAINER,
+                    _bk_newcontainer(net=hw.NETMODE_HOST),
+                    arm_with_unclean()) == [])
+
+
+def arm_with_unclean():
+    a = hw.BuildkitArmory()
+    hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE,
+                              _bk_solve([]) + _pb_tag(1, 3),
+                              BK_BUILD_ID, a, "10.0.0.2:2375")
+    return a
+
+
+def test_buildkit_armory():
+    a = hw.BuildkitArmory()
+    hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE, _bk_solve([b"network.host"]),
+                              BK_BUILD_ID, a, "s")
+    check("armory: grant recorded per (server, build id)",
+          a.granted("s", BK_BUILD_ID) == frozenset({"network.host"}))
+    check("armory: an unseen build id has an unknown grant set",
+          a.granted("s", b"nope") is None)
+    check("armory: solve ref recorded is the build id",
+          a.solve_ref("s", BK_BUILD_ID) == BK_BUILD_ID.decode())
+    # A re-sent Solve must not be able to shrink the recorded grants: that
+    # would be a way to manufacture a finding on a legitimate build.
+    hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE, _bk_solve([]),
+                              BK_BUILD_ID, a, "s")
+    check("armory: a re-sent Solve keeps the union, never shrinks",
+          a.granted("s", BK_BUILD_ID) == frozenset({"network.host"}))
+    hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE,
+                              _bk_solve([b"security.insecure"]),
+                              BK_BUILD_ID, a, "s")
+    check("armory: a second Solve adds to the union",
+          a.granted("s", BK_BUILD_ID)
+          == frozenset({"network.host", "security.insecure"}))
+
+    a.record_container("s", BK_BUILD_ID, "ctr1", hw.NETMODE_HOST)
+    check("armory: container netmode recorded",
+          a.container_netmode("s", BK_BUILD_ID, "ctr1") == hw.NETMODE_HOST)
+    check("armory: unknown container is None",
+          a.container_netmode("s", BK_BUILD_ID, "zzz") is None)
+    check("armory: a container with no id is not recorded",
+          a.container_netmode("s", BK_BUILD_ID, None) is None)
+
+    small = hw.BuildkitArmory(limit=4)
+    for i in range(12):
+        info = hw.buildkit_solve_grants(_bk_solve([], ref=f"b{i}".encode()))
+        hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE,
+                                  _bk_solve([], ref=f"b{i}".encode()),
+                                  None, small, "s")
+    check("armory: bounded, oldest entries evicted",
+          len(small.grants) == 4)
+    check("armory: the most recent build is the one kept",
+          small.granted("s", b"b11") is not None)
+    check("armory: the oldest build is gone",
+          small.granted("s", b"b0") is None)
+
+    # The build id is attacker-supplied, so it is bounded on the way in.
+    long_id = b"x" * 4096
+    hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE,
+                              _bk_solve([b"network.host"], ref=long_id),
+                              None, a, "s")
+    check("armory: an oversized build id is truncated consistently",
+          a.granted("s", long_id) == frozenset({"network.host"}))
+    check("armory: the truncated key is what is stored",
+          all(len(k[1]) <= hw.BUILDKIT_BUILDID_MAX for k in a.grants))
+
+
+def _bk_headers(path, build_id=BK_BUILD_ID, ctype=b"application/grpc"):
+    blk = (_hpack_literal(b":method", b"POST")
+           + _hpack_literal(b":scheme", b"http")
+           + _hpack_literal(b":path", path)
+           + _hpack_literal(b":authority", b"dockerd:2375")
+           + _hpack_literal(b"content-type", ctype)
+           + _hpack_literal(b"te", b"trailers"))
+    if build_id is not None:
+        blk += _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, build_id)
+    return blk
+
+
+def test_buildkit_build_id_metadata():
+    """Exactly one build-id header, because that is BuildKit's own test.
+
+    buildid.FromIncomingContext returns the id only when md.Get finds
+    exactly one value, and the empty string otherwise. A reader that took
+    the first of two would attribute the call to a build the daemon never
+    associated it with.
+    """
+    def conn():
+        return hw.H2ConnectionState("f", synced=True,
+                                    buildkit_armory=hw.BuildkitArmory(),
+                                    server_key="10.0.0.2:2375")
+
+    def feed_headers(st, sid, blk):
+        return st.feed([hw.H2Frame(len(blk), hw.FRAME_HEADERS,
+                                   hw.FLAG_END_HEADERS, sid, blk)],
+                       from_client=True, now=1.0)
+
+    base = (_hpack_literal(b":method", b"POST")
+            + _hpack_literal(b":scheme", b"http")
+            + _hpack_literal(b":path", hw.BUILDKIT_SOLVE)
+            + _hpack_literal(b"content-type", b"application/grpc"))
+
+    st = conn()
+    feed_headers(st, 1, base + _hpack_literal(
+        hw.BUILDKIT_BUILDID_HEADER, BK_BUILD_ID))
+    check("build id: one header is read",
+          st.streams[1].build_id == BK_BUILD_ID)
+
+    st = conn()
+    feed_headers(st, 1, base
+                 + _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, BK_BUILD_ID)
+                 + _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, b"second"))
+    check("build id: two headers leave it unset, as md.Get's len==1 test "
+          "leaves the daemon with none",
+          st.streams[1].build_id is None)
+
+    st = conn()
+    feed_headers(st, 1, base
+                 + _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, b"a")
+                 + _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, b"b")
+                 + _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, b"c"))
+    check("build id: three headers likewise leave it unset",
+          st.streams[1].build_id is None)
+
+    st = conn()
+    feed_headers(st, 1, base)
+    check("build id: no header leaves it unset", st.streams[1].build_id is None)
+
+    st = conn()
+    feed_headers(st, 1, base + _hpack_literal(
+        hw.BUILDKIT_BUILDID_HEADER, b""))
+    check("build id: an empty value is not a build id",
+          st.streams[1].build_id is None)
+
+    st = conn()
+    feed_headers(st, 1, base + _hpack_literal(
+        hw.BUILDKIT_BUILDID_HEADER, b"  " + BK_BUILD_ID + b"\t"))
+    check("build id: surrounding whitespace is stripped",
+          st.streams[1].build_id == BK_BUILD_ID)
+
+    # And the consequence end to end: a duplicated header cannot be used to
+    # aim the rule at another build's grant set.
+    arm = hw.BuildkitArmory()
+    hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE, _bk_solve([]), BK_BUILD_ID,
+                              arm, "10.0.0.2:2375")
+    st = hw.H2ConnectionState("f2", synced=True, buildkit_armory=arm,
+                              server_key="10.0.0.2:2375")
+    blk = (_hpack_literal(b":method", b"POST")
+           + _hpack_literal(b":scheme", b"http")
+           + _hpack_literal(b":path", hw.BUILDKIT_NEWCONTAINER)
+           + _hpack_literal(b"content-type", b"application/grpc")
+           + _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, BK_BUILD_ID)
+           + _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, b"decoy"))
+    feed_headers(st, 1, blk)
+    out = st.feed([hw.H2Frame(0, hw.FRAME_DATA, 0, 1,
+                              _grpc(_bk_newcontainer(net=hw.NETMODE_HOST)))],
+                  from_client=True, now=2.0)
+    check("build id: a duplicated header cannot aim the rule at a grant "
+          "set the daemon never used", out == [])
+
+
+def test_buildkit_h2c_data_sink():
+    def conn(armory=None):
+        return hw.H2ConnectionState(
+            "f", synced=True,
+            buildkit_armory=armory if armory is not None
+            else hw.BuildkitArmory(),
+            server_key="10.0.0.2:2375")
+
+    def hdr(st, sid, path, **kw):
+        blk = _bk_headers(path, **kw)
+        return st.feed([hw.H2Frame(len(blk), hw.FRAME_HEADERS,
+                                   hw.FLAG_END_HEADERS, sid, blk)],
+                       from_client=True, now=1.0)
+
+    def data(st, sid, payload, flags=0):
+        return st.feed([hw.H2Frame(len(payload), hw.FRAME_DATA, flags, sid,
+                                   payload)], from_client=True, now=2.0)
+
+    st = conn()
+    hdr(st, 1, hw.BUILDKIT_SOLVE)
+    check("sink: a BuildKit stream gets a buffer",
+          st.streams[1].grpc_buf is not None
+          and st.streams[1].grpc_method == hw.BUILDKIT_SOLVE)
+    check("sink: the build id comes off the metadata header",
+          st.streams[1].build_id == BK_BUILD_ID)
+    data(st, 1, _grpc(_bk_solve([])))
+    hdr(st, 3, hw.BUILDKIT_NEWCONTAINER)
+    out = data(st, 3, _grpc(_bk_newcontainer(net=hw.NETMODE_HOST)))
+    check("sink: end to end over h2c frames fires",
+          [f.code for f in out] == ["HTTP-108"])
+
+    # An ordinary gRPC stream must cost no buffering at all.
+    st = conn()
+    hdr(st, 1, b"/some.other.Service/Method")
+    check("sink: a non-BuildKit gRPC stream gets no buffer",
+          st.streams.get(1) is None or st.streams[1].grpc_buf is None)
+    check("sink: DATA on an unbuffered stream is ignored",
+          data(st, 1, _grpc(_bk_newcontainer(net=hw.NETMODE_HOST))) == [])
+    check("sink: DATA on an unknown stream is ignored",
+          data(st, 99, _grpc(b"x")) == [])
+
+    # A message split across two DATA frames must still decode.
+    st = conn()
+    hdr(st, 1, hw.BUILDKIT_SOLVE)
+    data(st, 1, _grpc(_bk_solve([])))
+    hdr(st, 3, hw.BUILDKIT_NEWCONTAINER)
+    whole = _grpc(_bk_newcontainer(net=hw.NETMODE_HOST))
+    check("sink: the first half of a message yields nothing yet",
+          data(st, 3, whole[:4]) == [])
+    out = data(st, 3, whole[4:])
+    check("sink: a message split across DATA frames still decodes",
+          [f.code for f in out] == ["HTTP-108"])
+
+    # Two messages in one DATA frame.
+    st = conn()
+    hdr(st, 1, hw.BUILDKIT_SOLVE)
+    data(st, 1, _grpc(_bk_solve([])))
+    hdr(st, 3, hw.BUILDKIT_EXECPROCESS)
+    pair = (_grpc(_bk_exec(init=False))
+            + _grpc(_bk_exec(sec=hw.SECURITYMODE_INSECURE)))
+    out = data(st, 3, pair)
+    check("sink: two messages in one DATA frame are both read",
+          [f.code for f in out] == ["HTTP-108"])
+
+    # DATA padding (RFC 9113 6.1).
+    st = conn()
+    hdr(st, 1, hw.BUILDKIT_SOLVE)
+    body = _grpc(_bk_solve([]))
+    data(st, 1, bytes([4]) + body + b"\x00" * 4, flags=hw.FLAG_PADDED)
+    hdr(st, 3, hw.BUILDKIT_NEWCONTAINER)
+    pb = _grpc(_bk_newcontainer(net=hw.NETMODE_HOST))
+    out = data(st, 3, bytes([3]) + pb + b"\x00" * 3, flags=hw.FLAG_PADDED)
+    check("sink: padded DATA frames are stripped before framing",
+          [f.code for f in out] == ["HTTP-108"])
+    # A pad length past the end of the frame is a connection error, and
+    # must yield nothing. Python's negative slicing makes this a real trap:
+    # with a 10-octet payload declaring 11 octets of padding, end is -1 and
+    # data[1:-1] is eight octets of attacker bytes rather than empty.
+    for pad, body, label in ((200, b"ab", "far past the end"),
+                             (11, b"X" * 9, "one past the end"),
+                             (9, b"X" * 9, "exactly the remainder"),
+                             (10, b"X" * 9, "the whole frame")):
+        frame = hw.H2Frame(len(body) + 1, hw.FRAME_DATA, hw.FLAG_PADDED, 1,
+                           bytes([pad]) + body)
+        check(f"strip_data_padding: a pad length {label} yields nothing, "
+              "not a wrapped slice",
+              hw.strip_data_padding(frame) == b"")
+    # And one octet short of that, where the padding is legal.
+    frame = hw.H2Frame(11, hw.FRAME_DATA, hw.FLAG_PADDED, 1,
+                       bytes([8]) + b"XY" + b"\x00" * 8)
+    check("strip_data_padding: legal padding leaves the application bytes",
+          hw.strip_data_padding(frame) == b"XY")
+    check("strip_data_padding: unpadded frame is returned whole",
+          hw.strip_data_padding(hw.H2Frame(2, hw.FRAME_DATA, 0, 1, b"ab"))
+          == b"ab")
+    check("strip_data_padding: an empty padded frame yields nothing",
+          hw.strip_data_padding(hw.H2Frame(0, hw.FRAME_DATA, hw.FLAG_PADDED,
+                                           1, b"")) == b"")
+
+    # A compressed message is skipped rather than guessed at.
+    st = conn()
+    hdr(st, 1, hw.BUILDKIT_SOLVE)
+    data(st, 1, _grpc(_bk_solve([])))
+    hdr(st, 3, hw.BUILDKIT_NEWCONTAINER)
+    out = data(st, 3, _grpc(_bk_newcontainer(net=hw.NETMODE_HOST), flag=1))
+    check("sink: a compressed message is skipped, a stated evasion route",
+          out == [])
+
+    # Buffer budget: exhausting it costs a detection, never invents one.
+    st = conn()
+    st.grpc_budget = 8
+    hdr(st, 1, hw.BUILDKIT_SOLVE)
+    data(st, 1, _grpc(_bk_solve([b"x" * 64])))
+    check("sink: a payload past the budget saturates the stream",
+          st.streams[1].grpc_saturated)
+    check("sink: a saturated stream records no grant",
+          st.buildkit_armory.granted("10.0.0.2:2375", BK_BUILD_ID) is None)
+    hdr(st, 3, hw.BUILDKIT_NEWCONTAINER)
+    check("sink: an unrecorded Solve leaves the gateway leg silent",
+          data(st, 3, _grpc(_bk_newcontainer(net=hw.NETMODE_HOST))) == [])
+
+    # The budget is returned as messages are consumed, so a long session
+    # does not leak it away.
+    st = conn()
+    start = st.grpc_budget
+    hdr(st, 1, hw.BUILDKIT_SOLVE)
+    for _ in range(50):
+        data(st, 1, _grpc(_bk_solve([])))
+    check("sink: consumed bytes are returned to the budget",
+          st.grpc_budget == start)
+
+    # Bad gRPC framing stops the stream without reporting anything.
+    st = conn()
+    hdr(st, 1, hw.BUILDKIT_NEWCONTAINER)
+    out = data(st, 1, b"\x07" + (3).to_bytes(4, "big") + b"abc")
+    check("sink: a bad compressed flag stops the stream quietly", out == [])
+    check("sink: the stream is marked saturated after a framing defect",
+          st.streams[1].grpc_saturated)
+    check("sink: the budget is returned when a stream is abandoned",
+          st.grpc_budget == hw.BUILDKIT_BUFFER_BUDGET)
+
+    # A BuildKit path on a stream that is not gRPC is not a gRPC stream.
+    st = conn()
+    hdr(st, 1, hw.BUILDKIT_SOLVE, ctype=b"text/plain")
+    check("sink: a BuildKit path without a gRPC content-type gets no buffer",
+          st.streams.get(1) is None or st.streams[1].grpc_buf is None)
+    # Server-direction DATA is not a request.
+    st = conn()
+    hdr(st, 1, hw.BUILDKIT_SOLVE)
+    data(st, 1, _grpc(_bk_solve([])))
+    st2sid = 3
+    hdr(st, st2sid, hw.BUILDKIT_NEWCONTAINER)
+    out = st.feed([hw.H2Frame(0, hw.FRAME_DATA, 0, st2sid,
+                              _grpc(_bk_newcontainer(net=hw.NETMODE_HOST)))],
+                  from_client=False, now=3.0)
+    check("sink: server-direction DATA is not read as a request",
+          "HTTP-108" not in codes(out))
+
+
+def test_buildkit_h2c_upgrade_ordering():
+    """The client preface arrives AFTER the 101, not before.
+
+    This is the ordering a real `POST /grpc` upgrade uses and the one a
+    captured buildx session showed: the client sends the upgrade request,
+    the server answers 101 Switching Protocols, and only THEN does the
+    client send the HTTP/2 connection preface followed by its frames.
+    Code that strips the preface when the 101 is seen strips an empty
+    buffer, leaving "PRI * HTTP/2.0" at the head of the frame parser where
+    it reads as a bogus frame and every real client frame is lost. Every
+    other h2c test in this suite uses the prior-knowledge ordering, so
+    this is the one that covers the upgrade path.
+    """
+    def hdr_block(path, build_id=None):
+        blk = (_hpack_literal(b":method", b"POST")
+               + _hpack_literal(b":scheme", b"http")
+               + _hpack_literal(b":path", path)
+               + _hpack_literal(b":authority", b"dockerd:2375")
+               + _hpack_literal(b"content-type", b"application/grpc")
+               + _hpack_literal(b"te", b"trailers"))
+        if build_id is not None:
+            blk += _hpack_literal(hw.BUILDKIT_BUILDID_HEADER, build_id)
+        return blk
+
+    w = hw.HttpWatch()
+    c, s, port = "10.0.0.9", "10.0.0.2", 2375
+    # 1. client upgrade request
+    w.feed("u", c, s, port,
+           b"POST /grpc HTTP/1.1\r\nHost: d\r\n"
+           b"Connection: Upgrade\r\nUpgrade: h2c\r\n\r\n", True, now=1.0)
+    # 2. server 101
+    w.feed("u", c, s, port,
+           b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+           b"Upgrade: h2c\r\n\r\n", False, now=1.0)
+    # 3. NOW the client sends preface + SETTINGS + the Solve (no build-id
+    #    header on the Solve, as on real traffic; its Ref is the build id)
+    solve = _grpc(_bk_solve([], ref=BK_BUILD_ID))
+    w.feed("u", c, s, port,
+           hw.H2_PREFACE + _h2_frame_bytes(hw.FRAME_SETTINGS, 0, 0, b"")
+           + _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, 1,
+                             hdr_block(hw.BUILDKIT_SOLVE))
+           + _h2_frame_bytes(hw.FRAME_DATA, 0, 1, solve), True, now=1.0)
+    # 4. the gateway leg, tagged with the build id, asks for NetMode HOST
+    out = w.feed("u", c, s, port,
+                 _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, 3,
+                                 hdr_block(hw.BUILDKIT_NEWCONTAINER,
+                                           BK_BUILD_ID))
+                 + _h2_frame_bytes(hw.FRAME_DATA, 0, 3,
+                                   _grpc(_bk_newcontainer(
+                                       net=hw.NETMODE_HOST))), True, now=2.0)
+    check("HTTP-108 upgrade: preface after the 101 still parses, and the "
+          "correlation fires end to end", "HTTP-108" in codes(out))
+
+    # The same ordering, split so the preface lands in its own segment -
+    # the frame feeder must hold a partial preface rather than parse it.
+    w2 = hw.HttpWatch()
+    w2.feed("v", c, s, port,
+            b"POST /grpc HTTP/1.1\r\nHost: d\r\nConnection: Upgrade\r\n"
+            b"Upgrade: h2c\r\n\r\n", True, now=1.0)
+    w2.feed("v", c, s, port,
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\n"
+            b"Connection: Upgrade\r\n\r\n", False, now=1.0)
+    w2.feed("v", c, s, port, hw.H2_PREFACE[:10], True, now=1.0)
+    w2.feed("v", c, s, port, hw.H2_PREFACE[10:]
+            + _h2_frame_bytes(hw.FRAME_SETTINGS, 0, 0, b""), True, now=1.0)
+    w2.feed("v", c, s, port,
+            _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, 1,
+                            hdr_block(hw.BUILDKIT_SOLVE))
+            + _h2_frame_bytes(hw.FRAME_DATA, 0, 1, solve), True, now=1.0)
+    out = w2.feed("v", c, s, port,
+                  _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, 3,
+                                  hdr_block(hw.BUILDKIT_NEWCONTAINER,
+                                            BK_BUILD_ID))
+                  + _h2_frame_bytes(hw.FRAME_DATA, 0, 3,
+                                    _grpc(_bk_newcontainer(
+                                        net=hw.NETMODE_HOST))), True, now=2.0)
+    check("HTTP-108 upgrade: a preface split across segments is held, not "
+          "mis-parsed", "HTTP-108" in codes(out))
+
+
+def test_buildkit_solve_has_no_build_id_header():
+    """The Solve is keyed on its Ref, because it carries no build-id header.
+
+    On real traffic buildx tags only the LLBBridge calls with the build-id
+    metadata; Control/Solve has none, and its Ref is the join key (the same
+    value client/build.go hands the gateway client). So a Solve fed with no
+    build_id must still seed the armory under its Ref, and a gateway leg
+    whose header equals that Ref must correlate.
+    """
+    a = hw.BuildkitArmory()
+    # Solve: no build_id argument at all, Ref carries the id
+    hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE,
+                              _bk_solve([], ref=b"build-xyz"),
+                              None, a, "10.0.0.2:2375")
+    check("HTTP-108: a header-less Solve is recorded under its Ref",
+          a.granted("10.0.0.2:2375", b"build-xyz") == frozenset())
+    out = hw.check_buildkit_gateway(
+        hw.BUILDKIT_NEWCONTAINER, _bk_newcontainer(net=hw.NETMODE_HOST),
+        b"build-xyz", a, "10.0.0.2:2375", flow_id="f")
+    check("HTTP-108: the gateway leg correlates to that Ref by its header",
+          [f.code for f in out] == ["HTTP-108"])
+    # A Solve with an empty Ref seeds nothing: there is no id to key on.
+    a2 = hw.BuildkitArmory()
+    hw.check_buildkit_gateway(hw.BUILDKIT_SOLVE, _bk_solve([], ref=b""),
+                              None, a2, "10.0.0.2:2375")
+    check("HTTP-108: a Solve with an empty Ref records no grant",
+          not a2.grants)
+
+
+def test_buildkit_end_to_end():
+    def feed(w, sid, path, payload, now, build_id=BK_BUILD_ID):
+        blk = _bk_headers(path, build_id=build_id)
+        wire = (_h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, sid,
+                                blk)
+                + _h2_frame_bytes(hw.FRAME_DATA, 0, sid, _grpc(payload)))
+        return w.feed("bk", "10.0.0.9", "10.0.0.2", 2375, wire, True, now=now)
+
+    w = hw.HttpWatch()
+    w.feed("bk", "10.0.0.9", "10.0.0.2", 2375, hw.H2_PREFACE, True, now=1.0)
+    feed(w, 1, hw.BUILDKIT_SOLVE, _bk_solve([]), 1.0)
+    out = feed(w, 3, hw.BUILDKIT_NEWCONTAINER,
+               _bk_newcontainer(net=hw.NETMODE_HOST), 2.0)
+    check("HTTP-108 e2e: fires through the analyzer over h2c",
+          "HTTP-108" in codes(out))
+    hits = [f for f in out if f.code == "HTTP-108"]
+    check("HTTP-108 e2e: transport recorded as h2c",
+          hits and hits[0].evidence["transport"] == "h2c")
+
+    # The armory is per-analyzer, so a reconnect inside one build keeps the
+    # grant: buildx issues Solve and the gateway calls on one connection,
+    # but losing the grant on a reconnect would silence the rule.
+    w2 = hw.HttpWatch()
+    w2.feed("c1", "10.0.0.9", "10.0.0.2", 2375, hw.H2_PREFACE, True, now=1.0)
+    blk = _bk_headers(hw.BUILDKIT_SOLVE)
+    w2.feed("c1", "10.0.0.9", "10.0.0.2", 2375,
+            _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, 1, blk)
+            + _h2_frame_bytes(hw.FRAME_DATA, 0, 1, _grpc(_bk_solve([]))),
+            True, now=1.0)
+    w2.feed("c2", "10.0.0.9", "10.0.0.2", 2375, hw.H2_PREFACE, True, now=2.0)
+    blk = _bk_headers(hw.BUILDKIT_NEWCONTAINER)
+    out = w2.feed("c2", "10.0.0.9", "10.0.0.2", 2375,
+                  _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, 1,
+                                  blk)
+                  + _h2_frame_bytes(hw.FRAME_DATA, 0, 1,
+                                    _grpc(_bk_newcontainer(
+                                        net=hw.NETMODE_HOST))),
+                  True, now=2.0)
+    check("HTTP-108 e2e: the grant survives a reconnect inside one build",
+          "HTTP-108" in codes(out))
+
+    check("HTTP-108: catalogued against CVE-2024-23653",
+          hw.FINDING_REGISTRY["HTTP-108"].cves == ("CVE-2024-23653",))
+    check("HTTP-108: tier F",
+          hw.FINDING_REGISTRY["HTTP-108"].tier == "F")
+    check("HTTP-108: is an attack-class code, so it dedups per pair",
+          "HTTP-108" in hw.ATTACK_CODES)
 
 
 def main():

@@ -10,9 +10,9 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **511** distinct CVE IDs
-- **421** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
-- **81** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
+- **514** distinct CVE IDs
+- **422** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **83** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
 - Range **CVE-1999-0113** → **CVE-2026-132825**
@@ -40,7 +40,7 @@ detector works is in [nettools.md](nettools.md).
 | 2021 | 51 |
 | 2022 | 41 |
 | 2023 | 57 |
-| 2024 | 67 |
+| 2024 | 70 |
 | 2025 | 56 |
 | 2026 | 79 |
 
@@ -66,7 +66,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 |
 | EIGRP Watch | 3 |
 | FTP Watch | 3 |
-| HTTP Watch | 73 |
+| HTTP Watch | 76 |
 | ICMP Watch | 3 |
 | IGMP / MLD Watch | 3 |
 | IPsec / IKE Watch | 5 |
@@ -433,6 +433,9 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2024-21593](https://nvd.nist.gov/vuln/detail/CVE-2024-21593) |  | context only | SR-MPLS Watch | — |
 | [CVE-2024-21618](https://nvd.nist.gov/vuln/detail/CVE-2024-21618) |  | detected | LLDP Watch | — |
 | [CVE-2024-21626](https://nvd.nist.gov/vuln/detail/CVE-2024-21626) | runc Leaky Vessels | detected | HTTP Watch | — |
+| [CVE-2024-23651](https://nvd.nist.gov/vuln/detail/CVE-2024-23651) |  | context only | HTTP Watch | — |
+| [CVE-2024-23652](https://nvd.nist.gov/vuln/detail/CVE-2024-23652) |  | context only | HTTP Watch | — |
+| [CVE-2024-23653](https://nvd.nist.gov/vuln/detail/CVE-2024-23653) | BuildKit gateway entitlement bypass (Leaky Vessels) | detected | HTTP Watch | — |
 | [CVE-2024-26304](https://nvd.nist.gov/vuln/detail/CVE-2024-26304) |  | detected | Aruba Guard | — |
 | [CVE-2024-26305](https://nvd.nist.gov/vuln/detail/CVE-2024-26305) |  | detected | Aruba Guard | — |
 | [CVE-2024-27913](https://nvd.nist.gov/vuln/detail/CVE-2024-27913) |  | context only | OSPF Watch, SR-MPLS Watch | — |

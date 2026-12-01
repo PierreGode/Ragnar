@@ -4,6 +4,16 @@
 
 ### 2026-12-01
 
+#### feat(net): HTTP Watch v10 — BuildKit gateway entitlement bypass (Leaky Vessels CVE-2024-23653)
+*branch `feature/http-watch-v10`*
+
+- **HTTP Watch v10** (engine re-vendored, 57 → 58 codes) follows the Docker daemon's **BuildKit** gRPC traffic, which runs as cleartext HTTP/2 on `POST /grpc` on the same 2375 / 4243 ports as the REST API. New **`HTTP-108`** (critical) — the **BuildKit gateway entitlement bypass** (`CVE-2024-23653`, the third Leaky Vessels CVE): a build is granted `network.host` / `security.insecure` when it starts (its `Solve`), and an interactive container in that build asking for host networking or insecure mode it was never granted is flagged. A build that was granted those modes is not flagged (the mode alone is a legitimate `docker build --allow` option), and a build whose start was not captured is not judged — an unknown grant set is never treated as an empty one. Messages are read with a bounded protobuf field reader; the process argv / environment in the request are never read.
+- The other two BuildKit Leaky Vessels CVEs (`CVE-2024-23651` cache-mount race, `CVE-2024-23652` teardown traversal) have no request shape a conforming client never sends; they are named as context only.
+- **Result + card:** a new `buildkit` block lists the builds whose `Solve` was seen (daemon and granted entitlements — the builds HTTP-108 can judge; build ids are left out), shown as a line on the card.
+- **CVE index 511 / 421 / 81 → 514 / 422 / 83** (detected / context): +1 detected, +2 context.
+- **Validation:** vendored self-test 2914/2914; conformance 737/737 (field numbers, enum values and the `validateEntitlements` patch read from a BuildKit v0.12.5 checkout); dual-stack parity 608/608; cross-check 1144/1144 with the same 17 skips as v9 — the new oracles all ran: Google's protobuf runtime over BuildKit's own `.proto` files (112), Go's `protowire` over a mostly-invalid corpus (62), the schema against the vendor `.proto` (13), plus moby's AuthZ gate (44). The drop's **real `dockerd` + `buildx` captures** replayed through `do_http_watch`: with Ragnar's default ports the session is read (both `Solve` grants decoded, `HTTP-103` + h2c noted) and **no HTTP-108** fires on that legitimately privileged build; with the engine's own default ports nothing is dissected at all. Adapter suite 93 → 104 scenarios (both gateway legs, IPv6, and silence for a granted build, unseen `Solve`, missing build id, a compressed message and a `Solve` on another daemon, plus a pcap leg over IPv6 with a Hop-by-Hop header on 2375); all 62 Detector Self-Test suites green; reverting the Docker default ports or treating an unknown grant set as empty each breaks the intended scenarios. Live: a real `tcpdump` capture on loopback of a BuildKit h2c session raised `HTTP-108` (critical). Card checked at 390 px and 1000 px, no horizontal overflow.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 #### feat(net): HTTP Watch v9 — the Docker Engine API (Leaky Vessels, AuthZ plugin bypass)
 *branch `feature/http-watch-v9`*
 
