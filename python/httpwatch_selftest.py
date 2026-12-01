@@ -2231,15 +2231,17 @@ def test_struts_attack_dedup():
                               "HTTP-092", "HTTP-093", "HTTP-094",
                               "HTTP-095", "HTTP-096", "HTTP-097",
                               "HTTP-098", "HTTP-099",
-                              "HTTP-100", "HTTP-101"})
+                              "HTTP-100", "HTTP-101",
+                              "HTTP-104", "HTTP-105", "HTTP-106",
+                              "HTTP-107"})
     check("attack dedup: and no posture code is",
           not (hw.ATTACK_CODES & {"HTTP-045", "HTTP-048", "HTTP-060",
-                                  "HTTP-102"}))
+                                  "HTTP-102", "HTTP-103"}))
     # HTTP-102 is server-scoped posture: it belongs to the per-server
     # dedup, not the per-client attack dedup, or one CA would emit a
     # finding for every host that enrolls against it.
     check("posture dedup: the server-scoped codes and no others",
-          hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102"})
+          hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102", "HTTP-103"})
     check("posture dedup: disjoint from the attack codes",
           not (hw.POSTURE_DEDUP_CODES & hw.ATTACK_CODES))
 
@@ -2262,7 +2264,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 52 codes", len(hw.FINDING_REGISTRY) == 52)
+    check("registry: 57 codes", len(hw.FINDING_REGISTRY) == 57)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -2593,8 +2595,15 @@ def test_php_cookie_r2_escapes():
     out, _ = php_feed([php_response(small)])
     check("HTTP-048 R2: never standalone below the threshold",
           not codes(out))
+    # R2 is a sub-signal of HTTP-048, never a code. This used to be written
+    # as "no registry name contains 'escape'", which was a fair proxy while
+    # no other rule used the word - until HTTP-104 arrived as
+    # docker_host_escape_request, where "escape" means leaving a container
+    # rather than a percent-escape ratio. Naming the one legitimate holder
+    # keeps the guard sharp: a new R2 code would still fail this.
     check("HTTP-048 R2: has no finding code of its own",
-          not any("escape" in d.name for d in hw.FINDING_REGISTRY.values()))
+          {d.name for d in hw.FINDING_REGISTRY.values()
+           if "escape" in d.name} == {"docker_host_escape_request"})
 
 
 def test_php_cookie_evidence_discipline():
@@ -6349,8 +6358,8 @@ def test_adcs_posture_dedup():
     other = w.feed("d", "10.0.0.1", "10.0.0.8", 80, req, True, now=4.0)
     check("102: another CA reports separately", "HTTP-102" in codes(other))
     # HTTP-048 must not share HTTP-102's bucket.
-    check("102: the two posture codes are keyed apart",
-          hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102"})
+    check("102: the posture codes are keyed apart",
+          hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102", "HTTP-103"})
 
 
 def test_adcs_end_to_end():
@@ -6423,6 +6432,713 @@ def test_adcs_h2c():
     check("adcs h2c: posture still fires", "HTTP-102" in codes(got))
     check("adcs h2c: an unrelated path is silent",
           codes(h2(b"/favicon.ico", _auth(_ntlm_type3()))) == [])
+
+
+# ---------------------------------------------------------------------------
+# HTTP-103..107: Docker Engine API over cleartext
+# ---------------------------------------------------------------------------
+
+DOCKER_JSON = b"application/json"
+
+
+def _dk_triad(version=b"26.1.4", extra=b""):
+    return (b"HTTP/1.1 200 OK\r\nServer: Docker/" + version + b" (linux)\r\n"
+            b"Api-Version: 1.45\r\nOstype: linux\r\n" + extra
+            + b"Content-Length: 0\r\n\r\n")
+
+
+def _dk_req(target=b"/v1.45/containers/create", method=b"POST", body=b"",
+            ctype=DOCKER_JSON, chunked=False, extra=b""):
+    head = method + b" " + target + b" HTTP/1.1\r\nHost: dockerhost\r\n"
+    if ctype:
+        head += b"Content-Type: " + ctype + b"\r\n"
+    head += extra
+    if chunked:
+        framed = b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body) if body \
+            else b"0\r\n\r\n"
+        return head + b"Transfer-Encoding: chunked\r\n\r\n" + framed
+    return (head + b"Content-Length: " + str(len(body)).encode()
+            + b"\r\n\r\n" + body)
+
+
+def _dk_body(**kw):
+    import json as _json
+    return _json.dumps(kw).encode()
+
+
+def _dk_run(messages, port=2375, cfg=None):
+    """Feed a sequence of (payload, from_client) to one analyzer."""
+    w = hw.HttpWatch(cfg=cfg or hw.WATCH_DEFAULTS)
+    out = []
+    for i, (payload, from_client) in enumerate(messages):
+        out.extend(w.feed("dk%d" % i, "10.0.0.5", "10.0.0.9", port,
+                          payload, from_client, now=1.0 + i))
+    return out, w
+
+
+def _dk_armed(request, port=2375, cfg=None, version=b"26.1.4"):
+    return _dk_run([(_dk_triad(version), False), (request, True)],
+                   port=port, cfg=cfg)
+
+
+DOCKER_ATTACK_CODES = ("HTTP-104", "HTTP-105", "HTTP-106", "HTTP-107")
+
+
+def _dk_armory():
+    """An armory with one server already armed by a response triad."""
+    a = hw.DockerArmory()
+    a.arm("10.0.0.9:2375", "response_triad", (26, 1, 4))
+    return a
+
+
+def _dk_quiet(out):
+    """The Docker ATTACK codes a run produced.
+
+    HTTP-103 is deliberately not counted: arming a server is a correct
+    posture finding and is expected in every armed run, so a negative test
+    asserts that no attack code fired rather than that nothing did.
+    """
+    return [c for c in codes(out) if c in DOCKER_ATTACK_CODES]
+
+
+def test_docker_fold():
+    f = hw.docker_fold
+    check("docker fold: ascii folds to upper", f("workingdir") == "WORKINGDIR")
+    check("docker fold: mixed case folds", f("WoRkInGdIr") == "WORKINGDIR")
+    # The two runes that Go's foldRune maps into ASCII, and only those. The
+    # set was enumerated across all of Unicode, so this is a closed list.
+    check("docker fold: U+212A KELVIN folds to K",
+          f("WorKingdir") == "WORKINGDIR")
+    check("docker fold: U+017F LONG S folds to S",
+          f("Bindſ") == "BINDS")
+    # And nothing else does. U+0131 DOTLESS I is the measured counter-example:
+    # a parser that folded every lookalike would over-match here.
+    check("docker fold: U+0131 DOTLESS I does NOT fold to i",
+          f("workıngdir") != "WORKINGDIR")
+    check("docker fold: U+0131 is left as itself",
+          f("workıngdir") == "WORKıNGDIR")
+    check("docker fold: a Cyrillic lookalike does not fold",
+          f("АBC") != "ABC")
+    check("docker fold: the fold table holds exactly two runes",
+          set(hw.DOCKER_FOLD_RUNES) == {0x212A, 0x017F})
+
+
+def test_docker_json_decode():
+    d = hw.docker_json_decode
+    val, err = d(b'{"WorkingDir":"/app"}')
+    check("docker decode: a clean object decodes", val == {"WorkingDir": "/app"}
+          and err is None)
+    # Python and Go agree: the last of two identical keys wins.
+    val, err = d(b'{"WorkingDir":"/app","WorkingDir":"/proc/self/fd/7"}')
+    check("docker decode: last duplicate key wins",
+          val["WorkingDir"] == "/proc/self/fd/7")
+    # Escapes are decoded, so a byte match on the raw body would miss these.
+    val, _ = d(rb'{"WorkingDir":"\/proc\/self\/fd\/7"}')
+    check("docker decode: escaped solidus decodes",
+          val["WorkingDir"] == "/proc/self/fd/7")
+    val, _ = d(rb'{"WorkingDir":"/proc/self/fd/7"}')
+    check("docker decode: \\u escapes decode",
+          val["WorkingDir"] == "/proc/self/fd/7")
+    # moby's dec.More(): content after the first value is a 400.
+    val, err = d(b'{"a":1} {"b":2}')
+    check("docker decode: trailing content is the daemon's 400",
+          err == "unexpected_content_after_json")
+    check("docker decode: and the first value is still returned",
+          val == {"a": 1})
+    val, err = d(b'{"WorkingDir":')
+    check("docker decode: a truncated body is a decode error",
+          err and err.startswith("decode_error"))
+    val, err = d(b'{"a":1,}')
+    check("docker decode: a trailing comma is a decode error",
+          err and err.startswith("decode_error"))
+    check("docker decode: leading whitespace is fine",
+          d(b'  \t\n{"a":1}')[1] is None)
+
+
+def test_docker_go_field():
+    g = hw.docker_go_field
+    check("docker field: exact match", g({"WorkingDir": "/a"}, "WorkingDir")
+          == ("/a", True))
+    check("docker field: case-insensitive", g({"workingdir": "/a"},
+                                              "WorkingDir") == ("/a", True))
+    check("docker field: Kelvin key matches",
+          g({"WorKingdir": "/a"}, "WorkingDir") == ("/a", True))
+    check("docker field: absent reports not present",
+          g({"Other": 1}, "WorkingDir") == (None, False))
+    check("docker field: a non-dict is not present",
+          g(["x"], "WorkingDir") == (None, False))
+    # Go walks the object's keys in order and assigns each to the field it
+    # maps to, so a LATER case-variant key overwrites an earlier exact one.
+    # Measured: this body decodes to the second value.
+    check("docker field: a later case-variant wins over an earlier exact",
+          g({"WorkingDir": "/app", "workingdir": "/proc/self/fd/7"},
+            "WorkingDir") == ("/proc/self/fd/7", True))
+    check("docker field: and the order is document order, not sorted",
+          g({"workingdir": "/proc/self/fd/7", "WorkingDir": "/app"},
+            "WorkingDir") == ("/app", True))
+
+    t = hw.docker_go_typed
+    check("docker typed: a bool reads", t({"Privileged": True},
+                                          "Privileged", bool) == (True, None))
+    check("docker typed: a string where a bool belongs is a type error",
+          t({"Privileged": "yes"}, "Privileged", bool)[1] is not None)
+    check("docker typed: a number where a bool belongs is a type error",
+          t({"Privileged": 1}, "Privileged", bool)[1] is not None)
+    check("docker typed: a number where a string belongs is a type error",
+          t({"WorkingDir": 42}, "WorkingDir", str)[1] is not None)
+    check("docker typed: an object where an array belongs is a type error",
+          t({"Binds": {}}, "Binds", list)[1] is not None)
+    check("docker typed: null is absent, not a type error",
+          t({"HostConfig": None}, "HostConfig", dict) == (None, None))
+
+
+def test_docker_proc_fd_reference():
+    r = hw.docker_proc_fd_reference
+    check("105: the plain leaked descriptor",
+          r("/proc/self/fd/7") == "/proc/self/fd/7")
+    # THE load-bearing case. path.Clean turns this into "/proc", so a
+    # cleaned-containment test - which the preflight asked for - drops the
+    # canonical Leaky Vessels escape. Matching on the REFERENCE keeps it.
+    check("105: the escape payload with a .. walk is caught",
+          r("/proc/self/fd/7/../../..") == "/proc/self/fd/7")
+    check("105: a deeper .. walk is caught",
+          r("/proc/self/fd/7/../../../../../..") == "/proc/self/fd/7")
+    check("105: harmless syntax is normalised",
+          r("//proc/self/fd/7") == "/proc/self/fd/7"
+          and r("/proc/./self/fd/7") == "/proc/self/fd/7"
+          and r("/proc/self//fd//7") == "/proc/self/fd/7"
+          and r("/proc/self/fd/7/") == "/proc/self/fd/7")
+    check("105: a subdirectory under the descriptor is caught",
+          r("/proc/self/fd/7/subdir") == "/proc/self/fd/7")
+    check("105: a multi-digit descriptor is caught",
+          r("/proc/self/fd/1024") == "/proc/self/fd/1024")
+    check("105: a zero-padded descriptor is caught",
+          r("/proc/self/fd/07") == "/proc/self/fd/07")
+    check("105: /proc/thread-self/fd is the same descriptor by another name",
+          r("/proc/thread-self/fd/3") == "/proc/thread-self/fd/3")
+    # Negatives.
+    check("105: the fd directory itself is not a descriptor",
+          r("/proc/self/fd") is None)
+    check("105: a non-numeric descriptor is not one",
+          r("/proc/self/fd/x") is None)
+    check("105: a lookalike directory does not match",
+          r("/proc/self/fdx/7") is None)
+    check("105: another process's fd is out of scope",
+          r("/proc/1/fd/7") is None)
+    # Linux paths are case-sensitive, so the upper-case spelling names
+    # nothing and must not be reported.
+    check("105: an upper-case path names nothing on Linux",
+          r("/PROC/SELF/FD/7") is None)
+    check("105: a relative path cannot name the host's /proc",
+          r("proc/self/fd/7") is None)
+    check("105: an ordinary working directory is silent",
+          r("/app") is None and r("/usr/src/app") is None)
+    check("105: empty and None are silent", r("") is None and r(None) is None)
+
+
+def test_docker_host_paths():
+    b = hw.docker_bind_host_side
+    check("104: the host side of a bind is before the first colon",
+          b("/:/host:ro") == "/")
+    check("104: a socket bind reads its host side",
+          b("/var/run/docker.sock:/var/run/docker.sock") == "/var/run/docker.sock")
+    check("104: a named volume has no host side", b("myvol") is None)
+    d = hw.docker_dangerous_host_path
+    check("104: the host root is a takeover", d("/") == "host_root")
+    check("104: a normalised host root too", d("//") == "host_root"
+          and d("/.") == "host_root")
+    check("104: /var/run/docker.sock is the daemon socket",
+          d("/var/run/docker.sock") == "docker_socket")
+    check("104: /run/docker.sock is the same socket",
+          d("/run/docker.sock") == "docker_socket")
+    check("104: an ordinary host path is not a takeover",
+          d("/srv/data") is None and d("/var/run/other.sock") is None)
+    check("104: a relative source is not a host path", d("app") is None)
+
+
+def test_docker_canonical_host():
+    c = hw.docker_canonical_host
+    # The arming key: two spellings of one address must arm one server.
+    check("docker key: a compressed v6 literal is canonical",
+          c("2001:db8::1") == "2001:db8::1")
+    check("docker key: leading zeros and zero runs canonicalise",
+          c("2001:0db8:0:0::1") == "2001:db8::1")
+    check("docker key: a fully expanded literal canonicalises",
+          c("2001:0db8:0000:0000:0000:0000:0000:0001") == "2001:db8::1")
+    check("docker key: brackets are stripped",
+          c("[2001:db8::1]") == "2001:db8::1")
+    check("docker key: loopback", c("::1") == "::1")
+    check("docker key: all zeros", c("::") == "::")
+    check("docker key: upper-case hex lowercases",
+          c("2001:DB8::ABCD") == "2001:db8::abcd")
+    check("docker key: a zone id is kept",
+          c("fe80::1%eth0") == "fe80::1%eth0")
+    check("docker key: an embedded v4 tail expands",
+          c("::ffff:192.0.2.1") == "::ffff:c000:201")
+    check("docker key: v4 passes through", c("10.0.0.9") == "10.0.0.9")
+    check("docker key: a hostname lowercases", c("Docker.Local")
+          == "docker.local")
+    check("docker key: the key carries the port",
+          hw.docker_server_key("2001:0db8::1", 2375) == "2001:db8::1:2375")
+    check("docker key: two spellings give one key",
+          hw.docker_server_key("2001:db8::1", 2375)
+          == hw.docker_server_key("2001:0db8:0:0::1", 2375))
+
+
+def test_docker_version_screen():
+    v = hw.docker_parse_engine_version
+    check("103: the engine version parses",
+          v(b"Docker/26.1.4 (linux)") == (26, 1, 4))
+    check("103: a two-part version pads",
+          v(b"Docker/27.1 (linux)") == (27, 1, 0))
+    check("103: a build suffix is ignored",
+          v(b"Docker/24.0.7-ce (linux)") == (24, 0, 7))
+    check("103: a non-Docker server is not parsed",
+          v(b"nginx/1.25.3") is None)
+    check("103: the prefix is matched case-insensitively",
+          v(b"docker/27.1.1 (linux)") == (27, 1, 1))
+    s = hw.docker_authz_version_screen
+    # Fixed in 23.0.14, 25.0.6, 26.1.5, 27.1.1.
+    for ver, want, why in (
+            ((23, 0, 13), True, "below the 23.0 fix"),
+            ((23, 0, 14), False, "the 23.0 fix itself"),
+            ((24, 0, 7), True, "24.x reached EOL unfixed"),
+            ((25, 0, 5), True, "below the 25.0 fix"),
+            ((25, 0, 6), False, "the 25.0 fix itself"),
+            ((26, 1, 4), True, "below the 26.1 fix"),
+            ((26, 1, 5), False, "the 26.1 fix itself"),
+            ((27, 1, 0), True, "below the 27.1 fix"),
+            ((27, 1, 1), False, "the 27.1 fix itself"),
+            ((28, 0, 0), False, "later than every fix")):
+        check(f"103: screen {ver} is {want} ({why})", s(ver) is want)
+    check("103: an unreadable version screens as unknown", s(None) is None)
+
+
+def test_docker_route():
+    r = hw.docker_route
+    versioned = r(b"/v1.45/containers/create")
+    check("docker route: a versioned create is a create",
+          versioned["is_create"] and versioned["versioned"])
+    bare = r(b"/containers/create")
+    check("docker route: the bare form is the same route",
+          bare["is_create"] and not bare["versioned"])
+    check("docker route: and both normalise to one route",
+          versioned["route"] == bare["route"] == b"/containers/create")
+    check("docker route: an exec create is recognised",
+          r(b"/v1.45/containers/abc/exec")["is_exec_create"])
+    check("docker route: the auth endpoint is flagged",
+          r(b"/v1.45/auth")["is_auth_route"] and r(b"/auth")["is_auth_route"])
+    check("docker route: a create is not the auth endpoint",
+          not r(b"/v1.45/containers/create")["is_auth_route"])
+    check("docker route: a non-Docker path is not a Docker route",
+          not r(b"/api/v2/users")["looks_docker"])
+    check("docker route: the query is split off the path",
+          r(b"/containers/create?name=x")["path"] == b"/containers/create")
+    check("docker route: the raw target is kept whole",
+          r(b"/containers/create?x=/auth")["raw"]
+          == b"/containers/create?x=/auth")
+
+
+def test_docker_cleartext_posture():
+    out, _ = _dk_run([(_dk_triad(), False)])
+    hits = [f for f in out if f.code == "HTTP-103"]
+    check("103: the response triad arms and reports", len(hits) == 1)
+    check("103: it is high", hits[0].severity == hw.HIGH)
+    check("103: the engine version is carried",
+          hits[0].evidence["engine_version"] == "26.1.4")
+    check("103: and the version screen is set",
+          hits[0].evidence["authz_version_screen"] is True)
+    check("103: a fixed engine screens false",
+          [f for f in _dk_run([(_dk_triad(b"27.1.1"), False)])[0]
+           if f.code == "HTTP-103"][0].evidence["authz_version_screen"]
+          is False)
+    # All three headers are required: a server would have to forge the set.
+    for drop in (b"Server", b"Api-Version", b"Ostype"):
+        raw = b"".join(
+            line + b"\r\n" for line in _dk_triad().split(b"\r\n")
+            if not line.lower().startswith(drop.lower() + b":"))
+        out2, _ = _dk_run([(raw, False)])
+        check(f"103: without {drop.decode()} nothing is armed",
+              "HTTP-103" not in codes(out2))
+    check("103: a non-Docker server with the other two is silent",
+          "HTTP-103" not in codes(_dk_run([(
+              b"HTTP/1.1 200 OK\r\nServer: nginx/1.25.3\r\n"
+              b"Api-Version: 1.45\r\nOstype: linux\r\n"
+              b"Content-Length: 0\r\n\r\n", False)])[0]))
+
+    # Server-scoped, like HTTP-048: one per address:port per window, not one
+    # per request and not one per client.
+    w = hw.HttpWatch()
+    first = w.feed("a", "10.0.0.1", "10.0.0.9", 2375, _dk_triad(), False,
+                   now=1.0)
+    again = w.feed("b", "10.0.0.1", "10.0.0.9", 2375, _dk_triad(), False,
+                   now=2.0)
+    other_client = w.feed("c", "10.0.0.2", "10.0.0.9", 2375, _dk_triad(),
+                          False, now=3.0)
+    other_server = w.feed("d", "10.0.0.1", "10.0.0.8", 2375, _dk_triad(),
+                          False, now=4.0)
+    check("103: the first sighting reports", "HTTP-103" in codes(first))
+    check("103: a second on the same server is suppressed",
+          "HTTP-103" not in codes(again))
+    check("103: another client against the same daemon too",
+          "HTTP-103" not in codes(other_client))
+    check("103: another daemon reports separately",
+          "HTTP-103" in codes(other_server))
+
+
+def test_docker_host_escape():
+    def esc(**kw):
+        out, _ = _dk_armed(_dk_req(body=_dk_body(Image="alpine", **kw)))
+        return [f for f in out if f.code == "HTTP-104"]
+
+    hits = esc(HostConfig={"Privileged": True})
+    check("104: a privileged create is reported", len(hits) == 1)
+    check("104: privileged alone is high, not critical",
+          hits[0].severity == hw.HIGH)
+    check("104: PidMode host is reported",
+          len(esc(HostConfig={"PidMode": "host"})) == 1)
+    check("104: PidMode host is matched case-insensitively",
+          len(esc(HostConfig={"PidMode": "HOST"})) == 1)
+    check("104: another PidMode is silent",
+          esc(HostConfig={"PidMode": "container:abc"}) == [])
+    # Only the two host-takeover binds reach critical.
+    root = esc(HostConfig={"Binds": ["/:/host:ro"]})
+    check("104: a host-root bind is critical",
+          len(root) == 1 and root[0].severity == hw.CRITICAL)
+    sock = esc(HostConfig={
+        "Binds": ["/var/run/docker.sock:/var/run/docker.sock"]})
+    check("104: a docker.sock bind is critical",
+          len(sock) == 1 and sock[0].severity == hw.CRITICAL)
+    check("104: /run/docker.sock is the same socket",
+          esc(HostConfig={"Binds": ["/run/docker.sock:/x"]})[0].severity
+          == hw.CRITICAL)
+    check("104: an ordinary bind is silent",
+          esc(HostConfig={"Binds": ["/srv/data:/data:ro"]}) == [])
+    check("104: a named volume is silent",
+          esc(HostConfig={"Binds": ["myvol:/data"]}) == [])
+    # The Mounts form of the same thing.
+    m = esc(HostConfig={"Mounts": [{"Type": "bind", "Source": "/"}]})
+    check("104: a bind mount of the host root is critical",
+          len(m) == 1 and m[0].severity == hw.CRITICAL)
+    check("104: a volume mount of the same source is silent",
+          esc(HostConfig={"Mounts": [{"Type": "volume", "Source": "/"}]})
+          == [])
+    check("104: an ordinary bind mount is silent",
+          esc(HostConfig={"Mounts": [{"Type": "bind",
+                                      "Source": "/srv"}]}) == [])
+    # Key folding reaches the nested object too.
+    check("104: a lower-cased hostconfig still reads",
+          len(esc(hostconfig={"privileged": True})) == 1)
+    # Long s stands in for the s of Binds. Kelvin only substitutes for a K,
+    # and none of HostConfig's dangerous keys contain one - WorkingDir does,
+    # and it is covered in the Leaky Vessels test.
+    check("104: a long-s Binds key still reads",
+          len(esc(HostConfig={"Bindſ": ["/:/host:ro"]})) == 1)
+    # exec-create carries Privileged at the top level.
+    out, _ = _dk_armed(_dk_req(target=b"/v1.45/containers/abc/exec",
+                               body=_dk_body(Cmd=["sh"], Privileged=True)))
+    hits = [f for f in out if f.code == "HTTP-104"]
+    check("104: a privileged exec is reported", len(hits) == 1)
+    check("104: and marked as an exec create",
+          hits[0].evidence["exec_create"] is True)
+    check("104: an unprivileged create is silent",
+          esc(HostConfig={"Privileged": False}) == [])
+    check("104: a create with no HostConfig is silent",
+          esc() == [])
+
+
+def test_docker_leaky_vessels():
+    def wd(value, target=b"/v1.45/containers/create"):
+        out, _ = _dk_armed(_dk_req(
+            target=target, body=_dk_body(Image="alpine", WorkingDir=value,
+                                         HostConfig={})))
+        return [f for f in out if f.code == "HTTP-105"]
+
+    hits = wd("/proc/self/fd/7")
+    check("105: a leaked descriptor is reported", len(hits) == 1)
+    check("105: it is critical", hits[0].severity == hw.CRITICAL)
+    check("105: the reference is named",
+          hits[0].evidence["references"] == "/proc/self/fd/7")
+    check("105: the escape payload is caught",
+          len(wd("/proc/self/fd/7/../../..")) == 1)
+    check("105: an escaped-solidus spelling is caught",
+          len(wd("/proc/self/fd/7")) == 1)
+    check("105: an ordinary working directory is silent", wd("/app") == [])
+    check("105: the fd directory alone is silent", wd("/proc/self/fd") == [])
+    check("105: exec-create carries it too",
+          len(wd("/proc/self/fd/7", b"/v1.45/containers/abc/exec")) == 1)
+    # A Kelvin-sign key, which a byte or regex match would miss entirely.
+    out, _ = _dk_armed(_dk_req(body=(
+        '{"Image":"alpine","WorKingdir":"/proc/self/fd/7",'
+        '"HostConfig":{}}').encode()))
+    check("105: a Kelvin-sign WorkingDir key is caught",
+          "HTTP-105" in codes(out))
+    # And the duplicate-key trick: the malicious value arrives last.
+    out, _ = _dk_armed(_dk_req(body=(
+        b'{"Image":"alpine","WorkingDir":"/app",'
+        b'"workingdir":"/proc/self/fd/7","HostConfig":{}}')))
+    check("105: a later case-variant duplicate is what the daemon uses",
+          "HTTP-105" in codes(out))
+    out, _ = _dk_armed(_dk_req(body=(
+        b'{"Image":"alpine","workingdir":"/proc/self/fd/7",'
+        b'"WorkingDir":"/app","HostConfig":{}}')))
+    check("105: and when the benign value is last, nothing fires",
+          "HTTP-105" not in codes(out))
+
+
+def test_docker_authz_legs():
+    body = _dk_body(Image="alpine", HostConfig={})
+    # D4: chunked JSON.
+    out, _ = _dk_armed(_dk_req(body=body, chunked=True))
+    hits = [f for f in out if f.code == "HTTP-106"]
+    check("106: chunked JSON to a Docker route is reported", len(hits) == 1)
+    check("106: it is high on its own", hits[0].severity == hw.HIGH)
+    check("106: Content-Length framing is silent",
+          "HTTP-106" not in codes(_dk_armed(_dk_req(body=body))[0]))
+    # The application/json gate is load-bearing: docker-java streams build
+    # contexts chunked with a tar media type or none, and those must not fire.
+    check("106: a chunked tar body is not JSON and is silent",
+          "HTTP-106" not in codes(_dk_armed(_dk_req(
+              target=b"/v1.45/build", body=b"tarbytes", chunked=True,
+              ctype=b"application/x-tar"))[0]))
+    check("106: a chunked body with no content-type is silent",
+          "HTTP-106" not in codes(_dk_armed(_dk_req(
+              target=b"/v1.45/build", body=b"tarbytes", chunked=True,
+              ctype=b""))[0]))
+    check("106: the auth endpoint itself is excluded",
+          "HTTP-106" not in codes(_dk_armed(_dk_req(
+              target=b"/v1.45/auth", body=body, chunked=True))[0]))
+
+    # D5: a raw target ending in /auth on a non-auth route.
+    out, _ = _dk_armed(_dk_req(target=b"/v1.45/containers/create?x=/auth",
+                               body=body))
+    hits = [f for f in out if f.code == "HTTP-107"]
+    check("107: an /auth-suffixed query is reported", len(hits) == 1)
+    check("107: it is high on its own", hits[0].severity == hw.HIGH)
+    check("107: the raw target is carried",
+          hits[0].evidence["raw_target"].endswith("/auth"))
+    check("107: a path ending in /auth is reported too",
+          "HTTP-107" in codes(_dk_armed(_dk_req(
+              target=b"/v1.45/containers/create/auth", body=body))[0]))
+    check("107: the genuine auth endpoint is not reported",
+          "HTTP-107" not in codes(_dk_armed(_dk_req(
+              target=b"/v1.45/auth", body=body))[0]))
+    check("107: the unversioned auth endpoint either",
+          "HTTP-107" not in codes(_dk_armed(_dk_req(
+              target=b"/auth", body=body))[0]))
+    # Percent-encoded: moby compares the RAW RequestURI, which Go never
+    # decodes, so %2Fauth never reached HasSuffix - and dockerode
+    # percent-encodes "/" in query values, so decoding here would fire on a
+    # legitimate client.
+    check("107: a percent-encoded %2Fauth tail is NOT the raw form",
+          "HTTP-107" not in codes(_dk_armed(_dk_req(
+              target=b"/v1.45/containers/create?x=%2Fauth", body=body))[0]))
+    check("107: a target merely containing auth is silent",
+          "HTTP-107" not in codes(_dk_armed(_dk_req(
+              target=b"/v1.45/containers/create?authfoo=1", body=body))[0]))
+
+    # Both legs escalate when the same request also carries an escape: that
+    # is the real attack, getting past the plugin to create the container.
+    esc = _dk_body(Image="alpine", HostConfig={"Binds": ["/:/host:ro"]})
+    out, _ = _dk_armed(_dk_req(body=esc, chunked=True))
+    d4 = [f for f in out if f.code == "HTTP-106"][0]
+    check("106: chained with an escape it is critical",
+          d4.severity == hw.CRITICAL and d4.evidence["chained_with_escape"])
+    out, _ = _dk_armed(_dk_req(target=b"/v1.45/containers/create?x=/auth",
+                               body=esc))
+    d5 = [f for f in out if f.code == "HTTP-107"][0]
+    check("107: chained with an escape it is critical",
+          d5.severity == hw.CRITICAL and d5.evidence["chained_with_escape"])
+
+
+def test_docker_arming_discipline():
+    body = _dk_body(Image="alpine", WorkingDir="/proc/self/fd/7",
+                    HostConfig={"Privileged": True})
+    # Nothing fires on a server that has not identified itself, which is what
+    # keeps an unrelated app with a /containers/create path out of the tier.
+    plain = _dk_body(Image="alpine", WorkingDir="/proc/self/fd/7")
+    out, _ = _dk_run([(_dk_req(body=plain), True)], port=8080)
+    check("docker arming: an unarmed server raises nothing",
+          _dk_quiet(out) == [])
+    # The create schema arms a one-way tap: an Image string and a HostConfig
+    # object, nothing looser.
+    out, _ = _dk_run([(_dk_req(body=body), True)], port=8080)
+    check("docker arming: the create schema arms on a request alone",
+          {"HTTP-104", "HTTP-105"} <= set(codes(out)))
+    out, _ = _dk_run([(_dk_req(body=body), True)], port=8080,
+                     cfg=hw.WatchConfig(docker_arm_on_request_schema=False))
+    check("docker arming: and that can be turned off",
+          _dk_quiet(out) == [])
+    check("docker arming: an Image with no HostConfig does not arm",
+          _dk_quiet(_dk_run([(_dk_req(body=_dk_body(
+              Image="alpine", WorkingDir="/proc/self/fd/7")), True)],
+              port=8080)[0]) == [])
+    check("docker arming: a HostConfig with no Image does not arm",
+          _dk_quiet(_dk_run([(_dk_req(body=_dk_body(
+              HostConfig={"Privileged": True})), True)],
+              port=8080)[0]) == [])
+    # Arming persists across flows to the same server: the triad arrives on
+    # one connection, the request on another.
+    w = hw.HttpWatch()
+    w.feed("resp", "10.0.0.5", "10.0.0.9", 2375, _dk_triad(), False, now=1.0)
+    later = w.feed("req", "10.0.0.6", "10.0.0.9", 2375,
+                   _dk_req(body=body), True, now=9.0)
+    check("docker arming: it outlives the flow that proved it",
+          "HTTP-105" in codes(later))
+    # Arming is per (address, port). Checked with schema arming OFF, so the
+    # request cannot arm the second port by itself and the triad is the only
+    # thing that could have carried over.
+    w2 = hw.HttpWatch(cfg=hw.WatchConfig(docker_arm_on_request_schema=False))
+    w2.feed("resp", "10.0.0.5", "10.0.0.9", 2375, _dk_triad(), False, now=1.0)
+    check("docker arming: the armed port fires",
+          "HTTP-105" in codes(w2.feed(
+              "same", "10.0.0.6", "10.0.0.9", 2375, _dk_req(body=body),
+              True, now=10.0)))
+    check("docker arming: a different port is a different server",
+          "HTTP-105" not in codes(w2.feed(
+              "other", "10.0.0.6", "10.0.0.9", 4243, _dk_req(body=body),
+              True, now=11.0)))
+
+
+def test_docker_daemon_verdict():
+    """A body the daemon would refuse is reported, but never at critical."""
+    dangerous = {"Image": "alpine", "WorkingDir": "/proc/self/fd/7",
+                 "HostConfig": {"Binds": ["/:/host:ro"]}}
+    import json as _json
+    clean = _json.dumps(dangerous).encode()
+    out, _ = _dk_armed(_dk_req(body=clean))
+    sev = {f.code: f.severity for f in out}
+    check("docker verdict: a clean body reaches critical",
+          sev.get("HTTP-105") == hw.CRITICAL
+          and sev.get("HTTP-104") == hw.CRITICAL)
+
+    # moby's dec.More(): content after the first JSON value is a 400.
+    out, _ = _dk_armed(_dk_req(body=clean + b' {"x":1}'))
+    hits = {f.code: f for f in out}
+    check("docker verdict: trailing content caps the severity",
+          hits["HTTP-105"].severity == hw.HIGH)
+    check("docker verdict: and names the daemon's refusal",
+          hits["HTTP-105"].evidence["daemon_verdict"]
+          == "unexpected_content_after_json")
+
+    # A type error anywhere in the body is an UnmarshalTypeError, so ReadJSON
+    # returns InvalidParameter and the container is never created.
+    bad = _json.dumps({"Image": "alpine",
+                       "WorkingDir": "/proc/self/fd/7",
+                       "HostConfig": {"Privileged": "yes"}}).encode()
+    out, _ = _dk_armed(_dk_req(body=bad))
+    hits = {f.code: f for f in out}
+    check("docker verdict: a type error caps the severity",
+          hits["HTTP-105"].severity == hw.HIGH)
+    check("docker verdict: and is named",
+          hits["HTTP-105"].evidence["daemon_verdict"]
+          == "decode_type_error_400")
+    check("docker verdict: the offending field is listed",
+          any("Privileged" in e
+              for e in hits["HTTP-105"].evidence["body_type_errors"]))
+    check("docker verdict: a mistyped Privileged does not become an escape",
+          "HTTP-104" not in hits)
+
+    # Content-Length: 0 is tested at TWO levels, because the end-to-end
+    # path cannot reach the guard. httpwatch's own framing honours
+    # Content-Length, so a CL:0 request hands the rule an empty body and
+    # the trailing bytes become the next pipelined request - which is
+    # exactly what Go's server does with them. The guard inside
+    # docker_body_verdict therefore protects a DIRECT caller of
+    # check_docker_api_request that passes a body alongside a zero
+    # Content-Length, and it encodes the measured fact that moby's
+    # ReadJSON returns before decoding in that case. Without a direct test
+    # the guard is untested code, which the bite tier duly found.
+    v = hw.docker_body_verdict(clean, content_length=0, chunked=False)
+    check("docker verdict: a zero Content-Length is not decoded",
+          v["verdict"] == "not_decoded_content_length_zero"
+          and v["acted"] is False and v["decoded"] is None)
+    check("docker verdict: and chunked framing overrides a zero CL",
+          hw.docker_body_verdict(clean, content_length=0,
+                                 chunked=True)["acted"] is True)
+    check("docker verdict: a normal body decodes",
+          hw.docker_body_verdict(clean, content_length=len(clean),
+                                 chunked=False)["acted"] is True)
+    # And through the rule's own entry point, with the mismatch a direct
+    # caller could pass: a body present but Content-Length saying zero.
+    direct = hw.check_docker_api_request(
+        b"/v1.45/containers/create", b"POST", b"application/json", clean,
+        content_length=0, chunked=False, armory=_dk_armory(), 
+        server_key="10.0.0.9:2375")
+    check("docker verdict: a zero CL applies no config at the entry point",
+          [f.code for f in direct] == [])
+    direct_ok = hw.check_docker_api_request(
+        b"/v1.45/containers/create", b"POST", b"application/json", clean,
+        content_length=len(clean), chunked=False, armory=_dk_armory(),
+        server_key="10.0.0.9:2375")
+    check("docker verdict: and the same body with a true CL does",
+          {f.code for f in direct_ok} == {"HTTP-104", "HTTP-105"})
+
+    # Content-Length: 0 end to end - the handler gets an empty config
+    # whatever bytes follow.
+    raw = (b"POST /v1.45/containers/create HTTP/1.1\r\nHost: x\r\n"
+           b"Content-Type: application/json\r\nContent-Length: 0\r\n\r\n")
+    out, _ = _dk_run([(_dk_triad(), False), (raw + clean, True)])
+    check("docker verdict: a zero-length body applies no config",
+          "HTTP-105" not in codes(out) and "HTTP-104" not in codes(out))
+    # A truncated body.
+    out, _ = _dk_armed(_dk_req(body=b'{"WorkingDir":"/proc/self/fd/7"'))
+    check("docker verdict: a malformed body raises no escape finding",
+          "HTTP-104" not in codes(out))
+
+
+def test_docker_measured_client_shapes():
+    """The shapes real clients were measured sending must stay silent.
+
+    These are not invented negatives: each one is a request captured from the
+    SDK named, driven against a recording socket while building this tier.
+    They are the tier's false-positive floor, so they are pinned.
+    """
+    # docker-py 7.2.0: versioned route, Content-Length, config in the body.
+    py_body = (b'{"Image":"alpine","Cmd":"sh","HostConfig":'
+               b'{"NetworkMode":"default"}}')
+    out, _ = _dk_armed(_dk_req(body=py_body))
+    check("docker clients: an ordinary docker-py create is silent",
+          _dk_quiet(out) == [])
+    # dockerode 5.0.1: UNVERSIONED route, and the config echoed into the
+    # query string as well as the body. The query copy is ignored by the
+    # daemon, so reading it would fire on an ordinary dockerode call.
+    out, _ = _dk_armed(_dk_req(
+        target=(b"/containers/create?Image=alpine&Cmd=sh"
+                b"&WorkingDir=%2Fproc%2Fself%2Ffd%2F7"),
+        body=b'{"Image":"alpine","Cmd":["sh"]}'))
+    check("docker clients: dockerode's query copy does not fire",
+          _dk_quiet(out) == [])
+    check("docker clients: and the unversioned route is still recognised",
+          hw.docker_route(b"/containers/create")["is_create"])
+    # The same dockerode shape where the BODY really does carry it: that is
+    # a true positive and must still fire.
+    out, _ = _dk_armed(_dk_req(
+        target=b"/containers/create?Image=alpine",
+        body=b'{"Image":"alpine","WorkingDir":"/proc/self/fd/7"}'))
+    check("docker clients: the body copy does fire",
+          "HTTP-105" in codes(out))
+    # An inspect, a version probe and a ping carry no body at all.
+    for target in (b"/v1.45/containers/abc/json", b"/v1.45/version",
+                   b"/_ping"):
+        out, _ = _dk_armed(_dk_req(target=target, method=b"GET", ctype=b""))
+        check(f"docker clients: GET {target.decode()} is silent",
+              _dk_quiet(out) == [])
+
+
+def test_docker_evidence_hygiene():
+    import json as _json
+    body = _dk_body(Image="alpine", WorkingDir="/proc/self/fd/7",
+                    Env=["AWS_SECRET_ACCESS_KEY=LABDOCKERSECRET"],
+                    HostConfig={"Binds": ["/:/host:ro"]})
+    out, _ = _dk_armed(_dk_req(body=body))
+    blob = _json.dumps([hw.finding_record(f) for f in out], default=repr)
+    check("docker hygiene: an env secret from the body is not echoed",
+          "LABDOCKERSECRET" not in blob)
+    check("docker hygiene: findings are JSON-serialisable",
+          isinstance(blob, str) and "HTTP-105" in blob)
+    check("docker hygiene: the host path is reported, being the finding",
+          any(f.evidence.get("escapes") for f in out if f.code == "HTTP-104"))
 
 
 def test_record_shape():

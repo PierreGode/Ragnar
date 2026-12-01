@@ -12501,7 +12501,8 @@ const _HTTP_VERDICT_STYLE = {
     observed:              ['bg-sky-950/40 border-sky-900 text-sky-300', 'ℹ Informational — h2c in use, a TRACE request or bare-LF line endings'],
     anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Shellshock…) or h2c/gRPC abuse'],
+    exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Docker Engine API exposed — a daemon is answering over cleartext HTTP, which is unauthenticated root on that host'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, Shellshock…) or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };
@@ -12559,6 +12560,17 @@ async function runHttpWatch() {
             html += d.brotli.armed
                 ? `<p class="text-xs text-gray-500 mb-2 break-words">Brotli check (HTTP-090) armed: host decoder ${escapeHtml(d.brotli.decoder || '')} ${escapeHtml(d.brotli.version || '')} is patched for CVE-2026-111497.</p>`
                 : `<p class="text-xs text-amber-300 mb-2 break-words">Brotli check (HTTP-090) not armed: ${escapeHtml((d.brotli.reason || 'no patched libbrotli on this host').replace(/^HTTP-090 not armed:\s*/, '').replace(/\.\s*$/, ''))}. Update libbrotli to turn it on; every other HTTP check ran.</p>`;
+        }
+        const dk = d.docker || {};
+        if (dk.daemon_count) {
+            const list = (dk.daemons || []).map(x => escapeHtml(x.server || '') + (x.engine ? ' (Docker ' + escapeHtml(x.engine) + ')' : '') + (x.how === 'request_schema' ? ' — recognised from a container-create request' : '')).join(', ');
+            html += `<p class="text-xs text-red-300 mb-2 break-words">Docker Engine API: ${dk.daemon_count} daemon(s) seen over cleartext — ${list}${dk.daemon_count > (dk.daemons || []).length ? ' …' : ''}. Requests to them are checked for host escapes, Leaky Vessels and the AuthZ-plugin bypass.</p>`;
+        }
+        if (dk.unarmed_route_requests && !dk.daemon_count) {
+            html += `<p class="text-xs text-gray-500 mb-2 break-words">Docker: ${dk.unarmed_route_requests} Docker-style request(s) went to a server that did not identify itself as a Docker daemon. The Docker checks run once a daemon is recognised by its response headers or by a container-create request.</p>`;
+        }
+        if (dk.body_type_errors) {
+            html += `<p class="text-xs text-gray-500 mb-2 break-words">Docker: ${dk.body_type_errors} request body(ies) the daemon would refuse (HTTP 400, no container created); those findings are held below critical and name the refusal.</p>`;
         }
         if (d.walker_budget_exceeded) {
             html += `<p class="text-xs text-amber-300 mb-2 break-words">Log4Shell / Text4Shell check: ${d.walker_budget_exceeded} value(s) hit the lookup-walker's nesting or expansion limit and were not fully evaluated. Deeply nested lookups like these are themselves unusual; inspect them.</p>`;

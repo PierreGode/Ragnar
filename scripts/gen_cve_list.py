@@ -276,6 +276,7 @@ NAMES = {
     'CVE-2021-36942': 'PetitPotam', 'CVE-2021-31166': 'HTTP.sys Accept-Encoding',
     'CVE-2022-21907': 'HTTP.sys HTTP Trailer Support RCE', 'CVE-2021-25220': 'MaginotDNS',
     'CVE-2015-1635': 'MS15-034 HTTP.sys Range overflow', 'CVE-2023-44487': 'HTTP/2 Rapid Reset',
+    'CVE-2024-21626': 'runc Leaky Vessels', 'CVE-2024-41110': 'Docker AuthZ plugin bypass',
     'CVE-2022-26809': 'RPC runtime bind_ack underflow', 'CVE-2022-26925': 'PetitPotam-class LSA coercion',
     'CVE-2022-33647': 'Kerberos RC4-MD4 downgrade', 'CVE-2022-33679': 'Kerberos RC4-MD4 downgrade',
     'CVE-2023-48795': 'Terrapin', 'CVE-2023-50387': 'KeyTrap', 'CVE-2023-50868': 'NSEC3 CPU exhaustion',

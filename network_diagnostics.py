@@ -16856,6 +16856,11 @@ _HTTP_SEV_TO_GUARD = {'critical': 'CRITICAL', 'high': 'HIGH', 'warn': 'MEDIUM',
 # not an exploitation primitive, so they get their own verdict.
 _HTTP_CRED_CODES = frozenset(('HTTP-040', 'HTTP-041', 'HTTP-042', 'HTTP-043',
                               'HTTP-044', 'HTTP-065'))
+# v9: a Docker Engine API answering over cleartext (HTTP-103) is an exposed service
+# (unauthenticated root on that host), not an attack in progress. The request-side
+# Docker codes (HTTP-104..107: host escape, Leaky Vessels, the AuthZ bypass framings)
+# stay 'attack'.
+_HTTP_EXPOSURE_CODES = frozenset(('HTTP-103',))
 _HTTP_BROTLI = None        # cached (probe-or-None, status dict): arm once per process
 
 
@@ -16886,13 +16891,26 @@ def _http_import():
     return httpwatch
 
 
+def _http_default_ports(hw):
+    """The engine's default ports plus its Docker Engine API port hints (2375 and
+    4243). The engine recognises a Docker daemon by the response triad on any port,
+    but a flow only reaches it through a port decision (the IPv4 leg of the capture
+    filter, and dissect_packet for both families), and the engine's own default list
+    leaves the Docker ports out (its lab adds 2375 by hand). Without them the v9
+    Docker tier would never see a daemon on its standard ports here."""
+    hints = tuple(getattr(getattr(hw, 'WATCH_DEFAULTS', None),
+                          'docker_port_hints', ()) or ())
+    return tuple(sorted(set(hw.DEFAULT_TCP_PORTS) | set(hints)))
+
+
 def _http_ports(ports=None):
     """Watched TCP ports: the engine's defaults (HTTP 80/8080/8000/8888, WinRM 5985,
-    gRPC 50051, gNMI 9339/6030/57400) unless a valid list is given. Accepts a list
-    or a comma/space separated string; at most 32 ports."""
+    gRPC 50051, gNMI 9339/6030/57400) plus the Docker Engine API ports 2375/4243,
+    unless a valid list is given. Accepts a list or a comma/space separated string;
+    at most 32 ports."""
     hw = _http_import()
     if not ports:
-        return tuple(hw.DEFAULT_TCP_PORTS)
+        return _http_default_ports(hw)
     if isinstance(ports, str):
         ports = re.split(r'[,\s]+', ports.strip())
     out = set()
@@ -16903,21 +16921,26 @@ def _http_ports(ports=None):
             continue
         if 0 < n < 65536:
             out.add(n)
-    return tuple(sorted(out)[:32]) or tuple(hw.DEFAULT_TCP_PORTS)
+    return tuple(sorted(out)[:32]) or _http_default_ports(hw)
 
 
 def _http_verdict(findings, traffic=True):
     """attack (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request
-    (Tier E/F), Brotli or h2/gRPC finding) >
-    credential-exposure (high Tier C credentials in the clear) > anomaly (warn
+    (Tier E/F, including the Docker host-escape / Leaky Vessels / AuthZ-bypass
+    requests), Brotli or h2/gRPC finding) >
+    credential-exposure (high Tier C credentials in the clear) > exposure (a Docker
+    Engine API answering over cleartext, with no attack request seen) > anomaly (warn
     posture: CL+TE, obs-fold, Host conflict, slow-read, h2c on gNMI, trailers to
     http.sys) > observed (info only: h2c in use, TRACE, bare LF) > clean /
     no-traffic. Every token already lives in the Net Integrity verdict sets."""
     hi = [f for f in findings if f.get('severity') in ('critical', 'high')]
-    if any(f.get('code') not in _HTTP_CRED_CODES for f in hi):
+    if any(f.get('code') not in _HTTP_CRED_CODES
+           and f.get('code') not in _HTTP_EXPOSURE_CODES for f in hi):
         return 'attack'
-    if hi:
+    if any(f.get('code') in _HTTP_CRED_CODES for f in hi):
         return 'credential-exposure'
+    if hi:
+        return 'exposure'
     if any(f.get('severity') == 'warn' for f in findings):
         return 'anomaly'
     if findings:
@@ -16927,7 +16950,7 @@ def _http_verdict(findings, traffic=True):
 
 def _http_normalize(f):
     """HTTP Watch finding -> the guard finding shape _guard_emit_jsonl expects."""
-    if f.get('code') in _HTTP_CRED_CODES:
+    if f.get('code') in _HTTP_CRED_CODES or f.get('code') in _HTTP_EXPOSURE_CODES:
         klass = 'EXPOSURE'
     elif f.get('confidence') == 'posture':
         klass = 'POSTURE'
@@ -17020,6 +17043,27 @@ def _http_analyze(packets, ports):
     else:
         reasons = ['No cleartext HTTP / h2c / gRPC seen on tcp/%s '
                    '(HTTPS is TLS Watch\'s)' % ','.join(str(p) for p in ports)]
+    # v9 Docker Engine API tier. The armory holds one entry per recognised daemon
+    # (address:port, RFC 5952 canonical); the engine's docker_servers_armed counter
+    # counts triad RESPONSES, so the daemon list comes from the armory instead.
+    # HTTP-104..107 only evaluate against a recognised daemon, so the card says how
+    # many Docker-shaped requests went to servers that never identified themselves.
+    daemons = []
+    armory = getattr(watch, 'docker_armory', None)
+    for key, ent in sorted(((getattr(armory, 'armed', None) or {}).items()))[:20]:
+        ver = (ent or {}).get('version')
+        # the engine keys "<canonical addr>:<port>"; bracket an IPv6 address so
+        # "2001:db8::1:2375" reads unambiguously as [2001:db8::1]:2375.
+        host, _, port = str(key).rpartition(':')
+        shown = ('[%s]:%s' % (host, port) if ':' in host and port.isdigit()
+                 else str(key))
+        daemons.append({'server': shown[:80], 'how': (ent or {}).get('how'),
+                        'engine': ('.'.join(str(n) for n in ver)
+                                   if ver and any(ver) else None)})
+    docker = {'daemons': daemons, 'daemon_count': len(getattr(armory, 'armed', None) or {}),
+              'armed_on_schema': int(st.get('docker_armed_on_schema', 0)),
+              'unarmed_route_requests': int(st.get('docker_unarmed_route_seen', 0)),
+              'body_type_errors': int(st.get('docker_body_type_errors', 0))}
     return {'success': True, 'module': 'http_watch', 'verdict': verdict,
             'reasons': reasons, 'findings': findings[:_HTTP_MAX_FINDINGS],
             'finding_total': len(findings), 'by_severity': by_sev,
@@ -17038,7 +17082,8 @@ def _http_analyze(packets, ports):
             # v5: corroborating PHP scalar-record shapes (never an alert), and lookup-
             # walker cap hits - a capped walk is reported, never a silent pass.
             'php_scalar_record_shape': int(st.get('php_scalar_record_shape', 0)),
-            'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0))}
+            'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
+            'docker': docker}
 
 
 def _http_capture(iface, seconds, ports):
@@ -17080,7 +17125,10 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     React2Shell, Exchange ProxyLogon / ProxyShell / ProxyNotShell, SharePoint
     ToolShell, phpAfterShell, Log4Shell, Text4Shell, Struts S2-016 / S2-032 / S2-066 /
     S2-067, Rack Ruby2Shell, Axis inbound SOAP Fault, SOAP DOCTYPE, N-central
-    Forwarded bypass), AD CS Web Enrollment over NTLM (ESC8), Brotli block-switch
+    Forwarded bypass), AD CS Web Enrollment over NTLM (ESC8), the Docker Engine API
+    tier (an exposed daemon answering over cleartext, host-escape container configs,
+    runc Leaky Vessels CVE-2024-21626 and the AuthZ-plugin bypass CVE-2024-41110;
+    see result['docker']), Brotli block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
     CONTINUATION, HPACK, gRPC header and metadata). Dual-stack. HIGH / CRITICAL
@@ -17128,13 +17176,14 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
 
 
 def _http_selftest():
-    """Self-test HTTP Watch: the vendored engine's own 2494-check suite, focused
+    """Self-test HTTP Watch: the vendored engine's own 2716-check suite, focused
     smuggling / clean / credential-redaction / WinRM-suppression / HTTP.sys Range
     boundary scenarios, the v3 attack-shaped request rules (Shellshock, Struts
     S2-045, Spring4Shell), the v4 Exchange / SharePoint rules (ProxyLogon,
     ProxyShell / ProxyNotShell, ToolShell), the v5 phpAfterShell / Log4Shell /
-    Text4Shell rules, the v7 Struts / Rack / Axis / SOAP / N-central rules and the
-    v8 AD CS ESC8 rules, each with a near-miss, Brotli arming, the
+    Text4Shell rules, the v7 Struts / Rack / Axis / SOAP / N-central rules, the
+    v8 AD CS ESC8 rules and the v9 Docker Engine API tier (including the default
+    ports that let it see 2375/4243), each with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
     through do_http_watch carrying an IPv6 extension header."""
@@ -17492,6 +17541,106 @@ def _http_selftest():
     ck('http101_ordinary_template_silent',
        'HTTP-101' not in {f.code for f in feed(certsrv(t3, template='User'))})
 
+    # v9: Docker Engine API. A daemon identifies itself with the response triad
+    # (Server: Docker/<ver> + Api-Version + Ostype) and only a recognised daemon has
+    # its requests judged (HTTP-104..107), so an unrelated app with a
+    # /containers/create path stays silent. Each case was measured against the
+    # vendored engine before it was written down.
+    def dk_triad(ver=b'26.1.4'):
+        return (b'HTTP/1.1 200 OK\r\nServer: Docker/' + ver + b' (linux)\r\n'
+                b'Api-Version: 1.45\r\nOstype: linux\r\nContent-Length: 0\r\n\r\n')
+
+    def dk_req(body, target=b'/v1.45/containers/create', chunked=False,
+               ctype=b'application/json'):
+        head = (b'POST ' + target + b' HTTP/1.1\r\nHost: dockerhost\r\n'
+                b'Content-Type: ' + ctype + b'\r\n')
+        if chunked:
+            return (head + b'Transfer-Encoding: chunked\r\n\r\n'
+                    + b'%x\r\n%s\r\n0\r\n\r\n' % (len(body), body))
+        return head + b'Content-Length: %d\r\n\r\n' % len(body) + body
+
+    def dk_run(req, armed=True, server='10.0.0.9', req_server=None, port=2375,
+               cfg=None, ver=b'26.1.4'):
+        w = hw.HttpWatch(cfg=cfg or hw.WATCH_DEFAULTS)
+        out = []
+        if armed:
+            out += w.feed('dk-resp', '10.0.0.5', server, port, dk_triad(ver), False,
+                          now=1.0)
+        if req is not None:
+            out += w.feed('dk-req', '10.0.0.5', req_server or server, port, req, True,
+                          now=2.0)
+        return out, w
+
+    def dkj(**kw):
+        return json.dumps(kw).encode()
+
+    def dk_sev(out, code):
+        return {f.severity for f in out if f.code == code}
+    dk_attack = {'HTTP-104', 'HTTP-105', 'HTTP-106', 'HTTP-107'}
+    out, _w = dk_run(None)
+    ck('http103_docker_triad_exposure',
+       dk_sev(out, 'HTTP-103') == {'high'}
+       and _http_verdict([f.to_dict() for f in out]) == 'exposure')
+    ck('http103_authz_version_screen',
+       out and out[0].evidence.get('authz_version_screen') is True
+       and dk_run(None, ver=b'27.1.1')[0][0].evidence.get('authz_version_screen')
+       is False)
+    ck('http104_host_root_bind_critical',
+       dk_sev(dk_run(dk_req(dkj(Image='alpine', HostConfig={'Binds': ['/:/host']})))[0],
+              'HTTP-104') == {'critical'})
+    # the Leaky Vessels escape IS the ../ walk up from the leaked descriptor; a
+    # path.Clean containment test would resolve it to /proc and miss it.
+    ck('http105_leaky_vessels_dotdot_walk',
+       dk_sev(dk_run(dk_req(dkj(Image='alpine', WorkingDir='/proc/self/fd/7/../../..',
+                                HostConfig={})))[0], 'HTTP-105') == {'critical'})
+    ck('http106_chunked_json_authz',
+       'HTTP-106' in {f.code for f in dk_run(dk_req(dkj(Image='alpine', HostConfig={}),
+                                                    chunked=True))[0]})
+    ck('http107_auth_suffix_authz',
+       'HTTP-107' in {f.code for f in dk_run(dk_req(
+           dkj(Image='alpine', HostConfig={}),
+           target=b'/v1.45/containers/create?x=/auth'))[0]})
+    # dockerode percent-encodes '/' in queries and Go never decodes RequestURI.
+    ck('http107_percent_encoded_auth_silent',
+       not dk_attack & {f.code for f in dk_run(dk_req(
+           dkj(Image='alpine', HostConfig={}),
+           target=b'/v1.45/containers/create?x=%2Fauth'))[0]})
+    # docker build streams a tar chunked: the application/json gate keeps it out.
+    ck('http106_build_tar_chunked_silent',
+       not dk_attack & {f.code for f in dk_run(dk_req(
+           b'tarbytes' * 16, target=b'/v1.45/build', chunked=True,
+           ctype=b'application/x-tar'))[0]})
+    out, w = dk_run(dk_req(dkj(Image='alpine', WorkingDir='/proc/self/fd/7')),
+                    armed=False, port=8080)
+    ck('docker_unarmed_app_silent',
+       not out and w.stats.get('docker_unarmed_route_seen') == 1)
+    # {"Privileged":"yes"} is a type error, so moby answers 400 and creates nothing:
+    # still reported (it was an attempt) but held below critical, with the reason.
+    out, w = dk_run(dk_req(dkj(Image='alpine',
+                               HostConfig={'Privileged': 'yes', 'Binds': ['/:/h']})))
+    ck('http104_type_error_capped_below_critical',
+       any(f.code == 'HTTP-104' and f.severity == 'high'
+           and f.evidence.get('daemon_verdict') == 'decode_type_error_400' for f in out)
+       and w.stats.get('docker_body_type_errors') == 1)
+    # RFC 5952: two spellings of one IPv6 daemon arm ONE server (schema arming off,
+    # so only the triad on the other spelling could have armed it).
+    out, w = dk_run(dk_req(dkj(Image='alpine', WorkingDir='/proc/self/fd/7',
+                               HostConfig={})),
+                    server='2001:db8::1', req_server='2001:0db8:0:0::1',
+                    cfg=hw.WatchConfig(docker_arm_on_request_schema=False))
+    ck('docker_ipv6_canonical_arming',
+       'HTTP-105' in {f.code for f in out} and len(w.docker_armory.armed) == 1)
+    out, w = dk_run(dk_req(dkj(Image='alpine', WorkingDir='/proc/self/fd/7',
+                               HostConfig={})), armed=False)
+    ck('docker_one_way_tap_schema_arming',
+       'HTTP-105' in {f.code for f in out}
+       and w.stats.get('docker_armed_on_schema') == 1)
+    # the engine's own default ports leave 2375/4243 out; Ragnar adds them so the
+    # tier can see the API on IPv4 at all. An explicit port list still wins.
+    ck('docker_default_ports_include_api',
+       {2375, 4243} <= set(_http_ports()) and set(hw.DEFAULT_TCP_PORTS) <= set(_http_ports())
+       and _http_ports('80,8080') == (80, 8080))
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -17525,16 +17674,20 @@ def _http_selftest():
        _http_verdict([mk('HTTP-009', 'critical')]) == 'attack'
        and _http_verdict([mk('HTTP-040', 'high')]) == 'credential-exposure'
        and _http_verdict([mk('HTTP-040', 'high'), mk('HTTP-020', 'critical')]) == 'attack'
+       and _http_verdict([mk('HTTP-103', 'high')]) == 'exposure'
+       and _http_verdict([mk('HTTP-103', 'high'), mk('HTTP-105', 'critical')]) == 'attack'
+       and _http_verdict([mk('HTTP-103', 'high'), mk('HTTP-040', 'high')])
+       == 'credential-exposure'
        and _http_verdict([mk('HTTP-001', 'warn')]) == 'anomaly'
        and _http_verdict([mk('HTTP-060', 'info')]) == 'observed'
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 52 codes over tiers A-G (v8); every attributed CVE is pinned in
+    # catalog shape: 57 codes over tiers A-G (v9); every attributed CVE is pinned in
     # the catalog with a score; nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 52
+       len(hw.FINDING_REGISTRY) == 57
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -17547,8 +17700,13 @@ def _http_selftest():
     ck('watchtower_normalize',
        nrm['severity'] == 'HIGH' and nrm['klass'] == 'EXPOSURE'
        and nrm['src'] == '192.168.1.9' and nrm['code'] == 'HTTP-040')
+    ck('watchtower_normalize_docker',
+       _http_normalize({'code': 'HTTP-103', 'severity': 'high',
+                        'confidence': 'exact'})['klass'] == 'EXPOSURE'
+       and _http_normalize({'code': 'HTTP-105', 'severity': 'critical',
+                            'confidence': 'exact'})['klass'] == 'ATTACK')
 
-    # the vendored engine's own full suite (2494 checks). Its counters are module
+    # the vendored engine's own full suite (2716 checks). Its counters are module
     # globals, so reset them first or a second panel run would accumulate; it
     # prints a report, so capture that so do_routing_selftest stays quiet.
     try:
@@ -17600,6 +17758,15 @@ def _http_selftest():
             / TCP(sport=40005, dport=8080, flags='PA') / Raw(load=log4),
             Ether(**em) / IPv6(src='fd00::33', dst='fd00::8') / IPv6ExtHdrHopByHop()
             / TCP(sport=40006, dport=80, flags='PA') / Raw(load=ncb),
+            # v9: a Docker daemon on 2375 over IPv4 (only reachable because the
+            # default ports now include it): the triad on one connection arms it,
+            # the Leaky Vessels create arrives on another.
+            Ether(**em) / IP(src='192.168.1.40', dst='192.168.1.41')
+            / TCP(sport=2375, dport=40010, flags='PA') / Raw(load=dk_triad()),
+            Ether(**em) / IP(src='192.168.1.41', dst='192.168.1.40')
+            / TCP(sport=40011, dport=2375, flags='PA')
+            / Raw(load=dk_req(dkj(Image='alpine', WorkingDir='/proc/self/fd/8/../../..',
+                                  HostConfig={}))),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -17627,6 +17794,15 @@ def _http_selftest():
         ck('pcap_http099_ipv6_exthdr',
            any(f['code'] == 'HTTP-099' and f['af'] == 'ipv6'
                for f in rr.get('findings', [])))
+        ck('pcap_http105_docker_default_port',
+           any(f['code'] == 'HTTP-105' and f['port'] == 2375 and f['af'] == 'ipv4'
+               and f['severity'] == 'critical' for f in rr.get('findings', [])))
+        dkr = rr.get('docker') or {}
+        ck('pcap_docker_daemon_reported',
+           dkr.get('daemon_count') == 1
+           and (dkr.get('daemons') or [{}])[0].get('how') == 'response_triad'
+           and (dkr.get('daemons') or [{}])[0].get('engine') == '26.1.4'
+           and (dkr.get('daemons') or [{}])[0].get('server') == '192.168.1.40:2375')
         scapy_result = {'ran': True, 'findings': len(rr.get('findings', []))}
     except ImportError as e:
         scapy_result = {'ran': False, 'reason': str(e)}
