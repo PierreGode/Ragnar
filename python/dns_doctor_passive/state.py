@@ -62,7 +62,10 @@ class Config:
                  "spf_enabled", "spf_exp_literal_min", "spf_max_exp_targets",
                  "tcp_reasm_enabled", "tcp_reasm_max_bytes",
                  "tcp_reasm_stream_max_bytes", "tcp_reasm_max_streams",
-                 "tcp_reasm_timeout", "tcp_reasm_shadow_bytes")
+                 "tcp_reasm_timeout", "tcp_reasm_shadow_bytes",
+                 "name_watch_enabled", "name_watch_window",
+                 "name_watch_latch_max", "name_watch_allow_prefixes",
+                 "name_watch_resolver_prefixes", "name_watch_suppress_until")
 
     def __init__(self, **kw):
         # LRU cap. MEASURED per-zone cost after lazy ring allocation:
@@ -249,6 +252,34 @@ class Config:
         # retransmission can still be compared for DNSD-160. This is
         # the documented bound on that detection.
         self.tcp_reasm_shadow_bytes = 2048
+
+        # --- name watch (DNSD-180..182) ---------------------------
+        self.name_watch_enabled = True
+        # One incident per (source, suffix) per hour. A nuclei run
+        # fires a callback per template per target, so without a
+        # window the critical finding buries itself; with a window
+        # that never re-arms, a second engagement a day later would
+        # be silent. An hour is the compromise, and the swallowed
+        # count ships in the finding either way.
+        self.name_watch_window = 3600.0
+        # ~2k keys of (code, address text, suffix) plus a float and an
+        # int: a few hundred kB, which the Pi Zero 2W floor can carry.
+        # Eviction only makes the tier louder, never quieter.
+        self.name_watch_latch_max = 2048
+        # Hosts whose matches are expected: the operator's own PentAGI
+        # box, their scanner hosts. NOTE this cannot cover an
+        # engagement, because during one the querying hosts are the
+        # VICTIMS -- that is what the suppress window is for.
+        self.name_watch_allow_prefixes = ()
+        # Recursive resolvers the operator runs. Decides whether a
+        # finding names the exploited host or the resolver that asked
+        # on its behalf. Unset means the finding says "unknown"; it
+        # never guesses, because a wrong guess points an incident at
+        # the wrong machine.
+        self.name_watch_resolver_prefixes = ()
+        # Absolute epoch seconds. Booked-engagement window: while it
+        # is in the future the tier says nothing at all.
+        self.name_watch_suppress_until = 0.0
 
         self.spf_enabled = True
         # Concatenated explanation-literal length at which a TXT record
@@ -602,6 +633,87 @@ class CensusTable:
             self.evictions += 1
         self.seen[key] = now
         return True
+
+    def __len__(self):
+        return len(self.seen)
+
+
+class NameLatch:
+    """
+    Windowed latch with a hit counter, for the name-watch tier.
+
+    WHY NOT CensusTable. The census latch above is permanent: an mDNS
+    service either exists on the link or it does not, so reporting it
+    once is the whole answer. A callback is an EVENT, and the same
+    (source, suffix) pair firing again an hour later is a second
+    incident worth a second alert -- while the same pair firing four
+    hundred times in the next ten seconds is one nuclei run and worth
+    exactly one. So this table latches for a WINDOW and counts what it
+    swallowed, and the count ships in the finding: an operator needs
+    to know whether they are looking at one probe or a full scan, and
+    that number is the difference.
+
+    Eviction is hygiene with no detection meaning, as in CensusTable:
+    an evicted key is reported again on its next query, which is
+    noisier and never silent. The asymmetry is what makes a plain LRU
+    correct -- being louder after eviction cannot hide an attack.
+    """
+    __slots__ = ("cap", "seen", "evictions")
+
+    def __init__(self, cap=2048):
+        self.cap = cap
+        self.seen = OrderedDict()
+        self.evictions = 0
+
+    def note(self, key, now, window):
+        """-> (is_first_in_window, hits_this_window, hits_prior_window).
+
+        WHY THREE VALUES, AND WHY `hits_prior_window` EXISTS.
+
+        The preflight asked for the swallowed count to ride in the
+        finding, so an operator could tell one probe from a full scan.
+        The live lab proved that cannot work the way it was written:
+        the finding is emitted on the FIRST callback, when the count
+        is necessarily 1, and the other 400 have not happened yet. A
+        phase asserting `hits=6` on a six-callback scan failed for
+        that reason, and it was right to.
+
+        The alternative -- hold the alert until the window closes and
+        report the true total -- is worse. These are criticals meaning
+        a payload executed on a host; delaying one by the default
+        3600s to improve its metadata would be trading the only thing
+        that makes the finding worth having.
+
+        So the emission stays immediate and honest: `hits_this_window`
+        is 1 on a first sighting, because that is the truth at that
+        moment. The scale arrives on the NEXT emission for the same
+        (source, suffix) as `hits_prior_window`, which is the complete
+        count of the window just closed. An operator gets the alert
+        now and the magnitude when it is actually known, and neither
+        number is a guess.
+        """
+        ent = self.seen.get(key)
+        if ent is not None:
+            started, hits = ent
+            if now - started < window:
+                self.seen[key] = (started, hits + 1)
+                self.seen.move_to_end(key)
+                return False, hits + 1, 0
+            # Window elapsed: a new incident, not a continuation. The
+            # closing window's total is now final, so it ships with
+            # the re-emission.
+            self.seen[key] = (now, 1)
+            self.seen.move_to_end(key)
+            return True, 1, hits
+        if len(self.seen) >= self.cap:
+            self.seen.popitem(last=False)
+            self.evictions += 1
+        self.seen[key] = (now, 1)
+        return True, 1, 0
+
+    def hits(self, key):
+        ent = self.seen.get(key)
+        return 0 if ent is None else ent[1]
 
     def __len__(self):
         return len(self.seen)

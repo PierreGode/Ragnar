@@ -24,6 +24,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import urllib.parse
 import base64
 import binascii
 import re
@@ -249,6 +250,24 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "BuildKit interactive container asks for a privileged mode its "
            "own Solve was never granted (Leaky Vessels)",
            ["CVE-2024-23653"]),
+        # ---- Tier T: AI pentest-framework tool markers -----------------
+        _f("HTTP-109", "ai_pentest_agent_ua", "T", HIGH, EXACT,
+           "User-Agent product token of an AI pentest framework's HTTP "
+           "agent (ARTEX artex-enrich, the norma agent library, or "
+           "HexStrike)"),
+        _f("HTTP-110", "hexstrike_xss_probe", "T", HIGH, EXACT,
+           "HexStrike's reflected-XSS probe token as a whole query value"),
+        _f("HTTP-111", "cyberstrike_webshell_ua", "T", CRITICAL, EXACT,
+           "CyberStrikeAI WebShell-manager User-Agent; the destination "
+           "holds a webshell"),
+        _f("HTTP-112", "cyberstrike_implant_header", "T", CRITICAL, EXACT,
+           "CyberStrikeAI C2 implant check-in header X-Implant-Token; a "
+           "host is already compromised and checking in"),
+        _f("HTTP-113", "geodjango_raster_disk_write", "F", HIGH, EXACT,
+           "GeoDjango raster definition whose driver resolves to an "
+           "on-disk GDAL driver (Django4Shell); critical when the target "
+           "name is outside /vsimem/",
+           ["CVE-2026-124827", "CVE-2026-15307"]),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -322,6 +341,44 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "/proc/self/fd, never crosses the wire as that path and is "
                 "host-internal. NOT in the CISA KEV catalog (the preflight "
                 "checked catalog 2026.11.27). OSV also lists CWE-668.",
+    },
+    "CVE-2026-124827": {
+        "score": 8.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+        "kev": False, "cwe": "CWE-73",
+        "note": "Django4Shell. django.contrib.gis.db.models.RasterField "
+                "took a raster data definition on the ASSIGNMENT path, "
+                "where the CVE-2026-87890 lookup guard never ran, so a "
+                "staff user submitting a crafted definition through a "
+                "ModelForm or the admin had GDAL write a file at a "
+                "name of their choosing as the web-server user - a "
+                "Python import path away from code execution. Fixed in "
+                "6.1.4, 6.0.11 and 5.2.20 by defaulting RasterField to "
+                "editable=False and adding init_raster, which refuses a "
+                "dict whose driver resolves to anything but MEM. CVSS 4.0 "
+                "is 8.7. Reported by Mohammed Fathy. Scores read from the "
+                "CNA record on 2026-12-02; the sandbox could not reach "
+                "services.nvd.nist.gov or cveawg.mitre.org, so they come "
+                "from a CVE aggregator that quotes the CNA, and two "
+                "independent sources agree on 8.8.",
+    },
+    "CVE-2026-15307": {
+        "score": 8.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+        "kev": False, "cwe": "CWE-73",
+        "note": "The August half of the same bug class: GeoDjango spatial "
+                "LOOKUPS passed the right-hand side to GDALRaster, which "
+                "opened it in write mode despite write=False, so a dict or "
+                "its JSON string wrote a file, and other strings were "
+                "treated as datasources and could be fetched over a GDAL "
+                "virtual filesystem handler such as /vsicurl/ (hence "
+                "CWE-918 alongside CWE-73). Reachable by a staff user "
+                "through an admin changelist filter. Fixed in 5.2.17 and "
+                "6.0.8 by check_raster_lookup_value, which refuses any "
+                "dict, str or bytes in a lookup. HTTP-113 covers both "
+                "CVEs: same wire shape, carrier annotated. The leftover "
+                "SSRF on the assignment path and the VRT SSRF "
+                "(CVE-2026-87890) stay out on attacker latitude.",
     },
     "CVE-2024-23653": {
         "score": 9.8,
@@ -1893,6 +1950,29 @@ ADCS_PRIVILEGED_TEMPLATES: Tuple[bytes, ...] = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Tier T: AI pentest-framework tool markers
+# ---------------------------------------------------------------------------
+# Four codes that fire on a literal, fixed value in a fixed-decoding field -
+# a User-Agent product token, a comment element, a whole query value, or a
+# header name - emitted by the default configuration of three AI pentest
+# frameworks. Every value was grepped out of the tool's own source on
+# 2026-12-02 (see the README register), never from a write-up. This is NOT
+# the rejected signature engine: there is no payload grammar and no
+# obfuscation arms race, just an exact list in a carrier that decodes one
+# way. An operator who edits a string evades it in one line, which is why
+# the finding says so and the tool-agnostic rules stay the backstop.
+TOOL_MARKER_CODES = frozenset({"HTTP-109", "HTTP-110", "HTTP-111",
+                               "HTTP-112"})
+TOOL_MARKER_WINDOW = 3600.0          # one finding per (code, src, dst) / hour
+
+# HTTP-113: Django's global_settings.py DATA_UPLOAD_MAX_MEMORY_SIZE, i.e.
+# 2.5 MiB. Django refuses a larger body outright, so a larger body is not
+# this attack and padding the bands data cannot push a live definition past
+# the scanner.
+DJANGO_DATA_UPLOAD_MAX = 2621440
+
+
 @dataclass(frozen=True)
 class WatchConfig:
     """Everything an operator can turn. Defaults are the safe side.
@@ -1932,6 +2012,17 @@ class WatchConfig:
     # Allows arming a Docker server from a request alone, for a one-way tap
     # that never sees a response. Turn off to require the response triad.
     docker_arm_on_request_schema: bool = True
+    # Tier T: one finding per (code, source, destination) per this window;
+    # the suppressed count rides the next window's finding as hits.
+    tool_marker_window: float = TOOL_MARKER_WINDOW
+    # Tier T: canonical source addresses whose hits drop to info rather than
+    # firing - your own sanctioned red-team or honeypot tool hosts. A hit
+    # still identifies the tool; the allowlist only says you already know.
+    tool_marker_allow_src: FrozenSet[str] = frozenset()
+    # HTTP-113: Django refuses a body over DATA_UPLOAD_MAX_MEMORY_SIZE
+    # outright, so a larger body is not this attack. Configurable for sites
+    # that raise the setting.
+    django_raster_max_body: int = DJANGO_DATA_UPLOAD_MAX
 
 
 WATCH_DEFAULTS = WatchConfig()
@@ -8465,6 +8556,570 @@ def check_credentials(msg: ParsedMessage, body: bytes,
     return findings
 
 
+# ---------------------------------------------------------------------------
+# Tier T detection
+# ---------------------------------------------------------------------------
+# The marker tables. Each value is the exact bytes a tool's own source sets,
+# grepped on 2026-12-02; the comment names the file and fork read. Keys are
+# lowercased because a product token differing only in case is still the
+# tool and nothing legitimate uses these names - the FP risk runs the other
+# way, toward missing a renamed tool, never toward a false hit.
+TOOL_MARKER_AGENT_UAS: Dict[bytes, Tuple[str, str, str]] = {
+    # first product name -> (tool, source read, marker as shown)
+    b"artex-enrich": (
+        "ARTEX", "enrich/enrich.go (jiwoochris/artex-global)",
+        "artex-enrich/<ver>"),
+    b"norma": (
+        "norma (ARTEX agent library)",
+        "tool/webfetch.go (Autumn-27/norma)", "norma/<ver>"),
+    b"hexstrike-http-framework": (
+        "HexStrike", "hexstrike_server.py (0x4m4/hexstrike-ai)",
+        "HexStrike-HTTP-Framework/<ver>"),
+    b"hexstrike-browseragent": (
+        "HexStrike", "hexstrike_server.py (0x4m4/hexstrike-ai)",
+        "HexStrike-BrowserAgent/<ver>"),
+}
+TOOL_MARKER_XSS = b"<hexstrikeXSSTest123>"
+TOOL_MARKER_WEBSHELL_UA_PREFIX = b"cyberstrikeai-webshell/"
+TOOL_MARKER_IMPLANT_HEADER = b"x-implant-token"
+TOOL_MARKER_EDITABLE_NOTE = (
+    "This marker is the tool's default and an operator edits it in one "
+    "line; a quiet sensor is never proof of absence. Tool-agnostic rules "
+    "(rpcwatch DCSync, the structural httpwatch rules) are the backstop.")
+
+
+def parse_user_agent(ua: bytes) -> Tuple[List[bytes], List[bytes]]:
+    """(product names, comment elements) from a User-Agent (RFC 9110 5.5.3).
+
+    A User-Agent is product (RWS (product | comment))*. A product is
+    token["/" token]; the name is the token before the slash. A comment is
+    parenthesised, may nest, and backslash-escapes the next byte; its
+    elements are separated by ';'. Only what the two rules need is kept: the
+    product names in order (T01 reads the first) and the comment elements
+    (T03 reads them). Nothing here normalises case - the callers lowercase
+    when they compare.
+    """
+    products: List[bytes] = []
+    comments: List[bytes] = []
+    i, n = 0, len(ua)
+    while i < n:
+        c = ua[i:i + 1]
+        if c in b" \t":
+            i += 1
+            continue
+        if c == b"(":
+            # Collect comment elements, splitting on an UNESCAPED ';' only:
+            # a backslash escapes the next byte (RFC 9110), so "\\;" is a
+            # literal ';' inside one element, not a separator.
+            depth = 0
+            elems: List[bytearray] = [bytearray()]
+            while i < n:
+                ch = ua[i:i + 1]
+                if ch == b"\\" and i + 1 < n:
+                    elems[-1] += ua[i + 1:i + 2]
+                    i += 2
+                    continue
+                if ch == b"(":
+                    depth += 1
+                    if depth == 1:
+                        i += 1
+                        continue
+                elif ch == b")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                if ch == b";" and depth == 1:
+                    elems.append(bytearray())
+                    i += 1
+                    continue
+                elems[-1] += ch
+                i += 1
+            for el in elems:
+                s = bytes(el).strip()
+                if s:
+                    comments.append(s)
+        else:
+            j = i
+            while j < n and ua[j:j + 1] not in b" \t(":
+                j += 1
+            name = ua[i:j].split(b"/", 1)[0]
+            if name:
+                products.append(name)
+            i = j
+    return products, comments
+
+
+def tool_marker_query_hit(target: bytes) -> Optional[Dict[str, Any]]:
+    """A query parameter whose WHOLE decoded value is the XSS probe token.
+
+    The tool writes the token raw into a query value and Python requests
+    percent-encodes '<' and '>' on the wire, so the match is on the decoded
+    value. The parameter NAME is the target's own form field, so it is not
+    constrained. Separator is '&' only (WHATWG form-urlencoded, and what
+    HexStrike joins with); bodies are never read.
+    """
+    q = (target or b"").split(b"?", 1)
+    if len(q) < 2:
+        return None
+    for pair in q[1].split(b"&"):
+        if not pair:
+            continue
+        eq = pair.find(b"=")
+        if eq < 0:
+            continue
+        if urldecode(pair[eq + 1:]) == TOOL_MARKER_XSS:
+            return {"param": urldecode(pair[:eq]).decode(
+                "latin-1", "replace")[:64]}
+    return None
+
+
+def tool_marker_implant_hit(
+        header_pairs: Sequence[Tuple[bytes, bytes]]) -> Optional[int]:
+    """Length of the X-Implant-Token value if the header is present.
+
+    Presence, case-insensitive. Only the length is returned; the token is a
+    credential and is never logged, matching rpcwatch's rule.
+    """
+    for n, v in header_pairs:
+        if n.lower() == TOOL_MARKER_IMPLANT_HEADER:
+            return len(v)
+    return None
+
+
+def check_tool_markers(header_pairs: Sequence[Tuple[bytes, bytes]],
+                       target: bytes,
+                       flow_id: Optional[str] = None) -> List[Finding]:
+    """Tier T over one request's headers and request-target.
+
+    One function for both transports: HTTP/1.1 passes msg.headers and
+    msg.target, h2c passes its decoded HPACK header list and :path. The
+    User-Agent is the first header so named; the request-target is the path.
+    """
+    out: List[Finding] = []
+    ua: Optional[bytes] = None
+    for n, v in header_pairs:
+        if n.lower() == b"user-agent":
+            ua = v
+            break
+    if ua:
+        products, comments = parse_user_agent(ua)
+        if products:
+            hit = TOOL_MARKER_AGENT_UAS.get(products[0].lower())
+            if hit:
+                tool, repo, marker = hit
+                out.append(make_finding("HTTP-109", {
+                    "tool": tool, "marker": marker,
+                    "ua_product": products[0].decode(
+                        "latin-1", "replace")[:64],
+                    "source_repo": repo,
+                    "note": TOOL_MARKER_EDITABLE_NOTE}, flow=flow_id))
+        for el in comments:
+            if el.lower().startswith(TOOL_MARKER_WEBSHELL_UA_PREFIX):
+                out.append(make_finding("HTTP-111", {
+                    "tool": "CyberStrikeAI",
+                    "marker": el.decode("latin-1", "replace")[:64],
+                    "source_repo":
+                        "internal/handler/webshell.go (Sycun/CyberStrikeAI)",
+                    "note": TOOL_MARKER_EDITABLE_NOTE}, flow=flow_id))
+                break
+    qh = tool_marker_query_hit(target)
+    if qh:
+        out.append(make_finding("HTTP-110", {
+            "tool": "HexStrike",
+            "marker": TOOL_MARKER_XSS.decode("ascii"),
+            "param": qh["param"],
+            "source_repo":
+                "hexstrike_server.py run_active_tests (0x4m4/hexstrike-ai)",
+            "note": TOOL_MARKER_EDITABLE_NOTE}, flow=flow_id))
+    tok = tool_marker_implant_hit(header_pairs)
+    if tok is not None:
+        out.append(make_finding("HTTP-112", {
+            "tool": "CyberStrikeAI",
+            "marker": "X-Implant-Token",
+            "token_length": tok,
+            "source_repo": "internal/c2/listener_http.go, "
+                           "payload_oneliner.go (Sycun/CyberStrikeAI)",
+            "note": TOOL_MARKER_EDITABLE_NOTE + " Malleable-profile mode "
+                    "carries the token in a Cookie instead, which is not a "
+                    "markable value and is out of reach by design."},
+            flow=flow_id))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Tier F: HTTP-113 GeoDjango raster definition sent to disk
+# ---------------------------------------------------------------------------
+# CVE-2026-124827 (Django4Shell, the RasterField assignment path) and
+# CVE-2026-15307 (the August spatial-lookup path). One rule for both: they
+# are the same bug class with the same wire shape, so the carrier is
+# annotated as evidence and never chooses the code.
+#
+# The discriminator is Django's own patch, inverted. Django 6.1.4 added to
+# django/contrib/gis/db/models/fields.py:
+#
+#     def init_raster(self, ds_input):
+#         """Hook to reject dict values with out-of-memory drivers."""
+#         value = gdal.GDALRaster._preprocess_input(ds_input)
+#         if (
+#             isinstance(value, dict)
+#             and (driver := value.get("driver", "MEM")) is not None
+#             and Driver(driver).name != "MEM"
+#         ):
+#             raise GDALException(...)
+#
+# and GDALRaster.__init__ refuses, before it ever reaches create_ds:
+#
+#     driver = Driver(ds_input.get("driver", "MEM"))
+#     if driver.name != "MEM" and "name" not in ds_input:   raise
+#     if "width" not in ds_input or "height" not in ds_input: raise
+#     if "srid" not in ds_input:                            raise
+#
+# So a value carrying all five of driver/name/width/height/srid with a
+# driver that is not MEM is exactly a value that reaches create_ds and
+# writes a file as the web-server user. Every one of those five key names is
+# fixed by Django's own code; nothing the attacker chooses is matched. That
+# is the same ground Spring4Shell and Ruby2Shell stand on, and it is why
+# this is not the rejected signature engine.
+#
+# This is the FIRST rule in the module to decide on a request body VALUE
+# rather than a parameter name. It is admissible only because the decision
+# is structural - five fixed keys and a driver that is not "mem" - and it
+# reads no value the attacker is free to vary. The pixel payload under
+# "bands" is never read and never logged.
+#
+# Every behaviour below was measured against Django 6.1.4's own source and
+# CPython in the sandbox on 2026-12-02; see the README register.
+
+# Django's own recogniser, copied verbatim from
+# django/contrib/gis/geometry.py. '\s' on a str is Unicode-aware here, which
+# is why a leading non-breaking space passes this regex and is then refused
+# by json.loads - so Django never builds a raster and neither do we.
+DJANGO_JSON_REGEX = re.compile(r"^(\s+)?\{.*}(\s+)?$", re.DOTALL)
+# GDALRaster.__init__'s required keys, in Django's own order of refusal.
+DJANGO_RASTER_KEYS = ("driver", "name", "width", "height", "srid")
+# raster/const.py: VSI_MEM_FILESYSTEM_BASE_PATH. A name under this prefix
+# stays in GDAL's in-memory filesystem; anything else is a real disk path.
+DJANGO_VSIMEM_PREFIX = "/vsimem/"
+# DJANGO_DATA_UPLOAD_MAX is defined above WatchConfig, which needs it as a
+# field default.
+# global_settings.py: DEFAULT_CHARSET.
+DJANGO_DEFAULT_CHARSET = "utf-8"
+# Bounds on our own walk of a parsed document. BuildKit's lesson: a passive
+# decoder must not be steerable into unbounded work by attacker input.
+DJANGO_JSON_MAX_DEPTH = 24
+DJANGO_JSON_MAX_NODES = 4096
+
+
+def django_decode_query(blob: bytes) -> str:
+    """Decode a raw query string the way Django's QueryDict does.
+
+    request.py: the bytes are decoded with the configured encoding and fall
+    back to iso-8859-1 on UnicodeDecodeError - NOT errors='replace' at this
+    layer. The per-value replacement happens later, inside parse_qsl.
+    """
+    try:
+        return blob.decode(DJANGO_DEFAULT_CHARSET)
+    except UnicodeDecodeError:
+        return blob.decode("iso-8859-1")
+
+
+def django_query_values(blob: bytes,
+                        limit: int = 1000) -> List[Tuple[str, str]]:
+    """(name, value) pairs as Django's QueryDict produces them.
+
+    parse_qsl with Django's kwargs: keep_blank_values=True and the DEFAULT
+    separator, which is '&' ALONE - ';' is not a separator, so 'a=1;b=2'
+    yields one value '1;b=2'. errors defaults to 'replace', so undecodable
+    percent octets are replaced rather than dropped. The limit mirrors
+    DATA_UPLOAD_MAX_NUMBER_FIELDS (1000).
+    """
+    try:
+        return urllib.parse.parse_qsl(
+            django_decode_query(blob), keep_blank_values=True,
+            encoding=DJANGO_DEFAULT_CHARSET, max_num_fields=limit)
+    except ValueError:
+        # Django raises TooManyFieldsSent here and reads nothing.
+        return []
+
+
+def django_preprocess_input(text: str) -> Optional[Any]:
+    """GDALRaster._preprocess_input: the regex, then json.loads.
+
+    Returns the parsed object, or None when Django would not have produced
+    one - the regex did not match, or json.loads refused it. Both outcomes
+    mean Django never built a raster from this value.
+    """
+    if not DJANGO_JSON_REGEX.match(text):
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def django_driver_writes(driver: Any) -> Optional[str]:
+    """Would Django route this driver value to an on-disk GDAL driver?
+
+    Mirrors Driver.__init__ and the 6.1.4 guard exactly:
+      - a str is looked up case-insensitively; no entry in Driver._alias
+        maps to MEM (the table is esri/shp/shape/tiff/tif/jpeg/jpg, plus
+        tiger on GDAL <= 3.10), so 'mem' in any case is the ONLY spelling
+        of the in-memory driver;
+      - an int is a driver INDEX and is accepted. bool is a subclass of
+        int in Python, so {"driver": true} reaches get_driver(1) - measured,
+        and not something the preflight anticipated;
+      - None short-circuits the 6.1.4 guard, and GDALRaster's own
+        Driver(None) then falls to the else branch and raises;
+      - a list, dict or float hits that same else branch and raises.
+    Returning None means Django refuses before writing anything.
+    """
+    if driver is None:
+        return None
+    if isinstance(driver, bool):
+        return "index(bool)"
+    if isinstance(driver, int):
+        return "index"
+    if isinstance(driver, str):
+        return None if driver.lower() == "mem" else "name"
+    return None
+
+
+def django_raster_verdict(obj: Any) -> Optional[Dict[str, Any]]:
+    """Evidence when *obj* is a raster definition Django would write.
+
+    All five keys must be present, because without any one of them
+    GDALRaster raises before create_ds. The driver must not resolve to MEM.
+    """
+    if not isinstance(obj, dict):
+        return None
+    if any(k not in obj for k in DJANGO_RASTER_KEYS):
+        return None
+    how = django_driver_writes(obj.get("driver"))
+    if how is None:
+        return None
+    name = obj.get("name")
+    on_disk = not (isinstance(name, str)
+                   and name.startswith(DJANGO_VSIMEM_PREFIX))
+    ev: Dict[str, Any] = {
+        "keys_present": list(DJANGO_RASTER_KEYS),
+        "driver_resolved_by": how,
+        "target_on_disk": on_disk,
+    }
+    d = obj.get("driver")
+    ev["driver"] = (d.decode("latin-1", "replace")[:48]
+                    if isinstance(d, bytes) else str(d)[:48])
+    # The name IS the finding: it is where the file would be written. It is
+    # an attacker-supplied path, not victim secret material.
+    ev["name"] = (name[:160] if isinstance(name, str) else str(name)[:160])
+    # Types matter: create_ds takes width/height as C ints, so a non-integer
+    # there would have failed at the ctypes boundary - an attempt that wrote
+    # nothing. Recorded, not gated, because the preflight's condition is key
+    # presence and silently narrowing it would be a different rule.
+    ev["width_type"] = type(obj.get("width")).__name__
+    ev["height_type"] = type(obj.get("height")).__name__
+    ev["srid_type"] = type(obj.get("srid")).__name__
+    return ev
+
+
+def django_json_nodes(obj: Any) -> List[Any]:
+    """Every dict and str reachable in a parsed document, bounded.
+
+    A writable DRF serializer can take the definition as a nested object or
+    as a string at any depth, so both shapes are walked.
+    """
+    out: List[Any] = []
+    stack: List[Tuple[Any, int]] = [(obj, 0)]
+    while stack and len(out) < DJANGO_JSON_MAX_NODES:
+        cur, depth = stack.pop()
+        if depth > DJANGO_JSON_MAX_DEPTH:
+            continue
+        if isinstance(cur, dict):
+            out.append(cur)
+            for v in cur.values():
+                if isinstance(v, (dict, list, str)):
+                    stack.append((v, depth + 1))
+        elif isinstance(cur, list):
+            for v in cur:
+                if isinstance(v, (dict, list, str)):
+                    stack.append((v, depth + 1))
+        elif isinstance(cur, str):
+            out.append(cur)
+    return out
+
+
+def django_raster_hits(text: str) -> Optional[Dict[str, Any]]:
+    """A raster definition inside one already-decoded string value."""
+    obj = django_preprocess_input(text)
+    if obj is None:
+        return None
+    return django_raster_verdict(obj)
+
+
+def check_django_raster_fields(path: bytes,
+                               header_pairs: Sequence[Tuple[bytes, bytes]],
+                               flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-113 over h2c, query carrier only.
+
+    The spatial-lookup carrier (CVE-2026-15307) rides the request-target,
+    which HPACK has already decoded, so it is covered over h2c exactly as
+    over HTTP/1.1. The BODY carriers are not: h2c DATA frames reach no
+    general body sink in this module, which is the same stated gap that
+    holds for every other Tier F rule.
+    """
+    hits: List[Tuple[str, str, Dict[str, Any]]] = []
+    q = (path or b"").find(b"?")
+    if q >= 0:
+        for nm, val in django_query_values(path[q + 1:]):
+            ev = django_raster_hits(val)
+            if ev is not None and len(hits) < 8:
+                hits.append(("query", nm[:64], ev))
+    cookie = b""
+    for n, v in header_pairs:
+        if n.lower() == b"cookie":
+            cookie = v
+            break
+    return _django_raster_finding(hits, path or b"", cookie, flow_id)
+
+
+def check_django_raster(msg: ParsedMessage, body: bytes,
+                        cfg: WatchConfig = WATCH_DEFAULTS,
+                        stats: Optional[Dict[str, int]] = None,
+                        parts: Optional[Sequence[MultipartPart]] = None,
+                        body_ctype: bytes = b"",
+                        body_cparams: Optional[Dict[bytes, bytes]] = None,
+                        body_info: Optional[Dict[str, Any]] = None,
+                        flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-113 over every carrier a RasterField value can arrive in."""
+    if msg.kind != "request":
+        return []
+    cap = cfg.django_raster_max_body
+    hits: List[Tuple[str, str, Dict[str, Any]]] = []   # carrier, param, ev
+
+    def note(carrier: str, param: str, ev: Optional[Dict[str, Any]]) -> None:
+        if ev is not None and len(hits) < 8:
+            hits.append((carrier, param, ev))
+
+    # --- the query string: CVE-2026-15307's spatial-lookup carrier ---
+    target = msg.target or b""
+    q = target.find(b"?")
+    if q >= 0:
+        for nm, val in django_query_values(target[q + 1:]):
+            note("query", nm[:64], django_raster_hits(val))
+
+    # Django refuses on the DECLARED size: RequestDataTooBig is raised from
+    # the Content-Length before the body is read, so the declared length is
+    # the faithful test and it still holds when a tap truncated the body.
+    declared = None
+    cl = msg.get(b"content-length")
+    if cl is not None:
+        try:
+            declared = int(cl.strip())
+        except ValueError:
+            declared = None
+    oversize = (declared if declared is not None else len(body)) > cap
+    if oversize:
+        if stats is not None:
+            stats["django_raster_body_over_cap"] = stats.get(
+                "django_raster_body_over_cap", 0) + 1
+    elif body:
+        cparams = body_cparams or {}
+        if body_ctype == b"application/x-www-form-urlencoded":
+            for nm, val in django_query_values(body):
+                note("body_urlencoded", nm[:64], django_raster_hits(val))
+        elif body_ctype == b"multipart/form-data":
+            for part in (parts or ()):
+                # Django puts a part with a filename into request.FILES,
+                # where it never reaches a CharField. Text parts only.
+                if part.filename is not None:
+                    continue
+                charset = (part.charset or cparams.get(b"_charset_")
+                           or DJANGO_DEFAULT_CHARSET.encode())
+                try:
+                    enc = charset.decode("ascii", "replace")
+                    text = part.content.decode(enc, "replace")
+                except (LookupError, UnicodeDecodeError, AttributeError):
+                    text = part.content.decode("utf-8", "replace")
+                pname = (part.name or b"").decode("latin-1", "replace")[:64]
+                note("multipart_text", pname, django_raster_hits(text))
+        elif body_ctype.endswith(b"json") or body_ctype == b"application/json":
+            enc = (cparams.get(b"charset") or b"utf-8").decode(
+                "ascii", "replace")
+            try:
+                doc = json.loads(body.decode(enc, "replace"))
+            except (ValueError, RecursionError, LookupError):
+                doc = None
+            if doc is not None:
+                for node in django_json_nodes(doc):
+                    if isinstance(node, dict):
+                        # Already a parsed object: step 1 is skipped, as
+                        # Django skips it for a dict input.
+                        note("json_object", "", django_raster_verdict(node))
+                    else:
+                        note("json_string", "", django_raster_hits(node))
+
+    # Two ceilings bound what this rule can see, and they are different
+    # things. Django's DATA_UPLOAD_MAX_MEMORY_SIZE decides what the VICTIM
+    # would have processed: past it Django refuses the request outright, so
+    # there is no attack to find. cfg.body_cap decides what THIS MODULE
+    # decoded: past it the bytes never reached us, so a definition sitting
+    # beyond that offset is invisible even though Django would have read it.
+    # At the defaults body_cap (1 MiB) binds first, so that gap is real, and
+    # an operator closes it exactly by raising body_cap to the Django cap.
+    # Record it, so a quiet sensor is never read as proof of absence.
+    if not hits and body_info is not None and body_info.get("truncated"):
+        if stats is not None:
+            stats["django_raster_body_truncated"] = stats.get(
+                "django_raster_body_truncated", 0) + 1
+    return _django_raster_finding(hits, msg.target or b"",
+                                  msg.get(b"cookie") or b"", flow_id)
+
+
+def _django_raster_finding(hits: List[Tuple[str, str, Dict[str, Any]]],
+                           target: bytes, cookie: bytes,
+                           flow_id: Optional[str]) -> List[Finding]:
+    """Build the HTTP-113 finding. Shared by the HTTP/1.1 and h2c paths."""
+    if not hits:
+        return []
+    carrier, param, ev = hits[0]
+    out = dict(ev)
+    out["carrier"] = carrier
+    if param:
+        out["parameter"] = param
+    if len(hits) > 1:
+        out["additional_carriers"] = sorted({c for c, _, _ in hits[1:]})
+    # The carrier points at which CVE's path this is, but the split is not
+    # reliable enough to choose a code on, so both are named and the
+    # carrier is annotation only.
+    out["likely_path"] = ("spatial lookup (CVE-2026-15307)" if carrier
+                          == "query" else
+                          "RasterField assignment (CVE-2026-124827)")
+    out["django_check"] = (
+        "Django 6.1.4's init_raster refuses a dict whose driver resolves "
+        "to anything but MEM; GDALRaster.__init__ refuses a definition "
+        "missing name, width, height or srid. This value passes both, so "
+        "an unpatched Django reaches create_ds and writes a file.")
+    if ev["target_on_disk"]:
+        out["note"] = ("name is not under /vsimem/, so the write lands on "
+                       "the real filesystem as the web-server user.")
+    else:
+        out["note"] = ("name is under /vsimem/, GDAL's in-memory "
+                       "filesystem, so no on-disk write follows.")
+    # Django fingerprint: annotation, never a gate. Arming is by grammar.
+    low = cookie.lower()
+    fp = []
+    if b"csrftoken" in low:
+        fp.append("csrftoken_cookie")
+    if b"sessionid" in low:
+        fp.append("sessionid_cookie")
+    if target.startswith(b"/admin/"):
+        fp.append("admin_path")
+    if fp:
+        out["django_fingerprint"] = fp
+    sev = CRITICAL if ev["target_on_disk"] else HIGH
+    return [make_finding("HTTP-113", out, severity=sev, flow=flow_id)]
+
+
 def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           service: Optional[str] = None,
                           server_banner: Optional[bytes] = None,
@@ -8621,6 +9276,9 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
         findings.extend(check_exchange_proxylogon(msg, cfg))
         findings.extend(check_ncentral_forwarded_bypass(msg, cfg, stats))
         findings.extend(check_lookup_grammar(msg, cfg, stats))
+        # --- Tier T: tool markers (headers + request-target, no body) ---
+        findings.extend(check_tool_markers(
+            msg.headers, msg.target or b"", flow_id=None))
         # --- Tier F ---
         # The decoded body is built once and shared: dechunking a 23 MB
         # body twice would be the kind of cost that gets a rule disabled.
@@ -8641,6 +9299,12 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
         findings.extend(check_struts_param_rules(
             msg, decoded, cfg, stats, parts=struts_parts,
             body_ctype=php_ctype or b""))
+        # HTTP-113. Shares the already-parsed multipart parts and the
+        # content-type parameters, so the body is not parsed a third time.
+        findings.extend(check_django_raster(
+            msg, decoded, cfg, stats, parts=struts_parts,
+            body_ctype=php_ctype or b"", body_cparams=php_cparams,
+            body_info=body_info, flow_id=None))
         findings.extend(check_rack_method_override(
             msg, decoded, cfg, stats, parts=struts_parts,
             body_ctype=php_ctype or b""))
@@ -9508,6 +10172,10 @@ class H2ConnectionState:
                 headers, obs_fold=False, cfg=self.cfg, flow_id=self.flow_id))
             findings.extend(check_java4shell_fields(
                 headers, flow_id=self.flow_id))
+            findings.extend(check_tool_markers(
+                list(headers), path, flow_id=self.flow_id))
+            findings.extend(check_django_raster_fields(
+                path, list(headers), flow_id=self.flow_id))
             cookies = [v for n, v in headers if n.lower() == b"cookie"]
             authority = hmap.get(b":authority") or hmap.get(b"host") or b"host"
             method = hmap.get(b":method", b"")
@@ -9861,12 +10529,18 @@ class HttpWatch:
         self.docker_armory = DockerArmory()
         self.buildkit_armory = BuildkitArmory()
         self.attack_dedup = LeakDedup(ATTACK_DEDUP_WINDOW)
+        # Tier T: per (code, source, destination) latch, its own window so a
+        # scan's thousands of requests collapse to one finding that carries
+        # the rest as hits. Separate from attack_dedup: the window differs
+        # and the allowlist downgrade is Tier-T-specific.
+        self.tool_marker_latch = LeakDedup(self.cfg.tool_marker_window)
         self._last_expire = 0.0
         self.stats: Dict[str, int] = {
             "flows": 0, "http1_messages": 0, "h2_frames": 0, "findings": 0,
             "leaks_suppressed": 0, "tierf_inspect_truncated": 0,
             "attacks_suppressed": 0,
             "posture_suppressed": 0,
+            "tool_markers_suppressed": 0,
             "toolshell_signout_nonallowlisted": 0,
             "php_scalar_record_shape": 0,
             "walker_budget_exceeded": 0,
@@ -9927,7 +10601,47 @@ class HttpWatch:
             out = self._feed_h2(fl, d, from_client, now)
         else:
             out = self._feed_http1(fl, d, from_client, now)
-        return self._dedup_attacks(self._dedup_leaks(out, fl, now), fl, now)
+        return self._dedup_tool_markers(
+            self._dedup_attacks(self._dedup_leaks(out, fl, now), fl, now),
+            fl, now)
+
+    def _dedup_tool_markers(self, findings: List[Finding], fl: Flow,
+                            now: float) -> List[Finding]:
+        """Latch Tier T per (code, source, destination); allowlist to info.
+
+        A scan sends thousands of requests, so one finding per key per
+        window is the signal and the rest are counted, not emitted. The
+        suppressed count rides the next window's finding as `hits`, the
+        first moment it can be known. An allowlisted source (your own
+        sanctioned tool host) still fires, but at info - a hit names the
+        tool, never who ran it, so the operator says in config that this
+        source is theirs. Keys are RFC 5952 canonical so a v4 and v6
+        source never collide or split.
+        """
+        if not any(f.code in TOOL_MARKER_CODES for f in findings):
+            return findings
+        src_c = docker_canonical_host(fl.src)
+        dst_c = docker_canonical_host(fl.dst)
+        allowed_src = src_c in self.cfg.tool_marker_allow_src
+        kept: List[Finding] = []
+        for f in findings:
+            if f.code not in TOOL_MARKER_CODES:
+                kept.append(f)
+                continue
+            if allowed_src:
+                f.severity = INFO
+                f.evidence["allowlisted_source"] = True
+            allow, suppressed = self.tool_marker_latch.allow(
+                (f"{f.code}|{src_c}|{dst_c}", fl.port), now)
+            if not allow:
+                self.stats["tool_markers_suppressed"] += 1
+                continue
+            if suppressed:
+                f.evidence["hits"] = suppressed
+                f.evidence["window_seconds"] = self.tool_marker_latch.window
+            kept.append(f)
+        self.stats["findings"] -= len(findings) - len(kept)
+        return kept
 
     def _dedup_attacks(self, findings: List[Finding], fl: Flow,
                        now: float) -> List[Finding]:
@@ -10326,6 +11040,13 @@ def cfg_from_args(args) -> Tuple[WatchConfig, List[Dict[str, Any]]]:
             or WATCH_DEFAULTS.docker_port_hints),
         docker_arm_on_request_schema=not bool(
             getattr(args, "no_docker_request_arming", False)),
+        tool_marker_window=float(
+            getattr(args, "tool_marker_window", None)
+            or TOOL_MARKER_WINDOW),
+        tool_marker_allow_src=frozenset(
+            docker_canonical_host(a.strip())
+            for a in (getattr(args, "tool_marker_allow_src", None) or [])
+            if a.strip()),
         adcs_enroll_allow=frozenset(
             a.strip().lower()
             for a in (getattr(args, "adcs_enroll_allow", None) or ())
@@ -10563,6 +11284,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         "before evaluating the request rules. The default "
                         "also arms on a create-schema request body, which is "
                         "what makes a one-way tap usable")
+    p.add_argument("--tool-marker-window", type=float, default=None,
+                   metavar="SECONDS",
+                   help="HTTP-109..112: seconds between repeat findings for "
+                        "one (marker, source, destination); the suppressed "
+                        "count rides the next one as hits (default 3600)")
+    p.add_argument("--tool-marker-allow-src", action="append", default=None,
+                   metavar="ADDR",
+                   help="HTTP-109..112: a source address whose tool-marker "
+                        "hits drop to info - your own sanctioned red-team or "
+                        "honeypot host (repeatable). A hit still names the "
+                        "tool; this only says you already know")
     p.add_argument("--print-bpf", action="store_true",
                    help="print the generated capture filter and exit")
     p.add_argument("--registry", action="store_true",

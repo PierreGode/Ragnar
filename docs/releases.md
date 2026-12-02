@@ -2,6 +2,17 @@
 
 ## Releases
 
+### 2026-12-02
+
+#### feat(net): HTTP Watch v13 (AI pentest-tool markers, Django4Shell) + DNS Watch v13 (name watch)
+*branch `feature/http13-dns13`*
+
+- **HTTP Watch v13** (58 → 63 codes): new tier T, AI pentest-framework tool markers (no CVE): `HTTP-109` ARTEX / norma / HexStrike agent User-Agents, `HTTP-110` HexStrike's XSS probe token, `HTTP-111` CyberStrikeAI webshell-manager UA (critical), `HTTP-112` CyberStrikeAI C2 implant header (critical, token logged by length only); one finding per marker, source and destination per hour, the rest counted. `HTTP-113` **Django4Shell** (`CVE-2026-124827`, `CVE-2026-15307`): a GeoDjango raster definition with a file-backed driver, critical when written outside `/vsimem/`.
+- **DNS Watch v13** (engine v1.11): **name watch** — `DNSD-181` OAST callback query (critical: a blind-exploitation payload executed), `DNSD-182` bare OAST service (notice), `DNSD-180` PentAGI default hosts (warning); no CVE. Results report whether the name register loaded (`name_watch`).
+- **CVE index 514 / 422 / 83 → 517 / 424 / 84** (named / detected / context); CVE-2026-87890 (GeoDjango VRT SSRF) is context only.
+- **Validation so far:** HTTP self-test 3141, conformance 816, parity 643, cross-check 1170 (21 skips; the four new ones are the real-Django/GDAL oracle for HTTP-113, no libgdal on this box); adapter HTTP suite 104 → 120. DNS self-test 172, conformance 1882 (70/70 codes fire), register source check 13/13 against upstream, name-watch bite 8/8, MaginotDNS bite 3/3, cross-check 1374/1376 (the two misses assert dnspython accepts out-of-zone XFR records; dnspython 2.3.0-2.8.0 all reject them, a harness defect, not a detector one); adapter DNS suite 180. Mutation checks on all new adapter scenarios.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [nettools.md › DNS Watch](nettools.md#dns-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-01
 
 #### feat(net): HTTP Watch v10 — BuildKit gateway entitlement bypass (Leaky Vessels CVE-2024-23653)

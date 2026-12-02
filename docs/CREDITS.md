@@ -14,9 +14,9 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **422 CVEs detected from the wire.** 514 distinct CVE IDs are named across Ragnar's
-  code; 422 of them a passive detector actually identifies. The rest are named, not detected:
-  83 as context (the four Juniper ARP control-plane CVEs attached to a shared request-rate
+- **424 CVEs detected from the wire.** 517 distinct CVE IDs are named across Ragnar's
+  code; 424 of them a passive detector actually identifies. The rest are named, not detected:
+  84 as context (the four Juniper ARP control-plane CVEs attached to a shared request-rate
   shape, the SR-MPLS `CVE_REFERENCES` table, the BGP / OSPF **malformed-attribute posture
   advisories** — byte-level parser CVEs the passive text watchers name for patch guidance but
   cannot reconstruct on the wire — the Ripple20 IPv6 bug CVE-2020-11897, which APC Guard
@@ -27,7 +27,7 @@ behind them is Solarflere's work.
   EAP-pwd side channels and a logrotate priv-esc, all undetectable from a passive RADIUS vantage,
   and **RDP Watch's CVE-2005-1794** Standard-RDP-Security MITM, carried as a posture reference
   on RDP-001/RDP-002 only — RDP Watch is a posture/abuse module with no CVE codes of its own —
-  and **HTTP Watch's twenty-seven deferred CVEs** — the gRPC accept-loop bug with no wire artifact, two
+  and **HTTP Watch's twenty-eight deferred CVEs** — the gRPC accept-loop bug with no wire artifact, two
   gRPC HPACK / `-bin` bugs below the 6.5 bar, a grpc-js local-API prototype pollution and Netty's
   `setUri()` library misuse, whose wire effect the generic smuggling rules already catch, plus (v3)
   three Struts OGNL CVEs whose expression sits in a free-form location (CVE-2017-9791,
@@ -44,7 +44,8 @@ behind them is Solarflere's work.
   reached only through the bypass HTTP-099 already detects (CVE-2026-86207) and three with no
   published mechanism (CVE-2026-18556, CVE-2026-18577, CVE-2026-86218), plus (v10) the two
   BuildKit Leaky Vessels siblings with no wire discriminator (CVE-2024-23651, a cache-mount race,
-  and CVE-2024-23652, a teardown traversal)),
+  and CVE-2024-23652, a teardown traversal), plus (v13) the GeoDjango VRT SSRF (CVE-2026-87890),
+  which stays out on attacker latitude),
   3 in card prose as related context, and 6 **active** BLE
   checks in the BLE Pentest action. Every one is listed, with its detector and status, in the
   generated **[CVE Index](CVE.md)**.
@@ -151,7 +152,11 @@ behind them is Solarflere's work.
   **MaginotDNS** detector (`DNSD-006`) false positive on ISP reverse zones: out-of-bailiwick records
   that the response's own anchored delegation glue or CNAME/DNAME chain accounts for become the
   notice-level `DNSD-170` (no CVE), real injection stays critical, and the CVE field is relabelled
-  as an attack class. No new CVE.
+  as an attack class. No new CVE. **DNS Watch v13** adds a **name watch** that judges only which
+  name a host asked for: a `<correlation-id>.<oast-service>` callback query is the moment a blind
+  SQL-injection / SSRF / XXE / command-injection payload executed (critical), a bare OAST service
+  name is informational, and PentAGI's default update hosts reveal an autonomous AI pentest agent —
+  exact names from a register checked against each tool's own source. No CVE.
 - **SSDP / UPnP** — a passive SSDP/UPnP protocol detector for **CallStranger** (**CVE-2020-12695**),
   the lone spec-level GENA flaw: a `SUBSCRIBE` whose `CALLBACK` points off-link turns the device
   into a reflector / data-exfiltration relay, independent of device age. 25 codes across discovery
@@ -223,7 +228,13 @@ behind them is Solarflere's work.
   (58 codes) follows the daemon's BuildKit gRPC traffic and adds the **BuildKit gateway
   entitlement bypass** (**CVE-2024-23653**, the third Leaky Vessels CVE): an interactive
   container asking for host networking or insecure mode its build was never granted, judged only
-  against a build whose grants were actually seen.
+  against a build whose grants were actually seen. **HTTP Watch v13** (63 codes) adds
+  **Django4Shell** (**CVE-2026-124827**, and the spatial-lookup half **CVE-2026-15307**): a
+  GeoDjango raster definition carrying every key Django needs to create a raster with a file-backed
+  driver, read with Django's own parsing and Django 6.1.4's patch inverted — plus a no-CVE tier of
+  **AI pentest-framework tool markers** (ARTEX, norma, HexStrike and CyberStrikeAI default
+  User-Agents, HexStrike's XSS probe token, and CyberStrikeAI's webshell-manager and C2 implant
+  markers).
 - **SNMP / multicast / time-plane** — the in-app **SNMP Watch** now reads raw BER off the
   wire for **USM HMAC truncation** (CVE-2008-0960), **Cisco SNMP RCE** (CVE-2017-6736..6744,
   CISA KEV), **snmptrapd overflow** (CVE-2025-68615) and **net-snmp VACM malformed-OID**

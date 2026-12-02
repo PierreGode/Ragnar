@@ -625,6 +625,28 @@ its no-transmit invariant is AST-enforced in its own conformance. Findings (code
   resolver would otherwise parse different DNS messages out of one stream — the classic Ptacek-Newsham
   (1998) passive-tap insertion/evasion, whose only benign causes are a rewriting middlebox or a broken
   stack. Reassembly is internal to the engine, so the in-app capture is unchanged (still feeds frames).
+- **Name watch (v13, engine v1.11)** — no CVE; it does not judge DNS at all, only **which name was
+  asked for**, against `python/dns_doctor_passive/name_register.json` — a short register of
+  hostnames baked into AI pentest tooling and of the public out-of-band (OAST) callback services,
+  each entry recording the repository and source path it was read from and whether the tool emits
+  the name by default (`tool-default`) or only names it as an OAST service (`named-as-oast`, and the
+  finding hedges). `DNSD-181` (**critical**) — a query for `<correlation-id>.<oast-service>`
+  (`oast.pro`, `oast.fun`, `dnslog.cn`, `burpcollaborator.net`, …): the callback every blind SQL
+  injection / SSRF / XXE / command-injection check uses to confirm it worked, so it marks the
+  moment a payload executed on the querying host (or behind it, when the source is a resolver —
+  the finding says the vantage is unknown rather than guessing). `DNSD-182` (notice) — a bare OAST
+  service name with no correlation label (someone browsing the service, or a tool fetching a fresh
+  callback domain). `DNSD-180` (warning) — PentAGI's default update / support hosts, exact match
+  only: an autonomous AI pentest agent is running on or behind the source. Matching is a
+  label-boundary suffix match on the query name, queries only (any QTYPE; responses only record
+  the outcome), one finding per (source, suffix) per hour with the rest counted. The register is
+  a file, so whether it loaded is reported in every result (`name_watch`); a register that fails to
+  load disables the tier loudly, never silently. **Ragnar's own Nuclei scans** use interactsh
+  (`oast.*`) on boards with 1 GB or more, so a host Ragnar scans can raise `DNSD-181` when an
+  out-of-band template succeeds against it — that is the template's callback firing; Ragnar's own
+  interactsh client only contacts the bare service names (`DNSD-182`). Ragnar's own address is
+  deliberately not allow-listed: allow-listed sources are dropped silently, which would also hide
+  a payload executing on Ragnar itself.
 
 The stateless detectors (KeyTrap, NSEC3 iteration, bailiwick, algorithm) fire on a single
 response; the **baseline-gated** ones (DNSBomb, NXNS burst, NSEC3-encloser, water-torture,
@@ -632,7 +654,8 @@ port-entropy) accumulate across the capture, so a longer window catches more. HI
 findings feed [Watchtower](watchtower.md). dnspython + scapy back the self-test's frame
 builders. The active [DNS Doctor](#dns-doctor) also folds the stateless KeyTrap / NSEC3
 checks into a targeted lookup.
-- Endpoint: `GET /api/net/dns-watch` `{interface, seconds}` · binary: `tcpdump`
+- Endpoint: `GET /api/net/dns-watch` `{interface, seconds}` — result includes `name_watch` (`armed`,
+  `entries`, `as_of`, or the `reason` it did not arm) · binary: `tcpdump`
 - CLI: `python3 network_diagnostics.py dns-watch [--iface I] [--seconds N] [--json]` · `dns-passive-selftest`
 
 ### ARP Poisoning
@@ -743,7 +766,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v10). **58 codes** in seven tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v13). **63 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -955,6 +978,35 @@ name-matched field) or `posture`:
   argv in `InitMessage.Meta` are never read. The other BuildKit Leaky Vessels CVEs —
   `CVE-2024-23651` (a cache-mount race) and `CVE-2024-23652` (teardown traversal) — have no
   request shape a conforming client never sends, so they are named as context only.
+- **GeoDjango raster definition sent to disk — Django4Shell** (*v13*; `HTTP-113`, high, critical on
+  escalation; `CVE-2026-124827` and `CVE-2026-15307`). A GeoDjango `RasterField` took a raster
+  definition (a JSON dict) on its assignment path (admin / ModelForm, CVE-2026-124827) and spatial
+  lookups did the same (CVE-2026-15307), so a definition with a file-backed GDAL driver wrote a file
+  at a name the sender chose, as the web-server user. The rule is Django 6.1.4's own patch inverted:
+  it fires only when a value carries all five keys Django needs to really create a raster —
+  `driver`, `name`, `width`, `height`, `srid` — with a driver that does not resolve to GDAL's
+  in-memory `MEM` driver (a generic business object with `name` and `driver` never fires), parsed
+  exactly as Django does (its brace regex, then `json.loads`, last duplicate key wins). **Critical**
+  when `name` is outside `/vsimem/` (GDAL's in-memory filesystem), so the write lands on the real
+  disk. Carriers: query-string values, url-encoded and multipart text fields, and JSON bodies at
+  any depth; over h2c only the query. Bodies are read up to this module's 1 MiB cap while Django
+  accepts 2.5 MiB, so a definition placed past 1 MiB is not seen — the result counts such bodies as
+  `django_raster_body_truncated` so a quiet result is never read as proof of absence. The GeoDjango
+  VRT SSRF (`CVE-2026-87890`) stays out (attacker latitude) and is named as context only.
+- **Tier T — AI pentest-framework tool markers** (*v13*; no CVE). Four rules fire on a literal
+  default value, taken from each tool's own source, in a field that decodes one way:
+  `HTTP-109` (high) the agent User-Agents of ARTEX (`artex-enrich`), the norma agent library and
+  HexStrike; `HTTP-110` (high) HexStrike's reflected-XSS probe token as a whole query value;
+  `HTTP-111` (**critical**) CyberStrikeAI's webshell-manager User-Agent — the destination already
+  holds a webshell; `HTTP-112` (**critical**) CyberStrikeAI's C2 implant check-in header
+  `X-Implant-Token` — a host is already compromised and checking in (the token value is never
+  logged, only its length). The User-Agent is parsed into RFC 9110 product tokens and comments, so a
+  version bump still matches and a page merely mentioning a name does not. Each marker reports once
+  per (code, source, destination) per hour; the rest of a scan's requests are counted
+  (`tool_markers_suppressed`). These catch default configurations only — an operator who edits one
+  string evades them, and every finding says so; the structural rules stay the backstop.
+  CyberStrikeAI's malleable-profile mode carries the implant token in a cookie, which is out of
+  reach by design. Ragnar ships none of these tools, so no source is allow-listed.
 - **Tier F — attack-shaped request bodies** (*v3*; `HTTP-082`, `083`, `085`). Bodies are dechunked
   and parsed as multipart (each part decoded with its declared charset, UTF-8 and the wide
   encodings) or as form / query parameters, so a body any affected server accepts cannot slip past.
@@ -999,7 +1051,8 @@ default list leaves 2375 / 4243 out — without them the Docker tier would never
 standard ports.
 
 **Verdicts**: `attack` (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request,
-Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Brotli or
+Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
+AI pentest-tool marker, Brotli or
 h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
@@ -1011,7 +1064,7 @@ the 6.5 bar, a local-API defect, host configuration rather than wire bytes (the 
 session-handler `CVE-2026-115560`; phpAfterShell `CVE-2026-126714` was here until v5 found its
 wire shape), a free-form OGNL location (Struts
 `CVE-2017-9791` / `CVE-2018-11776` / `CVE-2020-17530`), or another watcher's — so the CVE count never
-quietly overstates. Detector Self-Test runs the engine's 2914-check suite plus smuggling, redaction,
+quietly overstates. Detector Self-Test runs the engine's 3141-check suite plus smuggling, redaction,
 WinRM-suppression, Range-boundary, Shellshock / S2-045 / Spring4Shell, ProxyLogon / ProxyShell /
 ToolShell, phpAfterShell / Log4Shell / Text4Shell, Struts / Rack / Axis / SOAP / N-central, ESC8
 and Docker (triad exposure, host-root bind, the Leaky Vessels `..` walk, both AuthZ framings, the
@@ -1020,7 +1073,11 @@ canonical arming, one-way schema arming, the default ports) and BuildKit (both g
 and silence for a granted build, an unseen `Solve`, missing build id, a compressed message and a
 `Solve` on another daemon) trigger-and-near-miss, Brotli-arming and verdict scenarios, and a Scapy
 pcap leg carrying an IPv6 Hop-by-Hop header, a Docker daemon on 2375 and a BuildKit session over
-h2c on 2375, replayed with the default ports.
+h2c on 2375, replayed with the default ports. v13 adds tool-marker cases (each User-Agent, the
+free-text near-miss, the whole-value XSS token, the implant token never logged, the hourly latch,
+an allow-listed source, IPv6) and Django4Shell cases (disk vs `/vsimem/`, MEM driver and a missing
+key silent, the query carrier), plus pcap legs for an implant check-in over IPv6 with a Hop-by-Hop
+header and a Django admin form.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1031,7 +1088,9 @@ h2c on 2375, replayed with the default ports.
   version), `armed_on_schema`, `unarmed_route_requests` (Docker-style requests to a server that never
   identified itself) and `body_type_errors` (bodies the daemon would refuse), and `buildkit` —
   `builds_seen` and, per build, the daemon and the entitlements its `Solve` was granted (the builds
-  HTTP-108 can judge; build ids are left out)
+  HTTP-108 can judge; build ids are left out), `tool_markers_suppressed`, and
+  `django_raster_body_truncated` / `django_raster_body_over_cap` (bodies past this module's 1 MiB
+  read, or past Django's own 2.5 MiB limit)
 
 ### MAC Watch
 **Detection-only** MAC-spoofing + randomization monitor — it *never spoofs or

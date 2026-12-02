@@ -201,7 +201,10 @@ FILE_CONTEXT_CVES = {
                             # v10: the two Leaky Vessels BuildKit siblings with no
                             # wire discriminator (cache-mount race, teardown
                             # traversal), named in CVE-2024-23653's catalog note.
-                            'CVE-2024-23651', 'CVE-2024-23652'},
+                            'CVE-2024-23651', 'CVE-2024-23652',
+                            # v13: the GeoDjango VRT SSRF, named in the Django4Shell
+                            # catalog notes as staying out on attacker latitude.
+                            'CVE-2026-87890'},
     'python/httpwatch_selftest.py': {'CVE-2026-41417', 'CVE-2026-115560',
                                      'CVE-2021-27065', 'CVE-2021-31207',
                                      'CVE-2021-34523', 'CVE-2022-41082',
@@ -282,6 +285,8 @@ NAMES = {
     'CVE-2015-1635': 'MS15-034 HTTP.sys Range overflow', 'CVE-2023-44487': 'HTTP/2 Rapid Reset',
     'CVE-2024-21626': 'runc Leaky Vessels', 'CVE-2024-41110': 'Docker AuthZ plugin bypass',
     'CVE-2024-23653': 'BuildKit gateway entitlement bypass (Leaky Vessels)',
+    'CVE-2026-124827': 'Django4Shell (GeoDjango RasterField file write)',
+    'CVE-2026-15307': 'GeoDjango raster lookup file write',
     'CVE-2022-26809': 'RPC runtime bind_ack underflow', 'CVE-2022-26925': 'PetitPotam-class LSA coercion',
     'CVE-2022-33647': 'Kerberos RC4-MD4 downgrade', 'CVE-2022-33679': 'Kerberos RC4-MD4 downgrade',
     'CVE-2023-48795': 'Terrapin', 'CVE-2023-50387': 'KeyTrap', 'CVE-2023-50868': 'NSEC3 CPU exhaustion',
