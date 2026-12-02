@@ -39,10 +39,11 @@ import tcpreasm
 import findings as findings_mod
 import encrypted as enc_tier
 import spf as spf_tier
+import namewatch as namewatch_tier
 from bailiwick import zone_of_query
 from state import (Config, ZoneTable, InFlight, XferTable, CensusTable,
                    UpdatePending, WalkTable, CounterTable,
-                   ExpTargetTable)
+                   ExpTargetTable, NameLatch)
 from findings import (FINDINGS, BASELINE_DEPENDENT, PREFIX_DEPENDENT,
                       PREFIX_CONFIG_KEY)
 
@@ -154,6 +155,29 @@ class Engine:
         self.xfr_secondary_nets, bad_x = netscope.parse_prefixes(
             self.cfg.xfr_allowed_secondary_prefixes)
         self.xfr_bad_prefixes = bad_x
+
+        # --- name watch -------------------------------------------
+        # The register is a FILE, so loading it can fail in ways no
+        # other tier can: missing, unreadable, malformed JSON, a
+        # suffix the schema rejects. The failure is recorded and
+        # surfaced in the status line rather than swallowed -- a tier
+        # that answers a bad register with silence is a tier an
+        # operator believes is watching when it is not.
+        self.name_register = None
+        self.name_register_error = None
+        if self.cfg.name_watch_enabled:
+            try:
+                self.name_register = namewatch_tier.load_register()
+            except (OSError, ValueError, KeyError,
+                    json.JSONDecodeError) as exc:
+                self.name_register_error = f"{type(exc).__name__}: {exc}"
+        self.name_latch = NameLatch(self.cfg.name_watch_latch_max)
+        self.name_watch_allow_nets, bad_na = netscope.parse_prefixes(
+            self.cfg.name_watch_allow_prefixes)
+        self.name_watch_bad_allow = bad_na
+        self.name_watch_resolver_nets, bad_nr = netscope.parse_prefixes(
+            self.cfg.name_watch_resolver_prefixes)
+        self.name_watch_bad_resolvers = bad_nr
         self.stats = Stats()
         self._emit = emit or (lambda f: None)
         self._last_sweep = 0.0
@@ -496,6 +520,16 @@ class Engine:
             # endpoint does not yet know where it is.
             out += enc_tier.handle_encrypted_dns_query(msg, cfg, self.posture,
                                                        src, dst, now)
+            # Name watch. Last on the query side and deliberately so:
+            # it is the only check in this module that cares about
+            # nothing but the QNAME string, so it must not be able to
+            # influence anything that reads DNS structure. It runs on
+            # every query regardless of QTYPE -- a callback can be
+            # asked for as A, AAAA, TXT or ANY, and the technique does
+            # not care which.
+            out += namewatch_tier.handle_name_watch(
+                msg, cfg, self.name_register, self.name_latch, src, now,
+                self.name_watch_allow_nets, self.name_watch_resolver_nets)
 
         if now - self._last_sweep > 5.0:
             self.inflight.sweep(now)
@@ -663,6 +697,32 @@ def main():
                    dest="xfr_secondary_prefixes", metavar="CIDR",
                    help="CIDR of secondaries permitted to pull your zones; enables "
                         "DNSD-061 (repeatable).")
+    p.add_argument("--no-name-watch", action="store_true",
+                   help="disable the name-watch tier (DNSD-180/181/182)")
+    p.add_argument("--name-watch-window", type=float, default=3600.0,
+                   metavar="SECONDS",
+                   help="re-emit a name-watch finding for the same (source, suffix) "
+                        "only after this long. One nuclei run fires hundreds of "
+                        "callbacks; the swallowed count ships in the finding. "
+                        "Default 3600.")
+    p.add_argument("--resolvers", action="append", default=[],
+                   dest="name_watch_resolver_prefixes", metavar="CIDR",
+                   help="CIDR of recursive resolvers YOU run. Decides whether a "
+                        "name-watch finding names the exploited host or the "
+                        "resolver that asked on its behalf; without it the finding "
+                        "says the vantage is unknown rather than guessing "
+                        "(repeatable).")
+    p.add_argument("--name-watch-allow-src", action="append", default=[],
+                   dest="name_watch_allow_prefixes", metavar="CIDR",
+                   help="CIDR whose name-watch matches are expected -- your own "
+                        "PentAGI box or scanner hosts. NOTE this cannot cover an "
+                        "engagement: during one the querying hosts are the victims. "
+                        "Use --name-watch-suppress-until for that (repeatable).")
+    p.add_argument("--name-watch-suppress-until", type=float, default=0.0,
+                   metavar="EPOCH",
+                   help="silence the name-watch tier entirely until this epoch "
+                        "time. For a booked engagement window, where every host on "
+                        "the network is a legitimate querier.")
     p.add_argument("--no-llmnr", action="store_true", help="disable the LLMNR tier")
     p.add_argument("--no-nbns", action="store_true", help="disable the NBT-NS tier")
     p.add_argument("--no-encrypted-dns", action="store_true",
@@ -708,6 +768,11 @@ def main():
     cfg.llmnr_enabled = not args.no_llmnr
     cfg.nbns_enabled = not args.no_nbns
     cfg.encrypted_dns_enabled = not args.no_encrypted_dns
+    cfg.name_watch_enabled = not args.no_name_watch
+    cfg.name_watch_window = args.name_watch_window
+    cfg.name_watch_resolver_prefixes = tuple(args.name_watch_resolver_prefixes)
+    cfg.name_watch_allow_prefixes = tuple(args.name_watch_allow_prefixes)
+    cfg.name_watch_suppress_until = args.name_watch_suppress_until
     cfg.dnssd_enabled = not args.no_dnssd
     cfg.spf_enabled = not args.no_spf
 

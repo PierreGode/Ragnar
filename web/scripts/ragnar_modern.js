@@ -11362,6 +11362,11 @@ async function runDnsWatch() {
         const [cls, label] = styles[d.verdict] || styles.observed;
         let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
         html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · frames: ${d.packet_count || 0} · findings: ${d.finding_count || 0}</p>`;
+        if (d.name_watch) {
+            html += d.name_watch.armed
+                ? `<p class="text-xs text-gray-500 mb-2 break-words">Name watch armed: ${d.name_watch.entries || 0} AI-pentest-tool and out-of-band callback names (register ${escapeHtml(d.name_watch.as_of || '')}).</p>`
+                : `<p class="text-xs text-amber-300 mb-2 break-words">Name watch not armed: ${escapeHtml(d.name_watch.reason || 'the name register did not load')}. Every other DNS check ran.</p>`;
+        }
         const sev = { critical: 'text-red-300', warning: 'text-amber-300', notice: 'text-gray-400' };
         if ((d.findings || []).length) {
             html += '<ul class="space-y-1">';
@@ -12502,7 +12507,7 @@ const _HTTP_VERDICT_STYLE = {
     anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
     exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Docker Engine API exposed — a daemon is answering over cleartext HTTP, which is unauthenticated root on that host'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Shellshock…) or h2c/gRPC abuse'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Shellshock…), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };
@@ -12573,6 +12578,15 @@ async function runHttpWatch() {
         if (bk.builds_seen) {
             const bl = (bk.builds || []).map(b => escapeHtml(b.server || '') + ': ' + ((b.entitlements || []).length ? escapeHtml(b.entitlements.join(', ')) : 'no entitlements')).join('; ');
             html += `<p class="text-xs text-gray-500 mb-2 break-words">BuildKit: ${bk.builds_seen} build(s) with their Solve request seen — ${bl}. Interactive containers in these builds are checked against what each build was granted (HTTP-108).</p>`;
+        }
+        if (d.tool_markers_suppressed) {
+            html += `<p class="text-xs text-gray-500 mb-2 break-words">AI pentest tools: ${d.tool_markers_suppressed} more request(s) carrying a tool marker already reported were folded in (one finding per tool marker, source and destination per hour).</p>`;
+        }
+        if (d.django_raster_body_truncated) {
+            html += `<p class="text-xs text-amber-300 mb-2 break-words">Django4Shell check: ${d.django_raster_body_truncated} request body(ies) were longer than the 1 MiB this check reads, so a raster definition placed beyond that point is not seen. Inspect large form posts to Django apps.</p>`;
+        }
+        if (d.django_raster_body_over_cap) {
+            html += `<p class="text-xs text-gray-500 mb-2 break-words">Django4Shell check: ${d.django_raster_body_over_cap} request(s) over Django's 2.5 MiB upload limit, which Django refuses before processing.</p>`;
         }
         if (dk.body_type_errors) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">Docker: ${dk.body_type_errors} request body(ies) the daemon would refuse (HTTP 400, no container created); those findings are held below critical and name the refusal.</p>`;

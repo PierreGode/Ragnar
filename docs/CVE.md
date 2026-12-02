@@ -10,9 +10,9 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **514** distinct CVE IDs
-- **422** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
-- **83** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
+- **517** distinct CVE IDs
+- **424** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **84** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
 - Range **CVE-1999-0113** → **CVE-2026-132825**
@@ -42,7 +42,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 57 |
 | 2024 | 70 |
 | 2025 | 56 |
-| 2026 | 79 |
+| 2026 | 82 |
 
 ## By detector
 
@@ -66,7 +66,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 |
 | EIGRP Watch | 3 |
 | FTP Watch | 3 |
-| HTTP Watch | 76 |
+| HTTP Watch | 79 |
 | ICMP Watch | 3 |
 | IGMP / MLD Watch | 3 |
 | IPsec / IKE Watch | 5 |
@@ -550,6 +550,7 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2026-11721](https://nvd.nist.gov/vuln/detail/CVE-2026-11721) |  | detected | DNS Watch | — |
 | [CVE-2026-13204](https://nvd.nist.gov/vuln/detail/CVE-2026-13204) |  | detected | DNS Watch | — |
 | [CVE-2026-13321](https://nvd.nist.gov/vuln/detail/CVE-2026-13321) |  | detected | DNS Watch | — |
+| [CVE-2026-15307](https://nvd.nist.gov/vuln/detail/CVE-2026-15307) | GeoDjango raster lookup file write | detected | HTTP Watch | — |
 | [CVE-2026-18556](https://nvd.nist.gov/vuln/detail/CVE-2026-18556) |  | context only | HTTP Watch | — |
 | [CVE-2026-18577](https://nvd.nist.gov/vuln/detail/CVE-2026-18577) |  | context only | HTTP Watch | — |
 | [CVE-2026-19033](https://nvd.nist.gov/vuln/detail/CVE-2026-19033) | Unsigned multi-message XFR | detected | DNS Watch | — |
@@ -606,6 +607,7 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2026-86206](https://nvd.nist.gov/vuln/detail/CVE-2026-86206) |  | detected | HTTP Watch | — |
 | [CVE-2026-86207](https://nvd.nist.gov/vuln/detail/CVE-2026-86207) |  | context only | HTTP Watch | — |
 | [CVE-2026-86218](https://nvd.nist.gov/vuln/detail/CVE-2026-86218) |  | context only | HTTP Watch | — |
+| [CVE-2026-87890](https://nvd.nist.gov/vuln/detail/CVE-2026-87890) |  | context only | HTTP Watch | — |
 | [CVE-2026-89028](https://nvd.nist.gov/vuln/detail/CVE-2026-89028) |  | detected | MikroTik Guard | — |
 | [CVE-2026-90436](https://nvd.nist.gov/vuln/detail/CVE-2026-90436) |  | detected | HTTP Watch | — |
 | [CVE-2026-93345](https://nvd.nist.gov/vuln/detail/CVE-2026-93345) |  | context only | BGP Path Watch | — |
@@ -615,5 +617,6 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2026-111497](https://nvd.nist.gov/vuln/detail/CVE-2026-111497) |  | detected | HTTP Watch | — |
 | [CVE-2026-114938](https://nvd.nist.gov/vuln/detail/CVE-2026-114938) |  | detected | HTTP Watch | — |
 | [CVE-2026-115560](https://nvd.nist.gov/vuln/detail/CVE-2026-115560) |  | context only | HTTP Watch | — |
+| [CVE-2026-124827](https://nvd.nist.gov/vuln/detail/CVE-2026-124827) | Django4Shell (GeoDjango RasterField file write) | detected | HTTP Watch | — |
 | [CVE-2026-126714](https://nvd.nist.gov/vuln/detail/CVE-2026-126714) |  | detected | HTTP Watch | — |
 | [CVE-2026-132825](https://nvd.nist.gov/vuln/detail/CVE-2026-132825) |  | detected | HTTP Watch | — |

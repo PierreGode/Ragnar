@@ -2034,5 +2034,279 @@ class TestMaginotAccountingSplit(unittest.TestCase):
         self.assertEqual(n, [1, 0, 0])
 
 
+# ======================================================================
+# NAME WATCH (DNSD-180 / 181 / 182)
+# ======================================================================
+class TestNameWatch(unittest.TestCase):
+    """Trigger/near-miss pairs for the name-watch tier.
+
+    Every trigger here is paired with a near-miss that must stay
+    SILENT, because the only way this tier can be wrong in a way an
+    operator would hate is to fire on a name that merely looks like a
+    register entry. `evil-oast.pro` is the whole test.
+    """
+
+    @staticmethod
+    def _l3(fam):
+        from scapy.all import IP, IPv6
+        return (IP(src="198.51.100.9", dst="198.51.100.1") if fam == "v4"
+                else IPv6(src="2001:db8::9", dst="2001:db8::1"))
+
+    def _eng(self, **kw):
+        import engine
+        from state import Config
+        cfg = Config()
+        for k, v in kw.items():
+            setattr(cfg, k, v)
+        return engine.Engine(cfg)
+
+    def _query(self, eng, qname, fam="v4", qtype="A", now=1.0, src=None):
+        from scapy.all import Ether, UDP, IP, IPv6, DNS, DNSQR, raw
+        l3 = self._l3(fam)
+        if src is not None:
+            l3.src = src
+        wire = raw(DNS(rd=1, qd=DNSQR(qname=qname, qtype=qtype)))
+        fr = raw(Ether() / l3 / UDP(sport=50000, dport=53) / wire)
+        return eng.handle_frame(fr, now=now)
+
+    def _codes(self, findings):
+        return sorted({f["code"] for f in findings})
+
+    # ---- the register itself ------------------------------------
+    def test_register_loads_and_is_schema_clean(self):
+        import namewatch
+        r = namewatch.load_register()
+        self.assertGreaterEqual(len(r.entries), 10)
+        for e in r.entries:
+            self.assertIn(e["class"], ("pentagi", "oast"))
+            self.assertIn(e["provenance"], ("tool-default", "named-as-oast"))
+            self.assertEqual(e["suffix"], e["suffix"].lower())
+            self.assertFalse(e["suffix"].endswith("."))
+            self.assertTrue(e.get("repo"), f"{e['suffix']}: no repo")
+            self.assertTrue(e.get("source"), f"{e['suffix']}: no source path")
+
+    def test_register_rejects_bad_provenance(self):
+        import namewatch
+        with self.assertRaises(ValueError):
+            namewatch.Register({"suffixes": [
+                {"suffix": "x.test", "class": "oast", "provenance": "vibes"}]})
+
+    def test_register_rejects_duplicate_suffix(self):
+        import namewatch
+        with self.assertRaises(ValueError):
+            namewatch.Register({"suffixes": [
+                {"suffix": "x.test", "class": "oast", "provenance": "tool-default"},
+                {"suffix": "X.TEST", "class": "oast", "provenance": "tool-default"}]})
+
+    def test_register_rejects_empty(self):
+        import namewatch
+        with self.assertRaises(ValueError):
+            namewatch.Register({"suffixes": []})
+
+    # ---- trigger / near-miss pairs ------------------------------
+    def test_callback_fires_critical(self):
+        for fam in ("v4", "v6"):
+            with self.subTest(fam=fam):
+                got = self._query(self._eng(), "c6abc123.oast.pro", fam=fam)
+                self.assertEqual(self._codes(got), ["DNSD-181"])
+                f = got[0]
+                self.assertEqual(f["severity"], "critical")
+                self.assertEqual(f["evidence"]["correlation_label"], "c6abc123")
+                self.assertEqual(f["evidence"]["stage"], "callback")
+                self.assertEqual(f["evidence"]["family"],
+                                 "ipv4" if fam == "v4" else "ipv6")
+
+    def test_lookalike_prefix_is_silent(self):
+        """THE near-miss. `evil-oast.pro` ends with `oast.pro` and is a
+        different domain. str.endswith would fire here."""
+        for fam in ("v4", "v6"):
+            with self.subTest(fam=fam):
+                self.assertEqual(
+                    self._codes(self._query(self._eng(), "evil-oast.pro", fam=fam)), [])
+
+    def test_lookalike_as_prefix_of_other_domain_is_silent(self):
+        for fam in ("v4", "v6"):
+            with self.subTest(fam=fam):
+                self.assertEqual(
+                    self._codes(self._query(self._eng(), "oast.pro.example.com",
+                                            fam=fam)), [])
+
+    def test_bare_suffix_is_notice_not_critical(self):
+        for fam in ("v4", "v6"):
+            with self.subTest(fam=fam):
+                got = self._query(self._eng(), "oast.pro", fam=fam)
+                self.assertEqual(self._codes(got), ["DNSD-182"])
+                self.assertEqual(got[0]["severity"], "notice")
+                self.assertIsNone(got[0]["evidence"]["correlation_label"])
+
+    def test_pentagi_exact_match_only(self):
+        for fam in ("v4", "v6"):
+            with self.subTest(fam=fam):
+                got = self._query(self._eng(), "update.pentagi.com", fam=fam)
+                self.assertEqual(self._codes(got), ["DNSD-180"])
+                self.assertEqual(got[0]["severity"], "warning")
+                # A name UNDER the endpoint is not the install's own
+                # traffic, so it gets no finding rather than a finding
+                # whose claim the evidence cannot support.
+                self.assertEqual(
+                    self._codes(self._query(self._eng(), "x.update.pentagi.com",
+                                            fam=fam)), [])
+
+    def test_case_folding_matches_0x20_randomization(self):
+        for fam in ("v4", "v6"):
+            with self.subTest(fam=fam):
+                got = self._query(self._eng(), "AbC.OaSt.PrO", fam=fam)
+                self.assertEqual(self._codes(got), ["DNSD-181"])
+
+    def test_every_qtype_counts(self):
+        # 255 rather than "ANY": scapy spells QTYPE 255 "ALL", and a
+        # callback is often asked for as ANY in the wild.
+        for qtype in ("A", "AAAA", "TXT", 255, "CNAME"):
+            with self.subTest(qtype=qtype):
+                got = self._query(self._eng(), "q1.oast.live", qtype=qtype)
+                self.assertEqual(self._codes(got), ["DNSD-181"])
+
+    def test_response_does_not_emit(self):
+        """Queries only. A response carrying the same name must not
+        double-count the event."""
+        from scapy.all import Ether, UDP, DNS, DNSQR, DNSRR, raw
+        eng = self._eng()
+        wire = raw(DNS(qr=1, rd=1, ra=1, qd=DNSQR(qname="r1.oast.pro"),
+                       an=DNSRR(rrname="r1.oast.pro", type="A", rdata="192.0.2.7")))
+        fr = raw(Ether() / self._l3("v4") / UDP(sport=53, dport=50000) / wire)
+        self.assertEqual(self._codes(eng.handle_frame(fr, now=1.0)), [])
+
+    # ---- latch ---------------------------------------------------
+    def test_latch_emits_once_and_counts(self):
+        eng = self._eng(name_watch_window=100.0)
+        n = []
+        for i in range(5):
+            # A different correlation id each time, as a real scan
+            # produces: the latch is per (source, suffix), not per name.
+            n.append(len(self._query(eng, f"id{i}.oast.pro", now=1.0 + i)))
+        self.assertEqual(n, [1, 0, 0, 0, 0])
+        self.assertEqual(eng.name_latch.hits(
+            ("DNSD-181", "198.51.100.9", "oast.pro")), 5)
+
+    def test_latch_rearms_after_window(self):
+        eng = self._eng(name_watch_window=10.0)
+        self.assertEqual(len(self._query(eng, "a.oast.pro", now=1.0)), 1)
+        self.assertEqual(len(self._query(eng, "b.oast.pro", now=5.0)), 0)
+        got = self._query(eng, "c.oast.pro", now=100.0)
+        self.assertEqual(len(got), 1)
+        # A re-emission is a NEW incident, so its own count restarts.
+        self.assertEqual(got[0]["evidence"]["hits"], 1)
+
+    def test_first_emission_reports_hits_honestly(self):
+        """hits is 1 on a first sighting because that is the truth at
+        that moment: the rest of a scan has not arrived yet. The live
+        lab failed a phase asserting hits=6 here, and was right to."""
+        eng = self._eng(name_watch_window=1000.0)
+        got = self._query(eng, "a.oast.pro", now=1.0)
+        self.assertEqual(got[0]["evidence"]["hits"], 1)
+        self.assertEqual(got[0]["evidence"]["hits_prior_window"], 0)
+
+    def test_prior_window_count_arrives_on_the_next_emission(self):
+        """The burst scale reaches the operator at the only moment it
+        exists -- once the window has closed and the total is final.
+        Holding the critical until then instead would trade away the
+        thing that makes it worth having."""
+        eng = self._eng(name_watch_window=10.0)
+        self.assertEqual(len(self._query(eng, "id0.oast.pro", now=1.0)), 1)
+        for i in range(1, 6):
+            self.assertEqual(len(self._query(eng, f"id{i}.oast.pro",
+                                             now=1.0 + i)), 0)
+        later = self._query(eng, "after.oast.pro", now=100.0)
+        self.assertEqual(len(later), 1)
+        self.assertEqual(later[0]["evidence"]["hits"], 1)
+        self.assertEqual(later[0]["evidence"]["hits_prior_window"], 6)
+
+    def test_latch_is_per_source(self):
+        eng = self._eng(name_watch_window=100.0)
+        self.assertEqual(len(self._query(eng, "a.oast.pro", now=1.0,
+                                         src="198.51.100.9")), 1)
+        self.assertEqual(len(self._query(eng, "b.oast.pro", now=2.0,
+                                         src="198.51.100.77")), 1)
+
+    def test_latch_is_per_suffix(self):
+        eng = self._eng(name_watch_window=100.0)
+        self.assertEqual(len(self._query(eng, "a.oast.pro", now=1.0)), 1)
+        self.assertEqual(len(self._query(eng, "a.oast.fun", now=2.0)), 1)
+
+    # ---- operator controls --------------------------------------
+    def test_allowlist_silences_that_source_only(self):
+        eng = self._eng(name_watch_allow_prefixes=("198.51.100.9/32",))
+        self.assertEqual(self._codes(self._query(eng, "a.oast.pro")), [])
+        self.assertEqual(self._codes(
+            self._query(eng, "b.oast.pro", src="198.51.100.10", now=2.0)),
+            ["DNSD-181"])
+
+    def test_suppress_window_silences_everything_then_lifts(self):
+        eng = self._eng(name_watch_suppress_until=500.0)
+        self.assertEqual(self._codes(self._query(eng, "a.oast.pro", now=100.0)), [])
+        self.assertEqual(self._codes(self._query(eng, "b.oast.pro", now=600.0)),
+                         ["DNSD-181"])
+
+    def test_disabled_tier_is_silent_and_loads_no_register(self):
+        eng = self._eng(name_watch_enabled=False)
+        self.assertIsNone(eng.name_register)
+        self.assertEqual(self._codes(self._query(eng, "a.oast.pro")), [])
+
+    # ---- vantage -------------------------------------------------
+    def test_vantage_says_unknown_without_resolvers(self):
+        got = self._query(self._eng(), "a.oast.pro")
+        self.assertTrue(got[0]["evidence"]["vantage"].startswith("unknown"))
+
+    def test_vantage_names_resolver_when_source_is_one(self):
+        eng = self._eng(name_watch_resolver_prefixes=("198.51.100.0/24",))
+        got = self._query(eng, "a.oast.pro")
+        self.assertTrue(got[0]["evidence"]["vantage"].startswith("resolver"))
+
+    def test_vantage_names_client_when_source_is_not(self):
+        eng = self._eng(name_watch_resolver_prefixes=("10.0.0.0/8",))
+        got = self._query(eng, "a.oast.pro")
+        self.assertTrue(got[0]["evidence"]["vantage"].startswith("client"))
+
+    # ---- evidence completeness ----------------------------------
+    def test_evidence_carries_provenance_and_source(self):
+        got = self._query(self._eng(), "a.oast.pro")
+        ev = got[0]["evidence"]
+        self.assertEqual(ev["provenance"], "tool-default")
+        self.assertEqual(ev["source_repo"], "projectdiscovery/interactsh")
+        self.assertIn("pkg/client/client.go", ev["source_paths"])
+        self.assertIn("private OAST servers", ev["blind_spots"])
+        self.assertIn("DoH/DoT", ev["blind_spots"])
+
+    def test_named_as_oast_entry_hedges_in_the_detail(self):
+        """A weaker citation must say so in the finding, not silently
+        read as strongly as a tool default."""
+        got = self._query(self._eng(), "a.oastify.com")
+        self.assertEqual(got[0]["evidence"]["provenance"], "named-as-oast")
+        self.assertIn("named as an OAST service", got[0]["detail"])
+
+    def test_correlation_label_is_length_capped(self):
+        import namewatch
+        r = namewatch.load_register()
+        long_label = "z" * 63
+        _e, corr, stage = r.match(f"{long_label}.oast.pro")
+        self.assertEqual(stage, "callback")
+        self.assertEqual(len(corr), namewatch.MAX_LABEL)
+
+    def test_register_load_failure_is_recorded_not_swallowed(self):
+        """A tier that answers a bad register with silence is the
+        hardest kind of failure to notice."""
+        import engine, namewatch
+        from state import Config
+        real = namewatch.REGISTER_PATH
+        namewatch.REGISTER_PATH = "/nonexistent/name_register.json"
+        try:
+            eng = engine.Engine(Config())
+            self.assertIsNone(eng.name_register)
+            self.assertIsNotNone(eng.name_register_error)
+            self.assertIn("Error", eng.name_register_error)
+        finally:
+            namewatch.REGISTER_PATH = real
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

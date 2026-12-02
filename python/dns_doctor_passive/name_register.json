@@ -1,0 +1,153 @@
+{
+  "_comment": [
+    "SHARED NAME REGISTER -- loaded by DNS Doctor's name-watch tier (QNAME)",
+    "and, when that leg is built, by tlswatch's SNI leg. ONE file, two",
+    "readers, so the two planes cannot drift. The source-xcheck tier",
+    "re-greps every entry's `source` path in a fresh clone of its `repo`",
+    "and fails if a name has moved or gone. That tier is the only thing",
+    "keeping this file honest: a hardcoded hostname list rots silently.",
+    "",
+    "PROVENANCE IS RECORDED PER ENTRY, and it is not decoration.",
+    "  tool-default  the tool EMITS this name by default. A query for it",
+    "                is the tool's own traffic. Strong.",
+    "  named-as-oast a security tool's source NAMES it as an out-of-band",
+    "                callback service, but nothing we can clone shows a",
+    "                tool emitting it by default. The name is a real OAST",
+    "                service; the citation attests to what it is, not to",
+    "                who sent the query. Weaker, and the finding says so.",
+    "The distinction exists because the obvious mistake here is to read",
+    "an exclusion list as a usage list. CyberStrikeAI's",
+    "nonTargetReferenceDomains is exactly that: a list of domains the tool",
+    "must never materialize as a customer asset, sitting alongside",
+    "googleapis.com and pypi.org. It proves those names ARE OAST",
+    "services. It does not prove CyberStrikeAI calls them.",
+    "",
+    "WHAT DOES NOT BELONG HERE: campaign IOCs, LLM API endpoints, and",
+    "general-purpose services an attacker happens to use (webhook.site,",
+    "api.db-ip.com). Those were considered and rejected -- see the",
+    "README's rejected-names table. The bar is a DEFAULT hostname baked",
+    "into a tool's source, or a published callback service, whose",
+    "appearance in a QNAME is not explained by ordinary use of a network."
+  ],
+  "version": 1,
+  "as_of": "2026-12-02",
+  "suffixes": [
+    {
+      "suffix": "update.pentagi.com",
+      "class": "pentagi",
+      "exact_only": true,
+      "provenance": "tool-default",
+      "who": "PentAGI server and installer, default update endpoint",
+      "repo": "vxcontrol/pentagi",
+      "source": [
+        "backend/pkg/config/config.go",
+        "backend/cmd/installer/checker/checker.go"
+      ],
+      "override_env": ["UPDATE_SERVER_HOST"]
+    },
+    {
+      "suffix": "support.pentagi.com",
+      "class": "pentagi",
+      "exact_only": true,
+      "provenance": "tool-default",
+      "who": "PentAGI default support endpoint",
+      "repo": "vxcontrol/pentagi",
+      "source": [
+        "backend/pkg/config/config.go",
+        "backend/cmd/installer/checker/checker.go"
+      ],
+      "override_env": ["SUPPORT_SERVER_HOST"]
+    },
+
+    {
+      "suffix": "oast.pro",
+      "class": "oast",
+      "provenance": "tool-default",
+      "who": "interactsh default server list, used by nuclei (which ARTEX ships)",
+      "repo": "projectdiscovery/interactsh",
+      "source": ["pkg/client/client.go"]
+    },
+    {
+      "suffix": "oast.live",
+      "class": "oast",
+      "provenance": "tool-default",
+      "who": "interactsh default server list",
+      "repo": "projectdiscovery/interactsh",
+      "source": ["pkg/client/client.go"]
+    },
+    {
+      "suffix": "oast.site",
+      "class": "oast",
+      "provenance": "tool-default",
+      "who": "interactsh default server list",
+      "repo": "projectdiscovery/interactsh",
+      "source": ["pkg/client/client.go"]
+    },
+    {
+      "suffix": "oast.online",
+      "class": "oast",
+      "provenance": "tool-default",
+      "who": "interactsh default server list",
+      "repo": "projectdiscovery/interactsh",
+      "source": ["pkg/client/client.go"]
+    },
+    {
+      "suffix": "oast.fun",
+      "class": "oast",
+      "provenance": "tool-default",
+      "who": "interactsh default server list",
+      "repo": "projectdiscovery/interactsh",
+      "source": ["pkg/client/client.go"]
+    },
+    {
+      "suffix": "oast.me",
+      "class": "oast",
+      "provenance": "tool-default",
+      "who": "interactsh default server list",
+      "repo": "projectdiscovery/interactsh",
+      "source": ["pkg/client/client.go"]
+    },
+
+    {
+      "suffix": "dnslog.cn",
+      "class": "oast",
+      "provenance": "tool-default",
+      "who": "CyberStrikeAI's built-in dnslog tool calls http://dnslog.cn directly (enabled by default)",
+      "repo": "Sycun/CyberStrikeAI",
+      "source": ["tools/dnslog.yaml"]
+    },
+    {
+      "suffix": "burpcollaborator.net",
+      "class": "oast",
+      "provenance": "tool-default",
+      "who": "Burp Collaborator legacy domain; HexStrike ships it as a DNS-exfiltration payload",
+      "repo": "0x4m4/hexstrike-ai",
+      "source": ["hexstrike_server.py"]
+    },
+
+    {
+      "suffix": "oastify.com",
+      "class": "oast",
+      "provenance": "named-as-oast",
+      "who": "Burp Collaborator's current default domain. Burp is closed-source, so the only citation we can re-grep is CyberStrikeAI naming it as an OOB callback service",
+      "repo": "Sycun/CyberStrikeAI",
+      "source": ["internal/surfaceingest/precipitation.go"]
+    },
+    {
+      "suffix": "ceye.io",
+      "class": "oast",
+      "provenance": "named-as-oast",
+      "who": "Public dnslog/OAST service; named as an OOB callback domain in CyberStrikeAI's exclusion list",
+      "repo": "Sycun/CyberStrikeAI",
+      "source": ["internal/surfaceingest/precipitation.go"]
+    },
+    {
+      "suffix": "interact.sh",
+      "class": "oast",
+      "provenance": "named-as-oast",
+      "who": "interactsh's own domain. NOT in its default server list, so no tool emits it by default; named as an OOB callback domain in CyberStrikeAI's exclusion list",
+      "repo": "Sycun/CyberStrikeAI",
+      "source": ["internal/surfaceingest/precipitation.go"]
+    }
+  ]
+}

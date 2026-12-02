@@ -17098,7 +17098,16 @@ def _http_analyze(packets, ports):
             # walker cap hits - a capped walk is reported, never a silent pass.
             'php_scalar_record_shape': int(st.get('php_scalar_record_shape', 0)),
             'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
-            'docker': docker, 'buildkit': buildkit}
+            'docker': docker, 'buildkit': buildkit,
+            # v13 tier T: each AI pentest-tool marker reports once per (code, source,
+            # destination) per hour; the rest of a scan's requests are counted here.
+            'tool_markers_suppressed': int(st.get('tool_markers_suppressed', 0)),
+            # v13 HTTP-113: a body past this module's decode cap (1 MiB) was not fully
+            # read, so a GeoDjango raster definition beyond it would be missed - a
+            # quiet result is not proof of absence. Bodies past Django's own 2.5 MiB
+            # limit are refused by Django and only counted.
+            'django_raster_body_truncated': int(st.get('django_raster_body_truncated', 0)),
+            'django_raster_body_over_cap': int(st.get('django_raster_body_over_cap', 0))}
 
 
 def _http_capture(iface, seconds, ports):
@@ -17145,7 +17154,11 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     runc Leaky Vessels CVE-2024-21626 and the AuthZ-plugin bypass CVE-2024-41110;
     see result['docker']), the BuildKit gateway entitlement bypass over h2c gRPC
     (CVE-2024-23653: an interactive container asking for a mode its build was never
-    granted; see result['buildkit']), Brotli block-switch
+    granted; see result['buildkit']), the v13 AI pentest-framework tool markers
+    (ARTEX / norma / HexStrike agent User-Agents, HexStrike's XSS probe token,
+    CyberStrikeAI's webshell-manager User-Agent and C2 implant header) and the
+    GeoDjango raster disk write (Django4Shell, CVE-2026-124827 / CVE-2026-15307),
+    Brotli block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
     CONTINUATION, HPACK, gRPC header and metadata). Dual-stack. HIGH / CRITICAL
@@ -17193,15 +17206,16 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
 
 
 def _http_selftest():
-    """Self-test HTTP Watch: the vendored engine's own 2914-check suite, focused
+    """Self-test HTTP Watch: the vendored engine's own full suite, focused
     smuggling / clean / credential-redaction / WinRM-suppression / HTTP.sys Range
     boundary scenarios, the v3 attack-shaped request rules (Shellshock, Struts
     S2-045, Spring4Shell), the v4 Exchange / SharePoint rules (ProxyLogon,
     ProxyShell / ProxyNotShell, ToolShell), the v5 phpAfterShell / Log4Shell /
     Text4Shell rules, the v7 Struts / Rack / Axis / SOAP / N-central rules, the
     v8 AD CS ESC8 rules, the v9 Docker Engine API tier (including the default
-    ports that let it see 2375/4243) and the v10 BuildKit gateway entitlement
-    bypass, each with a near-miss, Brotli arming, the
+    ports that let it see 2375/4243), the v10 BuildKit gateway entitlement
+    bypass and the v13 AI pentest-tool markers and GeoDjango raster write, each
+    with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
     through do_http_watch carrying an IPv6 extension header."""
@@ -17759,6 +17773,79 @@ def _http_selftest():
        [sorted(v['granted']) for v in _w.buildkit_armory.grants.values()]
        == [['security.insecure']])
 
+    # v13 tier T: AI pentest-framework tool markers. Exact default values from each
+    # tool's own source; the User-Agent is parsed into product tokens (RFC 9110), so a
+    # version bump still matches and a page merely mentioning a name never does.
+    def tget(target=b'/', ua=None, extra=b''):
+        return (b'GET ' + target + b' HTTP/1.1\r\nHost: app\r\n'
+                + (b'User-Agent: ' + ua + b'\r\n' if ua else b'') + extra + b'\r\n')
+
+    def tcodes(*reqs, src='10.0.0.9', cfg=None):
+        w = hw.HttpWatch(cfg=cfg or hw.WATCH_DEFAULTS)
+        out = []
+        for i, r in enumerate(reqs):
+            out += w.feed('t%d' % i, src, '10.0.0.5' if ':' not in src else 'fd00::5', 80,
+                          r, True, now=1.0 + i)
+        return out, w
+    ck('http109_agent_ua_version_agnostic',
+       all(('HTTP-109', 'high') in {(f.code, f.severity) for f in tcodes(tget(ua=u))[0]}
+           for u in (b'artex-enrich/1.0', b'norma/9.9 (x)',
+                     b'HexStrike-HTTP-Framework/1.0 (Advanced Security Testing)')))
+    ck('http109_free_text_mention_silent',
+       not tcodes(tget(ua=b'Mozilla/5.0 (compatible; mentions artex-enrich)'))[0])
+    ck('http110_xss_probe_whole_value',
+       'HTTP-110' in {f.code for f in tcodes(
+           tget(b'/search?q=%3ChexstrikeXSSTest123%3E'))[0]}
+       and not tcodes(tget(b'/search?q=x%3ChexstrikeXSSTest123%3E'))[0])
+    ck('http111_webshell_manager_critical',
+       ('HTTP-111', 'critical') in {(f.code, f.severity) for f in tcodes(
+           tget(ua=b'Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/1.0)'))[0]})
+    _fs, _w = tcodes(tget(extra=b'X-Implant-Token: s3cr3tImplantValue\r\n'))
+    ck('http112_implant_header_critical_token_not_logged',
+       ('HTTP-112', 'critical') in {(f.code, f.severity) for f in _fs}
+       and 's3cr3tImplantValue' not in json.dumps([f.to_dict() for f in _fs], default=str))
+    _fs, _w = tcodes(*[tget(ua=b'artex-enrich/1.0')] * 3)
+    ck('tool_marker_latched_and_counted',
+       [f.code for f in _fs] == ['HTTP-109']
+       and _w.stats.get('tool_markers_suppressed') == 2)
+    ck('tool_marker_allowlisted_source_info',
+       {(f.code, f.severity) for f in tcodes(
+           tget(ua=b'artex-enrich/1.0'),
+           cfg=hw.WatchConfig(tool_marker_allow_src=frozenset({'10.0.0.9'})))[0]}
+       == {('HTTP-109', 'info')})
+    ck('tool_marker_ipv6_parity',
+       'HTTP-109' in {f.code for f in tcodes(tget(ua=b'artex-enrich/1.0'),
+                                             src='fd00::9')[0]})
+
+    # v13 HTTP-113: GeoDjango raster definition that writes a file (Django4Shell).
+    # Fires only on all five keys Django needs to create a raster (driver, name,
+    # width, height, srid) with a non-MEM driver; critical when the target is on the
+    # real disk rather than GDAL's /vsimem/ in-memory filesystem.
+    import urllib.parse as _upq
+
+    def raster(driver='GTiff', name='/var/www/app/evil.py', **drop):
+        d = {'driver': driver, 'name': name, 'width': 1, 'height': 1, 'srid': 4326}
+        for k in drop:
+            d.pop(k, None)
+        return json.dumps(d)
+
+    def rform(value):
+        body = _upq.urlencode({'rast': value}).encode()
+        return (b'POST /admin/geo/tile/add/ HTTP/1.1\r\nHost: app\r\nContent-Type: '
+                b'application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n'
+                % len(body)) + body
+
+    def rsev(req):
+        return {f.severity for f in tcodes(req)[0] if f.code == 'HTTP-113'}
+    ck('http113_disk_write_critical', rsev(rform(raster())) == {'critical'})
+    ck('http113_vsimem_high', rsev(rform(raster(name='/vsimem/x.tif'))) == {'high'})
+    ck('http113_mem_driver_silent', not rsev(rform(raster(driver='MEM'))))
+    ck('http113_missing_srid_silent', not rsev(rform(raster(srid=True))))
+    ck('http113_query_carrier',
+       rsev(tget(b'/api/tiles?rast=' + _upq.quote(raster()).encode())) == {'critical'}
+       and set(hw.FINDING_REGISTRY['HTTP-113'].cves)
+       == {'CVE-2026-124827', 'CVE-2026-15307'})
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -17801,13 +17888,14 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 58 codes over tiers A-G (v10); every attributed CVE is pinned in
-    # the catalog with a score; nothing deferred is also attributed.
+    # catalog shape: 63 codes over tiers A-G plus T (tool markers, v13); every
+    # attributed CVE is pinned in the catalog with a score; nothing deferred is also
+    # attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 58
+       len(hw.FINDING_REGISTRY) == 63
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
-       == {'A', 'B', 'C', 'D', 'E', 'F', 'G'}
+       == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
        and not (attributed & set(hw.DEFERRED_CVES)))
 
@@ -17824,7 +17912,7 @@ def _http_selftest():
        and _http_normalize({'code': 'HTTP-105', 'severity': 'critical',
                             'confidence': 'exact'})['klass'] == 'ATTACK')
 
-    # the vendored engine's own full suite (2914 checks). Its counters are module
+    # the vendored engine's own full suite. Its counters are module
     # globals, so reset them first or a second panel run would accumulate; it
     # prints a report, so capture that so do_routing_selftest stays quiet.
     try:
@@ -17893,6 +17981,13 @@ def _http_selftest():
             Ether(**em) / IPv6(src='fd00::40', dst='fd00::41') / IPv6ExtHdrHopByHop()
             / TCP(sport=40020, dport=2375, flags='PA')
             / Raw(load=bk_call(3, N, bk_newc(hw.NETMODE_HOST), bk_id)),
+            # v13: a CyberStrikeAI implant check-in over IPv6 behind a Hop-by-Hop
+            # header, and a Django4Shell admin form over IPv4.
+            Ether(**em) / IPv6(src='fd00::50', dst='fd00::51') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40030, dport=8080, flags='PA')
+            / Raw(load=tget(b'/beacon', extra=b'X-Implant-Token: pcapImplantToken\r\n')),
+            Ether(**em) / IP(src='192.168.1.52', dst='192.168.1.53')
+            / TCP(sport=40031, dport=80, flags='PA') / Raw(load=rform(raster())),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -17932,6 +18027,16 @@ def _http_selftest():
         ck('pcap_http108_buildkit_ipv6_exthdr',
            any(f['code'] == 'HTTP-108' and f['af'] == 'ipv6' and f['port'] == 2375
                and f['severity'] == 'critical' for f in rr.get('findings', [])))
+        ck('pcap_http112_implant_ipv6_exthdr',
+           any(f['code'] == 'HTTP-112' and f['af'] == 'ipv6' and f['severity'] == 'critical'
+               for f in rr.get('findings', []))
+           and 'pcapImplantToken' not in json.dumps(rr.get('findings', []), default=str))
+        ck('pcap_http113_django_form',
+           any(f['code'] == 'HTTP-113' and f['af'] == 'ipv4' and f['severity'] == 'critical'
+               for f in rr.get('findings', [])))
+        ck('pcap_v13_counters_reported',
+           all(k in rr for k in ('tool_markers_suppressed', 'django_raster_body_truncated',
+                                 'django_raster_body_over_cap')))
         bkr = rr.get('buildkit') or {}
         ck('pcap_buildkit_builds_reported',
            bkr.get('builds_seen') == 1
@@ -29197,6 +29302,20 @@ def _dns_passive_normalize(f):
                        'evidence': f.get('evidence'), 'text': f.get('detail')}}
 
 
+def _dns_name_watch_status(eng):
+    """v13 name-watch tier (DNSD-180/181/182) arming status. The tier reads a register
+    FILE (name_register.json beside the engine), and a register that fails to load
+    disables it - so the result always says whether it armed, and why not, rather than
+    letting a quiet tier pass for a clean network."""
+    reg = getattr(eng, 'name_register', None)
+    err = getattr(eng, 'name_register_error', None)
+    if reg is None:
+        return {'armed': False,
+                'reason': err or 'name watch is disabled in the engine configuration'}
+    return {'armed': True, 'entries': len(getattr(reg, 'entries', ()) or ()),
+            'as_of': getattr(reg, 'as_of', None)}
+
+
 def _dns_passive_verdict(findings):
     if not findings:
         return 'clean'
@@ -29223,6 +29342,12 @@ def do_dns_watch(interface=None, seconds=20, learn=True, quick=False):
     v12 splits the MaginotDNS detector: out-of-bailiwick records that the response's own anchored
     delegation glue or CNAME/DNAME chain accounts for (normal on ISP reverse zones) are a
     notice-level DNSD-170, everything else stays a critical DNSD-006.
+    v13 (engine v1.11) adds the name-watch tier, which judges only WHICH NAME was asked for
+    against name_register.json: DNSD-181 (critical) a <correlation-id>.<OAST service> callback
+    query - the moment a blind SQLi / SSRF / XXE / command-injection payload executed, whoever
+    sent it; DNSD-182 (notice) a bare OAST service name; DNSD-180 (warning) PentAGI's default
+    update / support hosts. No CVEs; one finding per (source, suffix) per hour, with the rest
+    counted. result['name_watch'] says whether the register loaded.
     Dual-stack; adapts the vendored dns_doctor_passive engine over a bounded capture."""
     iface = interface if _valid_iface(interface or '') else _capture_iface()
     if not iface:
@@ -29251,7 +29376,7 @@ def do_dns_watch(interface=None, seconds=20, learn=True, quick=False):
         except OSError:
             pass
         return {'success': False, 'interface': iface, 'error': res['err'].strip()[:200]}
-    findings, frames = [], 0
+    findings, frames, eng = [], 0, None
     try:
         eng = _dns_passive_engine(local_prefixes=_dns_passive_local_prefixes(iface))
         for frame in _iter_pcap_frames(pcap):
@@ -29271,7 +29396,7 @@ def do_dns_watch(interface=None, seconds=20, learn=True, quick=False):
     result = {'success': True, 'module': 'dns_watch', 'interface': iface,
               'seconds': seconds, 'verdict': _dns_passive_verdict(findings),
               'finding_count': len(findings), 'findings': findings,
-              'packet_count': frames}
+              'packet_count': frames, 'name_watch': _dns_name_watch_status(eng)}
     if not quick and findings:
         _guard_emit_jsonl('dns_watch',
                           {'interface': iface,
@@ -29315,6 +29440,63 @@ def _dns_passive_selftest():
                               'expect': 'skip', 'got': 'skip'})
 
     unittest.TestLoader().loadTestsFromModule(mod).run(_Res())
+
+    # v13 name watch, through Ragnar's own engine configuration (_dns_passive_engine),
+    # not just the vendored defaults: the register must load from the vendored package
+    # dir, a callback must page, and a register that fails to load must say so.
+    def ck(name, cond):
+        scenarios.append({'name': name, 'pass': bool(cond),
+                          'expect': 'pass', 'got': 'pass' if cond else 'FAIL'})
+    try:
+        from scapy.all import Ether, IP, IPv6, UDP, DNS, DNSQR, raw
+
+        def q(name, src='192.168.1.20', dst='192.168.1.1', qr=0):
+            l3 = IPv6(src=src, dst=dst) if ':' in src else IP(src=src, dst=dst)
+            return raw(Ether() / l3 / UDP(sport=40000, dport=53)
+                       / DNS(rd=1, qr=qr, qd=DNSQR(qname=name)))
+
+        def nw(*frames):
+            e = _dns_passive_engine(local_prefixes=['192.168.1.0/24'])
+            out = []
+            for fr in frames:
+                out += e.handle_frame(fr) or []
+            return [(f['code'], f['severity']) for f in out
+                    if f['code'] in ('DNSD-180', 'DNSD-181', 'DNSD-182')], out, e
+        _c, _o, _e = nw()
+        _st = _dns_name_watch_status(_e)
+        ck('name_watch_armed_from_vendored_register',
+           _st.get('armed') and _st.get('entries', 0) >= 10 and _st.get('as_of'))
+        _c, _o, _e = nw(q('c0ffee01abcd.oast.pro'))
+        ck('dnsd181_oast_callback_critical',
+           _c == [('DNSD-181', 'critical')] and _dns_passive_verdict(_o) == 'attack'
+           and _dns_passive_normalize([f for f in _o if f['code'] == 'DNSD-181'][0])
+           ['klass'] == 'ATTACK')
+        ck('dnsd181_ipv6_parity',
+           nw(q('beef01.oast.site', src='fd00::20', dst='fd00::1'))[0]
+           == [('DNSD-181', 'critical')])
+        ck('dnsd181_latched_per_source_suffix',
+           nw(q('a1.oast.fun'), q('a2.oast.fun'), q('a3.oast.fun'))[0]
+           == [('DNSD-181', 'critical')])
+        ck('dnsd182_bare_service_notice', nw(q('oast.pro'))[0] == [('DNSD-182', 'notice')])
+        ck('dnsd180_pentagi_exact_only',
+           nw(q('update.pentagi.com'))[0] == [('DNSD-180', 'warning')]
+           and not nw(q('x.update.pentagi.com'))[0])
+        ck('name_watch_lookalikes_and_responses_silent',
+           not nw(q('evil-oast.pro'))[0] and not nw(q('oast.pro.example.com'))[0]
+           and not nw(q('c0ffee01.oast.pro', qr=1))[0])
+        # a register that cannot load must disable the tier LOUDLY
+        import namewatch as _nwmod
+        _saved = _nwmod.REGISTER_PATH
+        try:
+            _nwmod.REGISTER_PATH = os.path.join(_DNS_PASSIVE_PKG_DIR, 'no_such_register.json')
+            _bad = _dns_name_watch_status(_dns_passive_engine())
+        finally:
+            _nwmod.REGISTER_PATH = _saved
+        ck('name_watch_broken_register_reported',
+           _bad.get('armed') is False and 'no_such_register' in str(_bad.get('reason')))
+    except ImportError as e:
+        scenarios.append({'name': 'name_watch_adapter', 'pass': True, 'expect': 'skip',
+                          'got': 'skip', 'skipped': str(e)})
     return {'success': bool(scenarios) and all(s['pass'] for s in scenarios),
             'scenarios': scenarios}
 

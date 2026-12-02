@@ -2265,7 +2265,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 58 codes", len(hw.FINDING_REGISTRY) == 58)
+    check("registry: 63 codes", len(hw.FINDING_REGISTRY) == 63)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -2273,7 +2273,7 @@ def test_registry():
               d.severity in (hw.INFO, hw.WARN, hw.HIGH, hw.CRITICAL))
         check(f"registry: {code} confidence valid",
               d.confidence in (hw.EXACT, hw.SHAPE, hw.HEURISTIC, hw.POSTURE))
-        check(f"registry: {code} tier valid", d.tier in "ABCDEFG")
+        check(f"registry: {code} tier valid", d.tier in "ABCDEFGT")
         for cve in d.cves:
             check(f"registry: {code} cve {cve} in catalog",
                   cve in hw.CVE_CATALOG)
@@ -8019,6 +8019,658 @@ def test_buildkit_end_to_end():
           hw.FINDING_REGISTRY["HTTP-108"].tier == "F")
     check("HTTP-108: is an attack-class code, so it dedups per pair",
           "HTTP-108" in hw.ATTACK_CODES)
+
+
+# ---------------------------------------------------------------------------
+# Tier T: AI pentest-framework tool markers (HTTP-109..112)
+# ---------------------------------------------------------------------------
+
+def _tt_req(ua=None, target=b"/", extra=b""):
+    hdr = b"GET " + target + b" HTTP/1.1\r\nHost: v\r\n"
+    if ua is not None:
+        hdr += b"User-Agent: " + ua + b"\r\n"
+    hdr += extra + b"\r\n"
+    return hdr
+
+
+def _tt_feed(ua=None, target=b"/", extra=b"", src="10.0.0.9", dst="10.0.0.2",
+             port=80, cfg=None, now=1.0, flow=None):
+    w = hw.HttpWatch(cfg=cfg) if cfg is not None else hw.HttpWatch()
+    flow = flow or f"tt{now}{target}{ua}"
+    return w.feed(flow, src, dst, port, _tt_req(ua, target, extra), True,
+                  now=now)
+
+
+def _tt_codes(out):
+    return [f.code for f in out if f.code in hw.TOOL_MARKER_CODES]
+
+
+def test_tier_t_ua_parser():
+    # Product names in order, comment elements split on ';'.
+    prods, comments = hw.parse_user_agent(
+        b"Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/1.0)")
+    check("ua parser: first product is Mozilla", prods[0] == b"Mozilla")
+    check("ua parser: comment elements split on ';'",
+          comments == [b"compatible", b"CyberStrikeAI-WebShell/1.0"])
+    prods, comments = hw.parse_user_agent(b"artex-enrich/1.0")
+    check("ua parser: bare product name before the slash",
+          prods == [b"artex-enrich"] and comments == [])
+    prods, _ = hw.parse_user_agent(
+        b"HexStrike-HTTP-Framework/1.0 (Advanced Security Testing)")
+    check("ua parser: hyphenated product name kept whole",
+          prods[0] == b"HexStrike-HTTP-Framework")
+    # Nested and escaped comments do not break the walk.
+    prods, comments = hw.parse_user_agent(rb"x/1 (a (b) c; d\;e) y/2")
+    check("ua parser: nested comment consumed as one",
+          prods == [b"x", b"y"])
+    check("ua parser: backslash escapes the separator",
+          b"d;e" in comments)
+    check("ua parser: empty UA yields nothing",
+          hw.parse_user_agent(b"") == ([], []))
+    # A product named only in a comment is a comment, not a product.
+    prods, comments = hw.parse_user_agent(b"Mozilla/5.0 (norma/0.4 inside)")
+    check("ua parser: a name inside a comment is not product[0]",
+          prods[0] == b"Mozilla")
+
+
+def test_tier_t_agent_ua():
+    for ua, tool in (
+            (b"artex-enrich/1.0", "ARTEX"),
+            (b"norma/0.4", "norma (ARTEX agent library)"),
+            (b"HexStrike-HTTP-Framework/1.0 (Advanced Security Testing)",
+             "HexStrike"),
+            (b"HexStrike-BrowserAgent/1.0 (Security Testing)", "HexStrike")):
+        out = _tt_feed(ua=ua)
+        check(f"T01 fires on {ua.split(b'/')[0].decode()}",
+              _tt_codes(out) == ["HTTP-109"])
+        hit = [f for f in out if f.code == "HTTP-109"][0]
+        check(f"T01 names the tool for {ua.split(b'/')[0].decode()}",
+              hit.evidence["tool"] == tool)
+        check(f"T01 high severity for {ua.split(b'/')[0].decode()}",
+              hit.severity == hw.HIGH)
+    # version bump does not break it
+    check("T01 survives a version bump",
+          _tt_codes(_tt_feed(ua=b"norma/9.99")) == ["HTTP-109"])
+    # the name only as a later product, or in free text, must not match
+    check("T01 silent when the token is not the first product",
+          _tt_codes(_tt_feed(ua=b"Mozilla/5.0 norma/0.4")) == [])
+    check("T01 silent on an ordinary browser UA",
+          _tt_codes(_tt_feed(
+              ua=b"Mozilla/5.0 (Windows NT 10.0; Win64) Chrome/120")) == [])
+    check("T01 silent when the name appears only in a comment",
+          _tt_codes(_tt_feed(ua=b"Mozilla/5.0 (artex-enrich note)")) == [])
+    check("T01 carries the operator-editable note",
+          "operator" in [f for f in _tt_feed(ua=b"norma/0.4")
+                         if f.code == "HTTP-109"][0].evidence["note"])
+
+
+def test_tier_t_webshell_ua():
+    out = _tt_feed(ua=b"Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/1.0)")
+    check("T03 fires on the webshell comment element",
+          _tt_codes(out) == ["HTTP-111"])
+    f = [x for x in out if x.code == "HTTP-111"][0]
+    check("T03 is critical", f.severity == hw.CRITICAL)
+    check("T03 names CyberStrikeAI", f.evidence["tool"] == "CyberStrikeAI")
+    check("T03 survives a version bump",
+          _tt_codes(_tt_feed(
+              ua=b"Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/2.7)"))
+          == ["HTTP-111"])
+    check("T03 silent when the name is only free text, no slash/version",
+          _tt_codes(_tt_feed(
+              ua=b"Mozilla/5.0 (CyberStrikeAI WebShell manager)")) == [])
+    check("T03 silent when the name is a bare product token, not a comment",
+          _tt_codes(_tt_feed(ua=b"CyberStrikeAI-WebShell/1.0")) == [])
+
+
+def test_tier_t_xss_probe():
+    out = _tt_feed(target=b"/search?q=%3ChexstrikeXSSTest123%3E")
+    check("T02 fires on the percent-encoded probe value",
+          _tt_codes(out) == ["HTTP-110"])
+    f = [x for x in out if x.code == "HTTP-110"][0]
+    check("T02 reports the parameter name", f.evidence["param"] == "q")
+    check("T02 reports the decoded marker",
+          f.evidence["marker"] == "<hexstrikeXSSTest123>")
+    # whatever the form field is named
+    check("T02 fires regardless of the parameter name",
+          _tt_codes(_tt_feed(
+              target=b"/x?comment=%3ChexstrikeXSSTest123%3E")) == ["HTTP-110"])
+    # second parameter
+    check("T02 finds it in a later parameter",
+          _tt_codes(_tt_feed(
+              target=b"/x?a=1&b=%3ChexstrikeXSSTest123%3E")) == ["HTTP-110"])
+    # raw (un-encoded) also decodes to the same value
+    check("T02 fires on the raw-angle-bracket form too",
+          _tt_codes(_tt_feed(
+              target=b"/x?q=<hexstrikeXSSTest123>")) == ["HTTP-110"])
+    # must be the WHOLE value, not a substring
+    check("T02 silent when the token is only part of the value",
+          _tt_codes(_tt_feed(
+              target=b"/x?q=prefix%3ChexstrikeXSSTest123%3Esuffix")) == [])
+    check("T02 silent when the marker is in the path, not a query value",
+          _tt_codes(_tt_feed(
+              target=b"/%3ChexstrikeXSSTest123%3E")) == [])
+    check("T02 silent on an ordinary query",
+          _tt_codes(_tt_feed(target=b"/search?q=hello&page=2")) == [])
+
+
+def test_tier_t_implant_header():
+    out = _tt_feed(extra=b"X-Implant-Token: 0123456789abcdef\r\n")
+    check("T04 fires on the implant header",
+          _tt_codes(out) == ["HTTP-112"])
+    f = [x for x in out if x.code == "HTTP-112"][0]
+    check("T04 is critical", f.severity == hw.CRITICAL)
+    check("T04 records only the token length, never the value",
+          f.evidence["token_length"] == 16
+          and "0123456789abcdef" not in str(f.evidence))
+    check("T04 is case-insensitive on the header name",
+          _tt_codes(_tt_feed(extra=b"x-implant-token: abc\r\n"))
+          == ["HTTP-112"])
+    check("T04 silent without the header", _tt_codes(_tt_feed()) == [])
+    check("T04 note states the Cookie malleable-mode gap",
+          "Cookie" in f.evidence["note"])
+    # The evidence must carry the length and NOTHING that could hold the
+    # token value - any extra field is a leak.
+    check("T04 evidence keys are exactly the non-secret set",
+          set(f.evidence) == {"tool", "marker", "token_length",
+                              "source_repo", "note"})
+    # Presence is the whole header name, not a prefix: a different header
+    # that merely starts with it must not fire.
+    for name in (b"X-Implant-Token-Foo", b"X-Implant-Tokenization",
+                 b"My-X-Implant-Token"):
+        check(f"T04 silent on the look-alike header {name.decode()}",
+              _tt_codes(_tt_feed(extra=name + b": x\r\n")) == [])
+
+
+def test_tier_t_h2c():
+    def hpack(n, v):
+        return _hpack_literal(n, v)
+
+    def blk(ua=None, path=b"/", extra=()):
+        b = (hpack(b":method", b"GET") + hpack(b":scheme", b"http")
+             + hpack(b":path", path) + hpack(b":authority", b"v"))
+        if ua is not None:
+            b += hpack(b"user-agent", ua)
+        for n, v in extra:
+            b += hpack(n, v)
+        return b
+
+    def feed_h2(bl, src="10.0.0.9", dst="10.0.0.2", port=8080):
+        w = hw.HttpWatch()
+        w.feed("h", src, dst, port, hw.H2_PREFACE, True, now=1.0)
+        return w.feed("h", src, dst, port,
+                      _h2_frame_bytes(hw.FRAME_SETTINGS, 0, 0, b"")
+                      + _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS,
+                                        1, bl), True, now=1.0)
+
+    check("T01 over h2c (HPACK UA)",
+          "HTTP-109" in _tt_codes(feed_h2(blk(ua=b"norma/0.4"))))
+    check("T03 over h2c",
+          "HTTP-111" in _tt_codes(feed_h2(blk(
+              ua=b"Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/1.0)"))))
+    check("T02 over h2c (:path query)",
+          "HTTP-110" in _tt_codes(feed_h2(blk(
+              path=b"/s?q=%3ChexstrikeXSSTest123%3E"))))
+    check("T04 over h2c (HPACK header name)",
+          "HTTP-112" in _tt_codes(feed_h2(blk(
+              extra=[(b"x-implant-token", b"abcdef")]))))
+
+
+def test_tier_t_latch_and_allowlist():
+    # Latch: a scan collapses to one finding; the next window carries hits.
+    w = hw.HttpWatch()
+    seen = []
+    for i in range(6):
+        seen += _tt_codes(w.feed("s", "10.0.0.9", "10.0.0.2", 80,
+                                 _tt_req(ua=b"artex-enrich/1.0"), True,
+                                 now=1.0 + i))
+    check("latch: six requests in one window emit once", seen == ["HTTP-109"])
+    nxt = w.feed("s", "10.0.0.9", "10.0.0.2", 80,
+                 _tt_req(ua=b"artex-enrich/1.0"), True, now=1.0 + 4000)
+    f = [x for x in nxt if x.code == "HTTP-109"][0]
+    check("latch: the next window's finding carries the suppressed count",
+          f.evidence.get("hits") == 5)
+    check("latch: and names its window", f.evidence.get("window_seconds")
+          == hw.WATCH_DEFAULTS.tool_marker_window)
+    check("latch stat counts the suppressed",
+          w.stats["tool_markers_suppressed"] == 5)
+
+    # Distinct destinations do not share a latch key.
+    w = hw.HttpWatch()
+    a = _tt_codes(w.feed("d1", "10.0.0.9", "10.0.0.2", 80,
+                         _tt_req(ua=b"artex-enrich/1.0"), True, now=1.0))
+    b = _tt_codes(w.feed("d2", "10.0.0.9", "10.0.0.3", 80,
+                         _tt_req(ua=b"artex-enrich/1.0"), True, now=1.5))
+    check("latch: a second destination still fires", a == b == ["HTTP-109"])
+
+    # Allowlist drops to info but still fires and still latches.
+    cfg = hw.replace(hw.WATCH_DEFAULTS,
+                     tool_marker_allow_src=frozenset({"10.0.0.9"}))
+    out = _tt_feed(ua=b"artex-enrich/1.0", cfg=cfg)
+    f = [x for x in out if x.code == "HTTP-109"][0]
+    check("allowlist: a sanctioned source drops to info",
+          f.severity == hw.INFO and f.evidence.get("allowlisted_source"))
+    # Allowlist canonicalises, so a v6 source matches whatever its spelling.
+    cfg6 = hw.replace(hw.WATCH_DEFAULTS,
+                      tool_marker_allow_src=frozenset(
+                          {hw.docker_canonical_host("2001:0db8::9")}))
+    out = _tt_feed(ua=b"artex-enrich/1.0", cfg=cfg6,
+                   src="2001:db8::9", dst="2001:db8::2")
+    f = [x for x in out if x.code == "HTTP-109"][0]
+    check("allowlist: canonical v6 source matches another spelling",
+          f.severity == hw.INFO)
+
+
+def test_tier_t_mss_reassembly():
+    """feed() must reassemble a marker split across any segment boundary.
+
+    The pcap-bridge concern, made portable: the UA header is delivered in
+    chunks of 512, 64, 17, 4 and 1 byte, and one byte at a time, so a
+    product token or the implant header name is split mid-value across a
+    feed() boundary. The live path is just feed() over whatever the NIC
+    hands it, so if this holds the segment size cannot matter.
+    """
+    cases = [
+        (_tt_req(ua=b"HexStrike-HTTP-Framework/1.0 (Advanced Security "
+                 b"Testing)"), "HTTP-109"),
+        (_tt_req(ua=b"Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/1.0)"),
+         "HTTP-111"),
+        (_tt_req(target=b"/f?q=%3ChexstrikeXSSTest123%3E"), "HTTP-110"),
+        (_tt_req(extra=b"X-Implant-Token: 0123456789abcdef\r\n"),
+         "HTTP-112"),
+    ]
+    for raw, expect in cases:
+        for mss in (512, 64, 17, 4, 1):
+            w = hw.HttpWatch()
+            got = []
+            for i in range(0, len(raw), mss):
+                got += _tt_codes(w.feed(
+                    f"mss{mss}", "10.0.0.9", "10.0.0.2", 80,
+                    raw[i:i + mss], True, now=1.0))
+            check(f"mss {mss}: {expect} fires when the marker is split "
+                  f"(got {got})", got == [expect])
+
+
+def test_tier_t_negative_controls():
+    # The strings in a response body must stay silent (bodies never read).
+    w = hw.HttpWatch()
+    resp = (b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n"
+            b"artex-enrich/1.0 X-Implant-Token hello!!")
+    out = w.feed("r", "10.0.0.2", "10.0.0.9", 80, resp, False, now=1.0)
+    check("negative: markers in a response body are silent",
+          _tt_codes(out) == [])
+    # The strings in a POST body must stay silent.
+    body = b"ua=artex-enrich/1.0&x=%3ChexstrikeXSSTest123%3E"
+    post = (b"POST /f HTTP/1.1\r\nHost: v\r\nContent-Type: "
+            b"application/x-www-form-urlencoded\r\nContent-Length: "
+            + str(len(body)).encode() + b"\r\n\r\n" + body)
+    out = w.feed("p", "10.0.0.9", "10.0.0.2", 80, post, True, now=2.0)
+    check("negative: markers in a POST body are silent",
+          _tt_codes(out) == [])
+    # A free-text UA comment that merely mentions a name stays silent.
+    check("negative: a name in free-text UA comment is silent",
+          _tt_codes(_tt_feed(
+              ua=b"Mozilla/5.0 (we tested with HexStrike today)")) == [])
+
+
+def test_tier_t_registry():
+    for code, tier, sev in (("HTTP-109", "T", hw.HIGH),
+                            ("HTTP-110", "T", hw.HIGH),
+                            ("HTTP-111", "T", hw.CRITICAL),
+                            ("HTTP-112", "T", hw.CRITICAL)):
+        d = hw.FINDING_REGISTRY[code]
+        check(f"{code} tier T", d.tier == tier)
+        check(f"{code} severity", d.severity == sev)
+        check(f"{code} confidence exact", d.confidence == hw.EXACT)
+        check(f"{code} carries no CVE", d.cves == ())
+    check("Tier T codes are the four", hw.TOOL_MARKER_CODES ==
+          {"HTTP-109", "HTTP-110", "HTTP-111", "HTTP-112"})
+    check("Tier T codes are NOT in the attack-dedup set (own latch)",
+          not (hw.TOOL_MARKER_CODES & hw.ATTACK_CODES))
+
+
+# ---------------------------------------------------------------------------
+# HTTP-113: GeoDjango raster definition sent to disk (Django4Shell)
+# ---------------------------------------------------------------------------
+
+_H113_DEF = ('{"driver":"GTiff","name":"/tmp/lab/x.tif",'
+             '"width":1,"height":1,"srid":4326}')
+
+
+def _h113_q(value, name="r__contains", safe=""):
+    import urllib.parse
+    return ("GET /f?" + name + "=" + urllib.parse.quote(value, safe=safe)
+            + " HTTP/1.1\r\nHost: v\r\n\r\n").encode()
+
+
+def _h113_form(value, name="raster", safe=""):
+    import urllib.parse
+    body = (name + "=" + urllib.parse.quote(value, safe=safe)).encode()
+    return ((f"POST /f HTTP/1.1\r\nHost: v\r\nContent-Type: "
+             f"application/x-www-form-urlencoded\r\nContent-Length: "
+             f"{len(body)}\r\n\r\n").encode() + body)
+
+
+def _h113_json(raw_body):
+    b = raw_body.encode() if isinstance(raw_body, str) else raw_body
+    return ((f"POST /f HTTP/1.1\r\nHost: v\r\nContent-Type: "
+             f"application/json\r\nContent-Length: {len(b)}\r\n\r\n")
+            .encode() + b)
+
+
+def _h113_multipart(content, filename=None, pname="raster",
+                    charset=None, boundary="BB"):
+    disp = f'Content-Disposition: form-data; name="{pname}"'
+    if filename:
+        disp += f'; filename="{filename}"'
+    hdrs = disp.encode()
+    if charset:
+        hdrs += f"\r\nContent-Type: text/plain; charset={charset}".encode()
+    elif filename:
+        hdrs += b"\r\nContent-Type: application/json"
+    raw = content if isinstance(content, bytes) else content.encode()
+    body = (b"--" + boundary.encode() + b"\r\n" + hdrs + b"\r\n\r\n"
+            + raw + b"\r\n--" + boundary.encode() + b"--\r\n")
+    return ((f"POST /f HTTP/1.1\r\nHost: v\r\nContent-Type: "
+             f"multipart/form-data; boundary={boundary}\r\nContent-Length: "
+             f"{len(body)}\r\n\r\n").encode() + body)
+
+
+def _h113(raw, src="10.0.0.9", dst="10.0.0.2", port=80, cfg=None, w=None):
+    an = w or (hw.HttpWatch(cfg=cfg) if cfg is not None else hw.HttpWatch())
+    out = an.feed(f"h113{len(raw)}{raw[:24]!r}", src, dst, port, raw,
+                  True, now=1.0)
+    return [f for f in out if f.code == "HTTP-113"]
+
+
+def test_h113_positives():
+    for label, raw, carrier in (
+            ("plain urlencoded definition", _h113_form(_H113_DEF),
+             "body_urlencoded"),
+            ("fully percent-encoded", _h113_form(_H113_DEF, safe=""),
+             "body_urlencoded"),
+            ("u-escaped driver key",
+             _h113_form(_H113_DEF.replace('"driver"', r'"driver"')),
+             "body_urlencoded"),
+            ("duplicate driver, last is GTiff",
+             _h113_form('{"driver":"MEM","driver":"GTiff","name":"/t/x",'
+                        '"width":1,"height":1,"srid":4326}'),
+             "body_urlencoded"),
+            ("numeric driver (an index)",
+             _h113_form('{"driver":1,"name":"/t/x","width":1,"height":1,'
+                        '"srid":4326}'), "body_urlencoded"),
+            ("multipart text part", _h113_multipart(_H113_DEF),
+             "multipart_text"),
+            ("JSON body, definition as a string value",
+             _h113_json('{"raster":' + hw.json.dumps(_H113_DEF) + '}'),
+             "json_string"),
+            ("JSON body, definition as a nested object",
+             _h113_json('{"a":{"b":{"raster":' + _H113_DEF + '}}}'),
+             "json_object"),
+            ("query-string lookup (the 15307 carrier)",
+             _h113_q(_H113_DEF), "query"),
+            ("trailing whitespace passes both steps",
+             _h113_form(_H113_DEF + "   "), "body_urlencoded"),
+            ("embedded newline (Django's regex is DOTALL)",
+             _h113_form('{\n"driver":"GTiff",\n"name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}'), "body_urlencoded"),
+            ("NaN is accepted by json.loads",
+             _h113_form('{"driver":"GTiff","name":"/t/x","width":NaN,'
+                        '"height":1,"srid":4326}'), "body_urlencoded"),
+    ):
+        got = _h113(raw)
+        check(f"HTTP-113 fires: {label}", len(got) == 1)
+        if got:
+            check(f"HTTP-113 carrier is {carrier}: {label}",
+                  got[0].evidence["carrier"] == carrier)
+
+    # bool driver: measured, and not in the preflight's list. Python makes
+    # bool a subclass of int, so Django reaches get_driver(1).
+    got = _h113(_h113_form('{"driver":true,"name":"/t/x","width":1,'
+                           '"height":1,"srid":4326}'))
+    check("HTTP-113 fires on a bool driver, which Django reads as index 1",
+          len(got) == 1
+          and got[0].evidence["driver_resolved_by"] == "index(bool)")
+
+
+def test_h113_severity_split():
+    got = _h113(_h113_form(_H113_DEF))
+    check("HTTP-113 critical when name is a real disk path",
+          got and got[0].severity == hw.CRITICAL
+          and got[0].evidence["target_on_disk"] is True)
+    got = _h113(_h113_form('{"driver":"GTiff","name":"/vsimem/x",'
+                           '"width":1,"height":1,"srid":4326}'))
+    check("HTTP-113 high when name is under /vsimem/",
+          got and got[0].severity == hw.HIGH
+          and got[0].evidence["target_on_disk"] is False)
+    # A name that merely CONTAINS /vsimem/ is not under it.
+    got = _h113(_h113_form('{"driver":"GTiff","name":"/tmp/vsimem/x",'
+                           '"width":1,"height":1,"srid":4326}'))
+    check("HTTP-113 critical when /vsimem/ is not the prefix",
+          got and got[0].severity == hw.CRITICAL)
+    # A non-string name is not under /vsimem/ either.
+    got = _h113(_h113_form('{"driver":"GTiff","name":5,"width":1,'
+                           '"height":1,"srid":4326}'))
+    check("HTTP-113 critical when name is not even a string",
+          got and got[0].severity == hw.CRITICAL)
+
+
+def test_h113_negatives():
+    for label, raw in (
+            ("driver is MEM",
+             _h113_form('{"driver":"MEM","name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}')),
+            ("driver is mem, lowercase",
+             _h113_form('{"driver":"mem","name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}')),
+            ("driver is Mem, mixed case",
+             _h113_form('{"driver":"Mem","name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}')),
+            ("duplicate driver, last is MEM",
+             _h113_form('{"driver":"GTiff","driver":"MEM","name":"/t/x",'
+                        '"width":1,"height":1,"srid":4326}')),
+            ("no driver at all (Django defaults to MEM)",
+             _h113_form('{"name":"/t/x","width":1,"height":1,'
+                        '"srid":4326}')),
+            ("no name",
+             _h113_form('{"driver":"GTiff","width":1,"height":1,'
+                        '"srid":4326}')),
+            ("no srid",
+             _h113_form('{"driver":"GTiff","name":"/t/x","width":1,'
+                        '"height":1}')),
+            ("no width",
+             _h113_form('{"driver":"GTiff","name":"/t/x","height":1,'
+                        '"srid":4326}')),
+            ("no height",
+             _h113_form('{"driver":"GTiff","name":"/t/x","width":1,'
+                        '"srid":4326}')),
+            ("leading non-breaking space (regex yes, json.loads no)",
+             _h113_form(" " + _H113_DEF)),
+            ("trailing junk (fails Django's regex)",
+             _h113_form(_H113_DEF + "junk")),
+            ("leading BOM (a BOM is not \\s, so the regex fails)",
+             _h113_form("﻿" + _H113_DEF)),
+            ("null driver (Django raises on Driver(None))",
+             _h113_form('{"driver":null,"name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}')),
+            ("list driver (Django raises)",
+             _h113_form('{"driver":["GTiff"],"name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}')),
+            ("float driver (not an int, so Django raises)",
+             _h113_form('{"driver":1.5,"name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}')),
+            ("dict driver (Django raises)",
+             _h113_form('{"driver":{"a":1},"name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}')),
+            ("the same definition in a multipart FILE part",
+             _h113_multipart(_H113_DEF, filename="r.json")),
+            ("an ordinary business object",
+             _h113_form('{"name":"report","driver":"bob"}')),
+            ("a GeoJSON geometry posted to a geometry field",
+             _h113_form('{"type":"Point","coordinates":[1,2]}',
+                        name="geom")),
+            ("an empty JSON object", _h113_form("{}")),
+            ("not JSON at all", _h113_form("hello world")),
+            ("a JSON array, not an object",
+             _h113_form('[{"driver":"GTiff","name":"/t/x","width":1,'
+                        '"height":1,"srid":4326}]')),
+    ):
+        check(f"HTTP-113 silent: {label}", _h113(raw) == [])
+
+
+def test_h113_body_cap():
+    # Django refuses a body over DATA_UPLOAD_MAX_MEMORY_SIZE before reading
+    # it, so a larger body is not this attack. Decided on the DECLARED
+    # length, which still holds when a tap truncated the body.
+    check("HTTP-113 cap is Django's DATA_UPLOAD_MAX_MEMORY_SIZE",
+          hw.DJANGO_DATA_UPLOAD_MAX == 2621440
+          and hw.WATCH_DEFAULTS.django_raster_max_body == 2621440)
+    import urllib.parse
+    pad = "A" * 2700000
+    big = ('{"driver":"GTiff","name":"/t/x","width":1,"height":1,'
+           '"srid":4326,"pad":"' + pad + '"}')
+    body = ("raster=" + urllib.parse.quote(big, safe="")).encode()
+    raw = ((f"POST /f HTTP/1.1\r\nHost: v\r\nContent-Type: "
+            f"application/x-www-form-urlencoded\r\nContent-Length: "
+            f"{len(body)}\r\n\r\n").encode() + body)
+    w = hw.HttpWatch()
+    out = [f for f in w.feed("cap", "10.0.0.9", "10.0.0.2", 80, raw, True,
+                             now=1.0) if f.code == "HTTP-113"]
+    check("HTTP-113 silent past the cap", out == [])
+    check("HTTP-113 counts the over-cap request",
+          w.stats.get("django_raster_body_over_cap") == 1)
+    # Padding the bands data cannot push a live definition past the cap.
+    small = ('{"driver":"GTiff","name":"/t/x","width":1,"height":1,'
+             '"srid":4326,"pad":"' + "A" * 1000 + '"}')
+    check("HTTP-113 still fires just under the cap",
+          len(_h113(_h113_form(small))) == 1)
+    # Two ceilings, and they are different things. Raising only the Django
+    # cap does NOT make a 2.7 MiB body visible, because cfg.body_cap (1 MiB
+    # by default) is what decides how much body this module ever decoded.
+    # Measured: the request stops being counted as over-cap, and the rule is
+    # still silent - but now it records that it was blinded.
+    cfg = hw.replace(hw.WATCH_DEFAULTS, django_raster_max_body=8 << 20)
+    w2 = hw.HttpWatch(cfg=cfg)
+    out = [f for f in w2.feed("cap2", "10.0.0.9", "10.0.0.2", 80, raw,
+                              True, now=1.0) if f.code == "HTTP-113"]
+    check("HTTP-113 silent past body_cap even with the Django cap raised",
+          out == [])
+    check("HTTP-113 records that truncation blinded it, so silence is not "
+          "read as absence",
+          w2.stats.get("django_raster_body_truncated") == 1)
+    check("HTTP-113 no longer counts it as over the Django cap",
+          not w2.stats.get("django_raster_body_over_cap"))
+    # Raising BOTH ceilings is what actually closes the gap.
+    cfg2 = hw.replace(hw.WATCH_DEFAULTS, django_raster_max_body=8 << 20,
+                      body_cap=4 << 20)
+    w3 = hw.HttpWatch(cfg=cfg2)
+    out = [f for f in w3.feed("cap3", "10.0.0.9", "10.0.0.2", 80, raw,
+                              True, now=1.0) if f.code == "HTTP-113"]
+    check("HTTP-113 fires once body_cap is raised with the Django cap",
+          len(out) == 1)
+
+
+def test_h113_querydict_parity():
+    # Django's QueryDict uses parse_qsl with the DEFAULT separator, which is
+    # '&' alone: ';' is not a separator, so a ';' inside a value stays in
+    # the value. Splitting on ';' the way a tolerant server would, as the
+    # module's other walkers do, would cut this definition in half.
+    semi = ('{"driver":"GTiff","name":"/t/a;b","width":1,"height":1,'
+            '"srid":4326}')
+    got = _h113(_h113_form(semi, safe=""))
+    check("HTTP-113 reads a ';' inside a value, as QueryDict does",
+          len(got) == 1 and got[0].evidence["name"] == "/t/a;b")
+    pairs = hw.django_query_values(b"a=1;b=2")
+    check("django_query_values: ';' is not a separator",
+          pairs == [("a", "1;b=2")])
+    pairs = hw.django_query_values(b"a=1&b=2")
+    check("django_query_values: '&' is the separator",
+          pairs == [("a", "1"), ("b", "2")])
+    check("django_query_values: blank values are kept",
+          hw.django_query_values(b"a=") == [("a", "")])
+    # '+' is a space and %HH decodes, per parse_qsl.
+    check("django_query_values: '+' decodes to a space",
+          hw.django_query_values(b"a=x+y") == [("a", "x y")])
+    # Undecodable bytes are replaced, not dropped.
+    vals = hw.django_query_values(b"a=%ff%fe")
+    check("django_query_values: undecodable octets are replaced",
+          vals and vals[0][1] and "�" in vals[0][1])
+
+
+def test_h113_evidence_discipline():
+    got = _h113(_h113_form(_H113_DEF))
+    check("HTTP-113 fires once for the evidence check", len(got) == 1)
+    if not got:
+        return
+    ev = got[0].evidence
+    check("HTTP-113 names the five keys it matched",
+          ev["keys_present"] == list(hw.DJANGO_RASTER_KEYS))
+    check("HTTP-113 reports the target path, which is the finding",
+          ev["name"] == "/tmp/lab/x.tif")
+    check("HTTP-113 reports how the driver resolved",
+          ev["driver_resolved_by"] == "name" and ev["driver"] == "GTiff")
+    check("HTTP-113 names both CVEs' paths in the verdict",
+          "CVE-2026-124827" in ev["likely_path"])
+    check("HTTP-113 quotes Django's own check as the grounds",
+          "init_raster" in ev["django_check"])
+    # The pixel payload is never read and never logged.
+    big_bands = ('{"driver":"GTiff","name":"/t/x","width":1,"height":1,'
+                 '"srid":4326,"bands":[{"data":[9,9,9],'
+                 '"nodata_value":"SECRETPIXELS"}]}')
+    got = _h113(_h113_form(big_bands))
+    check("HTTP-113 never logs the bands payload",
+          got and "SECRETPIXELS" not in str(got[0].evidence))
+    # The fingerprint is annotation, never a gate.
+    raw = _h113_form(_H113_DEF).replace(
+        b"Host: v\r\n", b"Host: v\r\nCookie: csrftoken=a; sessionid=b\r\n")
+    got = _h113(raw)
+    check("HTTP-113 annotates a Django fingerprint when present",
+          got and got[0].evidence.get("django_fingerprint")
+          == ["csrftoken_cookie", "sessionid_cookie"])
+    check("HTTP-113 fires without any fingerprint: arming is by grammar",
+          _h113(_h113_form(_H113_DEF))
+          and "django_fingerprint" not in _h113(
+              _h113_form(_H113_DEF))[0].evidence)
+
+
+def test_h113_h2c_query_carrier():
+    # The spatial-lookup carrier rides the request-target, which HPACK has
+    # already decoded, so it works over h2c. The BODY carriers do not:
+    # h2c DATA frames reach no general body sink, the same stated gap that
+    # holds for every other Tier F rule.
+    import urllib.parse
+    path = ("/f?r__contains="
+            + urllib.parse.quote(_H113_DEF, safe="")).encode()
+    blk = (_hpack_literal(b":method", b"GET")
+           + _hpack_literal(b":scheme", b"http")
+           + _hpack_literal(b":path", path)
+           + _hpack_literal(b":authority", b"v"))
+    w = hw.HttpWatch()
+    w.feed("h2", "10.0.0.9", "10.0.0.2", 8080, hw.H2_PREFACE, True, now=1.0)
+    out = w.feed("h2", "10.0.0.9", "10.0.0.2", 8080,
+                 _h2_frame_bytes(hw.FRAME_SETTINGS, 0, 0, b"")
+                 + _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS,
+                                   1, blk), True, now=1.0)
+    got = [f for f in out if f.code == "HTTP-113"]
+    check("HTTP-113 fires over h2c on the query carrier", len(got) == 1)
+    check("HTTP-113 over h2c names the lookup path",
+          got and "15307" in got[0].evidence["likely_path"])
+
+
+def test_h113_registry():
+    d = hw.FINDING_REGISTRY["HTTP-113"]
+    check("HTTP-113 tier F", d.tier == "F")
+    check("HTTP-113 base severity high (critical is the escalation)",
+          d.severity == hw.HIGH)
+    check("HTTP-113 confidence exact", d.confidence == hw.EXACT)
+    check("HTTP-113 covers both CVEs",
+          d.cves == ("CVE-2026-124827", "CVE-2026-15307"))
+    for cve, score in (("CVE-2026-124827", 8.8), ("CVE-2026-15307", 8.8)):
+        e = hw.CVE_CATALOG[cve]
+        check(f"{cve} pinned at {score}", e["score"] == score)
+        check(f"{cve} vector pinned",
+              e["vector"] == "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H")
+        check(f"{cve} CWE-73", e["cwe"] == "CWE-73")
+        check(f"{cve} not in KEV", e["kev"] is False)
 
 
 def main():

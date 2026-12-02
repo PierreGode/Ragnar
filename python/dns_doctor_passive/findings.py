@@ -36,6 +36,9 @@ Code ranges by detector class:
   140-149  TSIG / SIG(0) posture: weak algorithm, replay window
   150-159  SPF parser (libspf2): macro-expansion and compile-budget
            overflow shapes in TXT records
+  180-189  name watch: QNAMEs matching a register of hostnames baked
+           into AI-pentest tooling, and out-of-band (OAST) callback
+           services used to confirm blind exploitation
 
 CONFIDENCE is separate from SEVERITY on purpose (LESSON T): severity
 says how bad it would be if real, confidence says how sure the wire
@@ -472,6 +475,29 @@ FINDINGS = {
         "desc": "A record outside the queried zone's bailiwick that THIS response's own structure explains: either A/AAAA glue in the additional section whose owner is the target of an anchored NS record, or a record owned by a CNAME/DNAME chain target (or an NS/SOA for an ancestor of one). Reverse DNS at an ISP produces these constantly -- referral glue for out-of-zone NS targets, and RFC 2317 / CNAME chains into customer domains -- and they are normal operation rather than injection. Reported rather than silently dropped so the record stays visible and the count stays auditable; the classification decision is made from the single packet, with no cross-packet state",
     },
 
+    # ---------------- 180-189: name watch ----------------
+    # These three do not judge DNS at all. They judge WHICH NAME was
+    # asked for, against name_register.json -- a short list of
+    # hostnames baked into AI-pentest tooling and of published OAST
+    # callback services. No CVE: a tool's default hostname is not a
+    # vulnerability, and the registry's cve field stays None rather
+    # than borrowing a CVE to look authoritative (the DNSD-006 lesson).
+    "DNSD-180": {
+        "name": "PENTAGI_INSTALL", "severity": "warning", "confidence": "high",
+        "cve": None, "klass": "name-watch", "stateful": True,
+        "desc": "A host queried PentAGI's default update or support endpoint (update.pentagi.com / support.pentagi.com), so a PentAGI instance -- an autonomous AI pentest agent -- is running on or behind this source. Exact-match only. A stock install uses these names; UPDATE_SERVER_HOST and SUPPORT_SERVER_HOST override them, so an edited install is invisible to this rule",
+    },
+    "DNSD-181": {
+        "name": "OAST_CALLBACK", "severity": "critical", "confidence": "high",
+        "cve": None, "klass": "name-watch", "stateful": True,
+        "desc": "A host resolved a name of the form <correlation-id>.<oast-service>, which is the callback shape every blind-exploitation check uses to confirm it worked. The severity is about the EVENT, not the tool: it fires on the victim's side of a blind SQLi / SSRF / XXE / command-injection check whoever ran it, which makes it the moment a payload executed. Confidence is high because the match is a label-boundary suffix match against a fixed register, with no free-text matching. The one real false-positive source is the operator's own authorized testing",
+    },
+    "DNSD-182": {
+        "name": "OAST_SERVICE_CONTACT", "severity": "notice", "confidence": "high",
+        "cve": None, "klass": "name-watch", "stateful": True,
+        "desc": "A host resolved an OAST service's bare name with no correlation label in front of it -- somebody browsing the service, or a tool fetching a fresh callback domain from its API. Informational, and deliberately a separate code from DNSD-181: the registry fixes one severity per code, and collapsing the two would either cry critical over someone opening a website or whisper notice over a confirmed exploit callback",
+    },
+
     # ---------------- 160-169: TCP stream reassembly ----------------
     # Reassembly is plumbing, not a detector, so it gets exactly one
     # code: the case where the plumbing is being attacked.
@@ -504,7 +530,8 @@ CENSUS_CODES = {"DNSD-070", "DNSD-071", "DNSD-072", "DNSD-073", "DNSD-078",
 # change rather than once per announcement packet.
 INSTANCE_SUPPRESSED = {"DNSD-077", "DNSD-110", "DNSD-112", "DNSD-120",
                        "DNSD-121", "DNSD-122", "DNSD-100", "DNSD-132", "DNSD-133",
-                       "DNSD-150", "DNSD-151", "DNSD-152", "DNSD-153"}
+                       "DNSD-150", "DNSD-151", "DNSD-152", "DNSD-153",
+                       "DNSD-180", "DNSD-181", "DNSD-182"}
 
 # The two scope codes that cannot run without operator-supplied local
 # prefixes. Named here so the engine can report them as disabled
@@ -544,7 +571,7 @@ def _validate():
                               "dnssec-integrity", "protocol-abuse", "transfer", "mdns",
                               "ddns", "rdns", "dns-sd", "llmnr", "nbns",
                               "encrypted-transport", "tsig-posture",
-                              "spf-parser", "tcp-reassembly")
+                              "spf-parser", "tcp-reassembly", "name-watch")
     assert BASELINE_DEPENDENT <= set(FINDINGS), "BASELINE_DEPENDENT names an unknown code"
     assert PREFIX_DEPENDENT <= set(FINDINGS), "PREFIX_DEPENDENT names an unknown code"
     assert CENSUS_CODES <= set(FINDINGS), "CENSUS_CODES names an unknown code"
