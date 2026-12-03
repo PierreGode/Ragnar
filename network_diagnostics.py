@@ -17176,7 +17176,11 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     CVE-2026-132165 / CVE-2026-136716 - the .htaccess PATH_INFO PHP-exec bypass,
     Drupalgeddon render keys CVE-2018-7600 / CVE-2018-7602, DB-placeholder key
     injection CVE-2026-9082 / CVE-2014-3704, a reachable installer; see
-    result['drupal']) and httpoxy (CVE-2016-5385), Brotli block-switch
+    result['drupal']) and httpoxy (CVE-2016-5385), the v16 WordPress core tier
+    (pagename template traversal CVE-2026-87902, REST batch desync / author_exclude
+    CVE-2026-63030 / CVE-2026-60137, upgrade-staging requests CVE-2026-119977, an
+    XML-RPC multicall carrying several pingbacks, Comment2Shell CVE-2026-93485),
+    Brotli block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
     CONTINUATION, HPACK, gRPC header and metadata). Dual-stack. HIGH / CRITICAL
@@ -17232,8 +17236,8 @@ def _http_selftest():
     Text4Shell rules, the v7 Struts / Rack / Axis / SOAP / N-central rules, the
     v8 AD CS ESC8 rules, the v9 Docker Engine API tier (including the default
     ports that let it see 2375/4243), the v10 BuildKit gateway entitlement
-    bypass, the v13 AI pentest-tool markers and GeoDjango raster write and the
-    v14 Drupal tier and httpoxy, each with a near-miss, Brotli arming, the
+    bypass, the v13 AI pentest-tool markers and GeoDjango raster write, the
+    v14 Drupal tier and httpoxy and the v16 WordPress tier, each with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
     through do_http_watch carrying an IPv6 extension header."""
@@ -17933,6 +17937,71 @@ def _http_selftest():
             False, now=1000.0)
     ck('drupal_sites_armed_per_vhost', len(_w.drupal_armory.hosts) == 2)
 
+    # v16 WordPress core tier. Armed by path and field grammar (no fingerprint), and
+    # each trigger inverts the WordPress patch that fixed it; near-misses are the
+    # shapes the fixed code itself allows or that never reach the vulnerable sink.
+    def wp(method, target, body=b'', ctype=None, src='10.0.0.9', dst='10.0.0.5'):
+        h = (method + b' ' + target + b' HTTP/1.1\r\nHost: blog.example\r\n'
+             + (b'Content-Type: ' + ctype + b'\r\n' if ctype else b'')
+             + (b'Content-Length: %d\r\n' % len(body) if method == b'POST' else b'')
+             + b'\r\n' + body)
+        return {(f.code, f.severity) for f in hw.HttpWatch().feed(
+            'wp', src, dst, 80, h, True, now=1.0)
+            if f.code in ('HTTP-120', 'HTTP-121', 'HTTP-122', 'HTTP-123', 'HTTP-124')}
+    ck('http120_pagename_double_encoded_traversal',
+       wp(b'GET', b'/?pagename=%252e%252e%252f%252e%252e%252fwp-config')
+       == {('HTTP-120', 'critical')}
+       and not wp(b'GET', b'/?pagename=%2e%2e%2f%2e%2e%2fwp-config')   # dies in wp_basename
+       and not wp(b'GET', b'/?pagename=about-us'))
+    _bad_batch = json.dumps({'requests': [{'method': 'POST', 'path': 'http:///x'},
+                                          {'method': 'GET', 'path': '/wp/v2/posts'}]}).encode()
+    _ok_batch = json.dumps({'requests': [{'method': 'GET', 'path': '/wp/v2/posts'},
+                                         {'method': 'GET', 'path': '/wp/v2/pages'}]}).encode()
+    ck('http121_rest_batch_desync_both_routes',
+       wp(b'POST', b'/wp-json/batch/v1', _bad_batch, b'application/json')
+       == {('HTTP-121', 'high')}
+       and wp(b'POST', b'/?rest_route=/batch/v1', _bad_batch, b'application/json')
+       == {('HTTP-121', 'high')}
+       and not wp(b'POST', b'/wp-json/batch/v1', _ok_batch, b'application/json'))
+    ck('http121_author_exclude_non_integer',
+       wp(b'GET', b'/wp-json/wp/v2/posts?author_exclude=1)%20OR%201=1--')
+       == {('HTTP-121', 'warn')}
+       and not wp(b'GET', b'/wp-json/wp/v2/posts?author_exclude=1,2'))
+    ck('http122_upgrade_staging_graded',
+       wp(b'GET', b'/wp-content/upgrade/wordpress-7.1.3/wp-admin/setup-config.php')
+       == {('HTTP-122', 'critical')}
+       and wp(b'GET', b'/wp-content/upgrade/plugin-x/x.php') == {('HTTP-122', 'high')}
+       and wp(b'GET', b'/wp-content/upgrade/') == {('HTTP-122', 'warn')}
+       and not wp(b'GET', b'/wp-content/uploads/2026/12/a.jpg'))
+
+    def multicall(n):
+        member = ('<value><struct><member><name>methodName</name><value><string>'
+                  'pingback.ping</string></value></member><member><name>params</name>'
+                  '<value><array><data><value><string>http://a.example/</string></value>'
+                  '<value><string>http://blog.example/p/</string></value></data></array>'
+                  '</value></member></struct></value>')
+        return ('<?xml version="1.0"?><methodCall><methodName>system.multicall</methodName>'
+                '<params><param><value><array><data>' + member * n + '</data></array>'
+                '</value></param></params></methodCall>').encode()
+    ck('http123_multicall_pingbacks_posture',
+       wp(b'POST', b'/xmlrpc.php', multicall(2), b'text/xml') == {('HTTP-123', 'warn')}
+       and not wp(b'POST', b'/xmlrpc.php', multicall(1), b'text/xml'))
+
+    def comment(text):
+        return _upq.urlencode({'comment': text, 'author': 'a', 'email': 'a@example.com',
+                               'comment_post_ID': '1'}).encode()
+    _form_ct = b'application/x-www-form-urlencoded'
+    ck('http124_comment2shell_cite_newline',
+       wp(b'POST', b'/wp-comments-post.php', comment('<blockquote cite="x\ny">q</blockquote>'),
+          _form_ct) == {('HTTP-124', 'high')}
+       and not wp(b'POST', b'/wp-comments-post.php',
+                  comment('<blockquote cite="x\ty">q</blockquote>'), _form_ct)
+       and not wp(b'POST', b'/wp-comments-post.php',
+                  comment('<blockquote cite="a>b\nc">q</blockquote>'), _form_ct))
+    ck('http124_ipv6_parity',
+       wp(b'POST', b'/wp-comments-post.php', comment('<blockquote cite="x\ny">q</blockquote>'),
+          _form_ct, src='fd00::9', dst='fd00::5') == {('HTTP-124', 'high')})
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -17975,12 +18044,12 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 69 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal
-    # tier sits in F); every attributed CVE is pinned in the catalog with a score;
-    # nothing deferred is also attributed.
+    # catalog shape: 74 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal
+    # and v16 WordPress tiers sit in F); every attributed CVE is pinned in the catalog
+    # with a score; nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 69
+       len(hw.FINDING_REGISTRY) == 74
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -18090,6 +18159,18 @@ def _http_selftest():
             Ether(**em) / IP(src='192.168.1.54', dst='192.168.1.53')
             / TCP(sport=40042, dport=80, flags='PA')
             / Raw(load=b'GET / HTTP/1.1\r\nHost: app\r\nProxy: http://203.0.113.9:8080\r\n\r\n'),
+            # v16: Comment2Shell over IPv6 behind a Hop-by-Hop header, and an
+            # upgrade-staging setup-config.php request over IPv4.
+            Ether(**em) / IPv6(src='fd00::70', dst='fd00::71') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40050, dport=80, flags='PA')
+            / Raw(load=(lambda b: b'POST /wp-comments-post.php HTTP/1.1\r\nHost: blog\r\n'
+                        b'Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d'
+                        b'\r\n\r\n' % len(b) + b)(
+                comment('<blockquote cite="x\ny">q</blockquote>'))),
+            Ether(**em) / IP(src='192.168.1.55', dst='192.168.1.53')
+            / TCP(sport=40051, dport=80, flags='PA')
+            / Raw(load=b'GET /wp-content/upgrade/wordpress-7.1.3/wp-admin/setup-config.php'
+                       b' HTTP/1.1\r\nHost: blog\r\n\r\n'),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -18141,6 +18222,12 @@ def _http_selftest():
                for f in rr.get('findings', [])))
         ck('pcap_http118_httpoxy',
            any(f['code'] == 'HTTP-118' and f['af'] == 'ipv4'
+               for f in rr.get('findings', [])))
+        ck('pcap_http124_comment2shell_ipv6_exthdr',
+           any(f['code'] == 'HTTP-124' and f['af'] == 'ipv6'
+               for f in rr.get('findings', [])))
+        ck('pcap_http122_upgrade_staging_critical',
+           any(f['code'] == 'HTTP-122' and f['severity'] == 'critical' and f['af'] == 'ipv4'
                for f in rr.get('findings', [])))
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')

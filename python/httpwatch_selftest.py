@@ -2265,7 +2265,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 69 codes", len(hw.FINDING_REGISTRY) == 69)
+    check("registry: 74 codes", len(hw.FINDING_REGISTRY) == 74)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -9005,6 +9005,425 @@ def test_drupal_registry():
             check(f"{code} CVE set", set(d.cves) == cves)
             for cv in d.cves:
                 check(f"{code} catalog has {cv}", cv in hw.CVE_CATALOG)
+
+
+
+
+# ---------------------------------------------------------------------------
+# WordPress core tier (HTTP-120..123). Every W1-W3 table row from the
+# preflight is a fixed case here, firing and non-firing, plus the carrier
+# matrix and the W4 pingback cases.
+# ---------------------------------------------------------------------------
+import json as _wp_json
+
+
+def _wp_fire(raw):
+    w = hw.HttpWatch()
+    return [(f.code, f.severity) for f in w.feed("f", "c", "s", 80, raw, True)]
+
+
+def _wp_req(target, method=b"GET", body=b"", ctype=None, host=b"wp.example"):
+    h = method + b" " + target + b" HTTP/1.1\r\nHost: " + host + b"\r\n"
+    if ctype:
+        h += b"Content-Type: " + ctype + b"\r\n"
+    if body:
+        h += b"Content-Length: %d\r\n" % len(body)
+    return h + b"\r\n" + body
+
+
+def _wp_codes(out, code):
+    return [s for c, s in out if c == code]
+
+
+def test_wp1_pagename_table():
+    # The preflight's W1 measurement table, each row as WordPress itself
+    # resolved it (confirmed against the 7.1.1 pipeline oracle).
+    fires = [
+        "%252e%252e%252fwp-config",
+        "%252e%252e%252f%252e%252e%252fwp-config",
+        "%252e%252e%255cwp-config",            # backslash, Windows
+        "%252E%252E%252Fwp-config",            # uppercase hex
+    ]
+    quiet = [
+        "about", "parent/child", "release-1.2", "a..b",
+        "templates%2f..%2fx",                  # single-encoded, basename strips
+        "templates%252f..%252f..%252fx",       # literal dots -> dashes
+        "x%25252e%25252e%25252fy",             # triple-encoded, never reaches ..
+        "foo%252f%252e%252e%252f",             # trailing ../ only, validate_file allows
+    ]
+    for v in fires:
+        got = _wp_codes(_wp_fire(_wp_req(b"/?pagename=" + v.encode())), "HTTP-120")
+        check(f"HTTP-120 fires on {v}", got == [hw.CRITICAL])
+    for v in quiet:
+        got = _wp_codes(_wp_fire(_wp_req(b"/?pagename=" + v.encode())), "HTTP-120")
+        check(f"HTTP-120 silent on {v}", got == [])
+    # A literal '.' between the encoded dots is dashed by the sanitizer, so
+    # this never reaches '..' - WordPress-measured, and it pins the dot->dash
+    # step that a mutation could drop.
+    check("HTTP-120 silent on a dot-broken encoded traversal",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/?pagename=%252e.%252e%252fwp-config")), "HTTP-120") == [])
+    # A double-encoded traversal with a trailing slash still fires: wp_basename
+    # strips the trailing '/' (PHP basename semantics) and keeps the segment.
+    check("HTTP-120 fires on a trailing-slash double-encoded traversal",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/?pagename=%252e%252e%252fwp-config/")), "HTTP-120")
+          == [hw.CRITICAL])
+
+
+def test_wp1_carriers_and_order():
+    trav = b"%252e%252e%252fwp-config"
+    check("HTTP-120 via query",
+          _wp_codes(_wp_fire(_wp_req(b"/?pagename=" + trav)), "HTTP-120"))
+    check("HTTP-120 via urlencoded body",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/", b"POST", b"pagename=" + trav,
+              b"application/x-www-form-urlencoded")), "HTTP-120"))
+    # A multipart value is taken verbatim (no parse_str), so the single-
+    # encoded payload is the one that reaches '..' there - the double-encoded
+    # query/body payload stays one layer short. Measured against PHP.
+    mp_trav = b"%2e%2e%2fwp-config"
+    check("HTTP-120 via multipart part",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/", b"POST",
+              b'--BB\r\nContent-Disposition: form-data; name="pagename"\r\n'
+              b"\r\n" + mp_trav + b"\r\n--BB--\r\n",
+              b"multipart/form-data; boundary=BB")), "HTTP-120"))
+    check("HTTP-120 multipart double-encoded stays one layer short (silent)",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/", b"POST",
+              b'--BB\r\nContent-Disposition: form-data; name="pagename"\r\n'
+              b"\r\n" + trav + b"\r\n--BB--\r\n",
+              b"multipart/form-data; boundary=BB")), "HTTP-120") == [])
+    # POST is read before GET: a benign GET value does not mask a POST attack.
+    check("HTTP-120 reads POST over GET",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/?pagename=about", b"POST", b"pagename=" + trav,
+              b"application/x-www-form-urlencoded")), "HTTP-120"))
+
+
+def test_wp2_batch_desync_table():
+    def batch(paths):
+        return _wp_json.dumps(
+            {"requests": [{"path": p} for p in paths]}).encode()
+    # A member whose path fails wp_parse_url, with a later member -> high.
+    for bad in ["///", "//:", "//@", "//host:abc", ":", "http:///x", "//"]:
+        out = _wp_fire(_wp_req(b"/wp-json/batch/v1", b"POST",
+                               batch([bad, "/wp/v2/posts"]), b"application/json"))
+        check(f"HTTP-121 desync on {bad!r}",
+              hw.HIGH in _wp_codes(out, "HTTP-121")
+              or hw.CRITICAL in _wp_codes(out, "HTTP-121"))
+    # Parseable members -> silent (real block-editor widget save).
+    out = _wp_fire(_wp_req(b"/wp-json/batch/v1", b"POST", batch(
+        ["/wp/v2/widgets/block-2?_locale=user", "/wp/v2/sidebars/sidebar-1"]),
+        b"application/json"))
+    check("HTTP-121 silent on a real widget-save batch",
+          _wp_codes(out, "HTTP-121") == [])
+    # /:80 and /wp/v2/users:0 parse (ports), not failures.
+    out = _wp_fire(_wp_req(b"/wp-json/batch/v1", b"POST",
+                           batch(["/:80", "/wp/v2/users:0"]), b"application/json"))
+    check("HTTP-121 silent on port-bearing paths", _wp_codes(out, "HTTP-121") == [])
+
+
+def test_wp2_desync_positions_and_escalation():
+    def batch(paths):
+        return _wp_json.dumps(
+            {"requests": [{"path": p} for p in paths]}).encode()
+    # Failed member last: inert, info.
+    out = _wp_fire(_wp_req(b"/wp-json/batch/v1", b"POST",
+                           batch(["/wp/v2/posts", "///"]), b"application/json"))
+    check("HTTP-121 failed-last is info", _wp_codes(out, "HTTP-121") == [hw.INFO])
+    # Nested batch after the failure: critical.
+    out = _wp_fire(_wp_req(b"/wp-json/batch/v1", b"POST",
+                           batch(["///", "/batch/v1"]), b"application/json"))
+    check("HTTP-121 nested-batch escalates to critical",
+          hw.CRITICAL in _wp_codes(out, "HTTP-121"))
+    # author_exclude carried by a later member: critical.
+    nested = _wp_json.dumps({"requests": [
+        {"path": "///"},
+        {"path": "/wp/v2/posts", "body": {"author_exclude": "1 OR 1=1"}}]}).encode()
+    check("HTTP-121 later author_exclude escalates",
+          hw.CRITICAL in _wp_codes(_wp_fire(_wp_req(
+              b"/wp-json/batch/v1", b"POST", nested, b"application/json")),
+              "HTTP-121"))
+    # Both REST spellings reach the rule.
+    check("HTTP-121 on ?rest_route form",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/index.php?rest_route=/batch/v1", b"POST",
+              batch(["///", "/wp/v2/posts"]), b"application/json")), "HTTP-121"))
+
+
+def test_wp2_author_exclude():
+    bad = [b"1)+OR+1%3d1", b"1;DROP", b"a", b"1%2f2", b"1'"]
+    for v in bad:
+        check(f"HTTP-121 author_exclude {v!r} fires (warn)",
+              _wp_codes(_wp_fire(_wp_req(
+                  b"/wp-json/wp/v2/posts?author_exclude=" + v)), "HTTP-121")
+              == [hw.WARN])
+    for v in [b"1,2", b"1", b"3", b"10,20,30", b""]:
+        check(f"HTTP-121 author_exclude {v!r} silent",
+              _wp_codes(_wp_fire(_wp_req(
+                  b"/wp-json/wp/v2/posts?author_exclude=" + v)), "HTTP-121")
+              == [])
+    # JSON array with a non-integer element.
+    check("HTTP-121 author_exclude JSON string element fires",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/wp-json/wp/v2/posts", b"POST",
+              _wp_json.dumps({"author_exclude": ["1 OR 1=1"]}).encode(),
+              b"application/json")), "HTTP-121") == [hw.WARN])
+    check("HTTP-121 author_exclude JSON int list silent",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/wp-json/wp/v2/posts", b"POST",
+              _wp_json.dumps({"author_exclude": [1, 2]}).encode(),
+              b"application/json")), "HTTP-121") == [])
+    # author_exclude only arms on a /wp/v2/ route.
+    check("HTTP-121 author_exclude off-route silent",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/wp-json/oembed/1.0/embed?author_exclude=1;DROP")), "HTTP-121")
+          == [])
+
+
+def test_wp3_upgrade_table():
+    rows = [
+        (b"/wp-content/upgrade/wordpress-7.1.3/wordpress/wp-admin/setup-config.php",
+         hw.CRITICAL),
+        (b"/wp-content/upgrade/x/evil.php", hw.HIGH),
+        (b"/wp-content/upgrade/", hw.WARN),
+        (b"/wp-content/upgrade/readme.txt", hw.WARN),
+    ]
+    for path, sev in rows:
+        check(f"HTTP-122 {path.decode()} -> {sev}",
+              _wp_codes(_wp_fire(_wp_req(path)), "HTTP-122") == [sev])
+    for quiet in [b"/wp-content/themes/x/style.css",
+                  b"/wp-content/uploads/2026/01/a.png",
+                  b"/wp-admin/update-core.php"]:
+        check(f"HTTP-122 silent on {quiet.decode()}",
+              _wp_codes(_wp_fire(_wp_req(quiet)), "HTTP-122") == [])
+    # Case-insensitive (IIS) and dot-segment normalised.
+    check("HTTP-122 case-insensitive match",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/wp-content/UPGRADE/x.php")), "HTTP-122") == [hw.HIGH])
+    check("HTTP-122 after dot-segment collapse",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/a/../wp-content/upgrade/x.php")), "HTTP-122") == [hw.HIGH])
+
+
+def test_wp3_config_knob():
+    cfg = hw.replace(hw.WATCH_DEFAULTS, wp_upgrade_dirs=("app/staging",))
+    w = hw.HttpWatch(cfg=cfg)
+    out = [(f.code, f.severity) for f in w.feed(
+        "f", "c", "s", 80, _wp_req(b"/app/staging/x.php"), True)]
+    check("HTTP-122 honours wp_upgrade_dirs",
+          (hw.HIGH in [s for c, s in out if c == "HTTP-122"]))
+
+
+def _wp_multicall(names):
+    members = "".join(
+        "<value><struct><member><name>methodName</name><value><string>"
+        + n + "</string></value></member></struct></value>" for n in names)
+    return ("<?xml version='1.0'?><methodCall><methodName>system.multicall"
+            "</methodName><params><param><value><array><data>" + members
+            + "</data></array></value></param></params></methodCall>").encode()
+
+
+def test_wp4_pingback():
+    two = _wp_multicall(["pingback.ping", "pingback.ping"])
+    check("HTTP-123 fires on two pingbacks",
+          _wp_codes(_wp_fire(_wp_req(b"/xmlrpc.php", b"POST", two, b"text/xml")),
+                    "HTTP-123") == [hw.WARN])
+    check("HTTP-123 fires on three pingbacks",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/xmlrpc.php", b"POST",
+              _wp_multicall(["pingback.ping"] * 3), b"text/xml")), "HTTP-123"))
+    one = _wp_multicall(["pingback.ping", "demo.sayHello"])
+    check("HTTP-123 silent on one pingback in a multicall",
+          _wp_codes(_wp_fire(_wp_req(b"/xmlrpc.php", b"POST", one, b"text/xml")),
+                    "HTTP-123") == [])
+    check("HTTP-123 silent on wrong casing",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/xmlrpc.php", b"POST",
+              _wp_multicall(["Pingback.Ping", "Pingback.Ping"]), b"text/xml")),
+              "HTTP-123") == [])
+    # A method that merely begins with "pingback" is not pingback.ping; the
+    # match is exact, so two of them do not fire.
+    check("HTTP-123 silent on a pingback-prefixed non-ping method",
+          _wp_codes(_wp_fire(_wp_req(
+              b"/xmlrpc.php", b"POST",
+              _wp_multicall(["pingback.extensions", "pingback.extensions"]),
+              b"text/xml")), "HTTP-123") == [])
+    # A single pingback.ping that is not inside a multicall never fires.
+    plain = (b"<?xml version='1.0'?><methodCall><methodName>pingback.ping"
+             b"</methodName></methodCall>")
+    check("HTTP-123 silent on a plain pingback.ping",
+          _wp_codes(_wp_fire(_wp_req(b"/xmlrpc.php", b"POST", plain, b"text/xml")),
+                    "HTTP-123") == [])
+    # Only POST to xmlrpc.php.
+    check("HTTP-123 ignores a GET",
+          _wp_codes(_wp_fire(_wp_req(b"/xmlrpc.php?x=" , b"GET")), "HTTP-123")
+          == [])
+
+
+def test_wp_evidence_discipline():
+    # No rule copies an attacker-chosen value verbatim into evidence beyond
+    # the bounded, decoded path/field it is built to report.
+    out = hw.HttpWatch()
+    fs = out.feed("f", "c", "s", 80, _wp_req(
+        b"/wp-json/wp/v2/posts?author_exclude=1)SECRETMARKER"), True)
+    blob = "".join(hw.json.dumps(f.evidence) for f in fs if f.code == "HTTP-121")
+    # The value shape is reported, but the rule records the shape label, not
+    # the raw injection string.
+    check("HTTP-121 evidence carries the shape, not the raw value",
+          "SECRETMARKER" not in blob)
+
+
+def test_wp_registry():
+    for code, cves in (("HTTP-120", {"CVE-2026-87902"}),
+                       ("HTTP-121", {"CVE-2026-63030", "CVE-2026-60137"}),
+                       ("HTTP-122", {"CVE-2026-119977"}),
+                       ("HTTP-123", set()),
+                       ("HTTP-124", {"CVE-2026-93485"})):
+        d = hw.FINDING_REGISTRY.get(code)
+        check(f"{code} registered", d is not None)
+        if d:
+            check(f"{code} CVE set", set(d.cves) == cves)
+            for cv in d.cves:
+                check(f"{code} catalog has {cv}", cv in hw.CVE_CATALOG)
+
+
+# --- W5 / HTTP-124 Comment2Shell -------------------------------------------
+import urllib.parse as _wp_up
+
+
+def _wp_comment(value, carrier="urlencoded",
+                endpoint=b"/wp-comments-post.php", field=b"comment"):
+    """Build a POST request carrying *value* in the named comment field.
+
+    carrier: 'urlencoded' (field=%xx, as the PoC sends it), 'multipart' (raw
+    bytes in a text part), 'json' (REST content string), 'json_raw' (REST
+    content.raw), or 'query' (field in the query string).
+    """
+    if carrier == "urlencoded":
+        body = field + b"=" + _wp_up.quote(value).encode() + b"&author=x"
+        return _wp_req(endpoint, method=b"POST", body=body,
+                       ctype=b"application/x-www-form-urlencoded")
+    if carrier == "multipart":
+        b = b"----B"
+        body = (b"--" + b + b"\r\nContent-Disposition: form-data; name=\""
+                + field + b"\"\r\n\r\n" + value.encode() + b"\r\n--" + b
+                + b"--\r\n")
+        return _wp_req(endpoint, method=b"POST", body=body,
+                       ctype=b"multipart/form-data; boundary=" + b)
+    if carrier == "json":
+        body = _wp_json.dumps({"content": value, "post": 5}).encode()
+        return _wp_req(endpoint, method=b"POST", body=body,
+                       ctype=b"application/json")
+    if carrier == "json_raw":
+        body = _wp_json.dumps({"content": {"raw": value}, "post": 5}).encode()
+        return _wp_req(endpoint, method=b"POST", body=body,
+                       ctype=b"application/json")
+    if carrier == "query":
+        return _wp_req(endpoint + b"?" + field + b"="
+                       + _wp_up.quote(value).encode(), method=b"POST",
+                       body=b"x=1",
+                       ctype=b"application/x-www-form-urlencoded")
+    raise ValueError(carrier)
+
+
+# The published PoC trailer that rides after a broken cite.
+_WP5_TAIL = '<code>x" onfocus=alert(1) autofocus tabindex=0</code>'
+
+
+def test_wp5_measured_table():
+    # Every row of the preflight's measured table, as WordPress 7.1.0 vs
+    # 7.1.1 rendered it (confirmed by the wp_comment2shell oracle). A row that
+    # breaks cite on 7.1.0 only must fire; a row identical on both must not.
+    fires = [
+        '<blockquote cite="a\nb">' + _WP5_TAIL + '</blockquote>',      # LF, dq
+        '<blockquote cite="a\r\nb">' + _WP5_TAIL + '</blockquote>',    # CRLF
+        "<blockquote cite='a\nb'>" + _WP5_TAIL + "</blockquote>",      # sq LF
+        '<blockquote cite="a\rb">' + _WP5_TAIL + '</blockquote>',      # CR only
+    ]
+    quiet = [
+        '<blockquote\ncite="https://e.com/">hi</blockquote>',          # nl between attrs
+        '<blockquote cite="https://e.com/">line1\nline2</blockquote>',  # nl in body
+        '<blockquote cite="https://e.com/a">quoted</blockquote>',      # ordinary
+        '<blockquote cite="a&gt;b">' + _WP5_TAIL + '</blockquote>',    # &gt; in cite
+        '<blockquote cite="a>b\nc">z</blockquote>',                    # raw > cuts tag
+        '<blockquote cite="a\nb>c">z</blockquote>',                    # unterminated: > truncates cite
+        '<blockquote cite="a\tb">z</blockquote>',                      # tab, not CR/LF
+        '<blockquote id="a\nb" cite="http://e/">z</blockquote>',       # nl in stripped attr
+    ]
+    for v in fires:
+        got = _wp_codes(_wp_fire(_wp_comment(v)), "HTTP-124")
+        check(f"HTTP-124 fires on measured row {v!r}", got == [hw.HIGH])
+    for v in quiet:
+        got = _wp_codes(_wp_fire(_wp_comment(v)), "HTTP-124")
+        check(f"HTTP-124 silent on measured row {v!r}", got == [])
+
+
+def test_wp5_carriers():
+    poc = '<blockquote cite="a\nb">' + _WP5_TAIL + '</blockquote>'
+    rest = b"/wp-json/wp/v2/comments"
+    rr = b"/index.php?rest_route=/wp/v2/comments"
+    cases = [
+        ("urlencoded comment %0A", _wp_comment(poc, "urlencoded")),
+        ("multipart comment raw",  _wp_comment(poc, "multipart")),
+        ("REST json content",      _wp_comment(poc, "json", endpoint=rest)),
+        ("REST json content.raw",  _wp_comment(poc, "json_raw", endpoint=rest)),
+        ("REST content urlencoded", _wp_comment(poc, "urlencoded",
+                                                endpoint=rest, field=b"content")),
+        ("rest_route content",     _wp_comment(poc, "urlencoded",
+                                               endpoint=rr, field=b"content")),
+        ("REST content query (h2c-reachable)",
+         _wp_comment(poc, "query", endpoint=rest, field=b"content")),
+    ]
+    for label, raw in cases:
+        check(f"HTTP-124 via {label}",
+              _wp_codes(_wp_fire(raw), "HTTP-124") == [hw.HIGH])
+    # uppercase BLOCKQUOTE and attribute name, still the same tag
+    up = '<BLOCKQUOTE CITE="a\nb">' + _WP5_TAIL + '</BLOCKQUOTE>'
+    check("HTTP-124 case-insensitive tag/attr",
+          _wp_codes(_wp_fire(_wp_comment(up)), "HTTP-124") == [hw.HIGH])
+    # must NOT fire: comment in the query of wp-comments-post (reads $_POST),
+    # wrong endpoint, a GET, and anonymous REST body on a non-comments route
+    poc_q = _wp_comment(poc, "query")  # /wp-comments-post.php?comment=...
+    check("HTTP-124 silent on wp-comments-post query carrier",
+          _wp_codes(_wp_fire(poc_q), "HTTP-124") == [])
+    check("HTTP-124 silent on an unrelated endpoint",
+          _wp_codes(_wp_fire(_wp_comment(poc, "urlencoded",
+                    endpoint=b"/some-other.php")), "HTTP-124") == [])
+    getreq = _wp_req(b"/wp-comments-post.php?comment="
+                     + _wp_up.quote(poc).encode(), method=b"GET")
+    check("HTTP-124 silent on GET", _wp_codes(_wp_fire(getreq), "HTTP-124") == [])
+    check("HTTP-124 silent on content shape posted to a non-comments route",
+          _wp_codes(_wp_fire(_wp_comment(poc, "json",
+                    endpoint=b"/wp-json/wp/v2/posts")), "HTTP-124") == [])
+
+
+def test_wp5_discriminators():
+    # The three bite targets, as fixed cases, so a weakened rule is caught
+    # here as well as in the mutation tier.
+    # (1) dropping the CR check: a CR-only cite must still fire.
+    cr = '<blockquote cite="a\rb">' + _WP5_TAIL + '</blockquote>'
+    check("HTTP-124 bite: CR-only still fires",
+          _wp_codes(_wp_fire(_wp_comment(cr)), "HTTP-124") == [hw.HIGH])
+    # (2) matching a newline outside the cite quotes: both of these must stay
+    # silent (newline between attributes, newline in a stripped attribute).
+    for v in ('<blockquote\ncite="https://e/">x</blockquote>',
+              '<blockquote id="a\nb" cite="http://e/">z</blockquote>'):
+        check("HTTP-124 bite: newline outside cite stays silent",
+              _wp_codes(_wp_fire(_wp_comment(v)), "HTTP-124") == [])
+    # (3) scanning wire bytes instead of the decoded field: the PoC sends the
+    # newline as %0A, so only a decoded scan fires.
+    poc = '<blockquote cite="a\nb">' + _WP5_TAIL + '</blockquote>'
+    raw = _wp_comment(poc, "urlencoded")
+    check("HTTP-124 bite: %0A on the wire is decoded before the scan",
+          b"%0A" in raw and _wp_codes(_wp_fire(raw), "HTTP-124") == [hw.HIGH])
+    # a second, clean blockquote before the exploit one does not mask it.
+    two = ('<blockquote cite="ok">a</blockquote>'
+           '<blockquote cite="x\ny">' + _WP5_TAIL + '</blockquote>')
+    check("HTTP-124 scans every blockquote",
+          _wp_codes(_wp_fire(_wp_comment(two)), "HTTP-124") == [hw.HIGH])
 
 
 if __name__ == "__main__":

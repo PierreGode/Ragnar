@@ -14,8 +14,8 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **431 CVEs detected from the wire.** 524 distinct CVE IDs are named across Ragnar's
-  code; 431 of them a passive detector actually identifies. The rest are named, not detected:
+- **436 CVEs detected from the wire.** 529 distinct CVE IDs are named across Ragnar's
+  code; 436 of them a passive detector actually identifies. The rest are named, not detected:
   84 as context (the four Juniper ARP control-plane CVEs attached to a shared request-rate
   shape, the SR-MPLS `CVE_REFERENCES` table, the BGP / OSPF **malformed-attribute posture
   advisories** — byte-level parser CVEs the passive text watchers name for patch guidance but
@@ -60,7 +60,9 @@ behind them is Solarflere's work.
   (CVE-2022-41040) and **ToolShell** (CVE-2025-49706). HTTP Watch v14 adds five more: **Drupalgeddon 2 / 3**
   (CVE-2018-7600, CVE-2018-7602, both with known ransomware use), Drupal **Fail2Install** (CVE-2026-132165)
   and its installer-reopen sibling (CVE-2026-136716), and the Drupal JSON:API placeholder-key SQL injection
-  (CVE-2026-9082).
+  (CVE-2026-9082). HTTP Watch v16 adds four more from WordPress core: the pagename template traversal
+  (CVE-2026-87902), the REST batch desync and its chained author_exclude half (CVE-2026-63030,
+  CVE-2026-60137), and the upgrade-staging race (CVE-2026-119977).
 - **Arista Guard v4** tracks 17 EOS switch/router CVEs across posture / exposure / attack —
   BlastRADIUS (CVE-2024-3596, now scoped to Arista hardware learned from LLDP), regreSSHion,
   gNOI authorization bypass (CVE-2025-1260 / CVE-2025-0936), the actively-exploited
@@ -242,7 +244,13 @@ behind them is Solarflere's work.
   site (**CVE-2026-132165**, **CVE-2026-136716**), the `.htaccess` PATH_INFO PHP-execution bypass,
   **Drupalgeddon** render-array keys (**CVE-2018-7600**, **CVE-2018-7602**), SQL-placeholder key
   injection (**CVE-2026-9082**, and the original Drupageddon **CVE-2014-3704**), each decoded exactly
-  as PHP and Drupal decode it — plus **httpoxy** (**CVE-2016-5385**).
+  as PHP and Drupal decode it — plus **httpoxy** (**CVE-2016-5385**). **HTTP Watch v16** (74 codes)
+  adds a **WordPress** core tier — five CVEs, four on CISA KEV — each rule WordPress's own fix
+  inverted: a double-encoded `pagename` traversal into the page-template include (**CVE-2026-87902**),
+  a REST batch member PHP cannot parse that shifts later requests onto the wrong handler
+  (**CVE-2026-63030**) and a non-integer `author_exclude` (**CVE-2026-60137**), requests under
+  `wp-content/upgrade/` (**CVE-2026-119977**), and **Comment2Shell** (**CVE-2026-93485**), a raw line
+  break inside a comment's blockquote `cite`.
 - **SNMP / multicast / time-plane** — the in-app **SNMP Watch** now reads raw BER off the
   wire for **USM HMAC truncation** (CVE-2008-0960), **Cisco SNMP RCE** (CVE-2017-6736..6744,
   CISA KEV), **snmptrapd overflow** (CVE-2025-68615) and **net-snmp VACM malformed-OID**
