@@ -120,8 +120,13 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now forseti-monitor forseti-events
 ```
 
-Turn on Watchtower in Ragnar's config (`watchtower_enabled`). Forseti alerts then appear under
-"Forseti (crystal-fingerprint evil twins, HackRF)".
+**Where the alerts show up.** Watchtower is on by default (`watchtower_enabled`).
+- **Dashboard → Watchtower card:** the newest 5 alerts, from medium (`possible`) up.
+- **Network → Diagnostics → Watchtower:** the full list with a severity filter, the on/off switch and
+  Clear.
+
+Forseti's alerts are labelled "Forseti (crystal-fingerprint evil twins, HackRF)". They also go to
+Pushover and the SIEM forwarder like every Watchtower alert.
 
 ## Keep "likely" and "confirmed" until someone looks
 
