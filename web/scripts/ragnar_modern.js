@@ -1290,6 +1290,12 @@ window.onMeshTabToggled = onMeshTabToggled;
 // ==================== Web Terminal (xterm.js over Socket.IO) ====================
 const TERMINAL_KEY = 'terminal_enabled';
 let _term = null, _termFit = null, _termSocket = null, _termResizeHooked = false;
+// The kiosk's on-screen keyboard (kiosk_keyboard.js) types into the terminal through this, the same
+// path as xterm's own key input (terminal_input). Returns false when no session is connected.
+window.ragnarTerminalSend = function (data) {
+    if (_termSocket && _termSocket.connected) { _termSocket.emit('terminal_input', { data: String(data) }); return true; }
+    return false;
+};
 
 function _terminalEnabled() { return localStorage.getItem(TERMINAL_KEY) === '1'; }
 

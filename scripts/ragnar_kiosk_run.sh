@@ -150,7 +150,10 @@ fi
 # type (login, terminal, WiFi passphrase), clicked with the mouse. Touch DOM
 # events are only forced when an actual touchscreen is present.
 #   RAGNAR_KIOSK_TOUCH=on|off|auto  overrides touch detection (default auto)
-#   RAGNAR_KIOSK_OSK=on|off|auto    overrides the on-screen keyboard (default auto)
+#   RAGNAR_KIOSK_OSK=on|off|auto|os overrides the on-screen keyboard (default auto).
+#     The keyboard is Ragnar's own, inside the web UI (web/scripts/kiosk_keyboard.js):
+#     it docks at the bottom when a text field is tapped, on X and Wayland alike.
+#     `os` brings back the old OS keyboards (squeekboard / matchbox-keyboard).
 TOUCH_MODE="${RAGNAR_KIOSK_TOUCH:-auto}"
 OSK_MODE="${RAGNAR_KIOSK_OSK:-auto}"
 TOUCH_PRESENT=0
@@ -176,6 +179,25 @@ case "$OSK_MODE" in
     off) OSK_WANTED=0 ;;
     *)   { [[ "$TOUCH_PRESENT" -eq 1 ]] || [[ "$KBD_PRESENT" -eq 0 ]]; } && OSK_WANTED=1 ;;
 esac
+# Which keyboard: Ragnar's in-page one (default), or the OS one with RAGNAR_KIOSK_OSK=os.
+# The OS keyboards never popped up on their own: Chromium's full-screen kiosk covers
+# matchbox-keyboard on X, and squeekboard needs Chromium's Wayland IME to follow focus.
+OSK_OS=0
+if [[ "$OSK_WANTED" -eq 1 ]]; then
+    if [[ "$OSK_MODE" == "os" ]]; then
+        OSK_OS=1
+    else
+        # Tell the page to show its keyboard (?osk=1), before any #fragment.
+        if [[ "$FINAL_URL" == *"#"* ]]; then
+            FINAL_URL="${FINAL_URL%%#*}&osk=1#${FINAL_URL#*#}"
+        else
+            FINAL_URL="${FINAL_URL}&osk=1"
+        fi
+        for i in "${!CHROMIUM_ARGS[@]}"; do
+            [[ "${CHROMIUM_ARGS[$i]}" == --app=* ]] && CHROMIUM_ARGS[$i]="--app=$FINAL_URL"
+        done
+    fi
+fi
 
 if [[ "$TOUCH_PRESENT" -eq 1 ]]; then
     # Force touch event support in the DOM (Chromium usually auto-detects, but
@@ -183,6 +205,7 @@ if [[ "$TOUCH_PRESENT" -eq 1 ]]; then
     CHROMIUM_ARGS+=( --touch-events=enabled )
 fi
 echo "[kiosk-run] input: touchscreen=$TOUCH_PRESENT keyboard=$KBD_PRESENT -> touch_events=$TOUCH_PRESENT osk=$OSK_WANTED (touch=$TOUCH_MODE osk=$OSK_MODE)"
+echo "[kiosk-run] on-screen keyboard: $( [[ $OSK_WANTED -eq 1 ]] && { [[ $OSK_OS -eq 1 ]] && echo "OS (RAGNAR_KIOSK_OSK=os)" || echo "web UI (?osk=1)"; } || echo off )"
 
 # Escape hatch. Chromium runs in --kiosk (locked full-screen). On a normal HDMI
 # appliance with a full keyboard that's fine (Alt+F4 etc.), but on a handheld like
@@ -241,7 +264,7 @@ launch_exit_hatch() {
 # blocks or fails the kiosk. Wayland uses squeekboard (follows text-input focus);
 # X uses matchbox-keyboard / onboard (both fully clickable with a mouse).
 launch_osk() {
-    [[ "${OSK_WANTED:-0}" -eq 1 ]] || return 0
+    [[ "${OSK_OS:-0}" -eq 1 ]] || return 0   # only with RAGNAR_KIOSK_OSK=os; else the web UI's keyboard
     local sess="${1:-x}"
     if [[ "$sess" == "wayland" ]] && command -v squeekboard >/dev/null 2>&1; then
         echo "[kiosk-run] starting squeekboard (Wayland on-screen keyboard)"
@@ -439,9 +462,9 @@ if [[ "$KIOSK_HIDE_CURSOR" == "true" ]] && command -v unclutter >/dev/null 2>&1;
     unclutter -idle 0 -root &
 fi
 
-# On-screen keyboard (this path is always X, so no squeekboard). Wanted for a
-# touchscreen or a keyboardless mouse-only setup.
-if [[ "$OSK_WANTED" -eq 1 ]]; then
+# OS on-screen keyboard, only with RAGNAR_KIOSK_OSK=os (this path is always X, so no
+# squeekboard). By default the web UI shows its own keyboard instead (?osk=1).
+if [[ "$OSK_OS" -eq 1 ]]; then
     if command -v matchbox-keyboard >/dev/null 2>&1; then
         matchbox-keyboard >/dev/null 2>&1 &
     elif command -v onboard >/dev/null 2>&1; then
