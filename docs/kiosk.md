@@ -111,25 +111,41 @@ The wrapper inspects the attached input devices at launch (via udev) and adapts:
 
 - **Touchscreen detected** → Chromium touch events are forced
   (`--touch-events=enabled`) so tap-to-click and drag-scroll are reliable, **and**
-  an on-screen keyboard is launched.
-- **No physical keyboard** (e.g. an HDMI screen with only a mouse) → an on-screen
-  keyboard is launched too, so you can still type into fields (login, the Web
+  the on-screen keyboard is turned on.
+- **No physical keyboard** (e.g. an HDMI screen with only a mouse) → the on-screen
+  keyboard is turned on too, so you can still type into fields (login, the Web
   Terminal, WiFi passphrases) by clicking the keys with the mouse.
 - **Mouse + keyboard, no touch** → nothing extra is added; the kiosk behaves as a
   normal fullscreen browser.
 
-On-screen keyboard by session type:
-- **Wayland** (Pi OS Desktop) → `squeekboard`, which follows text-input focus.
-- **X** (Pi OS Lite) → `matchbox-keyboard` (falls back to `onboard`).
+**The keyboard is part of Ragnar's web UI** (`web/scripts/kiosk_keyboard.js`). The wrapper opens
+the page with `?osk=1`.
+- **Showing and hiding:** it slides up from the bottom when you tap a text field, and hides when
+  focus leaves the text fields or on the **⌄** key. The page scrolls the field into view above it.
+- **Layout:** Swedish-friendly QWERTY with **å ä ö** and a number row. **?123** and **#+=** hold
+  symbols, plus `.com`, `://`, `192.168.`, arrows, Home/End and PgUp/PgDn. **⇧** is one-shot;
+  double-tap it for caps lock. ⌫ and the arrows repeat while held.
+- **Web Terminal:** keys go straight to the shell, including **Ctrl** (one-shot, so Ctrl then C
+  sends Ctrl+C), **Esc**, **Tab** and the arrows.
+- **Short screens:** on 3.5" 480×320 TFTs the letters layer drops its number row (numbers stay on
+  ?123) and the keys shrink, so the keyboard takes about half the screen.
+- **Behaviour:** it works the same on X and Wayland, with touch or a mouse, and needs no packages.
+
+Before, the kiosk started an OS keyboard. On X `matchbox-keyboard` sat behind Chromium's
+full-screen window; on Wayland `squeekboard` never popped up, because Chromium only reports text
+focus to it with its Wayland IME enabled. That path is still there as an option.
 
 **Overrides** (set on the service/autostart entry):
 - `RAGNAR_KIOSK_TOUCH=on|off|auto` — force/disable touch events (default `auto`).
-- `RAGNAR_KIOSK_OSK=on|off|auto` — force/disable the on-screen keyboard
-  (default `auto`). Useful if a wireless-mouse dongle advertises a phantom
-  keyboard interface and the keyboardless auto-detection misfires.
+- `RAGNAR_KIOSK_OSK=on|off|auto|os` — the on-screen keyboard (default `auto`).
+  - `on` forces Ragnar's keyboard and `off` disables it.
+  - `os` uses the OS keyboard instead (`squeekboard` on Wayland, `matchbox-keyboard`/`onboard` on X).
+  - `off` is useful if a wireless-mouse dongle advertises a phantom keyboard interface and the
+    keyboardless auto-detection misfires.
+- In a browser you can also add `?osk=1` or `?osk=0` to the URL. The choice is kept for the tab.
 
-The keyboard packages are installed best-effort at kiosk install/update time and
-never block the install if unavailable.
+The OS keyboard packages are still installed best-effort at kiosk install/update time (for
+`RAGNAR_KIOSK_OSK=os`) and never block the install if unavailable.
 
 ## Handheld decks — escape hatch & scaling (Hackberry Pi CM5)
 

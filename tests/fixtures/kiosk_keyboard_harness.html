@@ -1,0 +1,60 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{background:#0f172a;color:#e2e8f0;font:16px system-ui;margin:20px}input,textarea{font-size:18px;display:block;margin:8px 0;width:60%}</style></head>
+<body>
+<h3>Ragnar kiosk keyboard test</h3>
+<form id="f"><input id="ssid" type="text" placeholder="SSID"><input id="pw" type="password" maxlength="6"></form>
+<textarea id="ta"></textarea>
+<div class="xterm"><textarea class="xterm-helper-textarea" id="term"></textarea></div>
+<pre id="result">running</pre>
+<script>
+var sent = [], submitted = 0;
+window.ragnarTerminalSend = function (d) { sent.push(d); return true; };
+document.getElementById('f').addEventListener('submit', function (e) { e.preventDefault(); submitted++; });
+</script>
+<script src="kiosk_keyboard.js"></script>
+<script>
+function tap(k) {
+  var b = document.querySelector('#rk-osk .rk-k[data-k="' + k.replace(/(["\\])/g, '\\$1') + '"]');
+  if (!b) throw new Error('no key ' + k);
+  b.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true}));
+  b.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
+}
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+(async function () {
+  var out = [], ok = true;
+  function check(name, cond, got) { out.push((cond ? 'PASS ' : 'FAIL ') + name + (cond ? '' : '  got: ' + JSON.stringify(got))); if (!cond) ok = false; }
+  try {
+    check('enabled with ?kiosk=1&osk=1', window.RagnarOSK.enabled, window.RagnarOSK.enabled);
+    var ssid = document.getElementById('ssid');
+    ssid.focus(); await wait(50);
+    var kb = document.getElementById('rk-osk');
+    check('keyboard shows on focus', kb && kb.classList.contains('rk-on'), kb && kb.className);
+    ['{shift}','h','e','j','{space}','å','ä','ö','{sym}','!','{abc}'].forEach(tap);
+    check('typing, shift, space, åäö, symbols', ssid.value === 'Hej åäö!', ssid.value);
+    tap('{bksp}'); check('backspace', ssid.value === 'Hej åäö', ssid.value);
+    check('focus stayed in the field', document.activeElement === ssid, document.activeElement && document.activeElement.id);
+    tap('{left}'); tap('{left}'); tap('x');
+    check('caret move + insert', ssid.value === 'Hej åxäö', ssid.value);
+    tap('{shift}'); tap('{shift}'); tap('a'); tap('b'); tap('{shift}');
+    check('double-tap shift = caps lock', ssid.value === 'Hej åxABäö', ssid.value);
+    tap('{enter}'); check('enter submits the form', submitted === 1, submitted);
+    var pw = document.getElementById('pw'); pw.focus(); await wait(50);
+    ['1','2','3','4','5','6','7','8'].forEach(tap);
+    check('maxlength respected', pw.value === '123456', pw.value);
+    var ta = document.getElementById('ta'); ta.focus(); await wait(50);
+    ['a','{enter}','b'].forEach(tap);
+    check('textarea enter = newline', ta.value === 'a\nb', ta.value);
+    var term = document.getElementById('term'); term.focus(); await wait(50);
+    ['l','s','{enter}','{ctrl}','c','{sym}','{esc}','{abc}','{left}'].forEach(tap);
+    check('terminal bytes (ls, Enter, Ctrl+C, Esc, Left)', sent.join('') === 'ls\r\x03\x1b\x1b[D', sent.join(''));
+    check('terminal textarea untouched', term.value === '', term.value);
+    tap('{hide}'); await wait(200);
+    check('hide key hides', !kb.classList.contains('rk-on'), kb.className);
+    ssid.focus(); await wait(50); document.getElementById('result').focus(); ssid.blur(); await wait(250);
+    check('hides when focus leaves text fields', !kb.classList.contains('rk-on'), kb.className);
+    ssid.focus(); await wait(300);
+  } catch (e) { out.push('ERROR ' + e.message); ok = false; }
+  document.getElementById('result').textContent = (ok ? 'ALL PASS\n' : 'FAILURES\n') + out.join('\n');
+  document.title = ok ? 'PASS' : 'FAIL';
+})();
+</script></body></html>
