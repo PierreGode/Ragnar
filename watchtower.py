@@ -225,6 +225,11 @@ DEFAULT_SOURCES = {
     # second WiFi-Defense vantage point.
     'cydsensor': {'label': 'CYD Sensor (2.4 GHz WiFi Defense)',
                   'paths': ['/var/log/ragnar/cydsensor.jsonl']},
+    # Forseti (pip install forseti-rf, a HackRF): evil twins by the radio's crystal, not its MAC.
+    # `forseti events --jsonl /var/log/ragnar/forseti.jsonl` writes possible/likely/confirmed verdicts
+    # with severity medium/high/critical and target = the impersonated BSSID. docs/forseti.md.
+    'forseti': {'label': 'Forseti (crystal-fingerprint evil twins, HackRF)',
+                'paths': ['/var/log/ragnar/forseti.jsonl']},
 }
 
 # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
@@ -525,6 +530,17 @@ def _self_test():
     cert_ok = normalize({'status': 'OK', 'type': 'inventory', 'sni': 'x'},
                         'certwatch')
     ck('cert OK is not an alert', cert_ok is None)
+
+    fz = normalize({'source': 'forseti-rf', 'schema': 1, 'ts': '2026-12-01T22:15:15Z',
+                    'level': 'confirmed', 'severity': 'critical', 'module': 'forseti',
+                    'detector': 'D1+TSF-timelines', 'target': 'aa:bb:cc:dd:ee:ff',
+                    'bssid': 'aa:bb:cc:dd:ee:ff', 'ssid': 'homenet',
+                    'summary': 'confirmed D1+TSF-timelines aa:bb:cc:dd:ee:ff (homenet): '
+                               'two TSF counters running at once'}, 'forseti')
+    ck('forseti severity', fz['severity'] == 'critical')
+    ck('forseti detector->codes', fz['codes'] == ['D1+TSF-timelines'])
+    ck('forseti target = impersonated bssid', fz['target'] == 'aa:bb:cc:dd:ee:ff')
+    ck('forseti title = summary', fz['title'].startswith('confirmed D1'))
 
     igmp = normalize({'ts': 1002, 'module': 'igmpwatch', 'rule': 'querier_spoof',
                       'sev': 'HIGH', 'signal': 'rogue querier', 'identity': '10.0.0.2'},
