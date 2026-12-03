@@ -268,6 +268,30 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "on-disk GDAL driver (Django4Shell); critical when the target "
            "name is outside /vsimem/",
            ["CVE-2026-124827", "CVE-2026-15307"]),
+        # ---- Drupal tier (D1-D6) -----------------------------------------
+        _f("HTTP-114", "drupal_installer_reopened", "F", CRITICAL, EXACT,
+           "An installed Drupal host is serving an installer step form at "
+           "/core/install.php (Fail2Install / installer reopen)",
+           ["CVE-2026-132165", "CVE-2026-136716"]),
+        _f("HTTP-115", "drupal_pathinfo_php_exec", "F", HIGH, SHAPE,
+           "Request runs a non-front PHP file via the Drupal .htaccess "
+           "PATH_INFO exemption (a URI ending /core/<name>.php)",
+           ["CVE-2026-132165"]),
+        _f("HTTP-116", "drupal_render_key_injection", "F", HIGH, EXACT,
+           "Parameter name carries a render-array '#' key that Drupal's "
+           "RequestSanitizer defines as never legitimate (Drupalgeddon)",
+           ["CVE-2018-7600", "CVE-2018-7602"]),
+        _f("HTTP-117", "drupal_placeholder_key_injection", "F", HIGH, EXACT,
+           "Array key at a DB-placeholder position carries a byte outside "
+           "[A-Za-z0-9_], which has no legitimate placeholder form",
+           ["CVE-2026-9082", "CVE-2014-3704"]),
+        _f("HTTP-118", "httpoxy_proxy_header", "F", WARN, EXACT,
+           "Request carries a 'Proxy' header (httpoxy); no standard client "
+           "sends one and it becomes HTTP_PROXY under CGI/FastCGI",
+           ["CVE-2016-5385"]),
+        _f("HTTP-119", "drupal_installer_reachable", "F", INFO, POSTURE,
+           "An installed Drupal host answers /core/install.php instead of "
+           "denying it (installer not blocked)"),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -379,6 +403,111 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "CVEs: same wire shape, carrier annotated. The leftover "
                 "SSRF on the assignment path and the VRT SSRF "
                 "(CVE-2026-87890) stay out on attacker latitude.",
+    },
+    # ---- Drupal tier (HTTP-114..119) ---------------------------------
+    # KEV and score facts confirmed via the Drupal security advisories and
+    # multiple independent write-ups on 2026-12-02; the sandbox could not
+    # reach the CISA KEV JSON (www.cisa.gov) or NVD directly, so KEV dates
+    # come from CISA's own alert pages as quoted by those sources. Drupal
+    # rates its own advisories NN/25, not CVSS, and NVD had assigned no
+    # score to the 2026 core CVEs when checked, so the Drupal rating is
+    # recorded where that is the only published number.
+    "CVE-2026-132165": {
+        "score": 9.8, "vector": None, "vector_unpublished": True,
+        "kev": True, "kev_added": "2026-11-24", "kev_due": "2026-11-27",
+        "alias": "Fail2Install", "cwe": "CWE-668",
+        "note": "Drupal SA-CORE-2026-017. install.php decides a site is not "
+                "installed from a transient database failure, which an "
+                "attacker forces by exhausting connections, ports or file "
+                "descriptors - the site then serves setup forms and a fresh "
+                "install can be driven, reaching code execution. 9.8 is one "
+                "write-up's figure; no CVSS vector was published and Drupal's "
+                "own rating is highly critical. HTTP-114 reads the installer "
+                "forms a reopened site serves; HTTP-115 covers the .htaccess "
+                "PATH_INFO delivery step.",
+    },
+    "CVE-2026-136716": {
+        "score": 9.8, "vector": None, "vector_unpublished": True,
+        "kev": True, "kev_added": "2026-11-27", "drupal_rating": "21/25",
+        "cwe": "CWE-284",
+        "note": "Drupal SA-CORE-2026-019, highly critical 21/25. An "
+                "install_task recorded with no install_time passed both "
+                "guards of the first Fail2Install fix, so the installer "
+                "reopened in a steady state with no resource exhaustion "
+                "needed. Fixed in 11.4.14 (and the 10.x/11.x siblings) by "
+                "refusing to continue when no install_session_token exists - "
+                "the guard HTTP-114's bite confirms. NVD/Drupal published "
+                "no CVSS (Drupal rates it 21/25); the score is pinned to 9.8 "
+                "for triage, matching the Fail2Install RCE it reopens, and "
+                "is flagged vector_unpublished. KEV addition 2026-11-27.",
+    },
+    "CVE-2018-7600": {
+        "score": 9.8,
+        "vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": True, "kev_added": "2021-11-03", "kev_ransomware": True,
+        "alias": "Drupalgeddon2", "cwe": "CWE-20",
+        "note": "Drupal SA-CORE-2018-002. Render arrays reach form input "
+                "because '#'-prefixed keys were processed from request "
+                "parameters, so a key such as #post_render or "
+                "#lazy_builder executed a callable. Fixed by the "
+                "RequestSanitizer, which strips every '#' key from GET, "
+                "POST and cookies - HTTP-116 is that definition read off "
+                "the wire. KEV with ransomware use Known.",
+    },
+    "CVE-2018-7602": {
+        "score": 9.8,
+        "vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": True, "kev_added": "2021-11-03", "kev_ransomware": True,
+        "alias": "Drupalgeddon3", "cwe": "CWE-20",
+        "note": "Drupal SA-CORE-2018-004, the follow-up to 7600 on the "
+                "same mechanism. The '#' key rides the 'destination' "
+                "query parameter, which Drupal parses as an inner URL "
+                "with PHP query semantics - a second decode. HTTP-116 "
+                "tests that inner query for a '#' that starts a key, and "
+                "leaves a legitimate '#'-fragment alone. KEV, ransomware "
+                "Known.",
+    },
+    "CVE-2026-9082": {
+        "score": 9.8, "vector": None, "vector_unpublished": True,
+        "kev": True, "kev_added": "2026-05-22",
+        "cwe": "CWE-89",
+        "note": "Drupal SA-CORE-2026-004, highly critical. The PostgreSQL "
+                "entity-query builder pasted a raw JSON:API filter array "
+                "key into an SQL placeholder name (:field_<key>), so a "
+                "non-identifier key was injection. Fixed in 10.4.10 / "
+                "10.5.10 / 10.6.9 / 11.1.10 / 11.2.12 / 11.3.10 by wrapping "
+                "the value array in array_values() (diff read 11.3.9 -> "
+                "11.3.10). HTTP-117 fires on a filter value-position key "
+                "with a byte outside [A-Za-z0-9_]. Bites only on "
+                "PostgreSQL, which the wire does not show. KEV 2026-05-22; "
+                "9.8 is a write-up's figure, no vector published.",
+    },
+    "CVE-2014-3704": {
+        "score": 7.5,
+        "vector": None, "vector_unpublished": True, "cvss2_vector":
+        "AV:N/AC:L/Au:N/C:P/I:P/A:P",
+        "kev": False, "alias": "Drupalgeddon", "cwe": "CWE-89",
+        "note": "Drupal SA-CORE-2014-005, the original Drupalgeddon. "
+                "expandArguments() in the Drupal 7 database layer built "
+                "placeholder names from array keys, so a bracketed key in "
+                "a login form field (name/pass) was SQL injection, fixed "
+                "in 7.32 with the same array_values() shape as 9082. "
+                "HTTP-117's Drupal-7 leg covers it. CVSS is the 2.0 base "
+                "(the 3.x vector was never assigned). Not in the CISA KEV "
+                "catalogue (checked 2026-12-02).",
+    },
+    "CVE-2016-5385": {
+        "score": 8.1,
+        "vector": "CVSS:3.0/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": False, "alias": "httpoxy", "cwe": "CWE-20",
+        "note": "httpoxy: PHP-SAPI read the client 'Proxy' header into the "
+                "HTTP_PROXY environment variable under CGI/FastCGI, which "
+                "libraries use to route outbound requests, so an attacker "
+                "redirected the server's own HTTP calls. Drupal 8.0-8.1.6 "
+                "was affected (SA-CORE-2016-003), with siblings across Go, "
+                "Python and others. HTTP-118 is the generic signal: no "
+                "standard client sends a Proxy header. Not in CISA KEV "
+                "(checked 2026-12-02).",
     },
     "CVE-2024-23653": {
         "score": 9.8,
@@ -1972,6 +2101,11 @@ TOOL_MARKER_WINDOW = 3600.0          # one finding per (code, src, dst) / hour
 # the scanner.
 DJANGO_DATA_UPLOAD_MAX = 2621440
 
+# HTTP-114..119 (Drupal tier). How long installed-evidence for a host is
+# trusted after it was last seen, in seconds. Defined above WatchConfig,
+# which takes it as a field default.
+DRUPAL_EVIDENCE_TTL = 86400.0        # 24 h (preflight-settled)
+
 
 @dataclass(frozen=True)
 class WatchConfig:
@@ -2023,6 +2157,16 @@ class WatchConfig:
     # outright, so a larger body is not this attack. Configurable for sites
     # that raise the setting.
     django_raster_max_body: int = DJANGO_DATA_UPLOAD_MAX
+    # HTTP-114..119: how long a host's installed-evidence (X-Drupal-* or an
+    # "already installed" answer) is trusted after it was last seen. The
+    # request rules D2/D3/D4 and the posture D6 arm against it. 24 h was
+    # settled in the preflight; configurable for a quieter or busier tap.
+    drupal_evidence_ttl: float = DRUPAL_EVIDENCE_TTL
+    # HTTP-116: keys a site has allowlisted via
+    # $settings['sanitize_input_safe_keys'], which RequestSanitizer then
+    # keeps. Empty by default; a site that allows some '#' keys mirrors them
+    # here so the rule does not fire on its own legitimate traffic.
+    drupal_safe_keys: Tuple[str, ...] = ()
 
 
 WATCH_DEFAULTS = WatchConfig()
@@ -9120,6 +9264,621 @@ def _django_raster_finding(hits: List[Tuple[str, str, Dict[str, Any]]],
     return [make_finding("HTTP-113", out, severity=sev, flow=flow_id)]
 
 
+# ---------------------------------------------------------------------------
+# Drupal tier (HTTP-114..119)
+# ---------------------------------------------------------------------------
+# Every behaviour below was measured against real Drupal 11.4.13 and 11.4.14
+# installs, the Drupal 7.103 tree, Apache 2.4 + mod_php, Apache + PHP-FPM and
+# nginx + PHP-FPM, and PHP 8.3's own parse_str, in the sandbox on 2026-12-02;
+# see the README register. The source facts each rule inverts were read from
+# the shipped Drupal source (installer guards in install.core.inc, the
+# .htaccess deny block, RequestSanitizer, the pgsql EntityQuery 9082 diff and
+# the Drupal 7 expandArguments). No rule matches an attacker-chosen value or a
+# request body payload, so the rejected signature engine stays rejected.
+
+# Installer step-form ids, in the HTML (hyphenated) spelling. getFormId()
+# returns the underscore form; Drupal's form builder renders id="..." with
+# hyphens. All four read from the 11.4.13 source; the first three plus
+# install-configure-form were also seen live driving the installer.
+DRUPAL_INSTALLER_FORM_IDS = (
+    b'id="install-select-language-form"',
+    b'id="install-select-profile-form"',
+    b'id="install-settings-form"',
+    b'id="install-configure-form"',
+)
+DRUPAL_ALREADY_INSTALLED = b"Drupal already installed"
+DRUPAL_INSTALL_TAIL = b"/core/install.php"
+# X-Generator: "Drupal <major> (https://www.drupal.org)". Major only; a point
+# release is not on the wire, which is why HTTP-116/117 cannot tell a patched
+# 7.x/8.x from a vulnerable one and say so.
+DRUPAL_GENERATOR_RE = re.compile(rb"^Drupal\s+(\d+)\b")
+# The three .htaccess exemptions to the "deny other PHP files" rule, measured
+# verbatim from the 11.4.13 tree. The first is anchored at end ($); the two
+# test-file tails are NOT anchored, so trailing PATH_INFO after them is also
+# served - a strictly larger surface than a single tail, confirmed on Apache.
+DRUPAL_CORE_PHP_TAIL_RE = re.compile(rb"/core/[^/]*\.php$")
+DRUPAL_TEST_PHP_RE = re.compile(
+    rb"/core/modules/system/tests/https?\.php"
+    rb"|/core/modules/system/tests/modules/"
+    rb"legacy_front_controller_test/test_index\.php")
+# A placeholder name in Drupal's DB layer can only be [A-Za-z0-9_]; anything
+# else at a value position has no legitimate form (HTTP-117).
+DRUPAL_PLACEHOLDER_OK_RE = re.compile(rb"\A[A-Za-z0-9_]*\Z")
+# Drupal 7 login/password forms whose name/pass field is the 3704 carrier.
+DRUPAL7_SQLI_FORM_IDS = frozenset(
+    {b"user_login", b"user_login_block", b"user_pass"})
+# A GET/POST field whose top-level name is one of these never legitimately
+# carries a bracket array in these forms, so a bracketed key is the trigger.
+DRUPAL7_SQLI_FIELDS = frozenset({b"name", b"pass"})
+# D6/D1 host-dedup bookkeeping is on the armory, keyed per host.
+
+
+def php_parse_keys(raw_name: bytes) -> List[str]:
+    """The key sequence PHP's parse_str() derives from one parameter name.
+
+    Matches the measured PHP 8.3 behaviour byte for byte (conformance pins
+    it): percent-decode ONCE (so %2523 stays literal %23, never '#'), then
+    split the top-level key off at the first '[' and read '[...]' groups.
+    The top-level key has '.', ' ' and '[' turned into '_'; bracket contents
+    are taken verbatim with no such substitution. An unterminated '[' aborts
+    bracket parsing, and PHP treats the whole decoded token as one top-level
+    key - which is why 'a[b' becomes 'a_b' and carries no '#'/grammar key.
+    """
+    s = urldecode(raw_name)
+
+    def topkey(b: bytes) -> str:
+        return b.translate(bytes.maketrans(b".[ ", b"___")).decode(
+            "latin-1", "replace")
+
+    i = s.find(b"[")
+    if i < 0:
+        return [topkey(s)]
+    keys = [topkey(s[:i])]
+    rest = s[i:]
+    j = 0
+    n = len(rest)
+    while j < n:
+        if rest[j:j + 1] != b"[":
+            break                       # trailing garbage after a group
+        k = rest.find(b"]", j + 1)
+        if k < 0:
+            # Unterminated bracket, matching measured PHP: if it is the FIRST
+            # bracket (no group parsed yet), PHP discards the array syntax and
+            # the whole decoded token is one converted top-level key ('a[b' ->
+            # 'a_b'). If a group was already parsed, PHP keeps those keys and
+            # simply drops the unterminated tail ('a[x][#y' -> [a, x]), so a
+            # key after it never materialises.
+            if j == 0:
+                return [topkey(s)]
+            break
+        keys.append(rest[j + 1:k].decode("latin-1", "replace"))
+        j = k + 1
+    return keys
+
+
+def drupal_destination_inner_keys(value: bytes) -> List[List[str]]:
+    """Keys of the inner query of a 'destination' value (CVE-2018-7602).
+
+    UrlHelper::parse treats the value as a URL: a fragment is split off at
+    '#', and anything after '?' is parsed with PHP query semantics. So a '#'
+    that merely starts a fragment is legitimate, while a '#' that starts a
+    key INSIDE the inner query is the injection. Returns the key lists of the
+    inner query parameters (empty when there is no inner query).
+    """
+    dec = urldecode(value)
+    # External URLs (with '://' before any '?') are removed by Drupal, not
+    # parsed for keys; they are not this CVE.
+    scheme = dec.find(b"://")
+    qpos = dec.find(b"?")
+    if scheme >= 0 and (qpos < 0 or scheme < qpos):
+        return []
+    hashpos = dec.find(b"#")
+    if 0 <= hashpos < (qpos if qpos >= 0 else len(dec)):
+        # '#' before any '?': a pure fragment, no inner query.
+        return []
+    if qpos < 0:
+        return []
+    inner = dec[qpos + 1:]
+    frag = inner.find(b"#")
+    if frag >= 0:
+        inner = inner[:frag]
+    out: List[List[str]] = []
+    for pair in inner.split(b"&"):
+        if not pair:
+            continue
+        name = pair.split(b"=", 1)[0]
+        # UrlHelper::parse hands the inner query to parse_str, which
+        # percent-decodes the key a SECOND time (so a double-encoded %2523
+        # becomes '#post_render' here, matching the measured sanitizer). Use
+        # php_parse_keys, which decodes, rather than splitting raw.
+        out.append(php_parse_keys(name))
+    return out
+
+
+def drupal_hash_key(keys: Sequence[str], safe: Sequence[str] = ()) -> Optional[str]:
+    """First key in the chain that starts with '#' and is not allowlisted.
+
+    This is RequestSanitizer::stripDangerousValues read off the wire: it
+    strips any key whose first character is '#', at any depth, unless the key
+    is in $settings['sanitize_input_safe_keys'].
+    """
+    for k in keys:
+        if k and k[0] == "#" and k not in safe:
+            return k
+    return None
+
+
+def drupal_value_position_key(keys: Sequence[str]) -> Optional[str]:
+    """The <k> in a JSON:API filter value position, or None (CVE-2026-9082).
+
+    The value arrays enter at filter[<id>][value][<k>] and
+    filter[<id>][condition][value][<k>] (read from jsonapi Query/Filter.php).
+    Returns <k> when the chain is exactly one of those shapes.
+    """
+    if len(keys) < 4 or keys[0] != "filter":
+        return None
+    if keys[2] == "value" and len(keys) == 4:
+        return keys[3]
+    if (len(keys) == 5 and keys[2] == "condition" and keys[3] == "value"):
+        return keys[4]
+    return None
+
+
+def _drupal_bad_placeholder(k: str) -> bool:
+    return DRUPAL_PLACEHOLDER_OK_RE.match(k.encode("latin-1", "replace")) is None
+
+
+class DrupalArmory:
+    """Which (host, server) pairs have shown Drupal and installed evidence.
+
+    Like the Docker armory, arming outlives the flow that proved it and lives
+    on the analyzer, so a response triad seen on one connection arms the host
+    for requests seen on later ones - the sampled/one-sided capture case. The
+    key is the request Host plus the server IP:port, because a carrier colo
+    puts many vhosts on one address and keying on the address alone would arm
+    the wrong site. Installed evidence carries a TTL; a stale host re-arms on
+    its next response.
+    """
+
+    def __init__(self) -> None:
+        self.hosts: Dict[str, Dict[str, Any]] = {}
+
+    @staticmethod
+    def key(host: bytes, server_key: str) -> str:
+        return (host or b"").lower().decode("latin-1", "replace") + "|" + server_key
+
+    def observe(self, key: str, major: Optional[int], installed: bool,
+                base_path: Optional[bytes], now: float) -> None:
+        e = self.hosts.setdefault(key, {})
+        if major is not None:
+            e["major"] = major
+        if installed:
+            e["installed_at"] = now
+        if base_path is not None and base_path != b"":
+            e["base_path"] = base_path
+
+    def is_installed(self, key: str, now: float, ttl: float) -> bool:
+        e = self.hosts.get(key)
+        return bool(e and e.get("installed_at") is not None
+                    and now - e["installed_at"] <= ttl)
+
+    def major(self, key: str) -> Optional[int]:
+        e = self.hosts.get(key)
+        return e.get("major") if e else None
+
+    def base_path(self, key: str) -> bytes:
+        e = self.hosts.get(key)
+        return (e.get("base_path") if e else None) or b""
+
+    def mark(self, key: str, field: str, now: float) -> float:
+        """Record a timestamp and return the previous one (0.0 if none)."""
+        e = self.hosts.setdefault(key, {})
+        prev = e.get(field, 0.0)
+        e[field] = now
+        return prev
+
+    def last(self, key: str, field: str) -> float:
+        e = self.hosts.get(key)
+        return (e.get(field, 0.0) if e else 0.0)
+
+
+def drupal_response_evidence(msg: ParsedMessage,
+                             body: bytes) -> Dict[str, Any]:
+    """Read Drupal arming/finding evidence off a response.
+
+    Measured on 11.4.13/11.4.14: every routed page carries X-Generator and
+    the X-Drupal-Cache / X-Drupal-Dynamic-Cache pair; installer responses
+    carry none of those. The 'already installed' page is a 200 with that
+    title and no X-Drupal-* headers.
+    """
+    gen = msg.get(b"x-generator") or b""
+    m = DRUPAL_GENERATOR_RE.match(gen.strip())
+    major = int(m.group(1)) if m else None
+    has_drupal_cache = (msg.get(b"x-drupal-cache") is not None
+                        or msg.get(b"x-drupal-dynamic-cache") is not None)
+    ctype = (msg.get(b"content-type") or b"").lower()
+    is_html = b"text/html" in ctype or ctype == b""
+    form_id = None
+    if is_html and body:
+        for fid in DRUPAL_INSTALLER_FORM_IDS:
+            if fid in body:
+                form_id = fid[len(b'id="'):-1].decode("latin-1")
+                break
+    already = is_html and DRUPAL_ALREADY_INSTALLED in body
+    return {
+        "major": major,
+        "has_drupal_cache": has_drupal_cache,
+        "is_drupal": major is not None or has_drupal_cache or already,
+        "installer_form": form_id,
+        "already_installed": already,
+    }
+
+
+def drupal_base_from_path(path: bytes) -> Optional[bytes]:
+    """The install base learned from a /core/install.php request path."""
+    low = path.lower()
+    idx = low.rfind(DRUPAL_INSTALL_TAIL)
+    if idx < 0:
+        return None
+    return path[:idx] or b"/"
+
+
+def check_drupal_response(msg: ParsedMessage, body: bytes,
+                          armory: DrupalArmory,
+                          host: bytes, req_path: bytes, server_key: str,
+                          cfg: WatchConfig = WATCH_DEFAULTS,
+                          now: float = 0.0,
+                          stats: Optional[Dict[str, int]] = None,
+                          flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-114 (installer reopened) and HTTP-119 (installer reachable).
+
+    Arming also happens here. The request path is needed to tell an
+    install.php response from any other routed page; it is the path of the
+    request this response answers, carried on the flow.
+    """
+    if msg.kind != "response":
+        return []
+    ev = drupal_response_evidence(msg, body)
+    key = DrupalArmory.key(host, server_key)
+    base = drupal_base_from_path(req_path) if req_path else None
+    # Arm. X-Drupal-* or an already-installed answer is installed evidence;
+    # an installer form with no X-Drupal-* is NOT (a fresh, not-yet-installed
+    # site), so it never arms 'installed' on its own.
+    installed_ev = ev["has_drupal_cache"] or ev["already_installed"]
+    armory.observe(key, ev["major"], installed_ev, base, now)
+    if installed_ev and stats is not None:
+        stats["drupal_hosts_armed"] = stats.get("drupal_hosts_armed", 0) + 1
+
+    findings: List[Finding] = []
+    is_install_path = bool(req_path) and req_path.lower().endswith(
+        DRUPAL_INSTALL_TAIL)
+    armed_installed = armory.is_installed(key, now, cfg.drupal_evidence_ttl)
+
+    # --- HTTP-114: an installed host serving an installer step form -------
+    if is_install_path and ev["installer_form"] and armed_installed:
+        now_form = armory.mark(key, "install_form_at", now)
+        prev_already = armory.last(key, "already_installed_at")
+        out: Dict[str, Any] = {
+            "form_id": ev["installer_form"],
+            "host": (host or b"").decode("latin-1", "replace")[:128],
+            "server_key": server_key,
+            "status": msg.status,
+            "install_evidence": "x-drupal-cache" if ev["has_drupal_cache"]
+                                else "already-installed-page",
+        }
+        # Fail2Install flip vs steady-state: a host that also answered
+        # "already installed" inside the TTL is flipping; otherwise the
+        # installer is up steadily (the CVE-2026-136716 shape).
+        if prev_already and now - prev_already <= cfg.drupal_evidence_ttl:
+            out["pattern"] = "fail2install_flip"
+        else:
+            out["pattern"] = "steady_state"
+        out["note"] = (
+            "An installed Drupal host is serving a setup form from "
+            "install.php. The finding is the site's own answer, which a "
+            "scanner cannot forge, so setup forms coming back means a real "
+            "installer exposure (Fail2Install / CVE-2026-136716).")
+        findings.append(make_finding("HTTP-114", out, flow=flow_id))
+        if stats is not None:
+            stats["drupal_installer_reopened"] = stats.get(
+                "drupal_installer_reopened", 0) + 1
+        return findings           # D1 supersedes D6 on this host/response
+
+    # --- HTTP-114 annotation: install advancing (3xx off install.php) -----
+    if is_install_path and armed_installed and 300 <= (msg.status or 0) < 400:
+        loc = (msg.get(b"location") or b"").lower()
+        if loc and not loc.rstrip(b"/").endswith(b"core/install.php"):
+            out = {
+                "host": (host or b"").decode("latin-1", "replace")[:128],
+                "server_key": server_key,
+                "status": msg.status,
+                "location": (msg.get(b"location") or b"").decode(
+                    "latin-1", "replace")[:160],
+                "annotation": "install_advancing",
+                "note": "install.php answered a redirect off itself on an "
+                        "installed host: the installer ran a task and is "
+                        "advancing, not the healthy 200 'already installed'.",
+            }
+            findings.append(make_finding("HTTP-114", out, flow=flow_id))
+            return findings
+
+    # --- HTTP-119: installer reachable (posture) --------------------------
+    if is_install_path and ev["already_installed"]:
+        armory.mark(key, "already_installed_at", now)
+        last_posture = armory.last(key, "d6_emitted_at")
+        if not last_posture or now - last_posture > cfg.drupal_evidence_ttl:
+            armory.mark(key, "d6_emitted_at", now)
+            out = {
+                "host": (host or b"").decode("latin-1", "replace")[:128],
+                "server_key": server_key,
+                "status": msg.status,
+                "note": "install.php is reachable (answers 200 'Drupal "
+                        "already installed') instead of being denied "
+                        "(403/404). Drupal advises blocking the installer on "
+                        "every live site; the fix is one web-server deny "
+                        "rule. Version-independent, hence posture/Low.",
+            }
+            findings.append(make_finding("HTTP-119", out, flow=flow_id))
+    return findings
+
+
+def drupal_pathinfo_segments(path: bytes) -> Optional[Dict[str, Any]]:
+    """Does *path* run a non-front PHP file through a PATH_INFO bypass?
+
+    The shape (measured on Apache + Drupal's .htaccess): a '.php' segment
+    that is NOT the last segment (so it carries PATH_INFO), where the whole
+    URI matches one of the three .htaccess exemptions, and the executing
+    '.php' file is not a legitimate front controller. Returns evidence or
+    None. The caller supplies whether the URI matched an exemption, since
+    that is what tells the deny rule was bypassed.
+    """
+    # Find the first '.php' that is followed by more path (PATH_INFO).
+    low = path.lower()
+    search = 0
+    exec_end = -1
+    while True:
+        dot = low.find(b".php", search)
+        if dot < 0:
+            return None
+        after = dot + 4
+        if after < len(path) and path[after:after + 1] == b"/":
+            exec_end = after
+            break
+        search = after
+    exec_file = path[:exec_end]          # e.g. /modules/probe.php
+    pathinfo = path[exec_end:]           # e.g. /core/install.php
+    return {"exec_file": exec_file, "path_info": pathinfo}
+
+
+def drupal_is_front_controller(exec_file: bytes, base: bytes) -> bool:
+    """Is *exec_file* a legitimate Drupal front controller?
+
+    index.php and update.php at the base, and any direct child of /core
+    (/core/<name>.php, no deeper). These are the files Apache's .htaccess
+    lets run with PATH_INFO as a matter of course; a bypass runs something
+    else. Compared base-relative so a subdirectory install is handled.
+    """
+    low = exec_file.lower()
+    b = (base or b"").rstrip(b"/").lower()
+    rel = low[len(b):] if b and low.startswith(b) else low
+    if rel in (b"/index.php", b"/update.php"):
+        return True
+    if rel.startswith(b"/core/"):
+        tail = rel[len(b"/core/"):]
+        return b"/" not in tail and tail.endswith(b".php")
+    return False
+
+
+def check_drupal_pathinfo(path: bytes, armed: bool, base: bytes,
+                          flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-115: the .htaccess PATH_INFO PHP-exec bypass (request side)."""
+    if not armed or not path:
+        return []
+    q = path.find(b"?")
+    clean = path[:q] if q >= 0 else path
+    seg = drupal_pathinfo_segments(clean)
+    if seg is None:
+        return []
+    # The URI must match one of the three .htaccess exemptions, or Apache's
+    # deny rule would have blocked it and nothing ran.
+    exempt = None
+    if DRUPAL_CORE_PHP_TAIL_RE.search(clean.lower()):
+        exempt = "core_php_tail"
+    elif DRUPAL_TEST_PHP_RE.search(clean.lower()):
+        exempt = "test_php_tail"
+    if exempt is None:
+        return []
+    if drupal_is_front_controller(seg["exec_file"], base):
+        return []                        # legit front controller + PATH_INFO
+    ev = {
+        "exec_file": seg["exec_file"].decode("latin-1", "replace")[:160],
+        "path_info": seg["path_info"].decode("latin-1", "replace")[:160],
+        "exemption": exempt,
+        "note": "A request runs a non-front PHP file via the Drupal "
+                ".htaccess PATH_INFO exemption (unanchored '!/core/*.php' "
+                "RewriteCond). High on the request shape; an operator "
+                "correlating a 2xx non-Drupal answer has confirmed the file "
+                "ran (escalates to critical).",
+    }
+    return [make_finding("HTTP-115", ev, flow=flow_id)]
+
+
+def drupal_pathinfo_executed(status: Optional[int], is_drupal_page: bool) -> bool:
+    """Response side of HTTP-115's escalation: did the bypassed file run?
+
+    A 2xx answer that is NOT a Drupal page (no X-Generator, no installer
+    title) means a non-Drupal PHP file executed - the critical case.
+    """
+    return bool(status is not None and 200 <= status < 300 and not is_drupal_page)
+
+
+def _drupal_name_carriers(msg: ParsedMessage, body: bytes, body_ctype: bytes,
+                          parts: Sequence[MultipartPart],
+                          target: bytes) -> List[Tuple[str, bytes]]:
+    """(carrier, raw-name) pairs for every parameter-name sink D3/D4 read.
+
+    Names only, never values - the httpwatch carrier restriction. Query
+    names, urlencoded body names, multipart part names, and cookie names.
+    """
+    out: List[Tuple[str, bytes]] = []
+    q = target.find(b"?")
+    if q >= 0:
+        for pair in target[q + 1:].split(b"&"):
+            if pair:
+                out.append(("query", pair.split(b"=", 1)[0]))
+    if body and body_ctype == b"application/x-www-form-urlencoded":
+        for pair in body.split(b"&"):
+            if pair:
+                out.append(("body", pair.split(b"=", 1)[0]))
+    for p in (parts or ()):
+        if p.name is not None and p.filename is None:
+            out.append(("multipart", p.name))
+    cookie = msg.get(b"cookie") or b""
+    for crumb in cookie.split(b";"):
+        crumb = crumb.strip()
+        if crumb:
+            out.append(("cookie", crumb.split(b"=", 1)[0]))
+    return out
+
+
+def check_drupal_render_keys(msg: ParsedMessage, body: bytes,
+                             body_ctype: bytes,
+                             parts: Sequence[MultipartPart], target: bytes,
+                             armed: bool, safe_keys: Sequence[str] = (),
+                             flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-116: a render-array '#' key in a parameter name (CVE-2018-7600/02)."""
+    if not armed:
+        return []
+    for carrier, raw in _drupal_name_carriers(msg, body, body_ctype, parts,
+                                              target):
+        keys = php_parse_keys(raw)
+        bad = drupal_hash_key(keys, safe_keys)
+        if bad is not None:
+            ev = {
+                "carrier": carrier,
+                "parameter": raw.decode("latin-1", "replace")[:160],
+                "render_key": bad[:64],
+                "key_chain": [k[:48] for k in keys][:12],
+                "note": "Parameter name carries a render-array '#' key. "
+                        "Drupal's RequestSanitizer strips exactly these as "
+                        "never legitimate; HTTP-116 is that definition read "
+                        "off the wire (Drupalgeddon 2/3). X-Generator gives "
+                        "only the major, so a patched build cannot be "
+                        "distinguished - the finding is the attempt.",
+            }
+            return [make_finding("HTTP-116", ev, flow=flow_id)]
+    # CVE-2018-7602: the '#' rides the 'destination' value's inner query.
+    dest_sources: List[Tuple[str, bytes]] = []
+    q = target.find(b"?")
+    if q >= 0:
+        for pair in target[q + 1:].split(b"&"):
+            n, _, v = pair.partition(b"=")
+            if n == b"destination":
+                dest_sources.append(("query", v))
+    if body and body_ctype == b"application/x-www-form-urlencoded":
+        for pair in body.split(b"&"):
+            n, _, v = pair.partition(b"=")
+            if n == b"destination":
+                dest_sources.append(("body", v))
+    for carrier, v in dest_sources:
+        for keys in drupal_destination_inner_keys(v):
+            bad = drupal_hash_key(keys, safe_keys)
+            if bad is not None:
+                ev = {
+                    "carrier": carrier + "_destination",
+                    "parameter": "destination",
+                    "render_key": bad[:64],
+                    "note": "The render-array '#' key rides the "
+                            "'destination' parameter's inner query "
+                            "(CVE-2018-7602 / Drupalgeddon 3); a legitimate "
+                            "'#'-fragment is left alone.",
+                }
+                return [make_finding("HTTP-116", ev, flow=flow_id)]
+    return []
+
+
+def check_drupal_placeholder_keys(msg: ParsedMessage, body: bytes,
+                                  body_ctype: bytes,
+                                  parts: Sequence[MultipartPart],
+                                  target: bytes, armed: bool,
+                                  major: Optional[int],
+                                  flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-117: an SQL-placeholder key outside grammar (CVE-2026-9082/2014-3704)."""
+    if not armed:
+        return []
+    # --- 9082: JSON:API filter value-position key -------------------------
+    for carrier, raw in _drupal_name_carriers(msg, body, body_ctype, parts,
+                                              target):
+        keys = php_parse_keys(raw)
+        vk = drupal_value_position_key(keys)
+        if vk is not None and _drupal_bad_placeholder(vk):
+            ev = {
+                "carrier": carrier,
+                "parameter": raw.decode("latin-1", "replace")[:160],
+                "placeholder_key": vk[:64],
+                "cve": "CVE-2026-9082",
+                "note": "A JSON:API filter value-position key carries a byte "
+                        "outside [A-Za-z0-9_], which has no legitimate SQL "
+                        "placeholder form. Bites only on PostgreSQL, which "
+                        "the wire does not show, so it reports an attempt "
+                        "against an unknown database.",
+            }
+            return [make_finding("HTTP-117", ev, flow=flow_id)]
+    # --- 3704: Drupal 7 login/password form field ------------------------
+    if major == 7 and body and body_ctype == b"application/x-www-form-urlencoded":
+        form_id = None
+        fields: List[Tuple[bytes, bytes]] = []
+        for pair in body.split(b"&"):
+            n, _, v = pair.partition(b"=")
+            fields.append((n, v))
+            if n == b"form_id":
+                form_id = urldecode(v)
+        if form_id in DRUPAL7_SQLI_FORM_IDS:
+            for n, _v in fields:
+                keys = php_parse_keys(n)
+                if keys and keys[0].encode("latin-1", "replace") in \
+                        DRUPAL7_SQLI_FIELDS and len(keys) > 1:
+                    bad = next((k for k in keys[1:]
+                                if _drupal_bad_placeholder(k)), None)
+                    if bad is not None:
+                        ev = {
+                            "carrier": "body",
+                            "form_id": form_id.decode("latin-1", "replace"),
+                            "parameter": n.decode("latin-1", "replace")[:160],
+                            "placeholder_key": bad[:64],
+                            "cve": "CVE-2014-3704",
+                            "note": "A bracketed key outside placeholder "
+                                    "grammar in a Drupal 7 login/password "
+                                    "form field - the original Drupalgeddon "
+                                    "SQL injection via expandArguments().",
+                        }
+                        return [make_finding("HTTP-117", ev, flow=flow_id)]
+    return []
+
+
+def check_httpoxy_proxy(msg: ParsedMessage,
+                        flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-118: a client 'Proxy' request header (httpoxy, CVE-2016-5385).
+
+    Unarmed and generic: no standard client sends a Proxy header, and under
+    CGI/FastCGI it lands in HTTP_PROXY. One code, Drupal's CVE as one label.
+    """
+    if msg.kind != "request":
+        return []
+    val = msg.get(b"proxy")
+    if val is None:
+        return []
+    ev = {
+        "proxy_header": val.decode("latin-1", "replace")[:160],
+        "note": "Request carries a 'Proxy' header (httpoxy). No standard "
+                "client sends one; under CGI/FastCGI it becomes HTTP_PROXY "
+                "and reroutes the server's outbound requests. Generic signal "
+                "across PHP (incl. Drupal 8.0-8.1.6, SA-CORE-2016-003), Go, "
+                "Python and others.",
+    }
+    return [make_finding("HTTP-118", ev, flow=flow_id)]
+
+
 def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           service: Optional[str] = None,
                           server_banner: Optional[bytes] = None,
@@ -9127,6 +9886,10 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           stats: Optional[Dict[str, int]] = None,
                           docker_armory: Optional["DockerArmory"] = None,
                           server_key: str = "",
+                          drupal_armory: Optional["DrupalArmory"] = None,
+                          host_hint: bytes = b"",
+                          req_path_hint: bytes = b"",
+                          now: float = 0.0,
                           ) -> List[Finding]:
     """Run every Tier A/B/C rule over one parsed message."""
     findings: List[Finding] = []
@@ -9264,6 +10027,15 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
             msg, armory=docker_armory, server_key=server_key, cfg=cfg,
             stats=stats))
 
+    # Drupal tier (HTTP-114/119), response side: arming plus the two
+    # response-driven findings. The response body is read the same bounded
+    # way a request body is.
+    if msg.kind == "response" and drupal_armory is not None:
+        d_body, _ = request_body(msg, raw, cfg.body_cap)
+        findings.extend(check_drupal_response(
+            msg, d_body, drupal_armory, host_hint, req_path_hint,
+            server_key, cfg=cfg, now=now, stats=stats, flow_id=None))
+
     if msg.kind == "request":
         findings.extend(check_host(msg))
         findings.extend(check_range_overflow(msg))
@@ -9308,6 +10080,27 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
         findings.extend(check_rack_method_override(
             msg, decoded, cfg, stats, parts=struts_parts,
             body_ctype=php_ctype or b""))
+        # --- Drupal tier (HTTP-115..118), request side -------------------
+        # D5 (httpoxy) is unarmed; D2/D3/D4 arm against a host shown to be
+        # installed Drupal. The host key is this request's Host plus the
+        # server identity.
+        findings.extend(check_httpoxy_proxy(msg, flow_id=None))
+        if drupal_armory is not None:
+            d_host = msg.get(b"host") or b""
+            d_key = DrupalArmory.key(d_host, server_key)
+            d_armed = drupal_armory.is_installed(
+                d_key, now, cfg.drupal_evidence_ttl)
+            d_base = drupal_armory.base_path(d_key)
+            d_major = drupal_armory.major(d_key)
+            findings.extend(check_drupal_pathinfo(
+                msg.target or b"", d_armed, d_base, flow_id=None))
+            findings.extend(check_drupal_render_keys(
+                msg, decoded, php_ctype or b"", struts_parts,
+                msg.target or b"", d_armed,
+                safe_keys=cfg.drupal_safe_keys, flow_id=None))
+            findings.extend(check_drupal_placeholder_keys(
+                msg, decoded, php_ctype or b"", struts_parts,
+                msg.target or b"", d_armed, d_major, flow_id=None))
         findings.extend(check_soap_axis(msg, decoded, body_info, cfg, stats))
         # HTTP-100/101/102 in one call: all three key on the same routed
         # path, so splitting them by tier label would parse it three
@@ -10478,6 +11271,16 @@ class Flow:
         self.server_banner: Optional[bytes] = None
         self.h2_upgrade_pending = False
         self.joined_midstream = False
+        # The most recent request's Host and path on this flow, so the Drupal
+        # response rules (HTTP-114/119) know which vhost and whether the
+        # response answers /core/install.php. HTTP/1.1 keep-alive is ordered
+        # request-then-response, so these belong to the response that follows.
+        self.last_request_host: bytes = b""
+        self.last_request_path: bytes = b""
+        # HTTP-115 escalation: a request that matched the PATH_INFO bypass is
+        # held here until its response; a 2xx answer with no X-Generator means
+        # a non-Drupal file executed, which upgrades the finding to critical.
+        self.drupal_pathinfo_pending: Optional[bytes] = None
 
     def direction(self, from_client: bool) -> Direction:
         return self.c2s if from_client else self.s2c
@@ -10528,6 +11331,9 @@ class HttpWatch:
         # which is what makes a sampled or one-sided capture usable.
         self.docker_armory = DockerArmory()
         self.buildkit_armory = BuildkitArmory()
+        # Which (host, server) pairs have shown installed-Drupal evidence.
+        # On the analyzer, not the flow, for the same reason as the others.
+        self.drupal_armory = DrupalArmory()
         self.attack_dedup = LeakDedup(ATTACK_DEDUP_WINDOW)
         # Tier T: per (code, source, destination) latch, its own window so a
         # scan's thousands of requests collapse to one finding that carries
@@ -10876,21 +11682,36 @@ class HttpWatch:
                         early = bool(sc_now.defects or sc_now.ext_defects)
                 if not d.head_analysed and (stuck or early):
                     d.head_analysed = True
+                    if msg.kind == "request":
+                        fl.last_request_host = msg.get(b"host") or b""
+                        fl.last_request_path = msg.target or b""
                     findings.extend(analyse_http1_message(
                         msg, raw, service=fl.service,
                         server_banner=fl.server_banner, cfg=self.cfg,
                         stats=self.stats,
                         docker_armory=self.docker_armory,
-                        server_key=docker_server_key(fl.dst, fl.port)))
+                        server_key=docker_server_key(fl.dst, fl.port),
+                        drupal_armory=self.drupal_armory,
+                        host_hint=fl.last_request_host,
+                        req_path_hint=fl.last_request_path, now=now))
                 break
 
             if not d.head_analysed:
-                findings.extend(analyse_http1_message(
+                if msg.kind == "request":
+                    fl.last_request_host = msg.get(b"host") or b""
+                    fl.last_request_path = msg.target or b""
+                msg_findings = analyse_http1_message(
                     msg, raw, service=fl.service,
                     server_banner=fl.server_banner, cfg=self.cfg,
                         stats=self.stats,
                     docker_armory=self.docker_armory,
-                    server_key=docker_server_key(fl.dst, fl.port)))
+                    server_key=docker_server_key(fl.dst, fl.port),
+                    drupal_armory=self.drupal_armory,
+                    host_hint=fl.last_request_host,
+                    req_path_hint=fl.last_request_path, now=now)
+                findings.extend(msg_findings)
+                findings.extend(
+                    self._drupal_pathinfo_escalate(fl, msg, msg_findings))
             d.head_analysed = False
             d.php_reported = 0
             d.php_scanned_len = -1
@@ -10899,6 +11720,41 @@ class HttpWatch:
                 break
         self.stats["findings"] += len(findings)
         return findings
+
+    def _drupal_pathinfo_escalate(
+            self, fl: Flow, msg: ParsedMessage,
+            msg_findings: List[Finding]) -> List[Finding]:
+        """HTTP-115's request->response escalation on one flow.
+
+        A request that matched the PATH_INFO bypass is remembered; the
+        response that follows it on the same keep-alive flow decides whether
+        the file actually ran. A 2xx answer with no X-Generator is a
+        non-Drupal file executing - critical. A Drupal page (X-Generator
+        present) or a 403/404 means the bypass did not deliver, so the base
+        high finding stands alone.
+        """
+        if msg.kind == "request":
+            fl.drupal_pathinfo_pending = (
+                msg.target or b"") if any(
+                f.code == "HTTP-115" for f in msg_findings) else None
+            return []
+        # response
+        pending = fl.drupal_pathinfo_pending
+        fl.drupal_pathinfo_pending = None
+        if pending is None:
+            return []
+        is_drupal_page = msg.get(b"x-generator") is not None
+        if not drupal_pathinfo_executed(msg.status, is_drupal_page):
+            return []
+        ev = {
+            "exec_request": pending.decode("latin-1", "replace")[:160],
+            "status": msg.status,
+            "escalation": "executed",
+            "note": "The PATH_INFO-bypass request was answered 2xx with no "
+                    "X-Generator: a non-Drupal PHP file ran. This is the "
+                    "delivery step landing, not just the attempt.",
+        }
+        return [make_finding("HTTP-115", ev, severity=CRITICAL)]
 
     @staticmethod
     def _message_length(msg: ParsedMessage, raw: bytes) -> Optional[int]:

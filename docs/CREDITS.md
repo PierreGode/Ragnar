@@ -14,8 +14,8 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **424 CVEs detected from the wire.** 517 distinct CVE IDs are named across Ragnar's
-  code; 424 of them a passive detector actually identifies. The rest are named, not detected:
+- **431 CVEs detected from the wire.** 524 distinct CVE IDs are named across Ragnar's
+  code; 431 of them a passive detector actually identifies. The rest are named, not detected:
   84 as context (the four Juniper ARP control-plane CVEs attached to a shared request-rate
   shape, the SR-MPLS `CVE_REFERENCES` table, the BGP / OSPF **malformed-attribute posture
   advisories** — byte-level parser CVEs the passive text watchers name for patch guidance but
@@ -50,14 +50,17 @@ behind them is Solarflere's work.
   checks in the BLE Pentest action. Every one is listed, with its detector and status, in the
   generated **[CVE Index](CVE.md)**.
 - **28 years of coverage** — from **CVE-1999-0113** (the rlogin `-froot` bypass) to
-  **CVE-2026-132825**.
+  **CVE-2026-136716**.
 - **Two CISA KEV entries** join the corpus with SMTP Watch (CVE-2019-10149, CVE-2018-6789),
   and APC Guard adds the KEV-listed Ripple20 CVE-2020-11899. HTTP Watch adds two more:
   **MS15-034** (CVE-2015-1635) and **HTTP/2 Rapid Reset** (CVE-2023-44487). HTTP Watch v3 and DHCP
   Guardian v4 bring **Shellshock** (CVE-2014-6271 and CVE-2014-7169), and HTTP Watch v3 adds
   **React2Shell** (CVE-2025-55182) and the **Brotli** block-switch write (CVE-2026-111497). HTTP
   Watch v4 adds **ProxyLogon** (CVE-2021-26855), **ProxyShell** (CVE-2021-34473), **ProxyNotShell**
-  (CVE-2022-41040) and **ToolShell** (CVE-2025-49706).
+  (CVE-2022-41040) and **ToolShell** (CVE-2025-49706). HTTP Watch v14 adds five more: **Drupalgeddon 2 / 3**
+  (CVE-2018-7600, CVE-2018-7602, both with known ransomware use), Drupal **Fail2Install** (CVE-2026-132165)
+  and its installer-reopen sibling (CVE-2026-136716), and the Drupal JSON:API placeholder-key SQL injection
+  (CVE-2026-9082).
 - **Arista Guard v4** tracks 17 EOS switch/router CVEs across posture / exposure / attack —
   BlastRADIUS (CVE-2024-3596, now scoped to Arista hardware learned from LLDP), regreSSHion,
   gNOI authorization bypass (CVE-2025-1260 / CVE-2025-0936), the actively-exploited
@@ -234,7 +237,12 @@ behind them is Solarflere's work.
   driver, read with Django's own parsing and Django 6.1.4's patch inverted — plus a no-CVE tier of
   **AI pentest-framework tool markers** (ARTEX, norma, HexStrike and CyberStrikeAI default
   User-Agents, HexStrike's XSS probe token, and CyberStrikeAI's webshell-manager and C2 implant
-  markers).
+  markers). **HTTP Watch v14** (69 codes) adds a **Drupal** tier — seven CVEs, five on CISA KEV —
+  for sites recognised from Drupal's own response headers: an installer reopened on an installed
+  site (**CVE-2026-132165**, **CVE-2026-136716**), the `.htaccess` PATH_INFO PHP-execution bypass,
+  **Drupalgeddon** render-array keys (**CVE-2018-7600**, **CVE-2018-7602**), SQL-placeholder key
+  injection (**CVE-2026-9082**, and the original Drupageddon **CVE-2014-3704**), each decoded exactly
+  as PHP and Drupal decode it — plus **httpoxy** (**CVE-2016-5385**).
 - **SNMP / multicast / time-plane** — the in-app **SNMP Watch** now reads raw BER off the
   wire for **USM HMAC truncation** (CVE-2008-0960), **Cisco SNMP RCE** (CVE-2017-6736..6744,
   CISA KEV), **snmptrapd overflow** (CVE-2025-68615) and **net-snmp VACM malformed-OID**

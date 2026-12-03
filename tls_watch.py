@@ -1039,8 +1039,212 @@ def _clientcert_findings(info, dport, protected_upns=()):
     return out
 
 
+# ---- v13: SNI name-watch (AI pentest frameworks and OAST callbacks) --------------
+# The register is DNS Doctor's file, python/dns_doctor_passive/name_register.json:
+# one register, two readers (DNS Watch's query-name tier and this SNI leg), so the
+# two planes load the same bytes. There is deliberately no copy here and no bundled
+# fallback list - two copies of a hostname list drift silently. If the file does not
+# load, the leg is inactive and the result says why.
+import os as _os
+NAME_REGISTER_PATH = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                   'python', 'dns_doctor_passive', 'name_register.json')
+NAME_REGISTER_CLASSES = frozenset({'pentagi', 'oast'})
+NAME_REGISTER_PROVENANCE = frozenset({'tool-default', 'named-as-oast'})
+# One DNS label is at most 63 octets (RFC 1035 2.3.4), which is also how much of a
+# callback's leading label is worth recording.
+DNS_LABEL_MAX = 63
+_NAME_WATCH_CODES = ('oast_callback_sni', 'pentagi_install_sni')
+
+
+class NameRegisterError(ValueError):
+    """The register file is unusable. Raised rather than silently ignored: a
+    name-watch leg that loads nothing looks identical to a clean network."""
+
+
+def normalize_sni(name):
+    """Lowercase, drop one trailing dot, reject anything that is not a usable
+    host_name. RFC 6066 forbids a trailing dot and requires ASCII, but a sloppy or
+    hostile client sends what it likes. Returns None when there is nothing to match."""
+    if not isinstance(name, str):
+        return None
+    out = name.strip().lower()
+    if out.endswith('.'):
+        out = out[:-1]
+    if not out or '.' not in out:
+        # A single label cannot suffix-match any register entry (all multi-label).
+        return None
+    return out
+
+
+def suffix_match(host, suffix):
+    """Label-boundary suffix match: 'bare' when the host IS the suffix, 'staged'
+    when at least one label sits in front of it, else None. `evil-oast.pro` must not
+    match `oast.pro` and `oast.pro.example.com` must not either - a plain endswith
+    gets the first one wrong."""
+    if not host or not suffix:
+        return None
+    if host == suffix:
+        return 'bare'
+    if host.endswith('.' + suffix):
+        return 'staged'
+    return None
+
+
+def load_name_register(path=None):
+    """Load DNS Doctor's name_register.json and validate its shape hard: an entry
+    with an unknown class or provenance would load and never match, which is a
+    silent coverage hole rather than an error."""
+    import json
+    path = path or NAME_REGISTER_PATH
+    with open(path) as fh:
+        raw = json.load(fh)
+    if not isinstance(raw, dict):
+        raise NameRegisterError('register is not a JSON object')
+    suffixes = raw.get('suffixes')
+    if not isinstance(suffixes, list) or not suffixes:
+        raise NameRegisterError("register has no 'suffixes' list")
+    entries, seen = [], set()
+    for i, e in enumerate(suffixes):
+        if not isinstance(e, dict):
+            raise NameRegisterError('suffixes[%d] is not an object' % i)
+        suf = normalize_sni(e.get('suffix'))
+        if suf is None:
+            raise NameRegisterError('suffixes[%d] has no usable suffix' % i)
+        if suf in seen:
+            raise NameRegisterError('duplicate suffix %r' % suf)
+        seen.add(suf)
+        cls = e.get('class')
+        if cls not in NAME_REGISTER_CLASSES:
+            raise NameRegisterError('suffixes[%d] (%s) has unknown class %r' % (i, suf, cls))
+        prov = e.get('provenance')
+        if prov not in NAME_REGISTER_PROVENANCE:
+            raise NameRegisterError('suffixes[%d] (%s) has unknown provenance %r'
+                                    % (i, suf, prov))
+        entries.append({'suffix': suf, 'class': cls, 'exact_only': bool(e.get('exact_only')),
+                        'provenance': prov, 'who': e.get('who') or '',
+                        'repo': e.get('repo') or '', 'source': list(e.get('source') or [])})
+    # Longest suffix first, so a nested entry is attributed to the more specific one.
+    entries.sort(key=lambda e: (-len(e['suffix']), e['suffix']))
+    return {'version': raw.get('version'), 'as_of': raw.get('as_of'),
+            'path': path, 'entries': entries}
+
+
+class NameWatch:
+    """Register plus the per-(source, suffix) latch. A callback campaign is a
+    property of a host, not of one connection, so the latch collapses repeats: the
+    first sighting in a window reports, every sighting is counted."""
+
+    def __init__(self, register, window=3600, allow_src=(), suppress_until=None, now=None):
+        import time as _time
+        self.register = register
+        self.window = float(window)
+        self.allow_src = frozenset(allow_src or ())
+        self.suppress_until = suppress_until
+        self._latch = {}
+        self._now = now or _time.time
+
+    @property
+    def entries(self):
+        return self.register['entries'] if self.register else []
+
+    def lookup(self, host):
+        """First matching entry, or (None, None). `exact_only` entries (PentAGI's
+        endpoints) match the bare name only - as suffixes they would report any
+        `x.update.pentagi.com` an attacker cares to name."""
+        for e in self.entries:
+            stage = suffix_match(host, e['suffix'])
+            if stage is None:
+                continue
+            if e['exact_only'] and stage != 'bare':
+                continue
+            return e, stage
+        return None, None
+
+    def suppressed(self):
+        return self.suppress_until is not None and self._now() < self.suppress_until
+
+    def note(self, src, suffix):
+        """Count this observation; returns (hits, is_first_in_window)."""
+        now = self._now()
+        key = (src, suffix)
+        first, hits = self._latch.get(key, (None, 0))
+        if first is None or now - first >= self.window:
+            self._latch[key] = (now, 1)
+            return 1, True
+        self._latch[key] = (first, hits + 1)
+        return hits + 1, False
+
+
+def _name_watch_findings(client, src, name_watch):
+    """The SNI leg. Reads the host_name the parser already extracted (a malformed
+    server_name extension is CVE-2026-52346's finding and yields no host_name, so
+    it never reaches this lookup)."""
+    out = []
+    if name_watch is None or not name_watch.entries or not client:
+        return out
+    host = normalize_sni(client.get('sni'))
+    entry, stage = name_watch.lookup(host) if host else (None, None)
+    if entry is None or src in name_watch.allow_src:
+        return out
+    hits, first = name_watch.note(src, entry['suffix'])
+    if not first or name_watch.suppressed():
+        return out
+    lead = ''
+    if stage == 'staged':
+        lead = host[:-(len(entry['suffix']) + 1)].split('.')[-1][:DNS_LABEL_MAX]
+    weak = entry['provenance'] == 'named-as-oast'
+    exts = client.get('exts_order') or []
+    common = dict(
+        sni=host, matched_suffix=entry['suffix'], name_class=entry['class'],
+        provenance=entry['provenance'],
+        register_version=name_watch.register.get('version'),
+        register_as_of=name_watch.register.get('as_of'),
+        attribution=entry['who'], repo=entry['repo'], detect_class='attack',
+        precondition_unobserved=True,
+        precondition=('whether this is your own authorized testing is not observable '
+                      'from the wire'),
+        details={'hits': hits},
+        # With ECH the real name is encrypted; a match is on the outer name the
+        # client actually published.
+        ech_present=(0xfe0d in exts or 0xfe08 in exts))
+    if entry['class'] == 'pentagi':
+        out.append(dict(common, severity='warn', code='pentagi_install_sni',
+                        message=('TLS client requested %s - a PentAGI default endpoint, so '
+                                 'a PentAGI deployment is reaching its vendor from this host'
+                                 % host),
+                        grade='medium', confidence='shape'))
+    elif stage == 'staged':
+        out.append(dict(common, severity='high', code='oast_callback_sni',
+                        message=('TLS client requested %s - a labelled callback under the '
+                                 'out-of-band service %s%s' % (
+                                     host, entry['suffix'],
+                                     ', named as an OOB service by a tool\'s source rather '
+                                     'than emitted by one' if weak else '')),
+                        stage='staged', leading_label=lead, grade='high',
+                        confidence='heuristic' if weak else 'shape'))
+    else:
+        out.append(dict(common, severity='info', code='oast_callback_sni',
+                        message=('TLS client requested the out-of-band service %s itself, '
+                                 'with no callback label' % host),
+                        stage='bare', leading_label='', grade='info',
+                        confidence='no-baseline'))
+    return out
+
+
+def name_watch_from_register(path=None):
+    """(NameWatch or None, status) for one capture. Status always says whether the
+    leg armed, so a register that fails to load is reported, never silent."""
+    try:
+        reg = load_name_register(path)
+    except (OSError, ValueError) as e:
+        return None, {'armed': False, 'reason': '%s: %s' % (type(e).__name__, e)}
+    return NameWatch(reg), {'armed': True, 'entries': len(reg['entries']),
+                            'as_of': reg.get('as_of')}
+
+
 def analyze_session(client, server, cert_ders, now, records=None, sni_overread=None,
-                    client_cert_ders=None, dport=None, protected_upns=()):
+                    client_cert_ders=None, dport=None, protected_upns=(),
+                    name_watch=None, src=None):
     """Combine parsed client/server/cert state into a findings list (severity
     descending) plus per-cert info. Any argument may be None. `records` is the
     optional list of per-direction record-layer stats from `_scan_tls_stream`,
@@ -1070,6 +1274,8 @@ def analyze_session(client, server, cert_ders, now, records=None, sni_overread=N
             add('notice', 'no_sni', 'ClientHello carries no SNI')
         if 0xfe0d in client['exts_order'] or 0xfe08 in client['exts_order']:
             add('info', 'ech_present', 'encrypted_client_hello present; true SNI hidden')
+        # v13: the SNI against DNS Doctor's name register (OAST callbacks, PentAGI).
+        findings.extend(_name_watch_findings(client, src, name_watch))
     # ---- CVE-2026-52346 (v11): unvalidated SNI host_name length (RouterOS xt_tls) ----
     # Independent of parse_client_hello, so it fires even when the parse raised on an
     # over-claim one level up. high only when the read passes the captured handshake
@@ -1872,9 +2078,11 @@ def parse_pcap(path):
 _VERDICT_RANK = {'clean': 0, 'suspicious': 1, 'compromised': 2}
 
 
-def _tls_analyze(sessions, now=None, denylist=None):
+def _tls_analyze(sessions, now=None, denylist=None, name_watch=None):
     """Pure classifier: turn parsed sessions into fingerprinted records with
-    findings and an overall verdict. No capture, no I/O — unit-testable."""
+    findings and an overall verdict. No capture, no I/O — unit-testable.
+    `name_watch` (v13) is one NameWatch for the whole capture, so its latch spans
+    every session from a source."""
     import datetime
     now = now or datetime.datetime.now(datetime.timezone.utc)
     denylist = denylist or {}
@@ -1908,7 +2116,8 @@ def _tls_analyze(sessions, now=None, denylist=None):
                                           records=s.get('records'),
                                           sni_overread=s.get('sni_overread'),
                                           client_cert_ders=s.get('client_certs'),
-                                          dport=s.get('dport'))
+                                          dport=s.get('dport'),
+                                          name_watch=name_watch, src=s.get('src'))
         # v12: mutual-TLS facts, reported whether or not a rule fires - the
         # authenticated principal is what an analyst correlates with LDAP Watch.
         if s.get('cert_requested'):
@@ -1934,10 +2143,18 @@ def _tls_analyze(sessions, now=None, denylist=None):
             # Upgrade the kept record if this duplicate saw the server side and
             # the kept one (client-only) did not.
             if 'negotiated_version' not in prev and 'negotiated_version' in rec:
+                # v13: a name-watch finding is latched to the FIRST session from a
+                # source, so the duplicate being promoted never carries it - keep it.
+                kept_nw = [f for f in prev.get('findings', [])
+                           if f.get('code') in _NAME_WATCH_CODES]
                 for f in ('negotiated_version', 'cipher', 'ja3s', 'ja4s',
                           'certs', 'findings', 'src'):
                     if f in rec:
                         prev[f] = rec[f]
+                if kept_nw:
+                    prev['findings'] = kept_nw + [
+                        f for f in prev.get('findings', [])
+                        if f.get('code') not in _NAME_WATCH_CODES]
             continue
         rec['count'] = 1
         index[key] = rec
@@ -2061,8 +2278,9 @@ def do_tls_watch(interface=None, seconds=12, learn=True, quick=False,
             os.unlink(pcap)
         except OSError:
             pass
-    res = _tls_analyze(sessions, denylist=denylist)
-    res.update({'interface': interface, 'seconds': seconds,
+    name_watch, nw_status = name_watch_from_register()
+    res = _tls_analyze(sessions, denylist=denylist, name_watch=name_watch)
+    res.update({'interface': interface, 'seconds': seconds, 'name_watch': nw_status,
                 'tls': sum(1 for s in res['sessions'] if s['proto'] == 'tls'),
                 'quic': sum(1 for s in res['sessions'] if s['proto'] == 'quic'),
                 'dtls': sum(1 for s in res['sessions'] if s['proto'] == 'dtls')})
@@ -2862,6 +3080,92 @@ def selftest():
     ck('rf_below_threshold_silent', _rf(999), [])
     ck('rf_bulk_full_records_silent', _rf(0, full=4096), [])
     ck('rf_server_response_defers', _rf(4096, server_resp=[16000]), [])
+
+    # ---- v13 SNI name-watch: real ClientHello bytes, DNS Doctor's real register ----
+    import json as _json
+    import tempfile as _tf
+
+    def _nw_ch(sni, ech=False):
+        exts = list(_KAT_EXTS) + ([0xfe0d] if ech else [])
+        return parse_client_hello(_build_client_hello(
+            _KAT_CIPHERS, exts, _KAT_SIGALGS, [0x0304], alpn=['h2'], sni=sni)[4:])
+
+    def _nw(sni, src='10.0.0.9', w=None, ech=False):
+        w = w if w is not None else name_watch_from_register()[0]
+        f, _ = analyze_session(_nw_ch(sni, ech), None, None, None, name_watch=w, src=src)
+        return [x for x in f if x['code'] in _NAME_WATCH_CODES]
+
+    def _sig(fs):
+        return [(x['code'], x['severity'], x.get('stage')) for x in fs]
+    _w0, _st0 = name_watch_from_register()
+    ck('nw_register_is_dns_doctors_file',
+       NAME_REGISTER_PATH.endswith(_os.path.join('dns_doctor_passive', 'name_register.json'))
+       and _st0.get('armed') is True and _st0.get('entries', 0) >= 10)
+    _hit = _nw('c0ffee01abcd.oast.pro')
+    ck('nw_staged_callback_high', _sig(_hit), [('oast_callback_sni', 'high', 'staged')])
+    ck('nw_staged_fields',
+       bool(_hit) and _hit[0]['leading_label'] == 'c0ffee01abcd'
+       and _hit[0]['matched_suffix'] == 'oast.pro' and _hit[0]['confidence'] == 'shape'
+       and _hit[0]['register_as_of'] == _st0.get('as_of') and _hit[0]['details'] == {'hits': 1})
+    ck('nw_bare_contact_info', _sig(_nw('oast.pro')), [('oast_callback_sni', 'info', 'bare')])
+    ck('nw_pentagi_exact_only',
+       (_sig(_nw('update.pentagi.com')), _nw('x.update.pentagi.com')),
+       ([('pentagi_install_sni', 'warn', None)], []))
+    ck('nw_named_as_oast_hedges',
+       [x['confidence'] for x in _nw('abc123.oastify.com')], ['heuristic'])
+    ck('nw_label_boundary_near_misses_silent',
+       (_nw('evil-oast.pro'), _nw('oast.pro.example.com'), _nw('localhost')), ([], [], []))
+    ck('nw_case_and_trailing_dot_folded',
+       _sig(_nw('AbC.OaSt.PrO.')), [('oast_callback_sni', 'high', 'staged')])
+    _wl = name_watch_from_register()[0]
+    ck('nw_latch_per_source_suffix',
+       (len(_nw('a1.oast.fun', w=_wl)), len(_nw('a2.oast.fun', w=_wl)),
+        len(_nw('a3.oast.fun', src='10.0.0.10', w=_wl))), (1, 0, 1))
+    _wa = name_watch_from_register()[0]
+    _wa.allow_src = frozenset({'10.0.0.9'})
+    ck('nw_allowlisted_source_silent', _nw('c0ffee.oast.pro', w=_wa), [])
+    _ws = name_watch_from_register()[0]
+    _ws.suppress_until = 4102444800.0         # 2100-01-01: inside the window
+    ck('nw_suppression_window_silent', _nw('c0ffee.oast.pro', w=_ws), [])
+    ck('nw_ech_outer_name_recorded',
+       [x['ech_present'] for x in _nw('c0ffee.oast.pro', ech=True)], [True])
+    _missing = name_watch_from_register('/nonexistent/name_register.json')
+    ck('nw_missing_register_reported',
+       (_missing[0], _missing[1].get('armed'), 'nonexistent' in _missing[1].get('reason', '')),
+       (None, False, True))
+    _fd, _bad = _tf.mkstemp(suffix='.json')
+    _os.close(_fd)
+    with open(_bad, 'w') as _fh:
+        _json.dump({'suffixes': [{'suffix': 'x.example', 'class': 'bogus',
+                                  'provenance': 'tool-default'}]}, _fh)
+    try:
+        ck('nw_unknown_class_rejected', name_watch_from_register(_bad)[1].get('armed'), False)
+    finally:
+        _os.unlink(_bad)
+    # register-drop self-verify: every entry must be what makes its own name report
+    _reg = load_name_register()
+    _drop_ok = True
+    for _e in _reg['entries']:
+        _probe = _e['suffix'] if _e['exact_only'] else 'zz9.' + _e['suffix']
+        _full = NameWatch(_reg)
+        _less = NameWatch(dict(_reg, entries=[x for x in _reg['entries'] if x is not _e]))
+        if not _nw(_probe, w=_full) or _nw(_probe, w=_less):
+            _drop_ok = False
+    ck('nw_each_entry_is_load_bearing', _drop_ok)
+    # e2e through _tls_analyze: the verdict moves, and a promoted duplicate (one that
+    # saw the server) keeps the finding the latch gave only to the first session.
+    _cb = _nw_ch('beef01.oast.site')
+    _srv = parse_server_hello(_mk_server_hello(0x0303, 0xc02f)[4:])
+    _sess = [{'proto': 'tls', 'src': '10.0.0.9', 'sport': 40001, 'dst': '10.0.0.5',
+              'dport': 443, 'client': _cb, 'server': None},
+             {'proto': 'tls', 'src': '10.0.0.9', 'sport': 40002, 'dst': '10.0.0.5',
+              'dport': 443, 'client': _cb, 'server': _srv}]
+    _ra = _tls_analyze(_sess, name_watch=name_watch_from_register()[0])
+    ck('nw_e2e_verdict_and_dedup_keeps_finding',
+       (_ra['verdict'], _ra['count'],
+        [f['code'] for f in _ra['sessions'][0]['findings'] if f['code'] in _NAME_WATCH_CODES],
+        'negotiated_version' in _ra['sessions'][0]),
+       ('suspicious', 1, ['oast_callback_sni'], True))
 
     failed = sum(1 for c in checks if not c['pass'])
     return {'success': failed == 0, 'checks': checks, 'failed': failed}

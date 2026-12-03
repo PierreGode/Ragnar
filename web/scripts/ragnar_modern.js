@@ -8549,6 +8549,11 @@ async function runTlsWatch() {
         const [cls, label] = _TLS_VERDICT_STYLE[d.verdict] || _TLS_VERDICT_STYLE.unknown;
         let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
         html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s window · ${d.tls || 0} TLS · ${d.quic || 0} QUIC${d.dtls ? ' · ' + d.dtls + ' DTLS' : ''} handshake(s)</p>`;
+        if (d.name_watch) {
+            html += d.name_watch.armed
+                ? `<p class="text-xs text-gray-500 mb-2 break-words">SNI name watch armed: ${d.name_watch.entries || 0} AI-pentest-tool and out-of-band callback names, shared with DNS Watch (register ${escapeHtml(d.name_watch.as_of || '')}).</p>`
+                : `<p class="text-xs text-amber-300 mb-2 break-words">SNI name watch not armed: ${escapeHtml(d.name_watch.reason || 'the name register did not load')}. Every other TLS check ran.</p>`;
+        }
         const S = d.sessions || [];
         if (!S.length) {
             html += '<p class="text-sm text-gray-400">No TLS/QUIC handshakes observed. On a switched network you need a SPAN/mirror port to see other hosts.</p>';
@@ -12507,7 +12512,7 @@ const _HTTP_VERDICT_STYLE = {
     anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
     exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Docker Engine API exposed — a daemon is answering over cleartext HTTP, which is unauthenticated root on that host'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Shellshock…), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, Shellshock…), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };
@@ -12578,6 +12583,11 @@ async function runHttpWatch() {
         if (bk.builds_seen) {
             const bl = (bk.builds || []).map(b => escapeHtml(b.server || '') + ': ' + ((b.entitlements || []).length ? escapeHtml(b.entitlements.join(', ')) : 'no entitlements')).join('; ');
             html += `<p class="text-xs text-gray-500 mb-2 break-words">BuildKit: ${bk.builds_seen} build(s) with their Solve request seen — ${bl}. Interactive containers in these builds are checked against what each build was granted (HTTP-108).</p>`;
+        }
+        const dr = d.drupal || {};
+        if (dr.installed_sites) {
+            const ds = (dr.sites || []).map(x => escapeHtml(x.site || '') + ' on ' + escapeHtml(x.server || '') + (x.major ? ' (Drupal ' + escapeHtml(String(x.major)) + ')' : '')).join(', ');
+            html += `<p class="text-xs text-gray-500 mb-2 break-words">Drupal: ${dr.installed_sites} installed site(s) recognised from their own response headers — ${ds}${dr.installed_sites > (dr.sites || []).length ? ' …' : ''}. Requests to them are checked for Drupalgeddon, placeholder-key injection, the PATH_INFO PHP bypass and a reopened installer.</p>`;
         }
         if (d.tool_markers_suppressed) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">AI pentest tools: ${d.tool_markers_suppressed} more request(s) carrying a tool marker already reported were folded in (one finding per tool marker, source and destination per hour).</p>`;

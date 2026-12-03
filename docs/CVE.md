@@ -10,12 +10,12 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **517** distinct CVE IDs
-- **424** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **524** distinct CVE IDs
+- **431** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **84** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- Range **CVE-1999-0113** → **CVE-2026-132825**
+- Range **CVE-1999-0113** → **CVE-2026-136716**
 
 | Year | CVEs |
 |---|---|
@@ -30,11 +30,11 @@ detector works is in [nettools.md](nettools.md).
 | 2011 | 3 |
 | 2012 | 1 |
 | 2013 | 8 |
-| 2014 | 14 |
+| 2014 | 15 |
 | 2015 | 14 |
-| 2016 | 11 |
+| 2016 | 12 |
 | 2017 | 21 |
-| 2018 | 14 |
+| 2018 | 16 |
 | 2019 | 20 |
 | 2020 | 37 |
 | 2021 | 51 |
@@ -42,7 +42,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 57 |
 | 2024 | 70 |
 | 2025 | 56 |
-| 2026 | 82 |
+| 2026 | 85 |
 
 ## By detector
 
@@ -66,7 +66,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 |
 | EIGRP Watch | 3 |
 | FTP Watch | 3 |
-| HTTP Watch | 79 |
+| HTTP Watch | 86 |
 | ICMP Watch | 3 |
 | IGMP / MLD Watch | 3 |
 | IPsec / IKE Watch | 5 |
@@ -134,6 +134,7 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2013-5565](https://nvd.nist.gov/vuln/detail/CVE-2013-5565) | Cisco OSPFv3 DoS | context only | OSPF Watch | — |
 | [CVE-2014-0160](https://nvd.nist.gov/vuln/detail/CVE-2014-0160) | Heartbleed | detected | TLS Watch | — |
 | [CVE-2014-3223](https://nvd.nist.gov/vuln/detail/CVE-2014-3223) |  | context only | CFM Watch | — |
+| [CVE-2014-3704](https://nvd.nist.gov/vuln/detail/CVE-2014-3704) | Drupageddon (Drupal 7 expandArguments SQLi) | detected | HTTP Watch | — |
 | [CVE-2014-6271](https://nvd.nist.gov/vuln/detail/CVE-2014-6271) |  | detected | DHCP Guardian, HTTP Watch | — |
 | [CVE-2014-6277](https://nvd.nist.gov/vuln/detail/CVE-2014-6277) |  | detected | DHCP Guardian, HTTP Watch | — |
 | [CVE-2014-6278](https://nvd.nist.gov/vuln/detail/CVE-2014-6278) |  | detected | DHCP Guardian, HTTP Watch | — |
@@ -168,6 +169,7 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2016-3213](https://nvd.nist.gov/vuln/detail/CVE-2016-3213) |  | detected | DNS Watch | — |
 | [CVE-2016-3236](https://nvd.nist.gov/vuln/detail/CVE-2016-3236) |  | detected | DNS Watch | — |
 | [CVE-2016-4438](https://nvd.nist.gov/vuln/detail/CVE-2016-4438) |  | context only | HTTP Watch | — |
+| [CVE-2016-5385](https://nvd.nist.gov/vuln/detail/CVE-2016-5385) | httpoxy | detected | HTTP Watch | — |
 | [CVE-2016-7431](https://nvd.nist.gov/vuln/detail/CVE-2016-7431) |  | detected | NTP Watch | — |
 | [CVE-2016-8610](https://nvd.nist.gov/vuln/detail/CVE-2016-8610) | SSL Death Alert | detected | TLS Watch | — |
 | [CVE-2016-9312](https://nvd.nist.gov/vuln/detail/CVE-2016-9312) |  | detected | NTP Watch | — |
@@ -202,6 +204,8 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2018-5389](https://nvd.nist.gov/vuln/detail/CVE-2018-5389) |  | detected | IPsec / IKE Watch | — |
 | [CVE-2018-6789](https://nvd.nist.gov/vuln/detail/CVE-2018-6789) | Exim AUTH base64 overflow | detected | SMTP Watch | — |
 | [CVE-2018-7445](https://nvd.nist.gov/vuln/detail/CVE-2018-7445) |  | detected | MikroTik Guard | — |
+| [CVE-2018-7600](https://nvd.nist.gov/vuln/detail/CVE-2018-7600) | Drupalgeddon 2 | detected | HTTP Watch | — |
+| [CVE-2018-7602](https://nvd.nist.gov/vuln/detail/CVE-2018-7602) | Drupalgeddon 3 | detected | HTTP Watch | — |
 | [CVE-2018-11776](https://nvd.nist.gov/vuln/detail/CVE-2018-11776) |  | context only | HTTP Watch | — |
 | [CVE-2018-14847](https://nvd.nist.gov/vuln/detail/CVE-2018-14847) | Winbox arbitrary file read | detected | MikroTik Guard | — |
 | [CVE-2018-14880](https://nvd.nist.gov/vuln/detail/CVE-2018-14880) | tcpdump OSPFv3 parser over-read | context only | OSPF Watch | — |
@@ -545,6 +549,7 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2026-5172](https://nvd.nist.gov/vuln/detail/CVE-2026-5172) |  | detected | DNS Watch | — |
 | [CVE-2026-7473](https://nvd.nist.gov/vuln/detail/CVE-2026-7473) |  | detected | Arista Guard | — |
 | [CVE-2026-7668](https://nvd.nist.gov/vuln/detail/CVE-2026-7668) |  | detected | MikroTik Guard | — |
+| [CVE-2026-9082](https://nvd.nist.gov/vuln/detail/CVE-2026-9082) | Drupal JSON:API placeholder-key SQLi | detected | HTTP Watch | — |
 | [CVE-2026-10723](https://nvd.nist.gov/vuln/detail/CVE-2026-10723) |  | detected | DNS Watch | — |
 | [CVE-2026-11705](https://nvd.nist.gov/vuln/detail/CVE-2026-11705) |  | detected | Arista Guard | — |
 | [CVE-2026-11721](https://nvd.nist.gov/vuln/detail/CVE-2026-11721) |  | detected | DNS Watch | — |
@@ -619,4 +624,6 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2026-115560](https://nvd.nist.gov/vuln/detail/CVE-2026-115560) |  | context only | HTTP Watch | — |
 | [CVE-2026-124827](https://nvd.nist.gov/vuln/detail/CVE-2026-124827) | Django4Shell (GeoDjango RasterField file write) | detected | HTTP Watch | — |
 | [CVE-2026-126714](https://nvd.nist.gov/vuln/detail/CVE-2026-126714) |  | detected | HTTP Watch | — |
+| [CVE-2026-132165](https://nvd.nist.gov/vuln/detail/CVE-2026-132165) | Drupal Fail2Install installer reopen | detected | HTTP Watch | — |
 | [CVE-2026-132825](https://nvd.nist.gov/vuln/detail/CVE-2026-132825) |  | detected | HTTP Watch | — |
+| [CVE-2026-136716](https://nvd.nist.gov/vuln/detail/CVE-2026-136716) | Drupal installer reopen (SA-CORE-2026-019) | detected | HTTP Watch | — |

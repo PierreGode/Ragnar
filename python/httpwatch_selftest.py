@@ -2265,7 +2265,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 63 codes", len(hw.FINDING_REGISTRY) == 63)
+    check("registry: 69 codes", len(hw.FINDING_REGISTRY) == 69)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -2306,7 +2306,8 @@ def test_registry():
                   meta.get("vector") is None)
         check(f"catalog: {cve} vector version matches what is recorded",
               vector.startswith("CVSS:3.") or
-              meta.get("cvss_version") == "4.0")
+              meta.get("cvss_version") == "4.0" or
+              meta.get("vector_unpublished") is True)
         chained = meta.get("below_bar_because_chained_to")
         if chained:
             # A sub-bar CVE is admitted only as a pinned link in a chain
@@ -8683,6 +8684,327 @@ def main():
         for f in FAILURES:
             print("  " + f)
     return 1 if FAIL else 0
+
+
+
+
+# ---------------------------------------------------------------------------
+# Drupal tier (HTTP-114..119). Arming needs a response that proves the host
+# is installed Drupal; the request rules then fire for that host. Each helper
+# feeds request-then-response or a single request, as the carrier needs.
+# ---------------------------------------------------------------------------
+_DHOST = b"drupal.example"
+
+
+def _d_arm(w, host=_DHOST, major=11, installed=True, server="10.0.0.2",
+           port=80, now=1000.0):
+    """Arm a host as installed Drupal through a real response shape."""
+    req = b"GET / HTTP/1.1\r\nHost: " + host + b"\r\n\r\n"
+    w.feed("arm" + host.decode(), "10.0.0.9", server, port, req, True, now=now)
+    hdr = b"HTTP/1.1 200 OK\r\n"
+    if major is not None:
+        hdr += b"X-Generator: Drupal %d (https://www.drupal.org)\r\n" % major
+    if installed:
+        hdr += b"X-Drupal-Cache: HIT\r\nX-Drupal-Dynamic-Cache: MISS\r\n"
+    hdr += b"Content-Length: 0\r\n\r\n"
+    w.feed("arm" + host.decode(), "10.0.0.9", server, port, hdr, False, now=now)
+
+
+def _d_req(w, target, host=_DHOST, body=b"", ctype=None, cookie=None,
+           fid=None, server="10.0.0.2", port=80, now=1001.0, method=b"GET"):
+    h = method + b" " + target + b" HTTP/1.1\r\nHost: " + host + b"\r\n"
+    if cookie is not None:
+        h += b"Cookie: " + cookie + b"\r\n"
+    if ctype is not None:
+        h += b"Content-Type: " + ctype + b"\r\n"
+    if body:
+        h += b"Content-Length: %d\r\n" % len(body)
+    h += b"\r\n"
+    raw = h + body
+    out = w.feed(fid or ("r" + str(len(raw)) + target.decode("latin-1", "replace")[:20]),
+                 "10.0.0.9", server, port, raw, True, now=now)
+    return out
+
+
+def _d_resp(w, status=200, headers=(), body=b"", host=_DHOST, path=b"/",
+            fid="x", server="10.0.0.2", port=80, now=1001.0):
+    req = b"GET " + path + b" HTTP/1.1\r\nHost: " + host + b"\r\n\r\n"
+    w.feed(fid, "10.0.0.9", server, port, req, True, now=now)
+    hdr = b"HTTP/1.1 %d X\r\n" % status
+    for k, v in headers:
+        hdr += k + b": " + v + b"\r\n"
+    hdr += b"Content-Length: %d\r\n\r\n" % len(body)
+    return w.feed(fid, "10.0.0.9", server, port, hdr + body, False, now=now)
+
+
+def _only(out, code):
+    return [f for f in out if f.code == code]
+
+
+def test_drupal_d1_installer_reopened():
+    w = hw.HttpWatch()
+    _d_arm(w)                     # installed evidence on this host
+    form = b'<form id="install-select-language-form">x</form>'
+    out = _d_resp(w, 200, [(b"Content-Type", b"text/html")], form,
+                  path=b"/core/install.php", fid="d1")
+    got = _only(out, "HTTP-114")
+    check("HTTP-114 fires: installed host serves an installer form",
+          len(got) == 1 and got[0].severity == hw.CRITICAL)
+    check("HTTP-114 records the form id",
+          got and got[0].evidence["form_id"] == "install-select-language-form")
+    # patched 11.4.14 in the same situation answers "already installed"
+    w2 = hw.HttpWatch()
+    _d_arm(w2)
+    out = _d_resp(w2, 200, [(b"Content-Type", b"text/html")],
+                  b"<title>Drupal already installed | Drupal</title>",
+                  path=b"/core/install.php", fid="d1p")
+    check("HTTP-114 silent on an 'already installed' answer (patched)",
+          not _only(out, "HTTP-114"))
+
+
+def test_drupal_d1_needs_installed_evidence():
+    # A fresh, never-installed site serving the language form must NOT fire:
+    # there is no installed evidence for the host.
+    w = hw.HttpWatch()
+    form = b'<form id="install-select-language-form">x</form>'
+    out = _d_resp(w, 200, [(b"Content-Type", b"text/html")], form,
+                  path=b"/core/install.php", fid="fresh")
+    check("HTTP-114 silent on a fresh install (no installed evidence)",
+          not _only(out, "HTTP-114"))
+
+
+def test_drupal_d1_advancing_annotation():
+    w = hw.HttpWatch()
+    _d_arm(w)
+    out = _d_resp(w, 302, [(b"Location", b"/")], b"",
+                  path=b"/core/install.php", fid="adv")
+    got = _only(out, "HTTP-114")
+    check("HTTP-114 install-advancing annotation on a 3xx off install.php",
+          got and got[0].evidence.get("annotation") == "install_advancing")
+
+
+def test_drupal_d2_pathinfo_positive():
+    for label, target in (
+            ("non-front via core tail",
+             b"/modules/probe.php/core/install.php"),
+            ("themes dir", b"/themes/x.php/core/authorize.php"),
+            ("test-file tail exemption (unanchored)",
+             b"/modules/probe.php/core/modules/system/tests/http.php"),
+            ("trailing path after test tail",
+             b"/modules/probe.php/core/modules/system/tests/https.php/x/y"),
+    ):
+        w = hw.HttpWatch()
+        _d_arm(w)
+        got = _only(_d_req(w, target), "HTTP-115")
+        check(f"HTTP-115 fires: {label}", len(got) == 1
+              and got[0].severity == hw.HIGH)
+
+
+def test_drupal_d2_pathinfo_negative():
+    for label, target in (
+            ("legit front index.php", b"/index.php/core/install.php"),
+            ("legit front update.php", b"/update.php/core/install.php"),
+            ("legit core direct child", b"/core/install.php/core/install.php"),
+            ("deeper than core direct child blocked by htaccess",
+             b"/modules/probe.php/core/x/y.php"),
+            ("plain install.php, no PATH_INFO on a non-front",
+             b"/modules/probe.php"),
+    ):
+        w = hw.HttpWatch()
+        _d_arm(w)
+        check(f"HTTP-115 silent: {label}",
+              not _only(_d_req(w, target), "HTTP-115"))
+
+
+def test_drupal_d2_requires_arming():
+    w = hw.HttpWatch()
+    check("HTTP-115 silent on an unarmed host",
+          not _only(_d_req(w, b"/modules/probe.php/core/install.php"),
+                    "HTTP-115"))
+
+
+def test_drupal_d3_render_keys():
+    carriers = (
+        ("query", b"/user/password?name[%23post_render][]=x", b"", None, None),
+        ("body", b"/f", b"mail[%23post_render][]=exec",
+         b"application/x-www-form-urlencoded", None),
+        ("cookie", b"/f", b"", None, b"x[%23post_render]=1"),
+    )
+    for carrier, target, body, ctype, cookie in carriers:
+        w = hw.HttpWatch()
+        _d_arm(w)
+        got = _only(_d_req(w, target, body=body, ctype=ctype, cookie=cookie,
+                           method=b"POST" if body else b"GET"), "HTTP-116")
+        check(f"HTTP-116 fires via {carrier}", len(got) == 1)
+        if got:
+            check(f"HTTP-116 render_key recorded ({carrier})",
+                  got[0].evidence["render_key"].startswith("#"))
+    # multipart part name
+    w = hw.HttpWatch(); _d_arm(w)
+    body = (b"--BB\r\nContent-Disposition: form-data; "
+            b'name="a[#post_render][]"\r\n\r\nx\r\n--BB--\r\n')
+    got = _only(_d_req(w, b"/f", body=body,
+                       ctype=b"multipart/form-data; boundary=BB",
+                       method=b"POST"), "HTTP-116")
+    check("HTTP-116 fires via a multipart part name", len(got) == 1)
+    # 7602 destination inner query
+    w = hw.HttpWatch(); _d_arm(w)
+    got = _only(_d_req(
+        w, b"/node/1/delete?destination=node%3Fq%5B%2523post_render%5D%5B%5D%3Dx"),
+        "HTTP-116")
+    check("HTTP-116 fires on a '#' key in the destination inner query",
+          len(got) == 1 and "destination" in got[0].evidence["carrier"])
+
+
+def test_drupal_d3_negatives():
+    cases = (
+        ("hash in a VALUE not a key", b"/f?a=%23post_render"),
+        ("legit fragment in destination", b"/f?destination=node/5%23comments"),
+        ("double-encoded stays literal", b"/f?%2523post_render=1"),
+        ("legit views filter", b"/f?filter[t][value][0]=a&page=2&sort=title"),
+    )
+    for label, target in cases:
+        w = hw.HttpWatch(); _d_arm(w)
+        check(f"HTTP-116 silent: {label}",
+              not _only(_d_req(w, target), "HTTP-116"))
+    # requires arming
+    w = hw.HttpWatch()
+    check("HTTP-116 silent on an unarmed host",
+          not _only(_d_req(w, b"/f?name[%23post_render][]=x"), "HTTP-116"))
+    # safe_keys config mirrors the site allowlist
+    cfg = hw.replace(hw.WATCH_DEFAULTS, drupal_safe_keys=("#post_render",))
+    w = hw.HttpWatch(cfg=cfg); _d_arm(w)
+    check("HTTP-116 silent when the '#' key is in drupal_safe_keys",
+          not _only(_d_req(w, b"/f?name[%23post_render][]=x"), "HTTP-116"))
+
+
+def test_drupal_d4_placeholder_keys():
+    w = hw.HttpWatch(); _d_arm(w)
+    got = _only(_d_req(
+        w, b"/jsonapi/node/article?filter[t][value][0%20%3Bx]=a"), "HTTP-117")
+    check("HTTP-117 fires on a 9082 value-position key outside grammar",
+          len(got) == 1 and got[0].evidence["cve"] == "CVE-2026-9082")
+    # condition shortcut position
+    w = hw.HttpWatch(); _d_arm(w)
+    got = _only(_d_req(
+        w, b"/jsonapi/x?filter[a][condition][value][x%27y]=1"), "HTTP-117")
+    check("HTTP-117 fires on the condition value position too", len(got) == 1)
+    # integer key is legitimate
+    w = hw.HttpWatch(); _d_arm(w)
+    check("HTTP-117 silent on an integer value key",
+          not _only(_d_req(w, b"/jsonapi/x?filter[t][value][0]=a"), "HTTP-117"))
+
+
+def test_drupal_d4_drupal7_login():
+    w = hw.HttpWatch(); _d_arm(w, major=7)
+    body = b"form_id=user_login&name[0%20or%201]=admin&pass=x"
+    got = _only(_d_req(w, b"/user/login", body=body,
+                       ctype=b"application/x-www-form-urlencoded",
+                       method=b"POST"), "HTTP-117")
+    check("HTTP-117 fires on a Drupalgeddon-1 login-form key",
+          len(got) == 1 and got[0].evidence["cve"] == "CVE-2014-3704")
+    # a normal login (no bracket key) must be silent
+    w = hw.HttpWatch(); _d_arm(w, major=7)
+    body = b"form_id=user_login&name=admin&pass=x"
+    check("HTTP-117 silent on an ordinary Drupal 7 login",
+          not _only(_d_req(w, b"/user/login", body=body,
+                           ctype=b"application/x-www-form-urlencoded",
+                           method=b"POST"), "HTTP-117"))
+
+
+def test_drupal_d5_httpoxy():
+    w = hw.HttpWatch()
+    raw = b"GET / HTTP/1.1\r\nHost: x\r\nProxy: http://evil:3128\r\n\r\n"
+    got = _only(w.feed("hx", "c", "s", 80, raw, True), "HTTP-118")
+    check("HTTP-118 fires on a Proxy header, no arming needed", len(got) == 1)
+    raw = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+    check("HTTP-118 silent without a Proxy header",
+          not _only(w.feed("hy", "c", "s", 80, raw, True), "HTTP-118"))
+
+
+def test_drupal_d6_posture():
+    w = hw.HttpWatch()
+    _d_arm(w)
+    out = _d_resp(w, 200, [(b"Content-Type", b"text/html")],
+                  b"<title>Drupal already installed | Drupal</title>",
+                  path=b"/core/install.php", fid="d6")
+    got = _only(out, "HTTP-119")
+    check("HTTP-119 fires: installer reachable on an installed host",
+          len(got) == 1 and got[0].severity == hw.INFO)
+    # D1 supersedes D6: an installed host serving a FORM is 114, not 119
+    w = hw.HttpWatch(); _d_arm(w)
+    out = _d_resp(w, 200, [(b"Content-Type", b"text/html")],
+                  b'<form id="install-settings-form">x</form>',
+                  path=b"/core/install.php", fid="sup")
+    check("HTTP-119 not emitted when HTTP-114 fires on the same response",
+          _only(out, "HTTP-114") and not _only(out, "HTTP-119"))
+
+
+def test_drupal_d2_escalation():
+    w = hw.HttpWatch(); _d_arm(w)
+    out = _d_req(w, b"/modules/probe.php/core/install.php", fid="esc")
+    check("HTTP-115 base finding is high", _only(out, "HTTP-115")
+          and _only(out, "HTTP-115")[0].severity == hw.HIGH)
+    # same flow, 2xx non-Drupal answer -> critical escalation
+    rsp = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+           b"Content-Length: 3\r\n\r\nxxx")
+    out = w.feed("esc", "10.0.0.9", "10.0.0.2", 80, rsp, False, now=1002.0)
+    got = _only(out, "HTTP-115")
+    check("HTTP-115 escalates to critical when the file executed",
+          got and got[0].severity == hw.CRITICAL)
+
+
+def test_drupal_real_capture():
+    # Real bytes captured from Drupal 11.4.13/11.4.14 on 2026-12-02.
+    import os
+    capdir = os.path.join(os.path.dirname(__file__), "captures", "drupal")
+    if not os.path.isdir(capdir):
+        return                        # captures ship with the lab, skip if absent
+    def rd(n):
+        with open(os.path.join(capdir, n), "rb") as f:
+            return f.read()
+    installed_hdr = rd("inst_root.hdr")
+    already = rd("inst_already.resp")
+    fresh_form = rd("fresh_lang.resp")
+    # Arm from the real installed-root response, then feed the real
+    # already-installed answer -> D6; and the real installer form -> D1.
+    w = hw.HttpWatch()
+    w.feed("rc", "c", "s", 80,
+           b"GET / HTTP/1.1\r\nHost: real\r\n\r\n", True, now=5.0)
+    w.feed("rc", "c", "s", 80, installed_hdr, False, now=5.0)
+    w.feed("rc2", "c", "s", 80,
+           b"GET /core/install.php HTTP/1.1\r\nHost: real\r\n\r\n", True, now=5.0)
+    out = w.feed("rc2", "c", "s", 80, already, False, now=5.0)
+    check("HTTP-119 on real already-installed bytes", _only(out, "HTTP-119"))
+    w.feed("rc3", "c", "s", 80,
+           b"GET /core/install.php HTTP/1.1\r\nHost: real\r\n\r\n", True, now=6.0)
+    out = w.feed("rc3", "c", "s", 80, fresh_form, False, now=6.0)
+    check("HTTP-114 on a real installer form over a real installed host",
+          _only(out, "HTTP-114"))
+
+
+def test_drupal_evidence_discipline():
+    # No rule copies an attacker-chosen VALUE into evidence; names/keys only.
+    w = hw.HttpWatch(); _d_arm(w)
+    got = _only(_d_req(w, b"/f?name[%23post_render][]=SECRETVALUE"), "HTTP-116")
+    blob = repr(got[0].evidence) if got else ""
+    check("HTTP-116 evidence carries no request value",
+          got and "SECRETVALUE" not in blob)
+
+
+def test_drupal_registry():
+    for code, cves in (("HTTP-114", {"CVE-2026-132165", "CVE-2026-136716"}),
+                       ("HTTP-115", {"CVE-2026-132165"}),
+                       ("HTTP-116", {"CVE-2018-7600", "CVE-2018-7602"}),
+                       ("HTTP-117", {"CVE-2026-9082", "CVE-2014-3704"}),
+                       ("HTTP-118", {"CVE-2016-5385"}),
+                       ("HTTP-119", set())):
+        d = hw.FINDING_REGISTRY.get(code)
+        check(f"{code} in registry", d is not None)
+        if d:
+            check(f"{code} CVE set", set(d.cves) == cves)
+            for cv in d.cves:
+                check(f"{code} catalog has {cv}", cv in hw.CVE_CATALOG)
 
 
 if __name__ == "__main__":

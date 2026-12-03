@@ -766,7 +766,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v13). **63 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v14). **69 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1007,6 +1007,28 @@ name-matched field) or `posture`:
   string evades them, and every finding says so; the structural rules stay the backstop.
   CyberStrikeAI's malleable-profile mode carries the implant token in a cookie, which is out of
   reach by design. Ragnar ships none of these tools, so no source is allow-listed.
+- **Drupal tier** (*v14*; `HTTP-114..119`, seven CVEs, five on CISA KEV). A site arms only from headers
+  Drupal itself sends — `X-Drupal-Cache` / `X-Drupal-Dynamic-Cache`, or an installer answer of
+  `Drupal already installed` — keyed on the request `Host` plus the server address, so several sites
+  on one address are told apart; installed evidence is held 24 h and a header-stripping proxy leaves
+  the tier silent rather than guessing. `HTTP-114` (**critical**) — an installed site answering
+  `/core/install.php` with an installer step form (**Fail2Install**, `CVE-2026-132165`, and the
+  steady-reopen shape `CVE-2026-136716`, both KEV); the site's own answer, which a scanner cannot
+  forge, and a fresh not-yet-installed site never fires it. `HTTP-115` (high, critical when the
+  response shows a non-Drupal file ran) — a PHP file executed through the unanchored `.htaccess`
+  exemption for URIs ending `/core/<name>.php` (PATH_INFO), excluding Drupal's real front
+  controllers; it also catches a webshell dropped outside the files directory. `HTTP-116` (high) —
+  **Drupalgeddon** (`CVE-2018-7600` / `CVE-2018-7602`, KEV): a parameter name whose bracket key
+  starts with `#`, which Drupal's `RequestSanitizer` defines as never legitimate; names are decoded
+  exactly as PHP's `parse_str` does (a double-encoded `%2523` stays literal), including the second
+  decode of the `destination` parameter. `HTTP-117` (high) — an array key at a SQL-placeholder
+  position with a byte outside `[A-Za-z0-9_]` (`CVE-2026-9082` on the JSON:API filter values, KEV —
+  it bites only on PostgreSQL, which the wire does not show — and the original Drupageddon
+  `CVE-2014-3704` on Drupal 7 login forms). `HTTP-119` (info, posture) — an installed site's
+  installer answers at all instead of being denied. `HTTP-118` (warn, unarmed) — **httpoxy**
+  (`CVE-2016-5385`): a `Proxy` request header, which no standard client sends and which becomes
+  `HTTP_PROXY` under CGI / FastCGI. `drupal_safe_keys` mirrors a site's own
+  `sanitize_input_safe_keys` setting (empty by default).
 - **Tier F — attack-shaped request bodies** (*v3*; `HTTP-082`, `083`, `085`). Bodies are dechunked
   and parsed as multipart (each part decoded with its declared charset, UTF-8 and the wide
   encodings) or as form / query parameters, so a body any affected server accepts cannot slip past.
@@ -1052,7 +1074,7 @@ standard ports.
 
 **Verdicts**: `attack` (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request,
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
-AI pentest-tool marker, Brotli or
+AI pentest-tool marker, Drupal attack request or reopened installer, Brotli or
 h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
@@ -1064,7 +1086,7 @@ the 6.5 bar, a local-API defect, host configuration rather than wire bytes (the 
 session-handler `CVE-2026-115560`; phpAfterShell `CVE-2026-126714` was here until v5 found its
 wire shape), a free-form OGNL location (Struts
 `CVE-2017-9791` / `CVE-2018-11776` / `CVE-2020-17530`), or another watcher's — so the CVE count never
-quietly overstates. Detector Self-Test runs the engine's 3141-check suite plus smuggling, redaction,
+quietly overstates. Detector Self-Test runs the engine's full suite plus smuggling, redaction,
 WinRM-suppression, Range-boundary, Shellshock / S2-045 / Spring4Shell, ProxyLogon / ProxyShell /
 ToolShell, phpAfterShell / Log4Shell / Text4Shell, Struts / Rack / Axis / SOAP / N-central, ESC8
 and Docker (triad exposure, host-root bind, the Leaky Vessels `..` walk, both AuthZ framings, the
@@ -1077,7 +1099,10 @@ h2c on 2375, replayed with the default ports. v13 adds tool-marker cases (each U
 free-text near-miss, the whole-value XSS token, the implant token never logged, the hourly latch,
 an allow-listed source, IPv6) and Django4Shell cases (disk vs `/vsimem/`, MEM driver and a missing
 key silent, the query carrier), plus pcap legs for an implant check-in over IPv6 with a Hop-by-Hop
-header and a Django admin form.
+header and a Django admin form. v14 adds Drupal cases (Drupalgeddon with the double-encoded and
+unrecognised-site near-misses, IPv6, placeholder keys, PATH_INFO vs the real front controller, a
+reopened vs a fresh installer, the reachable installer, per-site arming) and httpoxy, with pcap legs
+for a Drupal site over IPv6 behind a Hop-by-Hop header and httpoxy over IPv4.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1090,7 +1115,8 @@ header and a Django admin form.
   `builds_seen` and, per build, the daemon and the entitlements its `Solve` was granted (the builds
   HTTP-108 can judge; build ids are left out), `tool_markers_suppressed`, and
   `django_raster_body_truncated` / `django_raster_body_over_cap` (bodies past this module's 1 MiB
-  read, or past Django's own 2.5 MiB limit)
+  read, or past Django's own 2.5 MiB limit), and `drupal` — the installed Drupal sites recognised
+  (`site`, `server`, Drupal `major`)
 
 ### MAC Watch
 **Detection-only** MAC-spoofing + randomization monitor — it *never spoofs or
@@ -2273,6 +2299,23 @@ handshake, yields:
   depends on `StrongCertificateBindingEnforcement` and `CertificateMappingMethods`, which are
   registry state and are never inferred. TLS 1.3 encrypts the client Certificate, so this tier is
   silent there by protocol; no CVE.
+- **SNI name watch — AI pentest frameworks and OAST callbacks *(new in v13)*** — no CVE. Every
+  ClientHello's SNI is matched against **DNS Doctor's register**,
+  `python/dns_doctor_passive/name_register.json` — one file, two readers (DNS Watch's query-name
+  tier and this leg), so the two planes cannot drift; there is no copy in `tls_watch.py`.
+  **`oast_callback_sni`** — **high** (`stage: staged`) for at least one label in front of an OAST
+  suffix (`<id>.oast.pro`, `dnslog.cn`, …): a blind-exploitation payload confirming itself from that
+  host; **info** (`stage: bare`) when the SNI is the service's own name, which is what a person
+  browsing it looks like. **`pentagi_install_sni`** (warn) — PentAGI's default update / support
+  host, exact match only. It catches what the DNS plane cannot: a host resolving over DoH / DoT, and
+  HTTPS-only tool traffic — and with no resolver in between, the source is the host that made the
+  connection. Matching is lowercase, one trailing dot dropped, whole labels (`evil-oast.pro` and
+  `oast.pro.example.com` do not match); entries whose provenance is only `named-as-oast` hedge with
+  `confidence: heuristic`. Each finding carries the register version and date, the matched suffix,
+  the callback label (≤63 bytes), and `ech_present` (with ECH the match is on the outer name the
+  client published). One finding per (source, suffix) per capture, with repeats counted in
+  `details.hits`; a promoted duplicate session keeps it. The result reports `name_watch` (`armed`,
+  `entries`, `as_of`, or the `reason` it did not arm).
 
 **The one hard constraint:** the Certificate message is passively observable
 **only for TLS 1.2 over TCP**. TLS 1.3 encrypts it under the handshake secret and

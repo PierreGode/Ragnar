@@ -17073,6 +17073,20 @@ def _http_analyze(packets, ports):
     # whose Solve it never saw (an unknown grant set is not an empty one). So the
     # result says which builds it could judge and what each was granted; the build
     # ids themselves are opaque tokens and are left out.
+    # v14 Drupal tier. Sites arm from headers Drupal itself sends (X-Drupal-Cache /
+    # X-Drupal-Dynamic-Cache, or an "already installed" installer answer), keyed on the
+    # request Host plus the server address, because one address can host many sites.
+    # The request rules (HTTP-115..117, 119) only judge an installed site, so the card
+    # lists which sites were recognised. drupal_hosts_armed counts responses, not sites.
+    dr_hosts = getattr(getattr(watch, 'drupal_armory', None), 'hosts', None) or {}
+    dr_sites = []
+    for key, ent in sorted(dr_hosts.items()):
+        if (ent or {}).get('installed_at') is None:
+            continue
+        site, _, srv = str(key).partition('|')
+        dr_sites.append({'site': site[:80], 'server': _http_server_label(srv),
+                         'major': (ent or {}).get('major')})
+    drupal = {'installed_sites': len(dr_sites), 'sites': dr_sites[:20]}
     bk_grants = getattr(getattr(watch, 'buildkit_armory', None), 'grants', None) or {}
     buildkit = {'builds_seen': len(bk_grants),
                 'builds': [{'server': _http_server_label(k[0]),
@@ -17098,7 +17112,7 @@ def _http_analyze(packets, ports):
             # walker cap hits - a capped walk is reported, never a silent pass.
             'php_scalar_record_shape': int(st.get('php_scalar_record_shape', 0)),
             'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
-            'docker': docker, 'buildkit': buildkit,
+            'docker': docker, 'buildkit': buildkit, 'drupal': drupal,
             # v13 tier T: each AI pentest-tool marker reports once per (code, source,
             # destination) per hour; the rest of a scan's requests are counted here.
             'tool_markers_suppressed': int(st.get('tool_markers_suppressed', 0)),
@@ -17158,7 +17172,11 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     (ARTEX / norma / HexStrike agent User-Agents, HexStrike's XSS probe token,
     CyberStrikeAI's webshell-manager User-Agent and C2 implant header) and the
     GeoDjango raster disk write (Django4Shell, CVE-2026-124827 / CVE-2026-15307),
-    Brotli block-switch
+    the v14 Drupal tier (installer reopened on an installed site - Fail2Install
+    CVE-2026-132165 / CVE-2026-136716 - the .htaccess PATH_INFO PHP-exec bypass,
+    Drupalgeddon render keys CVE-2018-7600 / CVE-2018-7602, DB-placeholder key
+    injection CVE-2026-9082 / CVE-2014-3704, a reachable installer; see
+    result['drupal']) and httpoxy (CVE-2016-5385), Brotli block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
     CONTINUATION, HPACK, gRPC header and metadata). Dual-stack. HIGH / CRITICAL
@@ -17214,8 +17232,8 @@ def _http_selftest():
     Text4Shell rules, the v7 Struts / Rack / Axis / SOAP / N-central rules, the
     v8 AD CS ESC8 rules, the v9 Docker Engine API tier (including the default
     ports that let it see 2375/4243), the v10 BuildKit gateway entitlement
-    bypass and the v13 AI pentest-tool markers and GeoDjango raster write, each
-    with a near-miss, Brotli arming, the
+    bypass, the v13 AI pentest-tool markers and GeoDjango raster write and the
+    v14 Drupal tier and httpoxy, each with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
     through do_http_watch carrying an IPv6 extension header."""
@@ -17846,6 +17864,75 @@ def _http_selftest():
        and set(hw.FINDING_REGISTRY['HTTP-113'].cves)
        == {'CVE-2026-124827', 'CVE-2026-15307'})
 
+    # v14 Drupal tier. A site arms from headers Drupal itself sends (X-Drupal-Cache /
+    # X-Drupal-Dynamic-Cache), keyed on Host plus server address; the request rules then
+    # judge it. Parameter names are decoded exactly as PHP's parse_str does, so a
+    # double-encoded key stays literal.
+    dr_host = b'drupal.example'
+
+    def dr_watch(server='10.0.0.2', installed=True, host=dr_host):
+        w = hw.HttpWatch()
+        w.feed('dr-arm', '10.0.0.9', server, 80,
+               b'GET / HTTP/1.1\r\nHost: ' + host + b'\r\n\r\n', True, now=1000.0)
+        w.feed('dr-arm', '10.0.0.9', server, 80,
+               b'HTTP/1.1 200 OK\r\nX-Generator: Drupal 11 (https://www.drupal.org)\r\n'
+               + (b'X-Drupal-Cache: HIT\r\nX-Drupal-Dynamic-Cache: MISS\r\n'
+                  if installed else b'') + b'Content-Length: 0\r\n\r\n', False, now=1000.0)
+        return w
+
+    def dr_req(w, target, extra=b'', server='10.0.0.2', client='10.0.0.9'):
+        return w.feed('dr-req', client, server, 80,
+                      b'GET ' + target + b' HTTP/1.1\r\nHost: ' + dr_host + b'\r\n'
+                      + extra + b'\r\n', True, now=1001.0)
+
+    def dr_install(w, body):
+        w.feed('dr-inst', '10.0.0.9', '10.0.0.2', 80,
+               b'GET /core/install.php HTTP/1.1\r\nHost: ' + dr_host + b'\r\n\r\n',
+               True, now=1001.0)
+        return w.feed('dr-inst', '10.0.0.9', '10.0.0.2', 80,
+                      b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d'
+                      b'\r\n\r\n' % len(body) + body, False, now=1001.0)
+
+    def drc(fs):
+        return {(f.code, f.severity) for f in fs
+                if f.code in ('HTTP-114', 'HTTP-115', 'HTTP-116', 'HTTP-117',
+                              'HTTP-118', 'HTTP-119')}
+    geddon = b'/user/register?element_parents=account/mail/%23value&mail[%23post_render][]=x'
+    ck('http116_drupalgeddon_render_key',
+       drc(dr_req(dr_watch(), geddon)) == {('HTTP-116', 'high')}
+       and {'CVE-2018-7600', 'CVE-2018-7602'} <= set(hw.FINDING_REGISTRY['HTTP-116'].cves))
+    ck('http116_double_encoded_and_unarmed_silent',
+       not drc(dr_req(dr_watch(), b'/user/register?mail[%2523post_render][]=x'))
+       and not drc(dr_req(hw.HttpWatch(), geddon)))
+    ck('http116_ipv6_parity',
+       drc(dr_req(dr_watch(server='fd00::2'), geddon, server='fd00::2', client='fd00::9'))
+       == {('HTTP-116', 'high')})
+    ck('http117_placeholder_key_injection',
+       drc(dr_req(dr_watch(), b'/jsonapi/node/article?filter[a][value][0%20;x]=1'))
+       == {('HTTP-117', 'high')}
+       and not drc(dr_req(dr_watch(), b'/jsonapi/node/article?filter[a][value][0]=1')))
+    ck('http115_pathinfo_php_exec',
+       drc(dr_req(dr_watch(), b'/modules/probe.php/core/install.php'))
+       == {('HTTP-115', 'high')}
+       and not drc(dr_req(dr_watch(), b'/index.php/core/install.php')))
+    ck('http118_httpoxy_unarmed',
+       drc(dr_req(hw.HttpWatch(), b'/', b'Proxy: http://203.0.113.9:8080\r\n'))
+       == {('HTTP-118', 'warn')})
+    _form = b'<form id="install-select-language-form">x</form>'
+    ck('http114_installer_reopened_critical',
+       drc(dr_install(dr_watch(), _form)) == {('HTTP-114', 'critical')}
+       and not drc(dr_install(hw.HttpWatch(), _form)))   # a fresh install is not it
+    ck('http119_installer_reachable_posture',
+       drc(dr_install(dr_watch(), b'<title>Drupal already installed | Drupal</title>'))
+       == {('HTTP-119', 'info')})
+    _w = dr_watch()
+    _w.feed('dr-arm2', '10.0.0.9', '10.0.0.2', 80,
+            b'GET / HTTP/1.1\r\nHost: other.example\r\n\r\n', True, now=1000.0)
+    _w.feed('dr-arm2', '10.0.0.9', '10.0.0.2', 80,
+            b'HTTP/1.1 200 OK\r\nX-Drupal-Cache: HIT\r\nContent-Length: 0\r\n\r\n',
+            False, now=1000.0)
+    ck('drupal_sites_armed_per_vhost', len(_w.drupal_armory.hosts) == 2)
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -17888,12 +17975,12 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 63 codes over tiers A-G plus T (tool markers, v13); every
-    # attributed CVE is pinned in the catalog with a score; nothing deferred is also
-    # attributed.
+    # catalog shape: 69 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal
+    # tier sits in F); every attributed CVE is pinned in the catalog with a score;
+    # nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 63
+       len(hw.FINDING_REGISTRY) == 69
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -17988,6 +18075,21 @@ def _http_selftest():
             / Raw(load=tget(b'/beacon', extra=b'X-Implant-Token: pcapImplantToken\r\n')),
             Ether(**em) / IP(src='192.168.1.52', dst='192.168.1.53')
             / TCP(sport=40031, dport=80, flags='PA') / Raw(load=rform(raster())),
+            # v14: an installed Drupal site over IPv6 behind a Hop-by-Hop header (its
+            # own response arms it), then a Drupalgeddon request; plus httpoxy on IPv4.
+            Ether(**em) / IPv6(src='fd00::60', dst='fd00::61') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40040, dport=80, flags='PA')
+            / Raw(load=b'GET / HTTP/1.1\r\nHost: ' + dr_host + b'\r\n\r\n'),
+            Ether(**em) / IPv6(src='fd00::61', dst='fd00::60') / IPv6ExtHdrHopByHop()
+            / TCP(sport=80, dport=40040, flags='PA')
+            / Raw(load=b'HTTP/1.1 200 OK\r\nX-Generator: Drupal 11 (https://www.drupal.org)'
+                       b'\r\nX-Drupal-Cache: HIT\r\nContent-Length: 0\r\n\r\n'),
+            Ether(**em) / IPv6(src='fd00::60', dst='fd00::61') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40041, dport=80, flags='PA')
+            / Raw(load=b'GET ' + geddon + b' HTTP/1.1\r\nHost: ' + dr_host + b'\r\n\r\n'),
+            Ether(**em) / IP(src='192.168.1.54', dst='192.168.1.53')
+            / TCP(sport=40042, dport=80, flags='PA')
+            / Raw(load=b'GET / HTTP/1.1\r\nHost: app\r\nProxy: http://203.0.113.9:8080\r\n\r\n'),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -18034,6 +18136,15 @@ def _http_selftest():
         ck('pcap_http113_django_form',
            any(f['code'] == 'HTTP-113' and f['af'] == 'ipv4' and f['severity'] == 'critical'
                for f in rr.get('findings', [])))
+        ck('pcap_http116_drupalgeddon_ipv6_exthdr',
+           any(f['code'] == 'HTTP-116' and f['af'] == 'ipv6'
+               for f in rr.get('findings', [])))
+        ck('pcap_http118_httpoxy',
+           any(f['code'] == 'HTTP-118' and f['af'] == 'ipv4'
+               for f in rr.get('findings', [])))
+        ck('pcap_drupal_site_reported',
+           (rr.get('drupal') or {}).get('sites')
+           == [{'site': 'drupal.example', 'server': '[fd00::61]:80', 'major': 11}])
         ck('pcap_v13_counters_reported',
            all(k in rr for k in ('tool_markers_suppressed', 'django_raster_body_truncated',
                                  'django_raster_body_over_cap')))
