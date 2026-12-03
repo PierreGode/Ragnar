@@ -741,6 +741,13 @@ if [ -f "$RAGNAR_UNIT" ] && grep -q 'headlessRagnar\.py' "$RAGNAR_UNIT" \
     echo -e "${GREEN}Set RAGNAR_HEADLESS=1 on ragnar.service (protects DPI/HDMI panel).${NC}"
 fi
 
+echo -e "${BLUE}Step 5.5: Ensuring Forseti (forseti-rf, HackRF evil-twin detection)...${NC}"
+# Its own venv (/opt/forseti); installs on first run, upgrades on every update after. Never fatal:
+# the script reports a failure and exits 0 (docs/forseti.md).
+if [ -f "$ragnar_PATH/scripts/install_forseti.sh" ]; then
+    bash "$ragnar_PATH/scripts/install_forseti.sh" || true
+fi
+
 echo -e "${BLUE}Step 6.6: Ensuring hardware watchdog (auto-reboot on hard hang)...${NC}"
 # Unattended / inline devices should reboot fast if the Pi wedges rather than
 # black-holing the link. Enable the BCM watchdog and have systemd pet it.

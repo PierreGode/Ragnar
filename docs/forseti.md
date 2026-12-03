@@ -35,10 +35,29 @@ and the evidence (crystal clusters in ppm, TSF counters).
 
 ## Install
 
+**Ragnar installs and upgrades Forseti on every update.** Each update path runs
+`scripts/install_forseti.sh`: the in-app Update button, `update_ragnar.sh` and
+`scripts/update_ragnar.sh`.
+
+- It installs `forseti-rf` into its own venv, `/opt/forseti`, so Forseti's dependencies never touch
+  Ragnar's system Python. Anything Ragnar already has is reused.
+- It links `forseti` into `/usr/local/bin`.
+- When the version changes, it restarts `forseti-monitor` and `forseti-events` if they're running.
+- A box that is already current costs one PyPI lookup, about 2 s.
+- It never stops an update: a failed install is reported in the update log and the update carries on.
+
+To install it now without waiting for an update:
+
 ```bash
-sudo apt install hackrf
-sudo python3 -m venv /opt/forseti
-sudo /opt/forseti/bin/pip install --pre forseti-rf   # alpha (0.1.0a1): pip skips it without --pre
+sudo bash scripts/install_forseti.sh
+```
+
+**Opt out:** create `/etc/ragnar/no-forseti`, or set `RAGNAR_SKIP_FORSETI=1`.
+
+**Prerequisites:** `hackrf_transfer` comes with the `hackrf` package, which Ragnar already installs for
+the RF Waterfall. Forseti also needs its working directory:
+
+```bash
 sudo mkdir -p /var/lib/forseti /var/log/ragnar
 ```
 
@@ -50,9 +69,9 @@ name:
 
 ```bash
 cd /var/lib/forseti
-sudo /opt/forseti/bin/forseti monitor --channels 1,6,11,36 --db forseti.db --until 2026-12-24T18:15:00Z
-sudo /opt/forseti/bin/forseti analyze --db forseti.db --out /tmp/forseti_enroll --no-plot
-sudo /opt/forseti/bin/forseti enroll --db forseti.db --bssid aa:bb:cc:dd:ee:ff --name "living room AP"
+sudo forseti monitor --channels 1,6,11,36 --db forseti.db --until 2026-12-24T18:15:00Z
+sudo forseti analyze --db forseti.db --out /tmp/forseti_enroll --no-plot
+sudo forseti enroll --db forseti.db --bssid aa:bb:cc:dd:ee:ff --name "living room AP"
 ```
 
 Re-enroll an AP after it has been restarted or replaced: a restarted router can settle 0.1 ppm away

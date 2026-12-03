@@ -204,6 +204,12 @@ if ! pip3 install --break-system-packages --upgrade -r requirements.txt; then
     done < requirements.txt
 fi
 
+echo -e "${BLUE}Step 5.1: Ensuring Forseti (forseti-rf, HackRF evil-twin detection)...${NC}"
+# Its own venv (/opt/forseti); installs on first run, upgrades on every update after. Never fatal.
+if [ -f "$ragnar_PATH/scripts/install_forseti.sh" ]; then
+    bash "$ragnar_PATH/scripts/install_forseti.sh" || true
+fi
+
 echo -e "${BLUE}Step 5.5: Restoring local runtime data...${NC}"
 for file in "${PRESERVE_FILES[@]}"; do
     backup_file="$BACKUP_DIR/$(basename $file)"

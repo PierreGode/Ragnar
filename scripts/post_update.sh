@@ -194,6 +194,15 @@ if [ -f "$REPO/cellular_uplink.py" ]; then
     python3 "$REPO/cellular_uplink.py" install || fail "cellular_uplink.py install reported errors"
 fi
 
+# --- Forseti (forseti-rf) ---------------------------------------------------
+# Install or upgrade Forseti's pip package on every web update, into its own venv /opt/forseti
+# (docs/forseti.md). The script never fails the update; it reports and moves on. Mirrors the CLI
+# updaters (update_ragnar.sh and scripts/update_ragnar.sh).
+if [ -f "$REPO/scripts/install_forseti.sh" ]; then
+    step "Forseti (forseti-rf)"
+    bash "$REPO/scripts/install_forseti.sh" || fail "Forseti install script reported errors"
+fi
+
 # --- permissions ------------------------------------------------------------
 step "permissions"
 chmod +x "$REPO"/*.sh "$REPO"/*.py 2>/dev/null || true
