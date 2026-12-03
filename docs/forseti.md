@@ -1,6 +1,6 @@
 # Forseti: evil twins by the radio's crystal
 
-[Forseti](https://pierregode.github.io/Forseti/) (`pip install forseti-rf`) catches evil-twin access
+[Forseti](https://pierregode.github.io/Forseti/) (`pip install --pre forseti-rf`) catches evil-twin access
 points by something an attacker can't copy: the frequency error of the radio's own quartz crystal.
 
 - An evil twin can copy a network's name and MAC address, but its crystal is off by a different few
@@ -38,7 +38,7 @@ and the evidence (crystal clusters in ppm, TSF counters).
 ```bash
 sudo apt install hackrf
 sudo python3 -m venv /opt/forseti
-sudo /opt/forseti/bin/pip install forseti-rf
+sudo /opt/forseti/bin/pip install --pre forseti-rf   # alpha (0.1.0a1): pip skips it without --pre
 sudo mkdir -p /var/lib/forseti /var/log/ragnar
 ```
 

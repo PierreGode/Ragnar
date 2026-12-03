@@ -225,7 +225,7 @@ DEFAULT_SOURCES = {
     # second WiFi-Defense vantage point.
     'cydsensor': {'label': 'CYD Sensor (2.4 GHz WiFi Defense)',
                   'paths': ['/var/log/ragnar/cydsensor.jsonl']},
-    # Forseti (pip install forseti-rf, a HackRF): evil twins by the radio's crystal, not its MAC.
+    # Forseti (pip install --pre forseti-rf, a HackRF): evil twins by the radio's crystal, not its MAC.
     # `forseti events --jsonl /var/log/ragnar/forseti.jsonl` writes possible/likely/confirmed verdicts
     # with severity medium/high/critical and target = the impersonated BSSID. docs/forseti.md.
     'forseti': {'label': 'Forseti (crystal-fingerprint evil twins, HackRF)',
