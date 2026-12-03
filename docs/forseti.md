@@ -90,7 +90,10 @@ After=network.target
 [Service]
 WorkingDirectory=/var/lib/forseti
 ExecStart=/opt/forseti/bin/forseti monitor --channels 1,6,11,36 --db /var/lib/forseti/forseti.db --keep-hours 24 --workers 2
-Restart=on-failure
+# With two HackRFs attached, add --serial <serial from hackrf_info>: "the first one found" can change after a reboot.
+# always, not on-failure: after 10 failed captures in a row (HackRF unplugged, or busy with the RF
+# Waterfall) the monitor stops cleanly with exit 0, which on-failure would never restart.
+Restart=always
 RestartSec=30
 
 [Install]
@@ -108,7 +111,7 @@ After=forseti-monitor.service
 [Service]
 WorkingDirectory=/var/lib/forseti
 ExecStart=/opt/forseti/bin/forseti events --db /var/lib/forseti/forseti.db --jsonl /var/log/ragnar/forseti.jsonl --analyze --every 300
-Restart=on-failure
+Restart=always
 RestartSec=60
 
 [Install]
