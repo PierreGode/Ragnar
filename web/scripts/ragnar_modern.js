@@ -30480,7 +30480,8 @@ function updateFanView(d) {
     let html = `<div class="pw-tiles">${tiles.map(([l, v, c]) =>
         `<div class="pw-tile"><div class="pw-tile-label">${l}</div><div class="pw-tile-value ${c}">${escapeHtml(v)}</div></div>`).join('')}</div>`;
     html += `<div class="pw-muted">${escapeHtml(d.connected_reason || '')}</div>`;
-    if (d.last_failsafe) {
+    const boost = d.manual && d.manual.boost;
+    if (boost && d.last_failsafe) {
         html += `<div class="pw-warn" style="font-size:13px;margin-top:6px">${escapeHtml(d.last_failsafe.reason)}</div>`;
     }
     const live = document.getElementById('fan-live');
@@ -30503,9 +30504,12 @@ function updateFanView(d) {
     if (testBtn) { testBtn.disabled = !d.has_tach || _fan.busy; }
     const note = document.getElementById('fan-control-note');
     if (note) {
-        note.textContent = manual
-            ? `Manual: fixed at ${d.manual ? d.manual.percent : pct} %. Returns to automatic at ${d.failsafe_c} °C and on reboot.`
-            : 'Automatic: the kernel steps the fan along the curve below. Pick a speed and press Manual to override.';
+        const set = d.manual ? d.manual.percent : pct;
+        note.textContent = !manual
+            ? 'Automatic: the kernel steps the fan along the curve below. Pick a speed and press Manual to override.'
+            : boost
+                ? `Manual ${set} %: running at 100 % until the SoC is below ${d.failsafe_clear_c} °C, then back to ${set} %.`
+                : `Manual: fixed at ${set} %, kept through restarts and reboots until you press Auto. From ${d.failsafe_c} °C it runs at 100 % until the SoC is below ${d.failsafe_clear_c} °C.`;
     }
 
     // Curve
@@ -30541,7 +30545,8 @@ async function _fanPost(url, body, okMsg) {
     try {
         const res = await postAPI(url, body);
         if (res && res.success) {
-            if (okMsg) showNotification(okMsg, 'success');
+            const msg = typeof okMsg === 'function' ? okMsg(res) : okMsg;
+            if (msg) showNotification(msg, 'success');
             _fan.curveKey = null;
             updateFanView(res);
         } else {
@@ -30562,7 +30567,10 @@ function setFanAuto() {
 
 function setFanManual() {
     const percent = Number((document.getElementById('fan-speed') || {}).value || 50);
-    return _fanPost('/api/fan/mode', { mode: 'manual', percent }, `Fan fixed at ${percent} %`);
+    return _fanPost('/api/fan/mode', { mode: 'manual', percent }, res =>
+        res.manual && res.manual.boost
+            ? `Fan set to ${percent} % — at 100 % until the SoC is below ${res.failsafe_clear_c} °C`
+            : `Fan fixed at ${percent} %`);
 }
 
 async function runFanSpinTest() {

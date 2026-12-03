@@ -11,6 +11,7 @@ other board only with `dtoverlay=gpio-fan`.
 - **Endpoints:**
   - `GET /api/fan`: status
   - `POST /api/fan/mode` with `{"mode": "auto"}` or `{"mode": "manual", "percent": 0-100}`
+    (manual is saved and stays on until `{"mode": "auto"}`)
   - `POST /api/fan/test`: spin test
   - `POST /api/fan/curve` with `{"temps": [50, 60, 67.5, 75], "persist": false}` or `{"reset": true}`
 
@@ -52,15 +53,20 @@ curve's trip points.
 **Manual**: pick a speed and press **Manual**. Ragnar sets the CPU thermal zone
 to `mode=disabled` so the governor stops overriding it, then writes the duty.
 Once in manual mode, moving the slider applies the new speed right away.
-Safety:
 
-- A watchdog returns the fan to automatic control and **full speed** if the SoC
-  reaches **75 °C**. The panel shows when this happened. The firmware also
-  throttles the CPU at 85 °C no matter what.
-- Setting a speed below 100 % is refused while the SoC is already at 75 °C.
-- Manual mode is **runtime only**. A reboot restores automatic control, and so
-  does restarting Ragnar after a crash (a marker in `/run` records that Ragnar
-  owns the zone).
+Manual stays on until you press **Auto**:
+
+- The speed is saved in `data/fan_manual.json` and put back when Ragnar starts,
+  so it holds through a Ragnar restart and a reboot. Pressing **Auto** forgets it.
+- A watchdog checks every 3 s and keeps the zone in manual: if anything
+  re-enables it or changes the duty, it sets your speed again.
+- **Hot spells:** from **85 °C** the watchdog runs the fan at **100 %** and
+  stays there until the SoC is back below **80 °C**, then returns to your speed.
+  The mode stays manual the whole time; the panel shows the hot spell while it
+  lasts. Choosing a speed while the SoC is already at 85 °C works the same way:
+  it starts at 100 % and drops to your speed once it has cooled.
+- While Ragnar itself is stopped, the fan holds the last speed it was given and
+  the firmware's own throttling protects the SoC.
 - On the way back to automatic, the fan is set to the step the curve calls for
   at the current temperature. step_wise only changes steps when a trip point is
   crossed, so without this a fan left at 100 % in a cool room would stay there.

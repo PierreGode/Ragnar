@@ -21,8 +21,11 @@ Control, all at runtime (lost on reboot unless noted):
 
 * **Manual speed** — the thermal zone is switched to ``mode=disabled`` so the
   step_wise governor stops overriding us, then ``pwm1`` (or the cooling state)
-  is written. A watchdog thread returns to automatic at ``FAILSAFE_C`` and the
-  firmware still throttles the CPU at 85 °C regardless.
+  is written. Manual stays on until Auto is chosen: the speed is saved and put
+  back when Ragnar starts (after a restart or a reboot). A watchdog thread runs
+  the fan at 100 % from ``FAILSAFE_C`` until the SoC is below
+  ``FAILSAFE_CLEAR_C``, then returns to the chosen speed; it also takes the zone
+  back if anything re-enables it.
 * **Fan curve** — the four ``active`` trip temperatures are writable on the
   Pi 5 kernel; optionally persisted as ``dtparam=fan_tempN=`` in config.txt.
 
@@ -30,23 +33,28 @@ Stdlib only; never raises into the caller. Assumes root (the Ragnar service).
 """
 
 import glob
+import json
 import os
 import re
 import shutil
 import threading
 import time
 
-FAILSAFE_C = 75.0            # manual mode hands back to the kernel at this SoC temp
+FAILSAFE_C = 85.0            # manual mode runs the fan at 100 % from this SoC temp...
+FAILSAFE_CLEAR_C = 80.0      # ...until it is back below this, then the chosen speed again
 _WATCH_S = 3
 _SPIN_S = 3.5
-_MARKER = '/run/ragnar-fan-manual'   # tmpfs: survives a service crash, not a reboot
+# The chosen manual speed, kept across Ragnar restarts and reboots (gitignored).
+_SAVED = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'fan_manual.json')
+_MARKER = '/run/ragnar-fan-manual'   # written by older versions; cleaned up at start
 _BOOT_CFGS = ('/boot/firmware/config.txt', '/boot/config.txt')
 _CFG_MARK = '# Ragnar: fan curve (System tab)'
 # Pi 5 firmware defaults (bcm2712 dts), used when resetting the curve.
 PI5_DEFAULT_TRIPS = [(50.0, 5.0), (60.0, 5.0), (67.5, 5.0), (75.0, 5.0)]
 _TRIP_MIN_C, _TRIP_MAX_C = 30.0, 85.0
 
-_lock = threading.Lock()
+_lock = threading.Lock()      # guards _state / _watch_thread (short holds only)
+_ctl = threading.RLock()      # serialises everything that writes the fan
 _state = {'manual': None, 'failsafe': None, 'spin': None, 'max_rpm': None}
 _watch_thread = None
 
@@ -278,6 +286,7 @@ def status():
         'trips': trips,
         'curve_writable': bool(trips) and all(t['writable'] for t in trips),
         'failsafe_c': FAILSAFE_C,
+        'failsafe_clear_c': FAILSAFE_CLEAR_C,
         'last_failsafe': failsafe,
         'spin_test': spin,
         'persisted_curve': persisted_curve(),
@@ -295,15 +304,64 @@ def _ago(ts):
 # Control: manual speed / automatic
 # --------------------------------------------------------------------------
 
-def _apply_speed(hw, percent):
-    percent = max(0, min(100, int(percent)))
+def _clamp(percent):
+    return max(0, min(100, int(percent)))
+
+
+def _speed_target(hw, percent):
+    """(path, value) that sets ``percent``: pwm1 when there is one, else cur_state."""
+    percent = _clamp(percent)
     h, cdev = hw['hwmon'], hw['cdev']
     if h and os.path.exists(f'{h}/pwm1'):
-        return _write(f'{h}/pwm1', round(percent * 255 / 100))
+        return f'{h}/pwm1', round(percent * 255 / 100)
     mx = _read_int(f'{cdev}/max_state') if cdev else None
     if cdev and mx:
-        return _write(f'{cdev}/cur_state', round(percent * mx / 100))
-    return False
+        return f'{cdev}/cur_state', round(percent * mx / 100)
+    return None, None
+
+
+def _apply_speed(hw, percent):
+    path, value = _speed_target(hw, percent)
+    return bool(path) and _write(path, value)
+
+
+def _speed_is(hw, percent):
+    path, value = _speed_target(hw, percent)
+    return path is not None and _read_int(path) == value
+
+
+def _temp_c(hw):
+    t = _read_int(f"{hw['zone']}/temp") if hw['zone'] else None
+    return None if t is None else t / 1000.0
+
+
+def _load_saved():
+    """The saved manual speed ``{'percent', 'since'}``, or None."""
+    try:
+        with open(_SAVED) as f:
+            d = json.load(f)
+        return {'percent': _clamp(d['percent']), 'since': float(d.get('since') or time.time())}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save(manual):
+    """Persist the manual speed, or forget it with ``None``."""
+    if manual is None:
+        try:
+            os.remove(_SAVED)
+        except OSError:
+            pass
+        return True
+    tmp = _SAVED + '.tmp'
+    try:
+        os.makedirs(os.path.dirname(_SAVED), exist_ok=True)
+        with open(tmp, 'w') as f:
+            json.dump({'percent': manual['percent'], 'since': manual['since']}, f)
+        os.replace(tmp, _SAVED)
+        return True
+    except OSError:
+        return False
 
 
 def _curve_state(hw):
@@ -317,51 +375,65 @@ def _curve_state(hw):
     return sum(1 for t in trips if temp / 1000.0 >= t['temp_c'])
 
 
-def _restore_auto(hw, reason=None):
-    # step_wise only moves on a trip crossing, so handing back a fan pinned at
-    # 100 % in a cool room would leave it there. Start from what the curve says.
-    want = _curve_state(hw)
-    if want is not None:
-        _write(f"{hw['cdev']}/cur_state", want)
-        # pwm-fan skips a cur_state write equal to its cached state, even
-        # when pwm1 was changed behind its back — set the duty too.
-        levels = _cooling_levels()
-        if hw['hwmon'] and levels and want < len(levels):
-            _write(f"{hw['hwmon']}/pwm1", levels[want])
-    ok = _write(f"{hw['zone']}/mode", 'enabled') if hw['zone'] else False
-    try:
-        os.remove(_MARKER)
-    except OSError:
-        pass
-    with _lock:
-        _state['manual'] = None
-        if reason:
-            _state['failsafe'] = {'at': time.time(), 'reason': reason}
-    return ok
+def _restore_auto(hw):
+    with _ctl:
+        # Drop the claim first, so the watchdog never takes the zone back
+        # from under us while it is being re-enabled.
+        with _lock:
+            _state['manual'] = None
+        _save(None)
+        try:
+            os.remove(_MARKER)
+        except OSError:
+            pass
+        # step_wise only moves on a trip crossing, so handing back a fan pinned at
+        # 100 % in a cool room would leave it there. Start from what the curve says.
+        want = _curve_state(hw)
+        if want is not None:
+            _write(f"{hw['cdev']}/cur_state", want)
+            # pwm-fan skips a cur_state write equal to its cached state, even
+            # when pwm1 was changed behind its back — set the duty too.
+            levels = _cooling_levels()
+            if hw['hwmon'] and levels and want < len(levels):
+                _write(f"{hw['hwmon']}/pwm1", levels[want])
+        return _write(f"{hw['zone']}/mode", 'enabled') if hw['zone'] else False
 
 
-def set_manual(percent):
+def _boost_reason(temp_c, percent):
+    return (f'SoC reached {temp_c:.1f} °C: fan at 100 % until it is below '
+            f'{FAILSAFE_CLEAR_C:g} °C, then back to {percent} %.')
+
+
+def _engage(percent, since=None):
+    """Take the zone and hold ``percent``; saved so it survives restarts."""
+    percent = _clamp(percent)
     hw = _hw()
     if not hw['zone'] or not (hw['hwmon'] or hw['cdev']):
         return {'success': False, 'error': 'No controllable fan found.'}
-    temp = _read_int(f"{hw['zone']}/temp")
-    if temp is not None and temp / 1000.0 >= FAILSAFE_C and int(percent) < 100:
-        return {'success': False,
-                'error': f'SoC is at {temp / 1000.0:.1f} °C (≥ {FAILSAFE_C:g} °C); '
-                         'manual speed below 100 % is refused.'}
-    if not _write(f"{hw['zone']}/mode", 'disabled'):
-        return {'success': False, 'error': 'Cannot take over the thermal zone (not root?).'}
-    if not _apply_speed(hw, percent):
-        _restore_auto(hw)
-        return {'success': False, 'error': 'Writing the fan speed failed.'}
-    _write(_MARKER, str(int(percent)))
-    with _lock:
-        _state['manual'] = {'percent': max(0, min(100, int(percent))), 'since': time.time()}
-        _state['failsafe'] = None
+    with _ctl:
+        temp_c = _temp_c(hw)
+        boost = None
+        if temp_c is not None and temp_c >= FAILSAFE_C:
+            boost = {'at': time.time(), 'temp_c': round(temp_c, 1)}
+        if not _write(f"{hw['zone']}/mode", 'disabled'):
+            return {'success': False, 'error': 'Cannot take over the thermal zone (not root?).'}
+        if not _apply_speed(hw, 100 if boost else percent):
+            _restore_auto(hw)
+            return {'success': False, 'error': 'Writing the fan speed failed.'}
+        manual = {'percent': percent, 'since': since or time.time(), 'boost': boost}
+        _save(manual)
+        with _lock:
+            _state['manual'] = manual
+            _state['failsafe'] = ({'at': boost['at'], 'reason': _boost_reason(temp_c, percent)}
+                                  if boost else None)
     _ensure_watchdog()
     st = status()
     st['success'] = True
     return st
+
+
+def set_manual(percent):
+    return _engage(percent)
 
 
 def set_auto():
@@ -376,47 +448,73 @@ def set_auto():
     return st
 
 
+def _watch_tick():
+    """One watchdog pass; False once manual mode is over."""
+    with _ctl:
+        with _lock:
+            manual = _state['manual']
+            if not manual:
+                return False
+            percent, boost = manual['percent'], manual.get('boost')
+        hw = _hw()
+        if not hw['zone']:
+            return True
+        temp_c = _temp_c(hw)
+        if temp_c is not None:
+            if not boost and temp_c >= FAILSAFE_C:
+                boost = {'at': time.time(), 'temp_c': round(temp_c, 1)}
+                with _lock:
+                    _state['failsafe'] = {'at': boost['at'],
+                                          'reason': _boost_reason(temp_c, percent)}
+            elif boost and temp_c < FAILSAFE_CLEAR_C:
+                boost = None
+            with _lock:
+                manual['boost'] = boost
+        # Keep the zone ours and the duty where it belongs, whatever else
+        # touched them (another tool, the driver re-probing).
+        if _read(f"{hw['zone']}/mode") != 'disabled':
+            _write(f"{hw['zone']}/mode", 'disabled')
+        want = 100 if boost else percent
+        if not _speed_is(hw, want):
+            _apply_speed(hw, want)
+        return True
+
+
 def _watchdog():
     global _watch_thread
     while True:
         time.sleep(_WATCH_S)
-        with _lock:
-            manual = _state['manual']
-        if not manual:
-            break
-        hw = _hw()
-        temp = _read_int(f"{hw['zone']}/temp") if hw['zone'] else None
-        if temp is not None and temp / 1000.0 >= FAILSAFE_C:
-            _restore_auto(hw, reason=f'SoC reached {temp / 1000.0:.1f} °C — '
-                                     'handed back to automatic control.')
-            # step_wise ramps one state per poll; jump straight to full speed.
-            _apply_speed(hw, 100)
-            break
-        # Something else re-enabled the zone (another tool, a reboot of the
-        # driver): our manual setting is gone, so stop claiming it.
-        if hw['zone'] and _read(f"{hw['zone']}/mode") == 'enabled':
+        try:
+            alive = _watch_tick()
+        except Exception:   # a bad read must not leave manual mode unguarded
+            alive = True
+        if not alive:
             with _lock:
-                _state['manual'] = None
-            break
-    with _lock:
-        _watch_thread = None
+                if _state['manual']:   # manual set again while we were stopping
+                    continue
+                _watch_thread = None
+            return
 
 
 def _ensure_watchdog():
     global _watch_thread
     with _lock:
-        if _watch_thread and _watch_thread.is_alive():
+        if _watch_thread is not None and _watch_thread.is_alive():
             return
         _watch_thread = threading.Thread(target=_watchdog, name='fan-watchdog', daemon=True)
         _watch_thread.start()
 
 
 def recover():
-    """At startup: a crashed Ragnar must not leave the fan pinned by hand."""
+    """At startup: put the saved manual speed back, or undo a stale takeover."""
+    saved = _load_saved()
+    if saved:
+        return _engage(saved['percent'], since=saved['since'])
     if os.path.exists(_MARKER):
         hw = _hw()
         if hw['zone']:
             _restore_auto(hw)
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -431,19 +529,20 @@ def spin_test():
         return {'success': False, 'error': 'This fan has no tachometer to read.'}
     if not hw['zone']:
         return {'success': False, 'error': 'No thermal zone.'}
-    prev_mode = _read(f"{hw['zone']}/mode")
-    prev_pwm = _read_int(f'{h}/pwm1')
-    if not _write(f"{hw['zone']}/mode", 'disabled'):
-        return {'success': False, 'error': 'Cannot take over the thermal zone (not root?).'}
-    try:
-        _write(f'{h}/pwm1', 255)
-        time.sleep(_SPIN_S)
-        rpm = _read_int(f'{h}/fan1_input') or 0
-    finally:
-        if prev_pwm is not None:
-            _write(f'{h}/pwm1', prev_pwm)
-        if prev_mode != 'disabled':
-            _write(f"{hw['zone']}/mode", 'enabled')
+    with _ctl:
+        prev_mode = _read(f"{hw['zone']}/mode")
+        prev_pwm = _read_int(f'{h}/pwm1')
+        if not _write(f"{hw['zone']}/mode", 'disabled'):
+            return {'success': False, 'error': 'Cannot take over the thermal zone (not root?).'}
+        try:
+            _write(f'{h}/pwm1', 255)
+            time.sleep(_SPIN_S)
+            rpm = _read_int(f'{h}/fan1_input') or 0
+        finally:
+            if prev_pwm is not None:
+                _write(f'{h}/pwm1', prev_pwm)
+            if prev_mode != 'disabled':
+                _write(f"{hw['zone']}/mode", 'enabled')
     res = {'at': time.time(), 'rpm': rpm, 'connected': rpm > 0}
     with _lock:
         _state['spin'] = res

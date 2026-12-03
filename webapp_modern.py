@@ -15478,7 +15478,8 @@ def api_camera_photo_file(name):
 def api_fan_mode():
     """{"mode": "auto"} or {"mode": "manual", "percent": 0-100}.
 
-    Manual is runtime-only and hands back to automatic at the failsafe temp.
+    Manual is saved and stays on (restarts and reboots included) until
+    {"mode": "auto"}; at the failsafe temp the fan runs at 100 % until it cools.
     """
     try:
         import fan_tools
@@ -33053,9 +33054,15 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
         https_port: HTTPS port (default: None, uses port+443-80 if SSL enabled)
     """
     try:
-        # A manual fan speed left behind by a crashed run must not stick.
+        # Put back the manual fan speed chosen before a restart/reboot (or
+        # undo a stale takeover left by an older version).
         import fan_tools
-        fan_tools.recover()
+        res = fan_tools.recover()
+        if res is not None:
+            if res.get('success'):
+                logger.info(f"Fan: manual {(res.get('manual') or {}).get('percent')} % restored")
+            else:
+                logger.warning(f"Fan: could not restore manual speed: {res.get('error')}")
     except Exception as e:
         logger.debug(f"Fan recover skipped: {e}")
     try:

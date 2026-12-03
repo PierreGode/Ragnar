@@ -4,6 +4,15 @@
 
 ### 2026-12-03
 
+#### fix(fan): manual fan speed stays manual — saved through restarts and reboots; failsafe 85 °C
+*branch `fix/fan-manual-stays`*
+
+- **Manual stays manual** until you press **Auto**. The chosen speed is saved (`data/fan_manual.json`) and put back when Ragnar starts, so a Ragnar restart or a reboot no longer drops the fan back to automatic.
+- **Failsafe 75 → 85 °C, and it no longer leaves manual mode.** From 85 °C the watchdog runs the fan at 100 % until the SoC is back below 80 °C, then returns to the chosen speed. Before, reaching 75 °C switched the fan to automatic for good, so a box running warm (73 °C here at 40 %) kept falling out of manual. Choosing a speed while already at 85 °C is accepted and starts at 100 %.
+- The watchdog also takes the zone back if anything re-enables it or changes the duty, and all fan writes (manual, auto, spin test, watchdog) are serialised so they can't interleave.
+- **Validation:** 6 new tests on a fake Pi 5 sysfs tree (save + restore after restart, hot-spell boost with 80–85 °C hysteresis, manual accepted while hot, zone take-back, Auto forgets the saved speed, legacy `/run` marker cleaned up); 13/13 green; five code mutations each caught. Live on the Pi 5 dev box: set 40 % → restarted Ragnar → manual 40 % restored ("Fan: manual 40 % restored" in the journal); re-enabling `thermal_zone0` by hand was taken back to manual within one watchdog tick.
+- **Docs:** [fan.md › Control](fan.md#control), [README (root)](../README.md)
+
 #### feat(net): HTTP Watch v16 — WordPress core tier (pagename traversal, REST batch desync, Comment2Shell)
 *branch `feature/http-watch-v16`*
 
