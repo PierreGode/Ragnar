@@ -120,7 +120,7 @@ if ! python3 -c 'import openai' 2>/dev/null; then
     step "openai SDK (AI features)"
     PIP_ARGS="--break-system-packages"
     pip3 install --help 2>/dev/null | grep -q -- '--break-system-packages' || PIP_ARGS=""
-    pip3 install $PIP_ARGS --ignore-installed "openai>=2.0.0" || fail "could not install openai (AI features show a clear message until it is)"
+    pip3 install $PIP_ARGS --ignore-installed "openai>=2.0.0,<3" || fail "could not install openai (AI features show a clear message until it is)"
 fi
 
 # --- flask-socketio self-heal (web terminal) --------------------------------

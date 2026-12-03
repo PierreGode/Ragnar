@@ -354,7 +354,7 @@ fi
 # every update if it is missing. Cheap no-op when already present.
 if ! python3 -c 'import openai' 2>/dev/null; then
     echo -e "  Ensuring the openai SDK (AI Insights / self-hosted endpoints)..."
-    pip3 install --break-system-packages --ignore-installed "openai>=2.0.0" >/dev/null 2>&1 \
+    pip3 install --break-system-packages --ignore-installed "openai>=2.0.0,<3" >/dev/null 2>&1 \
         || echo -e "  ${YELLOW}!${NC} Could not install openai (AI features will show a clear message until it is)"
 fi
 
