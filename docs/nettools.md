@@ -766,7 +766,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v14). **69 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v16). **74 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1029,6 +1029,25 @@ name-matched field) or `posture`:
   (`CVE-2016-5385`): a `Proxy` request header, which no standard client sends and which becomes
   `HTTP_PROXY` under CGI / FastCGI. `drupal_safe_keys` mirrors a site's own
   `sanitize_input_safe_keys` setting (empty by default).
+- **WordPress core tier** (*v16*; `HTTP-120..124`, five CVEs, four on CISA KEV). Armed by path and field
+  grammar — each trigger is already WordPress-specific, so sites that strip `X-Generator` are covered;
+  REST rules match both `/wp-json/<route>` and `?rest_route=/<route>`, and parameters are read in
+  WordPress's own order and decoded as PHP does. Each rule inverts the WordPress patch that fixed it.
+  `HTTP-120` (**critical**) — a `pagename` value that, run through WordPress's own pipeline
+  (`parse_str` → `wp_basename` → `sanitize_title_for_query` → `urldecode`), reaches the page-template
+  include as a path `validate_file()` refuses (`CVE-2026-87902`, KEV): exactly a double-encoded
+  traversal — single-encoded dies in `wp_basename`, and a lone trailing `../` the fixed code allows
+  does not fire. `HTTP-121` — a REST `batch/v1` member whose `path` PHP's `parse_url` rejects,
+  followed by another member, so every later request runs under the wrong handler
+  (`CVE-2026-63030`, KEV; high, critical when a nested batch or `author_exclude` is among the shifted
+  members), or a non-integer `author_exclude` on any `/wp/v2/` route (`CVE-2026-60137`, KEV; warn).
+  `HTTP-122` — any request under `wp-content/upgrade/`, which WordPress never fetches over HTTP
+  (`CVE-2026-119977`, KEV): **critical** for `setup-config.php`, high for other `.php`, warn for a
+  listing; `wp_upgrade_dirs` covers a relocated `wp-content`. `HTTP-123` (warn, posture) — an
+  XML-RPC `system.multicall` carrying two or more `pingback.ping` members, the shape WordPress 7.1.4
+  made inert. `HTTP-124` (high) — **Comment2Shell** (`CVE-2026-93485`): a comment whose blockquote
+  `cite` value holds a raw CR or LF, scanned with kses's own tag boundary (a `>` ends the tag, so a
+  newline after it is inert; a tab does not fire). Over h2c only the target-carried legs apply.
 - **Tier F — attack-shaped request bodies** (*v3*; `HTTP-082`, `083`, `085`). Bodies are dechunked
   and parsed as multipart (each part decoded with its declared charset, UTF-8 and the wide
   encodings) or as form / query parameters, so a body any affected server accepts cannot slip past.
@@ -1074,7 +1093,7 @@ standard ports.
 
 **Verdicts**: `attack` (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request,
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
-AI pentest-tool marker, Drupal attack request or reopened installer, Brotli or
+AI pentest-tool marker, Drupal or WordPress attack request, reopened Drupal installer, Brotli or
 h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
@@ -1102,7 +1121,11 @@ key silent, the query carrier), plus pcap legs for an implant check-in over IPv6
 header and a Django admin form. v14 adds Drupal cases (Drupalgeddon with the double-encoded and
 unrecognised-site near-misses, IPv6, placeholder keys, PATH_INFO vs the real front controller, a
 reopened vs a fresh installer, the reachable installer, per-site arming) and httpoxy, with pcap legs
-for a Drupal site over IPv6 behind a Hop-by-Hop header and httpoxy over IPv4.
+for a Drupal site over IPv6 behind a Hop-by-Hop header and httpoxy over IPv4. v16 adds WordPress
+cases (the double-encoded vs single-encoded pagename, an unparseable vs a clean REST batch on both
+route forms, integer vs non-integer `author_exclude`, the three upgrade-path grades, one vs two
+pingbacks, a cite newline vs a tab and a `>`-truncated tag, IPv6), with pcap legs for Comment2Shell
+over IPv6 behind a Hop-by-Hop header and the upgrade `setup-config.php` request over IPv4.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
