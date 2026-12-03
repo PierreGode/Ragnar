@@ -1592,9 +1592,9 @@ print('SUCCESS: Set shared_config.json epd_type to $EPD_VERSION')
 
     # Install OpenAI package separately for root (since service runs as root)
     log "INFO" "Installing OpenAI package for root user..."
-    sudo pip3 install --break-system-packages --ignore-installed "openai>=2.0.0" || {
+    sudo pip3 install --break-system-packages --ignore-installed "openai>=2.0.0,<3" || {
         log "WARNING" "Failed to install openai package for root. AI features may not work."
-        log "WARNING" "You can install it manually later with: sudo pip3 install --break-system-packages --ignore-installed openai>=2.0.0"
+        log "WARNING" "You can install it manually later with: sudo pip3 install --break-system-packages --ignore-installed 'openai>=2.0.0,<3'"
     }
 
     # Install cryptography package for authentication and database encryption

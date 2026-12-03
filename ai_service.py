@@ -19,11 +19,11 @@ except Exception:  # noqa: BLE001 — SDK optional
     # module must still succeed so the non-LLM helpers (normalize_base_url, the
     # endpoint discovery/listing routes) keep working; real AI calls raise a
     # clear, actionable error instead of a 500. Heal with the Ragnar updater or
-    # `pip install "openai>=2.0.0"`.
+    # `pip install "openai>=2.0.0,<3"`.
     OpenAI = None
 
 _OPENAI_MISSING_MSG = ("The 'openai' package is not installed — run the Ragnar "
-                       "updater, or: pip install 'openai>=2.0.0'.")
+                       "updater, or: pip install 'openai>=2.0.0,<3'.")
 
 from logger import Logger
 from env_manager import EnvManager, load_env
