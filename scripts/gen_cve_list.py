@@ -11,16 +11,41 @@ network_diagnostics.py) and classifies it:
   active     — an ACTIVE check in the BLE pentest action (it transmits)
   ui         — named only in a web card's prose
 
+Shorthand lists are expanded: a range (CVE-2017-6736..6744), number suffixes
+(CVE-2022-24805/24809/24810, CVE-2022-24805/07/09, CVE-2014-7169 / -6277) and
+year-qualified follow-ons (CVE-2026-9082/2014-3704). See expand_cves().
+
+Each CVE is also checked against CISA's Known Exploited Vulnerabilities (KEV)
+catalog. The generator downloads the current catalog and keeps a copy in
+scripts/cisa_kev.json; when the download fails, or with --offline, it uses that
+copy. Commit the copy together with docs/CVE.md.
+
 Run from the repo root after porting a module:  python3 scripts/gen_cve_list.py
+                                    (no network):  python3 scripts/gen_cve_list.py --offline
 """
+import argparse
 import collections
+import json
 import os
 import re
 import subprocess
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'docs', 'CVE.md')
 CVE_RE = re.compile(r'CVE-(\d{4})-(\d{4,})')
+# One follow-on item of a shorthand list, right after a CVE ID or a previous item:
+# '..' or '/' then either a year-qualified ID (2014-3704) or a bare number (24809,
+# -6277, 07). A full CVE-prefixed ID after the '/' is left to CVE_RE, which finds it
+# anyway. Commas are not list separators here: prose like "CVE-2020-0601, 2020"
+# would otherwise mint IDs.
+CVE_TAIL_RE = re.compile(r'\s*(\.\.|/)\s*'
+                         r'(?:(\d{4})-(\d{4,})(?!\d)|-?(\d{1,7})(?![\d-]))')
+CVE_RANGE_MAX = 20   # a wider '..' span is not a CVE range; ignore it
+
+KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
+KEV_PAGE = 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
+KEV_CACHE = os.path.join(ROOT, 'scripts', 'cisa_kev.json')
 
 # Whole-file owners.
 FILE_OWNERS = {
@@ -205,6 +230,10 @@ FILE_CONTEXT_CVES = {
                             # v13: the GeoDjango VRT SSRF, named in the Django4Shell
                             # catalog notes as staying out on attacker latitude.
                             'CVE-2026-87890'},
+    # Arista Guard: the Cisco NX-OS CVE-2024-20399 is named only in CVE-2026-7473's
+    # catalog note ("exactly as ciscoguard carries CVE-2024-20399 at 6.0"), to
+    # explain the exploited-override rule. Cisco Guard detects it; Arista does not.
+    'python/aristaguard.py': {'CVE-2024-20399'},
     'python/httpwatch_selftest.py': {'CVE-2026-41417', 'CVE-2026-115560',
                                      'CVE-2021-27065', 'CVE-2021-31207',
                                      'CVE-2021-34523', 'CVE-2022-41082',
@@ -412,6 +441,95 @@ def deferred_span(lines):
     return -1, -1
 
 
+def expand_cves(line):
+    """Every CVE ID a line names, with shorthand lists spelled out.
+
+    CVE-2017-6736..6744 yields 6736 through 6744; CVE-2022-24805/24809/24810 and
+    CVE-2022-24805/09/10 yield each ID (a shorter number replaces the tail of the
+    previous one); CVE-2014-7169 / -6277 yields both; CVE-2026-9082/2014-3704
+    yields an ID from each year. A number longer than the one before it ends the
+    list, so a following year or count is never read as an ID.
+    """
+    for m in CVE_RE.finditer(line):
+        year, num = m.groups()
+        yield m.group(0)
+        pos = m.end()
+        while True:
+            t = CVE_TAIL_RE.match(line, pos)
+            if not t:
+                break
+            sep, q_year, q_num, suffix = t.groups()
+            if q_year:
+                if sep == '..':
+                    break
+                year, num = q_year, q_num
+                yield f'CVE-{year}-{num}'
+            else:
+                if len(suffix) > len(num):
+                    break
+                full = num[:len(num) - len(suffix)] + suffix
+                if sep == '..':
+                    lo, hi = int(num), int(full)
+                    if not 0 < hi - lo <= CVE_RANGE_MAX:
+                        break
+                    for k in range(lo + 1, hi + 1):
+                        yield f'CVE-{year}-{k:0{len(num)}d}'
+                else:
+                    yield f'CVE-{year}-{full}'
+                num = full
+            pos = t.end()
+
+
+def load_kev(offline=False):
+    """The KEV catalog as (cves, ransomware, catalog_version, source note).
+
+    Downloads the current catalog unless offline, and refreshes KEV_CACHE when it
+    is newer. Falls back to KEV_CACHE when the download fails. Returns empty sets
+    and version None when neither is available.
+    """
+    cached = None
+    if os.path.exists(KEV_CACHE):
+        with open(KEV_CACHE, encoding='utf-8') as fh:
+            cached = json.load(fh)
+    fresh = None
+    if not offline:
+        try:
+            req = urllib.request.Request(KEV_URL, headers={'User-Agent': 'ragnar-cve-index'})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                feed = json.load(resp)
+            vulns = feed['vulnerabilities']
+            fresh = {
+                'source': KEV_URL,
+                'catalogVersion': feed.get('catalogVersion'),
+                'dateReleased': feed.get('dateReleased'),
+                'cves': sorted({v['cveID'] for v in vulns}, key=cve_sort_key),
+                'knownRansomwareCampaignUse': sorted(
+                    {v['cveID'] for v in vulns
+                     if v.get('knownRansomwareCampaignUse') == 'Known'}, key=cve_sort_key),
+            }
+        except Exception as exc:  # noqa: BLE001 - any failure falls back to the copy
+            print(f'KEV download failed ({exc.__class__.__name__}: {exc}); '
+                  f'using {os.path.relpath(KEV_CACHE, ROOT)}')
+    data, note = cached, 'saved copy'
+    if fresh and (not cached or fresh != cached):
+        with open(KEV_CACHE, 'w', encoding='utf-8') as fh:
+            json.dump(fresh, fh, indent=0)
+            fh.write('\n')
+        data, note = fresh, 'downloaded'
+    elif fresh:
+        note = 'downloaded, unchanged'
+    if not data:
+        print('no KEV catalog available: KEV status left out of docs/CVE.md')
+        return set(), set(), None, 'unavailable'
+    return (set(data['cves']), set(data['knownRansomwareCampaignUse']),
+            data.get('catalogVersion'), note)
+
+
+def cve_sort_key(cve):
+    y, n = CVE_RE.match(cve).groups()
+    return int(y), int(n)
+
+
 def html_card(lines, i):
     for j in range(i, -1, -1):
         m = re.search(r'<h3[^>]*>([^<]+)', lines[j])
@@ -444,8 +562,7 @@ def collect():
                     owner = m.group(1) or m.group(2)
                 # A top-level comment is the banner of the NEXT definition.
                 cur = nxt[i] if l.startswith('#') else owner
-            for m in CVE_RE.finditer(l):
-                cve = m.group(0)
+            for cve in expand_cves(l):
                 if cve in IGNORED_CVES:
                     continue
                 mentions[cve].append(l)
@@ -493,6 +610,13 @@ def classify(pairs):
 
 
 def main():
+    ap = argparse.ArgumentParser(description='Regenerate docs/CVE.md.')
+    ap.add_argument('--offline', action='store_true',
+                    help='do not download the CISA KEV catalog; use scripts/cisa_kev.json')
+    args = ap.parse_args()
+    kev, ransomware, kev_version, kev_note = load_kev(args.offline)
+    has_kev = kev_version is not None
+
     owners, mentions = collect()
     rows = []
     for cve, pairs in owners.items():
@@ -502,12 +626,23 @@ def main():
     rows.sort()
     counts = collections.Counter(r[3] for r in rows)
     by_year = collections.Counter(r[0] for r in rows)
-    by_det = collections.defaultdict(list)
+    by_det = collections.defaultdict(list)       # every CVE the detector names
+    det_detected = collections.defaultdict(list)  # the ones it detects
     for r in rows:
         for d in r[4]:
             by_det[d].append(r[2])
+            if r[3] == 'detected':
+                det_detected[d].append(r[2])
         for d in r[5]:
             by_det[d].append(r[2])
+    kev_rows = [r for r in rows if r[2] in kev]
+    kev_detected = [r for r in kev_rows if r[3] == 'detected']
+    kev_ransom = [r for r in kev_detected if r[2] in ransomware]
+
+    def kev_cell(cve):
+        if cve not in kev:
+            return ''
+        return 'yes (ransomware)' if cve in ransomware else 'yes'
 
     status_label = {'detected': 'detected', 'context': 'context only',
                     'active': 'active check', 'ui': 'card text only'}
@@ -538,6 +673,14 @@ def main():
     if counts['ui']:
         w(f'- **{counts["ui"]}** card text only: named in a detector card\'s description as '
           'related context, not detected')
+    if has_kev:
+        line = (f'- **{len(kev_detected)}** detected CVEs are on CISA\'s '
+                f'[Known Exploited Vulnerabilities]({KEV_PAGE}) (KEV) catalog, '
+                f'**{len(kev_ransom)}** of them with known ransomware use')
+        others = len(kev_rows) - len(kev_detected)
+        if others:
+            line += f'; {others} more KEV CVEs are named but not detected'
+        w(line + f' (catalog version {kev_version})')
     w(f'- Range **{rows[0][2]}** → **{max(rows, key=lambda r: (r[0], r[1]))[2]}**')
     w('')
     w('| Year | CVEs |')
@@ -547,26 +690,59 @@ def main():
     w('')
     w('## By detector')
     w('')
-    w('| Detector | CVEs |')
-    w('|---|---|')
-    for d in sorted(by_det, key=str.lower):
-        w(f'| {d} | {len(by_det[d])} |')
+    if has_kev:
+        w('*CVEs* counts every CVE the detector names, including context; *Detected* the '
+          'ones it identifies on the wire; *KEV* the detected ones on the CISA KEV catalog.')
+        w('')
+        w('| Detector | CVEs | Detected | KEV |')
+        w('|---|---|---|---|')
+        for d in sorted(by_det, key=str.lower):
+            w(f'| {d} | {len(by_det[d])} | {len(det_detected[d])} | '
+              f'{sum(c in kev for c in det_detected[d])} |')
+    else:
+        w('| Detector | CVEs |')
+        w('|---|---|')
+        for d in sorted(by_det, key=str.lower):
+            w(f'| {d} | {len(by_det[d])} |')
     w('')
+    if has_kev:
+        w('## CISA KEV')
+        w('')
+        w(f'Every CVE in this index that is on the [KEV catalog]({KEV_PAGE}) (catalog version '
+          f'{kev_version}). *Ransomware* marks known use in ransomware campaigns.')
+        w('')
+        w('| CVE | Name | Status | Ransomware | Detector(s) |')
+        w('|---|---|---|---|---|')
+        for y, n, cve, status, dets, ctx, name in kev_rows:
+            link = f'[{cve}](https://nvd.nist.gov/vuln/detail/{cve})'
+            w(f'| {link} | {name} | {status_label[status]} | '
+              f'{"yes" if cve in ransomware else ""} | {", ".join(dets) or "—"} |')
+        w('')
     w('## All CVEs')
     w('')
     w('*Name* is the well-known attack or bug name where one exists. *Status* is the strongest '
-      'evidence class across all detectors.')
+      'evidence class across all detectors.' + (' *KEV* marks a CVE on the CISA KEV catalog.'
+                                                if has_kev else ''))
     w('')
-    w('| CVE | Name | Status | Detector(s) | Also named as context by |')
-    w('|---|---|---|---|---|')
+    if has_kev:
+        w('| CVE | Name | Status | KEV | Detector(s) | Also named as context by |')
+        w('|---|---|---|---|---|---|')
+    else:
+        w('| CVE | Name | Status | Detector(s) | Also named as context by |')
+        w('|---|---|---|---|---|')
     for y, n, cve, status, dets, ctx, name in rows:
         link = f'[{cve}](https://nvd.nist.gov/vuln/detail/{cve})'
-        w(f'| {link} | {name} | {status_label[status]} | {", ".join(dets) or "—"} | '
+        kev_col = f' {kev_cell(cve)} |' if has_kev else ''
+        w(f'| {link} | {name} | {status_label[status]} |{kev_col} {", ".join(dets) or "—"} | '
           f'{", ".join(ctx) or "—"} |')
     w('')
     with open(OUT, 'w', encoding='utf-8') as fh:
         fh.write('\n'.join(o))
     print(f'wrote {OUT}: {len(rows)} CVEs', dict(counts))
+    if has_kev:
+        print(f'KEV ({kev_note}, catalog {kev_version}): {len(kev_detected)} detected, '
+              f'{len(kev_ransom)} with known ransomware use, '
+              f'{len(kev_rows) - len(kev_detected)} named but not detected')
 
 
 if __name__ == '__main__':

@@ -4,14 +4,17 @@
 
 ### 2026-12-03
 
-#### [#1132](https://github.com/PierreGode/Ragnar/pull/1132) — docs(credits): rewrite CREDITS.md so the numbers match the CVE index, with CISA KEV coverage
-*branch `docs/credits-cleanup` · 2 files*
+#### [#1132](https://github.com/PierreGode/Ragnar/pull/1132) — docs(credits): rewrite CREDITS.md so the numbers match the CVE index; the index now tracks CISA KEV and expands shorthand CVE lists
+*branch `docs/credits-cleanup` · 6 files*
 
-- **Stale numbers fixed.** The page said "two CISA KEV entries"; 61 detected CVEs are on KEV (17 with known ransomware use), and 13 more are named as context. Also corrected: the year spread (57 / 70 / 56 / 90 for 2023–2026, not 56 / 63 / 49 / 66), the Detector Self-Test (62 suites, not 52), the watcher count (about 50, not ~40), and the "October 2026" counts footnote.
-- **New: a CISA KEV coverage table**, by detector, checked against the CISA catalog of 2026-12-03. It notes that SNMP Watch detects the Cisco SNMP RCE range CVE-2017-6736..6744, which the index records under its first ID.
-- **New: a "Named, not detected" table** that breaks the 84 context CVEs down by detector with the reason for each. Previously they were listed in one long parenthetical.
-- **Restructured.** Sections are now grouped by plane and describe what each watcher detects today, so the "v3 adds… v4 adds…" history that left older numbers at the top of a section is gone. Version history stays in this log. Added coverage the page never mentioned: Zerologon, the inetutils telnetd CVEs (CVE-2026-24061, KEV; CVE-2026-32746), CDP Watch's two UDLD CVEs. Every CVE the old page named is still on it.
-- **Docs:** [CREDITS.md](CREDITS.md)
+- **CVE index generator (`scripts/gen_cve_list.py`):**
+  - **CISA KEV.** Every CVE is checked against the KEV catalog. The generator downloads the current catalog and keeps a copy in `scripts/cisa_kev.json`; if the download fails, or with `--offline`, it uses that copy. `docs/CVE.md` gains a KEV line in the summary, a *Detected* and a *KEV* column in the by-detector table, a **CISA KEV** section, and a KEV column in the full list.
+  - **Shorthand lists expanded.** `CVE-2017-6736..6744` and `CVE-2022-24805/24809/24810` (also `/07/09/10`, ` / -6277`, `/2014-3704`) now count every ID they name. Before, only the first was counted. Across the tree this adds exactly the 10 IDs SNMP Watch detects and nothing else; commas are not treated as list separators, so prose cannot create IDs.
+  - **Arista Guard no longer gets credit for the Cisco CVE-2024-20399.** It names that CVE only in a catalog note; it now shows as context there, and Cisco Guard still detects it.
+- **CVE index 529 / 436 → 539 / 446** (named / detected). **68** detected CVEs are on KEV (17 with known ransomware use), and 13 more are named as context (catalog 2026.12.03).
+- **CREDITS.md rewritten.** The page said "two CISA KEV entries"; it now has a KEV coverage table by detector, cross-checked against the generated list. Also corrected: the year spread, the Detector Self-Test (62 suites, not 52), the watcher count (about 50, not ~40), and the stale "October 2026" footnote. A new **Named, not detected** table breaks the 84 context CVEs down by detector, with the reason for each. Sections are grouped by plane and describe current coverage instead of a "v3 adds… v4 adds…" changelog. Zerologon, the inetutils telnetd CVEs and CDP Watch's two UDLD CVEs are now on the page. Every CVE the old page named is still there.
+- **Validation:** expansion unit cases (ranges, suffixes, year-qualified follow-ons, a too-wide range, a longer number ending the list, commas ignored); old-vs-new index diff shows exactly the 10 added SNMP rows and the CVE-2024-20399 move, nothing removed; online, repeat and `--offline` runs give identical output; a refused connection and an HTML reply both fall back to the saved copy without touching it; with no copy and `--offline`, KEV is left out and the rest is unchanged.
+- **Docs:** [CREDITS.md](CREDITS.md), [CVE index](CVE.md), [README (root)](../README.md)
 
 #### feat(net): HTTP Watch v16 — WordPress core tier (pagename traversal, REST batch desync, Comment2Shell)
 *branch `feature/http-watch-v16`*
