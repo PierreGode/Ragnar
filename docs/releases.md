@@ -4,6 +4,15 @@
 
 ### 2026-12-03
 
+#### [#1132](https://github.com/PierreGode/Ragnar/pull/1132) — docs(credits): rewrite CREDITS.md so the numbers match the CVE index, with CISA KEV coverage
+*branch `docs/credits-cleanup` · 2 files*
+
+- **Stale numbers fixed.** The page said "two CISA KEV entries"; 61 detected CVEs are on KEV (17 with known ransomware use), and 13 more are named as context. Also corrected: the year spread (57 / 70 / 56 / 90 for 2023–2026, not 56 / 63 / 49 / 66), the Detector Self-Test (62 suites, not 52), the watcher count (about 50, not ~40), and the "October 2026" counts footnote.
+- **New: a CISA KEV coverage table**, by detector, checked against the CISA catalog of 2026-12-03. It notes that SNMP Watch detects the Cisco SNMP RCE range CVE-2017-6736..6744, which the index records under its first ID.
+- **New: a "Named, not detected" table** that breaks the 84 context CVEs down by detector with the reason for each. Previously they were listed in one long parenthetical.
+- **Restructured.** Sections are now grouped by plane and describe what each watcher detects today, so the "v3 adds… v4 adds…" history that left older numbers at the top of a section is gone. Version history stays in this log. Added coverage the page never mentioned: Zerologon, the inetutils telnetd CVEs (CVE-2026-24061, KEV; CVE-2026-32746), CDP Watch's two UDLD CVEs. Every CVE the old page named is still on it.
+- **Docs:** [CREDITS.md](CREDITS.md)
+
 #### feat(net): HTTP Watch v16 — WordPress core tier (pagename traversal, REST batch desync, Comment2Shell)
 *branch `feature/http-watch-v16`*
 
