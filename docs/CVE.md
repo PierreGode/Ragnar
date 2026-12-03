@@ -10,8 +10,8 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **524** distinct CVE IDs
-- **431** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **529** distinct CVE IDs
+- **436** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **84** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
@@ -42,7 +42,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 57 |
 | 2024 | 70 |
 | 2025 | 56 |
-| 2026 | 85 |
+| 2026 | 90 |
 
 ## By detector
 
@@ -66,7 +66,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 |
 | EIGRP Watch | 3 |
 | FTP Watch | 3 |
-| HTTP Watch | 86 |
+| HTTP Watch | 91 |
 | ICMP Watch | 3 |
 | IGMP / MLD Watch | 3 |
 | IPsec / IKE Watch | 5 |
@@ -598,6 +598,8 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2026-53275](https://nvd.nist.gov/vuln/detail/CVE-2026-53275) |  | detected | IGMP / MLD Watch | — |
 | [CVE-2026-54121](https://nvd.nist.gov/vuln/detail/CVE-2026-54121) | Certighost | detected | RPC / NetLogon Watch | — |
 | [CVE-2026-56719](https://nvd.nist.gov/vuln/detail/CVE-2026-56719) |  | detected | MikroTik Guard | — |
+| [CVE-2026-60137](https://nvd.nist.gov/vuln/detail/CVE-2026-60137) | WordPress author_exclude SQLi (wp2shell chain) | detected | HTTP Watch | — |
+| [CVE-2026-63030](https://nvd.nist.gov/vuln/detail/CVE-2026-63030) | WordPress REST batch desync (wp2shell) | detected | HTTP Watch | — |
 | [CVE-2026-67276](https://nvd.nist.gov/vuln/detail/CVE-2026-67276) | MikroTrick SSH key forgery (RouterOS) | detected | MikroTik Guard | — |
 | [CVE-2026-67281](https://nvd.nist.gov/vuln/detail/CVE-2026-67281) |  | detected | MikroTik Guard | — |
 | [CVE-2026-69205](https://nvd.nist.gov/vuln/detail/CVE-2026-69205) |  | detected | HTTP Watch | — |
@@ -613,15 +615,18 @@ detector works is in [nettools.md](nettools.md).
 | [CVE-2026-86207](https://nvd.nist.gov/vuln/detail/CVE-2026-86207) |  | context only | HTTP Watch | — |
 | [CVE-2026-86218](https://nvd.nist.gov/vuln/detail/CVE-2026-86218) |  | context only | HTTP Watch | — |
 | [CVE-2026-87890](https://nvd.nist.gov/vuln/detail/CVE-2026-87890) |  | context only | HTTP Watch | — |
+| [CVE-2026-87902](https://nvd.nist.gov/vuln/detail/CVE-2026-87902) | WordPress pagename template traversal | detected | HTTP Watch | — |
 | [CVE-2026-89028](https://nvd.nist.gov/vuln/detail/CVE-2026-89028) |  | detected | MikroTik Guard | — |
 | [CVE-2026-90436](https://nvd.nist.gov/vuln/detail/CVE-2026-90436) |  | detected | HTTP Watch | — |
 | [CVE-2026-93345](https://nvd.nist.gov/vuln/detail/CVE-2026-93345) |  | context only | BGP Path Watch | — |
+| [CVE-2026-93485](https://nvd.nist.gov/vuln/detail/CVE-2026-93485) | WordPress Comment2Shell stored XSS | detected | HTTP Watch | — |
 | [CVE-2026-102019](https://nvd.nist.gov/vuln/detail/CVE-2026-102019) |  | detected | RIP Watch | — |
 | [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/CVE-2026-109618) |  | detected | HTTP Watch | — |
 | [CVE-2026-109619](https://nvd.nist.gov/vuln/detail/CVE-2026-109619) |  | detected | HTTP Watch | — |
 | [CVE-2026-111497](https://nvd.nist.gov/vuln/detail/CVE-2026-111497) |  | detected | HTTP Watch | — |
 | [CVE-2026-114938](https://nvd.nist.gov/vuln/detail/CVE-2026-114938) |  | detected | HTTP Watch | — |
 | [CVE-2026-115560](https://nvd.nist.gov/vuln/detail/CVE-2026-115560) |  | context only | HTTP Watch | — |
+| [CVE-2026-119977](https://nvd.nist.gov/vuln/detail/CVE-2026-119977) | WordPress upgrade staging race | detected | HTTP Watch | — |
 | [CVE-2026-124827](https://nvd.nist.gov/vuln/detail/CVE-2026-124827) | Django4Shell (GeoDjango RasterField file write) | detected | HTTP Watch | — |
 | [CVE-2026-126714](https://nvd.nist.gov/vuln/detail/CVE-2026-126714) |  | detected | HTTP Watch | — |
 | [CVE-2026-132165](https://nvd.nist.gov/vuln/detail/CVE-2026-132165) | Drupal Fail2Install installer reopen | detected | HTTP Watch | — |

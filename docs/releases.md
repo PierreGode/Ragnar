@@ -2,6 +2,21 @@
 
 ## Releases
 
+### 2026-12-03
+
+#### feat(net): HTTP Watch v16 — WordPress core tier (pagename traversal, REST batch desync, Comment2Shell)
+*branch `feature/http-watch-v16`*
+
+- **HTTP Watch v16** (engine re-vendored, 69 → 74 codes) adds a **WordPress core** tier — five CVEs, **four on CISA KEV** — armed by path and field grammar (no fingerprint, so sites that strip `X-Generator` are covered; both `/wp-json/<route>` and `?rest_route=` forms). Each rule inverts the WordPress patch that fixed it:
+  - `HTTP-120` (critical) — a `pagename` that reaches the page-template include as a path `validate_file()` refuses: exactly a double-encoded traversal (`CVE-2026-87902`, KEV).
+  - `HTTP-121` — a REST `batch/v1` member whose path PHP cannot parse, shifting every later request onto the wrong handler (`CVE-2026-63030`, KEV; high, critical when chained), or a non-integer `author_exclude` (`CVE-2026-60137`, KEV; warn).
+  - `HTTP-122` — any request under `wp-content/upgrade/`, which WordPress never fetches over HTTP (`CVE-2026-119977`, KEV): critical for `setup-config.php`, high for other `.php`, warn for a listing.
+  - `HTTP-123` (warn, posture) — an XML-RPC `system.multicall` carrying two or more pingbacks.
+  - `HTTP-124` (high) — **Comment2Shell** (`CVE-2026-93485`): a comment whose blockquote `cite` holds a raw line break, scanned with kses's own tag boundary.
+- **CVE index 524 / 431 → 529 / 436** (named / detected).
+- **Validation:** vendored self-test 3453/3453; conformance 933/933 (the Drupal RequestSanitizer parity row skips without a Drupal vendor tree); dual-stack parity 714/714; cross-check 1650/1650 with 21 environment skips — before `mbstring` was installed the same tier reported 1376/1376 while the WordPress oracle was crashing, i.e. 274 checks silently never ran; reported upstream; bite **346/346** — every injected regression is caught, including #94 (the .NET `CheckHostName` bare-IPv6 case that escaped in v9–v14, now covered by the drop's own tests). The WordPress oracles run against real WordPress 7.1.0 / 7.1.1 source; they need PHP's `mbstring` (without it WordPress takes a fallback path the oracle never loads, and the oracle crashes), so `php8.4-mbstring` was installed on the dev box. Adapter suite 132 → 141 scenarios (each rule with its near-misses, both REST route forms, IPv6, and pcap legs for Comment2Shell over IPv6 behind a Hop-by-Hop header and the upgrade `setup-config.php` request over IPv4); three engine mutations (the HTTP-122 grading, the pingback threshold, kses's tag boundary) are each caught. Live on loopback with a real `tcpdump` capture: the five shapes raised exactly `HTTP-120` / `121` / `122` / `123` / `124`, and ordinary WordPress requests stayed silent. All HTTP Watch scenarios green; the aggregate Detector Self-Test's only failure is the known DNS ASN-lookup issue (a timed-out `dig` parsed as ASN 100), unrelated to this change.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-02
 
 #### feat(net): HTTP Watch v14 — Drupal tier (Drupalgeddon, Fail2Install) + httpoxy; TLS Watch v13 — SNI name watch

@@ -292,6 +292,27 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
         _f("HTTP-119", "drupal_installer_reachable", "F", INFO, POSTURE,
            "An installed Drupal host answers /core/install.php instead of "
            "denying it (installer not blocked)"),
+        # ---- WordPress core tier (W1-W4) ---------------------------------
+        _f("HTTP-120", "wp_template_pagename_traversal", "F", CRITICAL, EXACT,
+           "A pagename value reaches get_page_template() as a path "
+           "validate_file() refuses (double-encoded traversal)",
+           ["CVE-2026-87902"]),
+        _f("HTTP-121", "wp_rest_batch_desync", "F", HIGH, EXACT,
+           "A REST batch member whose path PHP cannot parse desyncs the "
+           "request/handler arrays, or a non-integer author_exclude",
+           ["CVE-2026-63030", "CVE-2026-60137"]),
+        _f("HTTP-122", "wp_upgrade_staging_request", "F", HIGH, SHAPE,
+           "A request for a path under wp-content/upgrade/, which nothing in "
+           "WordPress ever fetches over HTTP",
+           ["CVE-2026-119977"]),
+        _f("HTTP-123", "wp_xmlrpc_multicall_pingback", "F", WARN, POSTURE,
+           "An XML-RPC system.multicall carrying two or more pingback.ping "
+           "members, the shape WordPress 7.1.4 made inert"),
+        # ---- WordPress core tier (W5) ------------------------------------
+        _f("HTTP-124", "wp_comment_blockquote_attr_newline", "F", HIGH, EXACT,
+           "A comment submission carrying a blockquote start tag with a CR or "
+           "LF inside its cite attribute value (Comment2Shell)",
+           ["CVE-2026-93485"]),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -508,6 +529,98 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "Python and others. HTTP-118 is the generic signal: no "
                 "standard client sends a Proxy header. Not in CISA KEV "
                 "(checked 2026-12-02).",
+    },
+    # ---- WordPress core tier (HTTP-120..123) -------------------------
+    # All four are in the CISA KEV catalogue. The sandbox could not reach the
+    # KEV JSON or NVD directly, so KEV dates and scores come from the vendor
+    # advisories and multiple independent write-ups read on 2026-12-02; where
+    # sources disagreed the disagreement is recorded rather than averaged.
+    "CVE-2026-87902": {
+        "score": 8.1,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": True, "kev_added": "2026-09-25", "kev_due": "2026-09-28",
+        "cwe": "CWE-22",
+        "note": "Unauthenticated page-template file inclusion, conditional "
+                "RCE. 8.1 is the CVSS v3.1 base; the same advisories give a "
+                "CVSS v4 score of 9.2, which is the figure the preflight "
+                "carried. Also filed as CWE-98 (PHP include). Affects 4.7.0 "
+                "through 7.1.1, fixed in 7.1.2 and backported across every "
+                "maintained branch. HTTP-120 inverts the 7.1.2 guard: "
+                "get_page_template() now requires 0 === "
+                "validate_file($pagename_decoded) before using the decoded "
+                "name, and 7.1.2 adds a second layer, "
+                "_wp_is_template_path_allowed(), inside locate_template().",
+    },
+    "CVE-2026-63030": {
+        "score": 9.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": True, "kev_added": "2026-07-21",
+        "alias": "wp2shell", "cwe": "CWE-436",
+        "note": "The REST batch endpoint built $requests and $matches in "
+                "lockstep but skipped $matches for a member whose path failed "
+                "wp_parse_url, so every later member ran under the handler "
+                "matched for the one after it. Fixed in 7.0.2 (and 6.9.5) by "
+                "the single line $matches[] = $single_request, plus a second "
+                "guard making serve_request() refuse a fresh top-level cycle "
+                "while a dispatch is in flight. One early write-up scored it "
+                "7.5; the vendor advisory and the rest say 9.8 Critical.",
+    },
+    "CVE-2026-60137": {
+        "score": 5.9,
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "kev": True, "kev_added": "2026-07-21", "cwe": "CWE-89",
+        "below_bar_because_chained_to": "CVE-2026-63030",
+        "note": "WP_Query sanitised author__not_in with absint() only when it "
+                "was already an array; a scalar was imploded raw into "
+                "post_author NOT IN (...). Fixed in 7.0.2 by routing every "
+                "value through wp_parse_id_list(). 5.9 is the published v3.1 "
+                "base - below the suite's usual bar, but it is in KEV and is "
+                "the second half of the wp2shell chain, so it rides HTTP-121 "
+                "as the lower-severity trigger. The preflight carried 7.5, "
+                "which no source supports.",
+    },
+    "CVE-2026-119977": {
+        "score": 8.1, "vector": None, "vector_unpublished": True,
+        "kev": True, "kev_added": "2026-11-03", "cwe": "CWE-362",
+        "note": "During a core update WordPress extracted the release into a "
+                "predictable staging directory under wp-content/upgrade/, "
+                "where the package's own wp-admin/setup-config.php was "
+                "web-reachable and ran as a second, unauthenticated "
+                "installer. Affects 2.7.0 through 7.1.3; fixed in 7.1.4, "
+                "which gives the working directory a random suffix via "
+                "get_working_dir_name() and keeps a silencing index.php in "
+                "place (confirmed by reading 7.1.1/7.1.2/7.1.3 without it "
+                "and 7.1.4/7.1.5 with it). No CVSS vector was published. "
+                "HTTP-122 reports the attempt, which is all the wire shows - "
+                "winning the race is not visible.",
+    },
+    "CVE-2026-93485": {
+        "score": 7.1,
+        # The preflight and the write-ups published only the first five
+        # metrics of the v3.1 vector (AV:N/AC:L/PR:N/UI:R/S:C); the impact
+        # triad was not published, so it is not invented here. The string is
+        # stored exactly as published and flagged partial.
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C",
+        "vector_partial": True,
+        "kev": False, "cwe": "CWE-79",
+        "alias": "Comment2Shell",
+        "note": "Unauthenticated stored XSS in wpautop(). An anonymous "
+                "comment keeps a blockquote with a cite attribute through "
+                "the comment kses set; a raw CR or LF inside the quoted cite "
+                "value survives kses and reaches wpautop, whose "
+                "'|<p><blockquote([^>]*)>|i' regex stops at the '>' of the "
+                "' <!-- wpnl --> ' placeholder that wp_replace_in_html_tags "
+                "injects for the newline, inserting '><p>' inside the cite "
+                "value and spilling following markup into the tag. Chains to "
+                "admin session hijack and RCE when an admin views the "
+                "comment (hence UI:R, S:C). Affects 4.7 through 7.1.0; fixed "
+                "in 7.1.1 by a one-line regex that skips quoted strings: "
+                "'!<p><blockquote((?:[^>\"\\']|\"[^\"]*\"|\\'[^\\']*\\')*)>!i'. "
+                "Confirmed as the ONLY change on the comment render path "
+                "(kses.php, comment.php, comment-template.php byte-identical "
+                "7.1.0->7.1.1) and measured against both trees under PHP 8.3 "
+                "in the sandbox on 2026-12-03. Not in KEV; public PoC exists. "
+                "7.1 is the published v3.1 base.",
     },
     "CVE-2024-23653": {
         "score": 9.8,
@@ -2167,6 +2280,10 @@ class WatchConfig:
     # keeps. Empty by default; a site that allows some '#' keys mirrors them
     # here so the rule does not fire on its own legitimate traffic.
     drupal_safe_keys: Tuple[str, ...] = ()
+    # HTTP-122: extra directories to treat like wp-content/upgrade/ when a
+    # site relocates wp-content via WP_CONTENT_DIR. Each is matched
+    # case-insensitively against the normalised request path.
+    wp_upgrade_dirs: Tuple[str, ...] = ()
 
 
 WATCH_DEFAULTS = WatchConfig()
@@ -9879,6 +9996,868 @@ def check_httpoxy_proxy(msg: ParsedMessage,
     return [make_finding("HTTP-118", ev, flow=flow_id)]
 
 
+# ---------------------------------------------------------------------------
+# WordPress core tier (HTTP-120..123)
+# ---------------------------------------------------------------------------
+# Every rule inverts a condition read from the WordPress source and measured
+# against WordPress's own functions running under PHP 8.3, in the sandbox on
+# 2026-12-02: the 7.1.2 get_page_template guard (W1), the 7.0.2
+# serve_batch_request_v1 and author__not_in fixes (W2), the 7.1.5
+# get_working_dir_name hardening (W3) and the 7.1.5 pingback_processed guard
+# (W4). Nothing here matches an attacker-chosen payload: each rule reads a
+# fixed core field, a route or a request path, so the rejected signature
+# engine stays rejected.
+#
+# Decoding follows PHP, not Go or Python convention. Query strings and
+# urlencoded bodies are form-decoded ONCE. JSON follows json_decode: keys are
+# case-sensitive and the last duplicate wins, which is what json.loads does -
+# so docker_go_field's case folding is deliberately NOT reused here.
+
+WP_UPGRADE_DIR = b"wp-content/upgrade/"
+WP_SETUP_CONFIG = b"setup-config.php"
+# The two spellings every WordPress REST route answers on. A rule covering
+# one leaves the other open, so both are always read.
+WP_RESTROUTE_PREFIX = b"/wp-json/"
+WP_RESTROUTE_PARAM = b"rest_route"
+WP_BATCH_ROUTE = b"batch/v1"
+WP_V2_PREFIX = b"wp/v2/"
+# W5 carriers: the unauthenticated comment endpoint and the REST comments
+# route (both REST spellings handled by wp_rest_route).
+WP_COMMENTS_POST = b"wp-comments-post.php"
+WP_COMMENTS_ROUTE = b"wp/v2/comments"
+# author_exclude is schema-typed "array of integer", so a legitimate client
+# can only ever send digits, separators and whitespace.
+WP_AUTHOR_EXCLUDE_OK = re.compile(rb"\A[0-9+,\-\s]*\Z")
+# sanitize_title_with_dashes, query context, in source order.
+_WP_PCT_OCTET = re.compile(r"%([a-fA-F0-9][a-fA-F0-9])")
+_WP_PCT_RESTORE = re.compile(r"---([a-fA-F0-9][a-fA-F0-9])---")
+_WP_ENTITY = re.compile(r"&.+?;", re.S)
+_WP_NOT_ALLOWED = re.compile(r"[^%a-z0-9 _-]")
+_WP_WS = re.compile(r"\s+")
+_WP_DASHES = re.compile(r"-+")
+_WP_TAGS = re.compile(r"<[^>]*>")
+# wp_normalize_path: collapse a run of slashes that has something before it.
+_WP_DUP_SLASH = re.compile(r"(?<=.)/+")
+
+
+def wp_normalize_path(path: str) -> str:
+    """wp_normalize_path(), minus the stream-wrapper split.
+
+    Backslashes become forward slashes, repeated slashes collapse (except a
+    leading pair, which has nothing before it to anchor the lookbehind), and
+    a Windows drive letter is upper-cased. A batch path or template name
+    never carries a stream wrapper, so that branch is left out.
+    """
+    p = path.replace("\\", "/")
+    p = _WP_DUP_SLASH.sub("/", p)
+    if len(p) > 1 and p[1] == ":":
+        p = p[:1].upper() + p[1:]
+    return p
+
+
+def wp_validate_file(file: str) -> int:
+    """validate_file() from wp-includes/functions.php, ported exactly.
+
+    This is the gate WordPress 7.1.2 added in front of the decoded template
+    name, so a non-zero return is precisely what the patch refuses. Note what
+    it ALLOWS: a single '../' at the very end returns 0, and so does a bare
+    '..' with no slash. Firing on "any '..' segment" would therefore report
+    values the vendor's own fix permits, which is why the rule uses this
+    function instead.
+    """
+    if file == "":
+        return 0
+    f = wp_normalize_path(file)
+    if f == "../":
+        return 1
+    if f.count("../") > 1:
+        return 1
+    if "../" in f and not f.endswith("../"):
+        return 1
+    if len(f) > 1 and f[1] == ":":
+        return 2
+    return 0
+
+
+def wp_basename(path: str) -> str:
+    """wp_basename(): urlencode, fold %2F/%5C to '/', basename, urldecode.
+
+    The encode-then-fold dance is why a SINGLE-encoded traversal dies here
+    (its separators are real '/' after the form decode, so basename strips
+    everything before the last one) while a DOUBLE-encoded one survives (its
+    separators are still %xx text, and urlencode turns the '%' into '%25', so
+    the uppercase '%2F' str_replace never matches).
+    """
+    enc = urllib.parse.quote(path, safe="")
+    enc = enc.replace("%2F", "/").replace("%5C", "/")
+    # PHP basename() strips trailing slashes before taking the last segment,
+    # so "y/" -> "y", not "". Measured against the real wp_basename.
+    enc = enc.rstrip("/")
+    base = enc.rsplit("/", 1)[-1]
+    return urllib.parse.unquote(base)
+
+
+def wp_utf8_uri_encode(s: str, length: int = 200) -> str:
+    """utf8_uri_encode(): percent-encode non-ASCII, bounded by *length*.
+
+    Only non-ASCII is encoded, and every byte of a multibyte character is
+    >= 0x80, so this can never manufacture a '.' or a '/' - which is why a
+    non-ASCII slug cannot become a traversal.
+    """
+    out: List[str] = []
+    used = 0
+    for ch in s:
+        if ord(ch) < 128:
+            if used + 1 > length:
+                break
+            out.append(ch)
+            used += 1
+        else:
+            enc = "".join("%%%02x" % b for b in ch.encode("utf-8"))
+            if used + len(enc) > length:
+                break
+            out.append(enc)
+            used += len(enc)
+    return "".join(out)
+
+
+def wp_sanitize_title_for_query(title: str) -> str:
+    """sanitize_title_for_query() -> sanitize_title_with_dashes, query context.
+
+    The 'save'-only branch is skipped, as WordPress skips it here. Two steps
+    decide W1: valid %xx octets are carried through intact, and then every
+    literal '.' becomes '-' while every character outside [%a-z0-9 _-] - the
+    literal '/' included - is deleted. So a traversal can only reach the
+    include as percent-encoded octets; literal dots and slashes never survive.
+    """
+    t = _WP_TAGS.sub("", title)
+    t = _WP_PCT_OCTET.sub(r"---\1---", t)
+    t = t.replace("%", "")
+    t = _WP_PCT_RESTORE.sub(r"%\1", t)
+    t = wp_utf8_uri_encode(t.lower(), 200)
+    t = t.lower()
+    t = _WP_ENTITY.sub("", t)
+    t = t.replace(".", "-")
+    t = _WP_NOT_ALLOWED.sub("", t)
+    t = _WP_WS.sub("-", t)
+    t = _WP_DASHES.sub("-", t)
+    return t.strip("-")
+
+
+def wp_pagename_pipeline(field_value: str) -> Dict[str, Any]:
+    """The whole WordPress pagename path, from form-decoded field to verdict.
+
+    *field_value* is the value as PHP would hold it in $_POST/$_GET, i.e.
+    already form-decoded once. Returns the two intermediate values, whether
+    get_page_template() would add a decoded candidate at all, and what
+    validate_file() says about it.
+    """
+    step2 = wp_sanitize_title_for_query(wp_basename(field_value))
+    step3 = urllib.parse.unquote(step2)
+    differs = step3 != step2
+    return {
+        "step2": step2,
+        "step3": step3,
+        "differs": differs,
+        "validate_file": wp_validate_file(step3),
+        # 7.1.1 builds this unconditionally when differs; 7.1.2 also requires
+        # validate_file() == 0.
+        "template": ("page-%s.php" % step3) if differs else None,
+    }
+
+
+# The parse_url failure verdict, ported from PHP's own ext/standard/url.c
+# (php_url_parse_ex2) rather than guessed, and measured against php-cli over
+# an 8,924-input differential corpus with zero false positives and zero
+# recall gap. The failure paths in url.c are unchanged across PHP 7.4 - 8.4
+# (the only diffs in that span are a zend_bool -> bool rename, a
+# php_replace_controlchars rename applied after parsing, and empty
+# query/fragment allocation in 8.0), so this verdict is version-stable over
+# every PHP minor WordPress 7.x supports (its floor is 7.4).
+def _wp_port_ok(ps):
+    i=0
+    if i<len(ps) and ps[i] in "+-": i+=1
+    j=i
+    while j<len(ps) and ps[j].isdigit(): j+=1
+    if j==i: return False
+    try: v=int(ps[:j])
+    except ValueError: return False
+    return 0<=v<=65535
+def _wp_authority_fails(auth):
+    e=len(auth)
+    for sep in "/?#":
+        k=auth.find(sep)
+        if k>=0: e=min(e,k)
+    auth=auth[:e]
+    at=auth.rfind("@")
+    if at>=0: auth=auth[at+1:]
+    if len(auth)>=2 and auth.startswith("[") and auth.endswith("]"): return False
+    i=auth.rfind(":")
+    if i>=0:
+        ps=auth[i+1:]
+        if len(ps)>5: return True
+        if len(ps)>0 and not _wp_port_ok(ps): return True
+        host=auth[:i]
+    else:
+        host=auth
+    return host==""
+def _wp_port_shaped(rest):
+    j=0
+    while j<len(rest) and rest[j].isdigit(): j+=1
+    return 0<j<6 and (j==len(rest) or rest[j]=="/")
+def _wp_port_tail_fails(whole, rest):
+    """A port-shaped tail, as PHP's parse_port then parse_host treat it.
+
+    An out-of-range value is an immediate failure. A valid one sets the port
+    and parsing continues into parse_host on the UNADVANCED string, where the
+    userinfo is stripped at the last '@' and the host runs up to the last
+    ':'. An empty host there is the failure.
+    """
+    j=0
+    while j<len(rest) and rest[j].isdigit(): j+=1
+    if not _wp_port_ok(rest[:j]): return True
+    t=whole
+    for sep in "/?#":
+        k=t.find(sep)
+        if k>=0: t=t[:k]
+    at=t.rfind("@")
+    if at>=0: t=t[at+1:]
+    i=t.rfind(":")
+    host=t[:i] if i>=0 else t
+    return host==""
+def php_parse_url_fails(p: str) -> bool:
+    if p.startswith("//"): return _wp_authority_fails(p[2:])
+    if p.startswith("/"):  return False
+    c=p.find(":")
+    if c<0: return False
+    prefix=p[:c]
+    # PHP's scheme char test allows alnum, '+', '.', '-' with no requirement
+    # that the first character be a letter, so '..' counts as a scheme.
+    is_scheme=(c>0 and all(ch.isalnum() or ch in "+-." for ch in prefix))
+    rest=p[c+1:]
+    if is_scheme:
+        if rest[:2]=="//": return _wp_authority_fails(rest[2:])
+        # A port-shaped tail is read as a port even behind a scheme.
+        if _wp_port_shaped(rest): return _wp_port_tail_fails(p, rest)
+        return False
+    qh=min([i for i in (p.find("?"),p.find("#")) if i>=0] or [len(p)])
+    if rest and c<qh:
+        if _wp_port_shaped(rest): return _wp_port_tail_fails(p, rest)
+        return False
+    # A bare trailing colon after a non-scheme prefix reaches just_path; only
+    # a colon at index 0 with nothing after it is the empty-scheme failure.
+    return c==0 and rest==""
+
+
+def wp_parse_url_fails(path: str) -> bool:
+    """wp_parse_url(): the placeholder rewrite, then the parse_url verdict.
+
+    A batch member path normally starts with one '/', which the rewrite turns
+    into 'placeholder://placeholder/...' - an authority that always parses. So
+    a failure means the member carried something stranger than a route.
+    """
+    if path.startswith("//"):
+        rewritten = "placeholder:" + path
+    elif path.startswith("/"):
+        rewritten = "placeholder://placeholder" + path
+    else:
+        rewritten = path
+    return php_parse_url_fails(rewritten)
+
+
+def wp_rest_route(target: bytes) -> Optional[bytes]:
+    """The REST route a request addresses, in either spelling, or None.
+
+    Both forms are read because the batch endpoint answers on both and a rule
+    covering one of them leaves the other open.
+    """
+    q = target.find(b"?")
+    path = target[:q] if q >= 0 else target
+    query = target[q + 1:] if q >= 0 else b""
+    low = path.lower()
+    i = low.find(WP_RESTROUTE_PREFIX)
+    if i >= 0:
+        return path[i + len(WP_RESTROUTE_PREFIX):].strip(b"/")
+    for pair in query.split(b"&"):
+        name, _, value = pair.partition(b"=")
+        if name == WP_RESTROUTE_PARAM:
+            return urldecode(value).strip(b"/")
+    return None
+
+
+def wp_param_values(name: bytes, msg: ParsedMessage, body: bytes,
+                    body_ctype: bytes, parts: Sequence[MultipartPart],
+                    target: bytes) -> List[Tuple[str, str]]:
+    """(carrier, value) for one parameter, in WP::parse_request's own order.
+
+    WP::parse_request reads $_POST before $_GET, so a request carrying the
+    field twice is judged on the POST copy first. Values are form-decoded
+    once, as PHP does.
+    """
+    out: List[Tuple[str, str]] = []
+
+    def add(carrier: str, raw: bytes) -> None:
+        out.append((carrier, urldecode(raw).decode("latin-1", "replace")))
+
+    if body and body_ctype == b"application/x-www-form-urlencoded":
+        for pair in body.split(b"&"):
+            n, _, v = pair.partition(b"=")
+            if urldecode(n) == name:
+                add("body", v)
+    for p in (parts or ()):
+        if p.name is not None and p.filename is None and p.name == name:
+            out.append(("multipart", (p.content or b"").decode(
+                "latin-1", "replace")))
+    q = target.find(b"?")
+    if q >= 0:
+        for pair in target[q + 1:].split(b"&"):
+            n, _, v = pair.partition(b"=")
+            if urldecode(n) == name:
+                add("query", v)
+    return out
+
+
+def check_wp_pagename_traversal(
+        msg: ParsedMessage, body: bytes, body_ctype: bytes,
+        parts: Sequence[MultipartPart], target: bytes,
+        flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-120: a pagename that reaches the include as a traversal."""
+    if msg.kind != "request":
+        return []
+    for carrier, value in wp_param_values(b"pagename", msg, body, body_ctype,
+                                          parts, target):
+        if not value:
+            continue
+        r = wp_pagename_pipeline(value)
+        # The 7.1.2 condition, inverted: a decoded candidate is built AND
+        # validate_file() refuses it.
+        if r["differs"] and r["validate_file"] != 0:
+            ev = {
+                "carrier": carrier,
+                "parameter": "pagename",
+                "after_sanitize": r["step2"][:160],
+                "after_urldecode": r["step3"][:160],
+                "validate_file": r["validate_file"],
+                "template_candidate": (r["template"] or "")[:160],
+                "note": "A pagename value survives wp_basename and "
+                        "sanitize_title_for_query as percent-encoded octets, "
+                        "then urldecode turns it into a path validate_file() "
+                        "refuses - exactly the candidate WordPress 7.1.2 "
+                        "added that check to block. Literal dots and slashes "
+                        "cannot reach here (the sanitizer dashes and strips "
+                        "them), so a double-encoded traversal is the only "
+                        "shape that fires.",
+            }
+            return [make_finding("HTTP-120", ev, flow=flow_id)]
+    return []
+
+
+def wp_json_body(body: bytes, body_ctype: bytes) -> Any:
+    """json_decode() semantics: case-sensitive keys, last duplicate wins.
+
+    json.loads matches PHP here, so no folding helper is involved; the Docker
+    tier's case-folding field lookup must not be reused for WordPress.
+    """
+    if not body or b"json" not in body_ctype.lower():
+        return None
+    try:
+        return json.loads(body.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return None
+
+
+def wp_batch_members(body: bytes, body_ctype: bytes) -> List[Dict[str, Any]]:
+    """The batch members, from a JSON body or the urlencoded bracket form."""
+    doc = wp_json_body(body, body_ctype)
+    if isinstance(doc, dict) and isinstance(doc.get("requests"), list):
+        return [m for m in doc["requests"] if isinstance(m, dict)]
+    members: Dict[int, Dict[str, Any]] = {}
+    if body and body_ctype == b"application/x-www-form-urlencoded":
+        for pair in body.split(b"&"):
+            n, _, v = pair.partition(b"=")
+            keys = php_parse_keys(n)
+            if len(keys) >= 3 and keys[0] == "requests":
+                try:
+                    idx = int(keys[1])
+                except ValueError:
+                    continue
+                members.setdefault(idx, {})[keys[2]] = urldecode(v).decode(
+                    "latin-1", "replace")
+    return [members[k] for k in sorted(members)]
+
+
+def wp_author_exclude_bad(value: Any) -> Optional[str]:
+    """Is this author_exclude value outside the schema's integer list?"""
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return None
+    if isinstance(value, list):
+        for el in value:
+            if isinstance(el, bool) or not isinstance(el, int):
+                return "json:%s" % type(el).__name__
+        return None
+    if isinstance(value, str):
+        if WP_AUTHOR_EXCLUDE_OK.match(value.encode("latin-1", "replace")):
+            return None
+        return "scalar"
+    return "json:%s" % type(value).__name__
+
+
+def check_wp_rest_batch(msg: ParsedMessage, body: bytes, body_ctype: bytes,
+                        parts: Sequence[MultipartPart], target: bytes,
+                        flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-121: batch desync (CVE-2026-63030) and author_exclude (60137)."""
+    if msg.kind != "request":
+        return []
+    route = wp_rest_route(target)
+    findings: List[Finding] = []
+
+    # --- Trigger A: a member whose path PHP cannot parse ------------------
+    if route is not None and route.lower().startswith(WP_BATCH_ROUTE):
+        members = wp_batch_members(body, body_ctype)
+        for i, m in enumerate(members):
+            p = m.get("path")
+            if not isinstance(p, str) or not p:
+                continue
+            if not wp_parse_url_fails(p):
+                continue
+            later = members[i + 1:]
+            if not later:
+                # Nothing follows, so nothing can shift: the attempt is
+                # visible but inert.
+                ev = {
+                    "member_index": i,
+                    "unparseable_path": p[:160],
+                    "members": len(members),
+                    "position": "last",
+                    "note": "A batch member's path fails wp_parse_url, so "
+                            "7.0.1 would store a WP_Error without adding to "
+                            "$matches - but it is the last member, so no "
+                            "later request can be shifted onto another "
+                            "handler.",
+                }
+                findings.append(make_finding("HTTP-121", ev, severity=INFO,
+                                             flow=flow_id))
+                return findings
+            # Later members exist: the arrays are now misaligned for all of
+            # them. Escalate on the published chain's shape.
+            nested = any(
+                isinstance(x.get("path"), str)
+                and WP_BATCH_ROUTE in x["path"].encode(
+                    "latin-1", "replace").lower()
+                for x in later)
+            carries_author = any(
+                "author_exclude" in (x.get("path") or "")
+                or (isinstance(x.get("body"), dict)
+                    and "author_exclude" in x["body"])
+                for x in later)
+            ev = {
+                "member_index": i,
+                "unparseable_path": p[:160],
+                "members": len(members),
+                "shifted_members": len(later),
+                "nested_batch": nested,
+                "later_author_exclude": carries_author,
+                "note": "A batch member's path fails wp_parse_url. In 7.0.1 "
+                        "the failed member is appended to $requests but not "
+                        "to $matches, so every later member is dispatched "
+                        "under the handler matched for the one after it. The "
+                        "7.0.2 fix is the single line $matches[] = "
+                        "$single_request.",
+            }
+            sev = CRITICAL if (nested or carries_author) else HIGH
+            findings.append(make_finding("HTTP-121", ev, severity=sev,
+                                         flow=flow_id))
+            return findings
+
+    # --- Trigger B: a non-integer author_exclude --------------------------
+    def report_author(carrier: str, value: Any, shape: str) -> None:
+        ev = {
+            "carrier": carrier,
+            "parameter": "author_exclude",
+            "value_shape": shape,
+            "note": "author_exclude is schema-typed as an array of integers, "
+                    "so the REST layer rejects anything else before "
+                    "WP_Query sees it and a real client never sends one. In "
+                    "7.0.1 a scalar skipped the absint() path and was "
+                    "imploded raw into post_author NOT IN (...); 7.0.2 "
+                    "routes every value through wp_parse_id_list(). Outside "
+                    "a desynced batch the server answers 400, so on its own "
+                    "this is an attempt.",
+        }
+        findings.append(make_finding("HTTP-121", ev, severity=WARN,
+                                     flow=flow_id))
+
+    if route is not None and (route.lower().startswith(WP_V2_PREFIX)
+                              or route.lower().startswith(WP_BATCH_ROUTE)):
+        for carrier, value in wp_param_values(b"author_exclude", msg, body,
+                                              body_ctype, parts, target):
+            shape = wp_author_exclude_bad(value)
+            if shape is not None:
+                report_author(carrier, value, shape)
+                return findings
+        doc = wp_json_body(body, body_ctype)
+        if isinstance(doc, dict) and "author_exclude" in doc:
+            shape = wp_author_exclude_bad(doc["author_exclude"])
+            if shape is not None:
+                report_author("json", doc["author_exclude"], shape)
+                return findings
+        for m in wp_batch_members(body, body_ctype):
+            mp = m.get("path")
+            if isinstance(mp, str) and "author_exclude" in mp:
+                q = mp.find("?")
+                if q >= 0:
+                    for pair in mp[q + 1:].split("&"):
+                        n, _, v = pair.partition("=")
+                        if urllib.parse.unquote_plus(n) == "author_exclude":
+                            shape = wp_author_exclude_bad(
+                                urllib.parse.unquote_plus(v))
+                            if shape is not None:
+                                report_author("batch_member_query", v, shape)
+                                return findings
+            mb = m.get("body")
+            if isinstance(mb, dict) and "author_exclude" in mb:
+                shape = wp_author_exclude_bad(mb["author_exclude"])
+                if shape is not None:
+                    report_author("batch_member_body", mb["author_exclude"],
+                                  shape)
+                    return findings
+    return findings
+
+
+def check_wp_upgrade_path(msg: ParsedMessage, target: bytes,
+                          cfg: WatchConfig = WATCH_DEFAULTS,
+                          flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-122: any request for a path under wp-content/upgrade/."""
+    if msg.kind != "request":
+        return []
+    canon = canonical_uri_path(target)
+    if canon is None:
+        return []
+    low = canon.lower()
+    i = low.find(WP_UPGRADE_DIR)
+    hit = WP_UPGRADE_DIR
+    if i < 0:
+        for extra in (cfg.wp_upgrade_dirs or ()):
+            cand = extra.lower().encode("latin-1", "replace")
+            if not cand.endswith(b"/"):
+                cand += b"/"
+            j = low.find(cand)
+            if j >= 0:
+                i, hit = j, cand
+                break
+    if i < 0:
+        return []
+    tail = low[i + len(hit):]
+    if tail.endswith(WP_SETUP_CONFIG):
+        sev, why = CRITICAL, "setup-config.php, the published exploit target"
+    elif tail.endswith(b".php"):
+        sev, why = HIGH, "a staged .php from a core, plugin or theme package"
+    else:
+        sev, why = WARN, "a directory or non-PHP request: recon for the name"
+    ev = {
+        "path": canon.decode("latin-1", "replace")[:200],
+        "under_upgrade": tail.decode("latin-1", "replace")[:160],
+        "upgrade_dir": hit.decode("latin-1", "replace"),
+        "grade": why,
+        "note": "WordPress reads and writes wp-content/upgrade/ only through "
+                "the filesystem; nothing in core ever requests it over HTTP. "
+                "Before 7.1.5 the working directory was the package name with "
+                "'.tmp'/'.zip' stripped, so an attacker could predict it from "
+                "the release number; 7.1.5 adds a random suffix via "
+                "get_working_dir_name() and drops a silencing index.php in. "
+                "Winning the race is not visible on the wire - the attempt "
+                "is, and that is what this reports.",
+    }
+    return [make_finding("HTTP-122", ev, severity=sev, flow=flow_id)]
+
+
+def wp_xmlrpc_methods(body: bytes) -> Optional[List[str]]:
+    """methodName values of a system.multicall body, or None.
+
+    The XML is scanned without resolving a DTD or any entity, so a hostile
+    document cannot make this parser fetch or expand anything. WordPress's IXR
+    server matches methodName exactly and case-sensitively, and refuses a
+    nested system.multicall, so the same matching is used here.
+    """
+    if not body:
+        return None
+    head = body[:4096].lstrip()
+    if not head.startswith(b"<"):
+        return None
+    try:
+        text = body.decode("utf-8", "replace")
+    except Exception:                                    # pragma: no cover
+        return None
+    call = re.search(r"<methodName>\s*([^<\s]+)\s*</methodName>", text)
+    if not call or call.group(1) != "system.multicall":
+        return None
+    inner = text[call.end():]
+    return re.findall(r"<name>\s*methodName\s*</name>\s*<value>\s*"
+                      r"<string>\s*([^<]*?)\s*</string>", inner)
+
+
+def check_wp_xmlrpc_multicall(msg: ParsedMessage, body: bytes, target: bytes,
+                              flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-123: two or more pingback.ping members in one multicall."""
+    if msg.kind != "request" or msg.method != b"POST":
+        return []
+    canon = canonical_uri_path(target)
+    if canon is None or not canon.lower().endswith(b"/xmlrpc.php"):
+        return []
+    methods = wp_xmlrpc_methods(body)
+    if methods is None:
+        return []
+    pings = [m for m in methods if m == "pingback.ping"]
+    if len(pings) < 2:
+        return []
+    ev = {
+        "path": canon.decode("latin-1", "replace")[:160],
+        "members": len(methods),
+        "pingback_members": len(pings),
+        "note": "Core's own pingback client sends exactly one pingback.ping "
+                "per request, and WordPress 7.1.5 added $pingback_processed "
+                "so the server refuses every pingback after the first in a "
+                "request (error 49). Two in one multicall is the shape that "
+                "fix made inert, so the line needs no count tuning. Posture, "
+                "not a CVE.",
+    }
+    return [make_finding("HTTP-123", ev, flow=flow_id)]
+
+
+# --- W5 / HTTP-124: Comment2Shell (CVE-2026-93485) -------------------------
+# The rule reads the one shape measured, in the sandbox on 2026-12-03, to
+# break WordPress 7.1.0 and stay inert on 7.1.1: a blockquote start tag whose
+# cite attribute value carries a raw CR or LF. The oracle (wp_comment2shell_
+# oracle.php) ran WordPress's own kses + comment_text chain on both trees and
+# confirmed this is exactly the firing set. Three measured facts fix the rule:
+#
+#   * kses splits a tag from '<' to the FIRST '>', quotes included, so a '>'
+#     inside cite truncates the tag there and a newline after it never reaches
+#     wpautop (cite="a>b\nc" is inert). The scan uses the same boundary.
+#   * kses keeps only 'cite' on a comment blockquote and reserialises the tag,
+#     dropping inter-attribute newlines; so a newline survives inside the tag
+#     only when it sits inside the cite value. A newline in a stripped attr
+#     (id="a\nb") or between attributes is inert and must not fire.
+#   * a raw CR alone fires (wpautop standardises \r->\n before the placeholder
+#     step); a tab does not; the match is case-insensitive on tag and attr.
+#
+# No rendered output or payload signature is involved: this is a grammar test
+# on a fixed field, so the rejected signature engine stays rejected, and the
+# victim's-own-sanitiser condition (a newline a valid cite URL can never hold)
+# keeps it false-positive-free.
+
+# kses element-name charset ([a-zA-Z0-9]+), matched at the start of a tag's
+# inner text after optional leading whitespace. Case-insensitive.
+_WP_TAG_NAME = re.compile(r"[a-z0-9]+", re.I)
+
+
+def _wp_cite_value_newline(attrs: str) -> Optional[str]:
+    """Walk a blockquote tag's attribute text; return the kind of newline
+    ('LF'/'CR'/'CRLF') inside the first cite value that carries one, else None.
+
+    *attrs* is the tag inner after the element name, already truncated at the
+    kses tag boundary (the first '>'), so a cite value with no closing quote
+    simply runs to the end of this string - which is what makes a '>' inside
+    cite truncate the value before any later newline.
+    """
+    i, n = 0, len(attrs)
+    while i < n:
+        # skip whitespace and stray solidus between attributes
+        while i < n and (attrs[i].isspace() or attrs[i] == "/"):
+            i += 1
+        if i >= n:
+            break
+        # attribute name: up to ws, '=', a quote, or '/'
+        start = i
+        while i < n and attrs[i] not in " \t\r\n\f=\"'/":
+            i += 1
+        name = attrs[start:i].lower()
+        if i == start:
+            # No name char consumed (a stray '=' or quote at this position):
+            # skip one char so the walk always makes progress, and move on.
+            i += 1
+            continue
+        while i < n and attrs[i].isspace():
+            i += 1
+        value = None
+        if i < n and attrs[i] == "=":
+            i += 1
+            while i < n and attrs[i].isspace():
+                i += 1
+            if i < n and attrs[i] in "\"'":
+                q = attrs[i]
+                i += 1
+                vstart = i
+                while i < n and attrs[i] != q:
+                    i += 1
+                if i < n:            # closing quote found: a terminated value
+                    value = attrs[vstart:i]
+                    i += 1
+                else:
+                    # No closing quote before the kses tag boundary (the first
+                    # '>' truncated it): kses never yields a clean cite here,
+                    # and the oracle confirms such a submission is inert, so it
+                    # is not the exploit shape. Leave value None.
+                    value = None
+            else:                    # unquoted value: to next whitespace
+                vstart = i
+                while i < n and not attrs[i].isspace():
+                    i += 1
+                value = attrs[vstart:i]
+                # an unquoted value cannot hold a raw newline (ws ends it),
+                # and a newline there is not inside quotes, so it never fires
+                value = None
+        if name == "cite" and value is not None:
+            has_cr = "\r" in value
+            has_lf = "\n" in value
+            if has_cr and has_lf:
+                return "CRLF"
+            if has_lf:
+                return "LF"
+            if has_cr:
+                return "CR"
+    return None
+
+
+def wp_blockquote_cite_newline(text: str) -> Optional[Dict[str, Any]]:
+    """Scan a decoded comment body for the Comment2Shell shape.
+
+    Returns evidence for the first blockquote whose cite value carries a CR or
+    LF within kses's tag boundary, or None. All blockquotes are scanned, so a
+    clean one before the exploit one does not mask it.
+    """
+    pos, n = 0, len(text)
+    tag_index = -1
+    while True:
+        lt = text.find("<", pos)
+        if lt < 0:
+            return None
+        gt = text.find(">", lt + 1)
+        inner_end = gt if gt >= 0 else n
+        inner = text[lt + 1:inner_end]
+        pos = inner_end + 1 if gt >= 0 else n
+        tag_index += 1
+        # name: optional leading ws, reject a closing tag, match the name
+        j = 0
+        while j < len(inner) and inner[j].isspace():
+            j += 1
+        if j < len(inner) and inner[j] == "/":
+            continue                                   # closing tag
+        m = _WP_TAG_NAME.match(inner, j)
+        if not m:
+            continue
+        if m.group(0).lower() != "blockquote":
+            continue
+        attrs = inner[m.end():]
+        kind = _wp_cite_value_newline(attrs)
+        if kind is not None:
+            return {
+                "tag_index": tag_index,
+                "newline": kind,
+            }
+
+
+def check_wp_comment_newline(msg: ParsedMessage, body: bytes,
+                             body_ctype: bytes,
+                             parts: Sequence[MultipartPart],
+                             target: bytes,
+                             flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-124: a comment submission carrying the Comment2Shell shape.
+
+    Two carriers, each read where its PHP sink actually reads:
+      * POST wp-comments-post.php -> $_POST['comment'] (urlencoded body or a
+        multipart text part). Query is not read: wp-comments-post reads POST.
+      * POST the REST comments route (both spellings) -> 'content' as a string
+        param (body / multipart / query, since WP_REST_Request merges them) or
+        'content'/'content.raw' in a JSON body.
+    """
+    if msg.kind != "request" or msg.method != b"POST":
+        return []
+    canon = canonical_uri_path(target)
+
+    def report(carrier: str, field: str, value: str) -> Optional[Finding]:
+        ev0 = wp_blockquote_cite_newline(value)
+        if ev0 is None:
+            return None
+        ev = {
+            "carrier": carrier,
+            "field": field,
+            "element": "blockquote",
+            "attribute": "cite",
+            "newline": ev0["newline"],
+            "note": "A comment carries a blockquote whose cite attribute value "
+                    "holds a raw " + ev0["newline"] + ". On WordPress <= 7.1.0 "
+                    "that newline survives the comment kses set inside the "
+                    "cite value and reaches wpautop, whose pre-7.1.1 "
+                    "'<p><blockquote([^>]*)>' regex stops at the newline "
+                    "placeholder's '>' and injects '><p>' inside the "
+                    "attribute (Comment2Shell, CVE-2026-93485). A valid cite "
+                    "URL can never contain a newline, so this is the exploit "
+                    "shape, not a false positive. 7.1.1's quoted-string-aware "
+                    "regex makes it inert.",
+        }
+        return make_finding("HTTP-124", ev, flow=flow_id)
+
+    # --- Carrier 1: wp-comments-post.php, 'comment' (POST body only) -------
+    if canon is not None and canon.lower().endswith(WP_COMMENTS_POST):
+        for carrier, value in wp_param_values(b"comment", msg, body,
+                                              body_ctype, parts, target):
+            if carrier == "query":
+                continue                 # wp-comments-post reads $_POST only
+            f = report(carrier, "comment", value)
+            if f is not None:
+                return [f]
+
+    # --- Carrier 2: REST comments route, 'content' / content.raw ----------
+    route = wp_rest_route(target)
+    if route is not None and route.lower().startswith(WP_COMMENTS_ROUTE):
+        for carrier, value in wp_param_values(b"content", msg, body,
+                                              body_ctype, parts, target):
+            f = report(carrier, "content", value)
+            if f is not None:
+                return [f]
+        doc = wp_json_body(body, body_ctype)
+        if isinstance(doc, dict):
+            c = doc.get("content")
+            if isinstance(c, str):
+                f = report("json", "content", c)
+                if f is not None:
+                    return [f]
+            elif isinstance(c, dict) and isinstance(c.get("raw"), str):
+                f = report("json", "content.raw", c["raw"])
+                if f is not None:
+                    return [f]
+    return []
+
+
+def check_wp_fields(path: bytes, method: bytes,
+                    flow_id: Optional[str] = None) -> List[Finding]:
+    """h2c leg for the WordPress rules that ride the request target.
+
+    The query string in :path gives W1 (pagename) and W2 trigger B
+    (author_exclude) h2c coverage for nothing, and W3 reads the path itself.
+    W5's REST 'content' param rides the query too, so its query carrier is
+    covered here. W2 trigger A (a JSON/urlencoded batch body), W4 (an XML-RPC
+    body) and W5's body/multipart/JSON carriers are not here: DATA frames
+    reach no body sink, the same gap the README records for the other
+    body-carried Tier F rules. A synthetic request-only message carries the
+    query so the same rule code runs.
+    """
+    out: List[Finding] = []
+    msg = ParsedMessage(kind="request")
+    msg.method = method or b"GET"
+    msg.target = path
+    out.extend(check_wp_pagename_traversal(msg, b"", b"", (), path,
+                                           flow_id=flow_id))
+    out.extend(check_wp_rest_batch(msg, b"", b"", (), path, flow_id=flow_id))
+    out.extend(check_wp_upgrade_path(msg, path, flow_id=flow_id))
+    out.extend(check_wp_comment_newline(msg, b"", b"", (), path,
+                                        flow_id=flow_id))
+    return out
+
+
 def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           service: Optional[str] = None,
                           server_banner: Optional[bytes] = None,
@@ -10101,6 +11080,25 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
             findings.extend(check_drupal_placeholder_keys(
                 msg, decoded, php_ctype or b"", struts_parts,
                 msg.target or b"", d_armed, d_major, flow_id=None))
+        # --- WordPress core tier (HTTP-120..123) -------------------------
+        # These arm on path and field grammar, not on a WordPress
+        # fingerprint: every trigger is already specific to WordPress, which
+        # also covers sites that strip X-Generator and the wp-json Link
+        # header. Parameters are read POST-before-GET, the order
+        # WP::parse_request itself uses.
+        findings.extend(check_wp_pagename_traversal(
+            msg, decoded, php_ctype or b"", struts_parts,
+            msg.target or b"", flow_id=None))
+        findings.extend(check_wp_rest_batch(
+            msg, decoded, php_ctype or b"", struts_parts,
+            msg.target or b"", flow_id=None))
+        findings.extend(check_wp_upgrade_path(
+            msg, msg.target or b"", cfg=cfg, flow_id=None))
+        findings.extend(check_wp_xmlrpc_multicall(
+            msg, decoded, msg.target or b"", flow_id=None))
+        findings.extend(check_wp_comment_newline(
+            msg, decoded, php_ctype or b"", struts_parts,
+            msg.target or b"", flow_id=None))
         findings.extend(check_soap_axis(msg, decoded, body_info, cfg, stats))
         # HTTP-100/101/102 in one call: all three key on the same routed
         # path, so splitting them by tier label would parse it three
@@ -10969,6 +11967,8 @@ class H2ConnectionState:
                 list(headers), path, flow_id=self.flow_id))
             findings.extend(check_django_raster_fields(
                 path, list(headers), flow_id=self.flow_id))
+            findings.extend(check_wp_fields(
+                path, hmap.get(b":method", b""), flow_id=self.flow_id))
             cookies = [v for n, v in headers if n.lower() == b"cookie"]
             authority = hmap.get(b":authority") or hmap.get(b"host") or b"host"
             method = hmap.get(b":method", b"")
