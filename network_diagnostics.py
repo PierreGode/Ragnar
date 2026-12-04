@@ -17179,8 +17179,9 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     result['drupal']) and httpoxy (CVE-2016-5385), the v16 WordPress core tier
     (pagename template traversal CVE-2026-87902, REST batch desync / author_exclude
     CVE-2026-63030 / CVE-2026-60137, upgrade-staging requests CVE-2026-119977, an
-    XML-RPC multicall carrying several pingbacks, Comment2Shell CVE-2026-93485),
-    Brotli block-switch
+    XML-RPC multicall carrying several pingbacks, Comment2Shell CVE-2026-93485), the
+    v17 vBulletin tier (vBulletin2Shell settings object CVE-2026-137330, widget_php
+    render CVE-2019-16759), Brotli block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
     CONTINUATION, HPACK, gRPC header and metadata). Dual-stack. HIGH / CRITICAL
@@ -17237,7 +17238,8 @@ def _http_selftest():
     v8 AD CS ESC8 rules, the v9 Docker Engine API tier (including the default
     ports that let it see 2375/4243), the v10 BuildKit gateway entitlement
     bypass, the v13 AI pentest-tool markers and GeoDjango raster write, the
-    v14 Drupal tier and httpoxy and the v16 WordPress tier, each with a near-miss, Brotli arming, the
+    v14 Drupal tier and httpoxy, the v16 WordPress tier and the v17 vBulletin tier, each
+    with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
     through do_http_watch carrying an IPv6 extension header."""
@@ -18002,6 +18004,58 @@ def _http_selftest():
        wp(b'POST', b'/wp-comments-post.php', comment('<blockquote cite="x\ny">q</blockquote>'),
           _form_ct, src='fd00::9', dst='fd00::5') == {('HTTP-124', 'high')})
 
+    # v17 vBulletin tier. Armed by route grammar (path or routestring), never by a
+    # fingerprint, and each field is read by PHP's own parse of the parameter name.
+    # HTTP-125 parses the settings value with a port of PHP's serialize grammar and
+    # fires only when it holds an object; HTTP-126 never looks at the code it reports.
+    _vb_obj = 'O:8:"stdClass":1:{s:1:"a";i:1;}'
+
+    def vbq(s):
+        return _upq.quote(s, safe='').encode()
+
+    def vb(target, body=b'', src='10.0.0.9', dst='10.0.0.6', method=b'POST'):
+        h = (method + b' ' + target + b' HTTP/1.1\r\nHost: forum.example\r\n'
+             + (b'Content-Type: application/x-www-form-urlencoded\r\n'
+                b'Content-Length: %d\r\n' % len(body) if body else b'')
+             + b'\r\n' + body)
+        return {(f.code, f.severity) for f in hw.HttpWatch().feed(
+            'vb', src, dst, 80, h, True, now=1.0) if f.code in ('HTTP-125', 'HTTP-126')}
+
+    def vb_settings(val, field='conversation[attachments][0][settings]', tag=False):
+        b = vbq(field) + b'=' + vbq(val)
+        return (b'conversation%5Brawtext%5D=' + vbq('[ATTACH=CONFIG]n1[/ATTACH]') + b'&' + b
+                if tag else b)
+    _vb_se = b'/ajax/render/contententry_editor'
+    ck('http125_settings_object_graded',
+       vb(_vb_se, vb_settings(_vb_obj)) == {('HTTP-125', 'high')}
+       and vb(_vb_se, vb_settings(_vb_obj, tag=True)) == {('HTTP-125', 'critical')}
+       and vb(b'/index.php?routestring=' + vbq('ajax/render/contententry_editor'),
+              vb_settings('a:1:{i:0;%s}' % _vb_obj)) == {('HTTP-125', 'high')})
+    ck('http125_near_misses_silent',
+       not vb(_vb_se, vb_settings('a:2:{i:0;s:3:"abc";i:1;i:7;}'))      # array, no object
+       and not vb(_vb_se, vb_settings(' ' + _vb_obj))                    # PHP refuses it
+       and not vb(_vb_se, vb_settings(_vb_obj,
+                                      'conversation[attachments][0][settings][sub]'))
+       and not vb(b'/ajax/render/something_else', vb_settings(_vb_obj)))
+    _vb_code = b'widgetConfig%5Bcode%5D=' + vbq('<?php echo 1;')
+    ck('http126_widget_php_render',
+       vb(b'/ajax/render/widget_php', _vb_code) == {('HTTP-126', 'critical')}
+       and vb(b'/index.php', b'routestring=' + vbq('ajax/render/widget_php') + b'&' + _vb_code)
+       == {('HTTP-126', 'critical')}
+       and not vb(b'/ajax/render/widget_php', b'widgetConfig%5Bcode%5D=')
+       and not vb(b'/ajax/render/widget_foo', _vb_code))
+    # the 2020 tab-panel bypass the engine keeps OUT (a tabbed container with a PHP
+    # child is a legitimate sitebuilder setup, and no fix is documented): silent.
+    ck('http126_tab_panel_shape_stays_out',
+       not vb(b'/ajax/render/widget_tabbedcontainer_tab_panel',
+              b'subWidgets%5B0%5D%5Btemplate%5D=widget_php'
+              b'&subWidgets%5B0%5D%5Bconfig%5D%5Bcode%5D=' + vbq('<?php echo 1;')))
+    ck('http125_126_ipv6_parity',
+       vb(_vb_se, vb_settings(_vb_obj, tag=True), src='fd00::9', dst='fd00::6')
+       == {('HTTP-125', 'critical')}
+       and vb(b'/ajax/render/widget_php', _vb_code, src='fd00::9', dst='fd00::6')
+       == {('HTTP-126', 'critical')})
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -18044,12 +18098,12 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 74 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal
-    # and v16 WordPress tiers sit in F); every attributed CVE is pinned in the catalog
-    # with a score; nothing deferred is also attributed.
+    # catalog shape: 76 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # v16 WordPress and v17 vBulletin tiers sit in F); every attributed CVE is pinned in
+    # the catalog with a score; nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 74
+       len(hw.FINDING_REGISTRY) == 76
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -18171,6 +18225,19 @@ def _http_selftest():
             / TCP(sport=40051, dport=80, flags='PA')
             / Raw(load=b'GET /wp-content/upgrade/wordpress-7.1.3/wp-admin/setup-config.php'
                        b' HTTP/1.1\r\nHost: blog\r\n\r\n'),
+            # v17: the widget_php render over IPv6 behind a Hop-by-Hop header, and a
+            # vBulletin2Shell settings object with its [ATTACH=CONFIG] tag over IPv4.
+            Ether(**em) / IPv6(src='fd00::80', dst='fd00::81') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40060, dport=80, flags='PA')
+            / Raw(load=b'POST /ajax/render/widget_php HTTP/1.1\r\nHost: forum\r\n'
+                       b'Content-Type: application/x-www-form-urlencoded\r\n'
+                       b'Content-Length: %d\r\n\r\n' % len(_vb_code) + _vb_code),
+            Ether(**em) / IP(src='192.168.1.56', dst='192.168.1.53')
+            / TCP(sport=40061, dport=80, flags='PA')
+            / Raw(load=(lambda b: b'POST /ajax/render/contententry_editor HTTP/1.1\r\n'
+                        b'Host: forum\r\nContent-Type: application/x-www-form-urlencoded\r\n'
+                        b'Content-Length: %d\r\n\r\n' % len(b) + b)(
+                vb_settings(_vb_obj, tag=True))),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -18228,6 +18295,13 @@ def _http_selftest():
                for f in rr.get('findings', [])))
         ck('pcap_http122_upgrade_staging_critical',
            any(f['code'] == 'HTTP-122' and f['severity'] == 'critical' and f['af'] == 'ipv4'
+               for f in rr.get('findings', [])))
+        ck('pcap_http126_widget_php_ipv6_exthdr',
+           any(f['code'] == 'HTTP-126' and f['af'] == 'ipv6' and f['severity'] == 'critical'
+               for f in rr.get('findings', []))
+           and 'echo 1' not in json.dumps(rr.get('findings', []), default=str))
+        ck('pcap_http125_settings_object_critical',
+           any(f['code'] == 'HTTP-125' and f['af'] == 'ipv4' and f['severity'] == 'critical'
                for f in rr.get('findings', [])))
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')

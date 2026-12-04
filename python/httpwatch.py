@@ -313,6 +313,15 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "A comment submission carrying a blockquote start tag with a CR or "
            "LF inside its cite attribute value (Comment2Shell)",
            ["CVE-2026-93485"]),
+        # ---- vBulletin tier (S1, S2) -------------------------------------
+        _f("HTTP-125", "vbulletin_settings_object", "F", HIGH, EXACT,
+           "A contententry_editor render carrying a serialized PHP object in "
+           "conversation[attachments][*][settings] (vBulletin2Shell)",
+           ["CVE-2026-137330"]),
+        _f("HTTP-126", "vbulletin_widget_php_render", "F", CRITICAL, EXACT,
+           "A widget_php render carrying a non-empty widgetConfig[code], a "
+           "request a patched vBulletin renders for nobody",
+           ["CVE-2019-16759"]),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -593,6 +602,51 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "and 7.1.4/7.1.5 with it). No CVSS vector was published. "
                 "HTTP-122 reports the attempt, which is all the wire shows - "
                 "winning the race is not visible.",
+    },
+    "CVE-2026-137330": {
+        "score": 9.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "cvss4_score": 9.3,
+        "cvss4_vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/"
+                        "SC:N/SI:N/SA:N",
+        "kev": False, "cwe": "CWE-502",
+        "alias": "vBulletin2Shell",
+        "note": "Unauthenticated PHP object injection to RCE. A POST to "
+                "ajax/render/contententry_editor carries "
+                "conversation[attachments][<idx>][settings]; an "
+                "[ATTACH=CONFIG] tag in conversation[rawtext] makes "
+                "bbcode::parseWysiwyg read that fake attachment's settings, "
+                "and the value reaches unserialize() with no allowed_classes "
+                "argument, so bundled Guzzle classes become a gadget chain. "
+                "Affects < 6.2.2 PL1, 6.2.3 < PL1 and 6.2.4 < PL1. Both "
+                "scores are VulnCheck's: the v3.1 9.8 is NVD Primary and the "
+                "v4.0 is 9.3. Not listed in KEV by the sources checked "
+                "(cisa.gov was unreachable from the sandbox; CIRCL and "
+                "OpenCVE both show no KEV entry). vBulletin is closed "
+                "commercial source, so the fix is not available as a diff: "
+                "the researcher's claim is that the patch makes unserialize "
+                "refuse all objects, and the allowed_classes reading is the "
+                "write-up's own inference. HTTP-125 therefore keys on the "
+                "object, not on the fix, and stays silent on arrays.",
+    },
+    "CVE-2019-16759": {
+        "score": 9.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": True, "kev_added": "2021-11-03", "kev_due": "2022-05-03",
+        "cwe": "CWE-94",
+        "note": "Pre-auth RCE in vBulletin 5.0.0 through 5.5.4: a POST to "
+                "ajax/render/widget_php evaluates widgetConfig[code]. The "
+                "5.5.5 patch makes the AJAX render handler return an empty "
+                "template and empty CSS when the template name from the "
+                "route is widget_php, and a cleanRegistered step unsets "
+                "widgetConfig from the instance and global registered "
+                "variables before rendering; a later evalPhp gate only runs "
+                "code while the current template is widget_php. The route "
+                "check is not limited by user type, so a patched server "
+                "renders this request for nobody and no current client sends "
+                "it - which is what makes HTTP-126 false-positive-free. KEV "
+                "ransomware use is recorded as Unknown, so no ransomware "
+                "flag is set here.",
     },
     "CVE-2026-93485": {
         "score": 7.1,
@@ -10855,7 +10909,506 @@ def check_wp_fields(path: bytes, method: bytes,
     out.extend(check_wp_upgrade_path(msg, path, flow_id=flow_id))
     out.extend(check_wp_comment_newline(msg, b"", b"", (), path,
                                         flow_id=flow_id))
+    out.extend(check_vb_routes(msg, b"", b"", (), path, flow_id=flow_id))
     return out
+
+
+# === vBulletin tier (S1 HTTP-125, S2 HTTP-126) =============================
+#
+# Both rules arm on a route GRAMMAR, never on a port or a vBulletin
+# fingerprint, and both read a field by PHP's own parse of the parameter
+# name rather than by the raw name. The payload half of S2 is never
+# inspected and the payload half of S1 is only ever parsed as PHP's
+# serialize grammar, so neither is the rejected signature engine.
+#
+# Routes. vBulletin accepts a route both in the path and as a routestring
+# parameter; the ostorlab write-up shows routestring=ajax/render/
+# contententry_editor being accepted, and the exploitee.rs write-ups show the
+# path form. vBulletin's server is closed commercial source and the sandbox
+# cannot obtain it, so WHICH source wins when several disagree rests on those
+# write-ups and is the one parity point with no code behind it. The rules do
+# not depend on precedence: they fire on any of the three placements, which
+# is the superset, and a request carrying the route plus the field is the
+# exploit shape whichever source the router honours.
+VB_ROUTE_SETTINGS = b"ajax/render/contententry_editor"
+VB_ROUTE_WIDGET_PHP = b"ajax/render/widget_php"
+VB_ROUTESTRING = b"routestring"
+# S1's field path, under PHP's parse: conversation -> attachments -> any one
+# index -> settings, and settings must be the LEAF. A request that sends
+# settings[sub] makes settings an array, so no string ever reaches
+# unserialize and the path is correctly four components long, not five.
+VB_SETTINGS_PATH_HEAD = ("conversation", "attachments")
+VB_SETTINGS_LEAF = "settings"
+VB_RAWTEXT_PATH = ("conversation", "rawtext")
+VB_WIDGET_CODE_PATH = ("widgetConfig", "code")
+VB_ATTACH_CONFIG = b"[attach=config]"
+# Bounds. A passive detector parses attacker-chosen input, so the serialize
+# walk is capped on nesting and on node count. Both caps are far above any
+# legitimate settings blob and keep a hostile payload from costing more than
+# it should; a value that exceeds them is reported as unparsed, never fired.
+VB_UNSER_MAX_DEPTH = 64
+VB_UNSER_MAX_NODES = 4096
+
+
+class _VbUnserState:
+    __slots__ = ("found_object", "kinds", "classes", "nodes", "max_depth",
+                 "signed_length")
+
+    def __init__(self) -> None:
+        self.found_object = False
+        self.kinds: List[str] = []
+        self.classes: List[str] = []
+        self.nodes = 0
+        self.max_depth = 0
+        self.signed_length = False
+
+
+def _vb_digits(data: bytes, i: int, allow_sign: bool = False
+               ) -> Tuple[Optional[int], int, bool]:
+    """Read a decimal run; returns (value, next index, sign_seen)."""
+    n = len(data)
+    sign_seen = False
+    start = i
+    if allow_sign and i < n and data[i:i + 1] in (b"+", b"-"):
+        # PHP 8.3 rejects a signed length outright. The rule still accepts
+        # '+' as a deliberate superset: older PHP, which vBulletin installs
+        # still run on, took it, and no legitimate value carries it.
+        if data[i:i + 1] == b"+":
+            sign_seen = True
+            i += 1
+        else:
+            return None, start, False
+    d0 = i
+    while i < n and 0x30 <= data[i] <= 0x39:
+        i += 1
+    if i == d0 or i - d0 > 10:
+        return None, start, False
+    return int(data[d0:i]), i, sign_seen
+
+
+def _vb_class_name(data: bytes, i: int, st: _VbUnserState
+                   ) -> Tuple[Optional[str], int]:
+    """Read ':"<exactly len bytes>":' as PHP's unserializer does."""
+    n = len(data)
+    if i >= n or data[i:i + 1] != b":":
+        return None, i
+    i += 1
+    length, i, signed = _vb_digits(data, i, allow_sign=True)
+    if length is None:
+        return None, i
+    if signed:
+        st.signed_length = True
+    if data[i:i + 2] != b':"':
+        return None, i
+    i += 2
+    if i + length > n:
+        return None, i                    # truncated: the length does not fit
+    cls = data[i:i + length]
+    i += length
+    if data[i:i + 2] != b'":':
+        return None, i                    # the length does not match the name
+    i += 2
+    if not _PHP_CLASS_FIRST.match(cls[:1]):
+        return None, i
+    if b'";' in cls:
+        return None, i                    # PHP rejects this class name
+    return cls.decode("latin-1"), i
+
+
+def _vb_unser_value(data: bytes, i: int, depth: int,
+                    st: _VbUnserState) -> Optional[int]:
+    """Parse one serialized value at *i*; return the index after it, or None.
+
+    A port of PHP's unserializer grammar, not a search for 'O:'. Every
+    accept/reject below was measured against php-cli 8.3.6 through
+    oracles/vb_php_oracle.php.
+    """
+    n = len(data)
+    st.nodes += 1
+    if st.nodes > VB_UNSER_MAX_NODES or depth > VB_UNSER_MAX_DEPTH:
+        return None
+    if depth > st.max_depth:
+        st.max_depth = depth
+    if i >= n:
+        return None
+    tag = data[i:i + 1]
+    if tag == b"N":
+        return i + 2 if data[i:i + 2] == b"N;" else None
+    if tag == b"b":
+        return i + 4 if data[i:i + 4] in (b"b:0;", b"b:1;") else None
+    if tag == b"i":
+        if data[i:i + 2] != b"i:":
+            return None
+        j = i + 2
+        if data[j:j + 1] in (b"-", b"+"):
+            j += 1
+        k = j
+        while k < n and 0x30 <= data[k] <= 0x39:
+            k += 1
+        if k == j or data[k:k + 1] != b";":
+            return None
+        return k + 1
+    if tag == b"d":
+        if data[i:i + 2] != b"d:":
+            return None
+        end = data.find(b";", i + 2)
+        if end < 0:
+            return None
+        body = data[i + 2:end]
+        if not body:
+            return None
+        if body in (b"INF", b"-INF", b"NAN"):
+            return end + 1
+        try:
+            float(body.decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return end + 1
+    if tag in (b"s", b"S"):
+        if data[i + 1:i + 2] != b":":
+            return None
+        length, j, _ = _vb_digits(data, i + 2)
+        if length is None or data[j:j + 2] != b':"':
+            return None
+        j += 2
+        if tag == b"s":
+            if j + length > n:
+                return None
+            j += length
+        else:
+            # S: counts DECODED bytes, each \xx escape being one of them.
+            taken = 0
+            while taken < length:
+                if j >= n:
+                    return None
+                if data[j:j + 1] == b"\\":
+                    if j + 3 > n:
+                        return None
+                    j += 3
+                else:
+                    j += 1
+                taken += 1
+        if data[j:j + 2] != b'";':
+            return None
+        return j + 2
+    if tag in (b"r", b"R"):
+        if data[i + 1:i + 2] != b":":
+            return None
+        val, j, _ = _vb_digits(data, i + 2)
+        if val is None or data[j:j + 1] != b";":
+            return None
+        return j + 1
+    if tag == b"E":
+        if data[i + 1:i + 2] != b":":
+            return None
+        length, j, _ = _vb_digits(data, i + 2)
+        if length is None or data[j:j + 2] != b':"':
+            return None
+        j += 2
+        if j + length > n:
+            return None
+        j += length
+        if data[j:j + 2] != b'";':
+            return None
+        return j + 2                      # an enum case is not an object
+    if tag == b"a":
+        if data[i + 1:i + 2] != b":":
+            return None
+        count, j, _ = _vb_digits(data, i + 2)
+        if count is None or data[j:j + 2] != b':{':
+            return None
+        j += 2
+        for _ in range(count):
+            # PHP requires an int or string key
+            if data[j:j + 2] not in (b"i:", b"s:", b"S:"):
+                return None
+            j2 = _vb_unser_value(data, j, depth + 1, st)
+            if j2 is None:
+                return None
+            j = _vb_unser_value(data, j2, depth + 1, st)
+            if j is None:
+                return None
+        if data[j:j + 1] != b"}":
+            return None
+        return j + 1
+    if tag in (b"O", b"C"):
+        cls, j = _vb_class_name(data, i + 1, st)
+        if cls is None:
+            return None
+        count, j, _ = _vb_digits(data, j)
+        if count is None or data[j:j + 2] != b':{':
+            return None
+        j += 2
+        if tag == b"O":
+            for _ in range(count):
+                if data[j:j + 2] not in (b"i:", b"s:", b"S:"):
+                    return None
+                j2 = _vb_unser_value(data, j, depth + 1, st)
+                if j2 is None:
+                    return None
+                j = _vb_unser_value(data, j2, depth + 1, st)
+                if j is None:
+                    return None
+        else:
+            # C: carries exactly count bytes of opaque custom data, and the
+            # length must match the braces exactly (measured: a short or long
+            # count is rejected).
+            if j + count > n:
+                return None
+            j += count
+        if data[j:j + 1] != b"}":
+            return None
+        st.found_object = True
+        if tag.decode("ascii") not in st.kinds:
+            st.kinds.append(tag.decode("ascii"))
+        if cls not in st.classes and len(st.classes) < 8:
+            st.classes.append(cls[:120])
+        return j + 1
+    return None
+
+
+def vb_serialized_object(value: bytes) -> Optional[Dict[str, Any]]:
+    """Does PHP's unserializer accept *value*, and does it hold an object?
+
+    Returns evidence when a complete serialized value parses AND an object
+    (O: or C:) appears at any depth, else None. Measured against php-cli
+    8.3.6: a leading space or newline, a lowercase o:/c:, a truncated value
+    and a class-name length mismatch are all rejected, while trailing junk
+    after a complete value is accepted (PHP returns the value and only warns
+    'Extra data'), so trailing data is tolerated here the same way.
+
+    A serialized ARRAY with no object never returns evidence. The fix is not
+    available as a diff - vBulletin is closed source - so the rule keys on
+    the object that the gadget chain needs rather than on the vendor's
+    change, and an array stays silent.
+    """
+    if not value:
+        return None
+    st = _VbUnserState()
+    end = _vb_unser_value(value, 0, 0, st)
+    if end is None or not st.found_object:
+        return None
+    return {
+        "kinds": list(st.kinds),
+        "classes": list(st.classes),
+        "depth": st.max_depth,
+        "nodes": st.nodes,
+        "consumed": end,
+        "trailing_bytes": len(value) - end,
+        "signed_length_form": st.signed_length,
+    }
+
+
+def vb_route_names(msg: ParsedMessage, body: bytes, body_ctype: bytes,
+                   parts: Sequence[MultipartPart],
+                   target: bytes) -> List[Tuple[str, bytes]]:
+    """Every route this request names: the path, plus any routestring value.
+
+    Returns (source, route) with source in {"path", "query", "body",
+    "multipart"}. The route is lowercased and stripped of surrounding
+    slashes so the path and parameter forms compare alike.
+    """
+    out: List[Tuple[str, bytes]] = []
+    canon = canonical_uri_path(target)
+    if canon:
+        out.append(("path", canon.strip(b"/").lower()))
+    for carrier, raw in vb_param_raw(VB_ROUTESTRING, msg, body, body_ctype,
+                                     parts, target):
+        out.append((carrier, raw.strip(b"/").lower()))
+    return out
+
+
+def vb_param_raw(name: bytes, msg: ParsedMessage, body: bytes,
+                 body_ctype: bytes, parts: Sequence[MultipartPart],
+                 target: bytes) -> List[Tuple[str, bytes]]:
+    """Decoded values of an exactly-named parameter, across the carriers.
+
+    Query string, urlencoded body and multipart TEXT parts. File parts are
+    excluded: PHP puts those in $_FILES, so they never reach a $_POST field
+    and firing on one would be a false positive.
+    """
+    out: List[Tuple[str, bytes]] = []
+
+    def scan_pairs(blob: bytes, carrier: str) -> None:
+        for pair in blob.replace(b";", b"&").split(b"&"):
+            if not pair:
+                continue
+            k, _, v = pair.partition(b"=")
+            if urldecode(k.strip()) == name:
+                out.append((carrier, urldecode(v)))
+    q = b""
+    if target:
+        qm = target.find(b"?")
+        if qm >= 0:
+            q = target[qm + 1:]
+    if q:
+        scan_pairs(q, "query")
+    ctype = (body_ctype or b"").lower()
+    if body and b"x-www-form-urlencoded" in ctype:
+        scan_pairs(body, "body")
+    for p in parts or ():
+        if p.filename is not None:
+            continue                       # $_FILES, not $_POST
+        if p.name == name:
+            out.append(("multipart", p.content or b""))
+    return out
+
+
+def vb_bracket_fields(msg: ParsedMessage, body: bytes, body_ctype: bytes,
+                      parts: Sequence[MultipartPart],
+                      target: bytes) -> List[Tuple[str, List[str], bytes]]:
+    """Every parameter as (carrier, PHP-parsed key path, decoded value).
+
+    The key path comes from php_parse_keys, PHP's own parse_str name parse,
+    so a dotted top-level name, an unterminated bracket or a space are
+    matched as PHP would store them and not as the raw name reads. One
+    scoped divergence is recorded in the conformance tier: PHP gives an
+    empty index [] the next free integer, while php_parse_keys reports it as
+    '' - which does not reach these rules, whose attachment index is a
+    wildcard.
+    """
+    out: List[Tuple[str, List[str], bytes]] = []
+
+    def scan_pairs(blob: bytes, carrier: str) -> None:
+        for pair in blob.replace(b";", b"&").split(b"&"):
+            if not pair:
+                continue
+            k, _, v = pair.partition(b"=")
+            raw = urldecode(k.strip())
+            if not raw:
+                continue
+            out.append((carrier, php_parse_keys(raw), urldecode(v)))
+    q = b""
+    if target:
+        qm = target.find(b"?")
+        if qm >= 0:
+            q = target[qm + 1:]
+    if q:
+        scan_pairs(q, "query")
+    ctype = (body_ctype or b"").lower()
+    if body and b"x-www-form-urlencoded" in ctype:
+        scan_pairs(body, "body")
+    for p in parts or ():
+        if p.filename is not None:
+            continue                       # $_FILES, not $_POST
+        if p.name:
+            out.append(("multipart", php_parse_keys(p.name),
+                        p.content or b""))
+    return out
+
+
+def check_vb_routes(msg: ParsedMessage, body: bytes, body_ctype: bytes,
+                    parts: Sequence[MultipartPart], target: bytes,
+                    flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-125 and HTTP-126: the two vBulletin render routes."""
+    if msg.kind != "request":
+        return []
+    routes = vb_route_names(msg, body, body_ctype, parts, target)
+    if not routes:
+        return []
+    want = {VB_ROUTE_SETTINGS, VB_ROUTE_WIDGET_PHP}
+    hits = [(src, r) for src, r in routes if r in want]
+    if not hits:
+        return []
+    fields = vb_bracket_fields(msg, body, body_ctype, parts, target)
+    out: List[Finding] = []
+
+    # --- S2 / HTTP-126: widget_php with a non-empty widgetConfig[code] ----
+    wp_src = next((src for src, r in hits if r == VB_ROUTE_WIDGET_PHP), None)
+    if wp_src is not None:
+        for carrier, path, value in fields:
+            if tuple(path) != VB_WIDGET_CODE_PATH or not value:
+                continue
+            ev = {
+                "route": VB_ROUTE_WIDGET_PHP.decode("ascii"),
+                "route_source": wp_src,
+                "field": "widgetConfig[code]",
+                "field_carrier": carrier,
+                "code_length": len(value),
+                "vbulletin_session_cookie": vb_session_cookie(msg),
+                "note": "A render of widget_php carrying a non-empty "
+                        "widgetConfig[code]. vBulletin 5.5.5 made this "
+                        "request render nothing for anyone: the AJAX handler "
+                        "returns an empty template when the route's template "
+                        "name is widget_php, and cleanRegistered unsets "
+                        "widgetConfig before rendering. No current client "
+                        "sends it, so the shape is the attack "
+                        "(CVE-2019-16759, CISA KEV). The code itself is "
+                        "never inspected or reported.",
+            }
+            out.append(make_finding("HTTP-126", ev, flow=flow_id))
+            break
+
+    # --- S1 / HTTP-125: contententry_editor with a serialized object ------
+    se_src = next((src for src, r in hits if r == VB_ROUTE_SETTINGS), None)
+    if se_src is not None:
+        attach_config = any(
+            tuple(path) == VB_RAWTEXT_PATH
+            and VB_ATTACH_CONFIG in value.lower()
+            for _c, path, value in fields)
+        for carrier, path, value in fields:
+            if len(path) != 4:
+                continue
+            if tuple(path[:2]) != VB_SETTINGS_PATH_HEAD:
+                continue
+            if path[3] != VB_SETTINGS_LEAF:
+                continue
+            obj = vb_serialized_object(value)
+            if obj is None:
+                continue
+            sev = CRITICAL if attach_config else HIGH
+            ev = {
+                "route": VB_ROUTE_SETTINGS.decode("ascii"),
+                "route_source": se_src,
+                "field": "conversation[attachments][" + path[2][:32]
+                         + "][settings]",
+                "field_carrier": carrier,
+                "attachment_index": path[2][:32],
+                "object_kinds": obj["kinds"],
+                "object_classes": obj["classes"],
+                "serialized_depth": obj["depth"],
+                "signed_length_form": obj["signed_length_form"],
+                "trailing_bytes": obj["trailing_bytes"],
+                "attach_config_tag": attach_config,
+                "note": "A contententry_editor render carries a serialized "
+                        "PHP OBJECT in an attachment's settings. The value "
+                        "satisfies PHP's own unserializer grammar - a "
+                        "grammar port, not a match on 'O:' - and the object "
+                        "is what the Guzzle gadget chain needs; a serialized "
+                        "array alone never fires. "
+                        + ("conversation[rawtext] also carries an "
+                           "[ATTACH=CONFIG] tag, the condition under which "
+                           "the BBCode parser reads this settings field, so "
+                           "the chain is complete (critical). "
+                           if attach_config else
+                           "No [ATTACH=CONFIG] tag accompanies it, so the "
+                           "BBCode parser is not steered to read this field "
+                           "on this request (high). ")
+                        + "vBulletin2Shell, CVE-2026-137330. The serialized "
+                          "bytes are not reported.",
+            }
+            out.append(make_finding("HTTP-125", ev, severity=sev,
+                                    flow=flow_id))
+            break
+    return out
+
+
+def vb_session_cookie(msg: ParsedMessage) -> bool:
+    """Is a vBulletin session cookie present? An annotation, never a gate.
+
+    A pre-5.5.5 admin is the only conceivable legitimate sender of the S2
+    shape, and on a server that old the alert is true anyway, so this only
+    colours the evidence.
+    """
+    for name, value in (msg.headers or ()):
+        if name.lower() != b"cookie":
+            continue
+        low = value.lower()
+        for marker in (b"bb_sessionhash", b"bb_lastvisit", b"bb_userid",
+                       b"vbseo_", b"bb_password"):
+            if marker in low:
+                return True
+    return False
 
 
 def analyse_http1_message(msg: ParsedMessage, raw: bytes,
@@ -11097,6 +11650,9 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
         findings.extend(check_wp_xmlrpc_multicall(
             msg, decoded, msg.target or b"", flow_id=None))
         findings.extend(check_wp_comment_newline(
+            msg, decoded, php_ctype or b"", struts_parts,
+            msg.target or b"", flow_id=None))
+        findings.extend(check_vb_routes(
             msg, decoded, php_ctype or b"", struts_parts,
             msg.target or b"", flow_id=None))
         findings.extend(check_soap_axis(msg, decoded, body_info, cfg, stats))

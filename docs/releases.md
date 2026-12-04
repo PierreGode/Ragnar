@@ -2,7 +2,38 @@
 
 ## Releases
 
+### 2026-12-04
+
+#### [#1133](https://github.com/PierreGode/Ragnar/pull/1133) — feat(net): HTTP Watch v17 — vBulletin tier (vBulletin2Shell, `widget_php` render)
+*branch `feature/http-watch-v17` · 11 files · builds on #1132*
+
+- **HTTP Watch v17** (engine re-vendored, 74 → 76 codes) adds a **vBulletin** tier, armed by vBulletin's route grammar: the `routestring` parameter or the path, in the query or the body. Field names are read the way PHP's `parse_str` builds `$_POST`, so a `$_FILES` part never counts.
+  - `HTTP-125` — **vBulletin2Shell** (`CVE-2026-137330`): a `contententry_editor` render whose `conversation[attachments][<n>][settings]` is a serialized PHP **object** under PHP's own `unserialize()` grammar (a grammar port, not a match on `O:`). A serialized array never fires. High on its own; **critical** when `conversation[rawtext]` carries the `[ATTACH=CONFIG]` tag that makes the BBCode parser read that field. The serialized bytes are not reported, only the class names.
+  - `HTTP-126` (critical) — the `widget_php` render with a non-empty `widgetConfig[code]` (`CVE-2019-16759`, **CISA KEV**). vBulletin 5.5.5 made this request render nothing for anyone, so no current client sends it. The code is never inspected or logged.
+  - The 2020 tab-panel bypass of the `widget_php` fix (`CVE-2020-17496`, KEV) stays **out**: a tabbed container with a PHP module child is also a legitimate site-builder setup. The self-test asserts it is silent, and the CVE index lists it as context.
+  - No new settings, counters or result fields, so the Ragnar integration is the card text, the docs and new self-test scenarios.
+- **CVE index 539 / 446 → 542 / 448** (named / detected). **69** detected CVEs are on KEV (17 with known ransomware use) and 14 more are named as context (catalog 2026.12.03, unchanged on 4 December). CREDITS.md: KEV table, year spread, a vBulletin bullet and the HTTP Watch context row updated.
+- **Validation:**
+  - **Vendored tiers:** self-test 3557/3557, conformance 950/950 (the Drupal RequestSanitizer parity row skips without a Drupal vendor tree), dual-stack parity 730/730, cross-check 1558/1558 with 22 environment skips, bite **353/353** (every injected regression caught, including the seven new vBulletin ones). Both new PHP oracles ran against `php-cli`. The `unserialize()` grammar port agreed on 356 of 361 generated values; the other 5 are the documented signed-length superset (a signed length such as `O:+8:`), which older PHP builds still in vBulletin installs accept. Field-name parsing matched PHP's `parse_str` on all 212 names in its corpus.
+  - **Cross-check count:** v16's entry below records 1650 checks. v16 re-run here today gives 1556, and v17 gives exactly v16 plus the two new oracle tests (every other per-test count is identical), so the drop is not missing checks. The older figure came from an environment that can't be rebuilt now.
+  - **The drop's README** states counts of 3559 / 900 / 1796 (and 1519 in its prose) where the suites run 3557 / 950 / 1558; its verifier reports exactly those three lines (951/954). Reported upstream.
+  - **Adapter suite** 141 → 148 scenarios, all passing: graded settings object, near-misses (an array, a value PHP's unserializer refuses, a field nested below the settings leaf, another route), the `widget_php` render, the tab-panel shape staying out, IPv6 parity, and pcap legs for `widget_php` over IPv6 behind a Hop-by-Hop header and a tagged settings object over IPv4. Three engine mutations are each caught by a v17 scenario of their own, not only by the vendored suite: the `[ATTACH=CONFIG]` escalation, the object requirement, and the non-empty `code` check.
+  - **Live on loopback** with a real `tcpdump` capture: exactly `HTTP-125` (critical, IPv6) and `HTTP-126` (critical, IPv4). Ordinary forum requests and the 2020 tab-panel shape stayed silent.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-03
+
+#### [#1132](https://github.com/PierreGode/Ragnar/pull/1132) — docs(credits): rewrite CREDITS.md so the numbers match the CVE index; the index now tracks CISA KEV and expands shorthand CVE lists
+*branch `docs/credits-cleanup` · 6 files*
+
+- **CVE index generator (`scripts/gen_cve_list.py`):**
+  - **CISA KEV.** Every CVE is checked against the KEV catalog. The generator downloads the current catalog and keeps a copy in `scripts/cisa_kev.json`; if the download fails, or with `--offline`, it uses that copy. `docs/CVE.md` gains a KEV line in the summary, a *Detected* and a *KEV* column in the by-detector table, a **CISA KEV** section, and a KEV column in the full list.
+  - **Shorthand lists expanded.** `CVE-2017-6736..6744` and `CVE-2022-24805/24809/24810` (also `/07/09/10`, ` / -6277`, `/2014-3704`) now count every ID they name. Before, only the first was counted. Across the tree this adds exactly the 10 IDs SNMP Watch detects and nothing else; commas are not treated as list separators, so prose cannot create IDs.
+  - **Arista Guard no longer gets credit for the Cisco CVE-2024-20399.** It names that CVE only in a catalog note; it now shows as context there, and Cisco Guard still detects it.
+- **CVE index 529 / 436 → 539 / 446** (named / detected). **68** detected CVEs are on KEV (17 with known ransomware use), and 13 more are named as context (catalog 2026.12.03).
+- **CREDITS.md rewritten.** The page said "two CISA KEV entries"; it now has a KEV coverage table by detector, cross-checked against the generated list. Also corrected: the year spread, the Detector Self-Test (62 suites, not 52), the watcher count (about 50, not ~40), and the stale "October 2026" footnote. A new **Named, not detected** table breaks the 84 context CVEs down by detector, with the reason for each. Sections are grouped by plane and describe current coverage instead of a "v3 adds… v4 adds…" changelog. Zerologon, the inetutils telnetd CVEs and CDP Watch's two UDLD CVEs are now on the page. Every CVE the old page named is still there.
+- **Validation:** expansion unit cases (ranges, suffixes, year-qualified follow-ons, a too-wide range, a longer number ending the list, commas ignored); old-vs-new index diff shows exactly the 10 added SNMP rows and the CVE-2024-20399 move, nothing removed; online, repeat and `--offline` runs give identical output; a refused connection and an HTML reply both fall back to the saved copy without touching it; with no copy and `--offline`, KEV is left out and the rest is unchanged.
+- **Docs:** [CREDITS.md](CREDITS.md), [CVE index](CVE.md), [README (root)](../README.md)
 
 #### feat(net): HTTP Watch v16 — WordPress core tier (pagename traversal, REST batch desync, Comment2Shell)
 *branch `feature/http-watch-v16`*

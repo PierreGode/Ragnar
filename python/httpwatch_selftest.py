@@ -2265,7 +2265,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 74 codes", len(hw.FINDING_REGISTRY) == 74)
+    check("registry: 76 codes", len(hw.FINDING_REGISTRY) == 76)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -9424,6 +9424,266 @@ def test_wp5_discriminators():
            '<blockquote cite="x\ny">' + _WP5_TAIL + '</blockquote>')
     check("HTTP-124 scans every blockquote",
           _wp_codes(_wp_fire(_wp_comment(two)), "HTTP-124") == [hw.HIGH])
+
+
+# --- vBulletin tier (S1 HTTP-125, S2 HTTP-126) -----------------------------
+_VB_OBJ = 'O:8:"stdClass":1:{s:1:"a";i:1;}'
+_VB_TAG = '[ATTACH=CONFIG]n1[/ATTACH]'
+_VB_SE = b"/ajax/render/contententry_editor"
+_VB_WP = b"/ajax/render/widget_php"
+_VB_B = b"----vb"
+
+
+def _vb_C(cls, data):
+    return 'C:%d:"%s":%d:{%s}' % (len(cls), cls, len(data), data)
+
+
+def _vb_enc(s):
+    return _wp_up.quote(s, safe='').encode()
+
+
+def _vb_req(target, body=b"", ctype=b"application/x-www-form-urlencoded",
+            method=b"POST", extra=b""):
+    h = method + b" " + target + b" HTTP/1.1\r\nHost: forum.example\r\n" + extra
+    if ctype and body:
+        h += b"Content-Type: " + ctype + b"\r\n"
+    if body:
+        h += b"Content-Length: %d\r\n" % len(body)
+    return h + b"\r\n" + body
+
+
+def _vb_mp(name, val, filename=None):
+    disp = b'form-data; name="' + name + b'"'
+    if filename:
+        disp += b'; filename="' + filename + b'"'
+    return (b"--" + _VB_B + b"\r\nContent-Disposition: " + disp
+            + b"\r\n\r\n" + val + b"\r\n--" + _VB_B + b"--\r\n")
+
+
+def _vb_s1(val, idx='0', tag=False, field=None):
+    f = field or ('conversation[attachments][%s][settings]' % idx)
+    b = _vb_enc(f) + b"=" + _vb_enc(val)
+    if tag:
+        b = b"conversation%5Brawtext%5D=" + _vb_enc(_VB_TAG) + b"&" + b
+    return b
+
+
+def test_vb_grammar_port():
+    # Every row measured against php-cli 8.3.6 via oracles/vb_php_oracle.php.
+    fires = {
+        "O: object": _VB_OBJ,
+        "C: object": _vb_C("Foo", "abc"),
+        "C: empty data": _vb_C("Foo", ""),
+        "object in array": 'a:1:{i:0;%s}' % _VB_OBJ,
+        "object 3 deep": 'a:1:{i:0;a:1:{i:0;a:1:{s:1:"k";%s}}}' % _VB_OBJ,
+        "object as array value under string key":
+            'a:1:{s:1:"k";%s}' % _VB_OBJ,
+        # PHP 8.3 rejects a signed length; accepted here as a deliberate
+        # superset for the older PHP vBulletin installs still run on.
+        "O:+ signed length": 'O:+8:"stdClass":1:{s:1:"a";i:1;}',
+        "C:+ signed length": 'C:+3:"Foo":3:{abc}',
+        # PHP parses the value and only warns 'Extra data'.
+        "trailing junk": _VB_OBJ + 'junk',
+    }
+    quiet = {
+        "plain array": 'a:2:{i:0;s:3:"abc";i:1;i:7;}',
+        "nested plain array": 'a:1:{i:0;a:1:{i:0;s:1:"x";}}',
+        "scalar string": 's:3:"abc";',
+        "scalar int": 'i:42;',
+        "null": 'N;',
+        "bool": 'b:0;',
+        "empty": '',
+        "lowercase o:": 'o:8:"stdClass":1:{s:1:"a";i:1;}',
+        "lowercase c:": 'c:3:"Foo":3:{abc}',
+        "leading space": ' ' + _VB_OBJ,
+        "leading newline": '\n' + _VB_OBJ,
+        "truncated object": 'O:8:"stdClass":1:{s:1:"a";',
+        "class length mismatch": 'O:12:"stdClass":0:{}',
+        "C: datalen short": 'C:3:"Foo":2:{abc}',
+        "C: datalen long": 'C:3:"Foo":9:{abc}',
+        "enum case": 'E:11:"Suit:Hearts";',
+        "reference": 'r:1;',
+        "array count mismatch": 'a:2:{i:0;i:1;}',
+        "bare O:": 'O:',
+        "class name starts with digit": 'O:4:"9abc":0:{}',
+    }
+    for label, v in fires.items():
+        check(f"vb grammar fires on {label}",
+              hw.vb_serialized_object(v.encode()) is not None)
+    for label, v in quiet.items():
+        check(f"vb grammar silent on {label}",
+              hw.vb_serialized_object(v.encode()) is None)
+    # the object is reported by kind and class, never by its bytes
+    ev = hw.vb_serialized_object(_VB_OBJ.encode())
+    check("vb grammar reports kind/class, not bytes",
+          ev["kinds"] == ["O"] and ev["classes"] == ["stdClass"]
+          and "value" not in ev)
+    ev2 = hw.vb_serialized_object((_VB_OBJ + "junk").encode())
+    check("vb grammar records trailing byte count", ev2["trailing_bytes"] == 4)
+    # bounded: a hostile nesting depth is reported unparsed, never fired
+    deep = 'a:1:{i:0;' * (hw.VB_UNSER_MAX_DEPTH + 10)
+    deep += _VB_OBJ + '}' * (hw.VB_UNSER_MAX_DEPTH + 10)
+    check("vb grammar is depth-bounded",
+          hw.vb_serialized_object(deep.encode()) is None)
+
+
+def test_vb_s1_fixtures():
+    pos = [
+        ("object, no tag", _vb_req(_VB_SE, _vb_s1(_VB_OBJ)), hw.HIGH),
+        ("object + ATTACH=CONFIG",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ, tag=True)), hw.CRITICAL),
+        ("nested object",
+         _vb_req(_VB_SE, _vb_s1('a:1:{i:0;%s}' % _VB_OBJ)), hw.HIGH),
+        ("C: object", _vb_req(_VB_SE, _vb_s1(_vb_C("Foo", "abc"))), hw.HIGH),
+        ("index 7", _vb_req(_VB_SE, _vb_s1(_VB_OBJ, idx='7')), hw.HIGH),
+        ("string index ab",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ, idx='ab')), hw.HIGH),
+        ("O:+ length",
+         _vb_req(_VB_SE, _vb_s1('O:+8:"stdClass":1:{s:1:"a";i:1;}')), hw.HIGH),
+        ("trailing junk",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ + 'junk')), hw.HIGH),
+        ("routestring in query",
+         _vb_req(b"/index.php?routestring="
+                 + _vb_enc('ajax/render/contententry_editor'),
+                 _vb_s1(_VB_OBJ)), hw.HIGH),
+        ("routestring in body",
+         _vb_req(b"/index.php",
+                 b"routestring=" + _vb_enc('ajax/render/contententry_editor')
+                 + b"&" + _vb_s1(_VB_OBJ)), hw.HIGH),
+        ("multipart text part",
+         _vb_req(_VB_SE,
+                 _vb_mp(b'conversation[attachments][0][settings]',
+                        _VB_OBJ.encode()),
+                 b"multipart/form-data; boundary=" + _VB_B), hw.HIGH),
+    ]
+    for label, raw, sev in pos:
+        check(f"HTTP-125 fires on {label}",
+              _wp_codes(_wp_fire(raw), "HTTP-125") == [sev])
+    neg = [
+        ("serialized array", _vb_req(_VB_SE,
+                                     _vb_s1('a:2:{i:0;s:3:"abc";i:1;i:7;}'))),
+        ("object in an unrelated field",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ,
+                 field='conversation[attachments][0][nodeid]'))),
+        ("object on another route",
+         _vb_req(b"/ajax/render/something_else", _vb_s1(_VB_OBJ))),
+        ("leading whitespace", _vb_req(_VB_SE, _vb_s1(' ' + _VB_OBJ))),
+        ("lowercase o:",
+         _vb_req(_VB_SE, _vb_s1('o:8:"stdClass":1:{s:1:"a";i:1;}'))),
+        ("unterminated bracket name",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ,
+                 field='conversation[attachments][0][settings'))),
+        ("settings is not the leaf",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ,
+                 field='conversation[attachments][0][settings][sub]'))),
+        ("conversation[settings] at the wrong depth",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ, field='conversation[settings]'))),
+        ("attachments[settings] with no index",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ,
+                 field='conversation[attachments][settings]'))),
+        ("dotted top-level name PHP rewrites",
+         _vb_req(_VB_SE, _vb_s1(_VB_OBJ,
+                 field='conversation.x[attachments][0][settings]'))),
+        ("object in a multipart FILE part",
+         _vb_req(_VB_SE,
+                 _vb_mp(b'conversation[attachments][0][settings]',
+                        _VB_OBJ.encode(), b"x.txt"),
+                 b"multipart/form-data; boundary=" + _VB_B)),
+        ("a GET with no body", _vb_req(_VB_SE, method=b"GET")),
+    ]
+    for label, raw in neg:
+        check(f"HTTP-125 silent on {label}",
+              _wp_codes(_wp_fire(raw), "HTTP-125") == [])
+    # the escalation is the tag, and it is matched case-insensitively
+    low = _vb_s1(_VB_OBJ)
+    low = (b"conversation%5Brawtext%5D="
+           + _vb_enc('[attach=config]n1[/attach]') + b"&" + low)
+    check("HTTP-125 escalates on a lowercase attach tag",
+          _wp_codes(_wp_fire(_vb_req(_VB_SE, low)), "HTTP-125")
+          == [hw.CRITICAL])
+
+
+def test_vb_s2_fixtures():
+    code = b"widgetConfig%5Bcode%5D=" + _vb_enc('<?php echo 1;')
+    pos = [
+        ("route via path", _vb_req(_VB_WP, code)),
+        ("routestring in query",
+         _vb_req(b"/index.php?routestring=" + _vb_enc('ajax/render/widget_php'),
+                 code)),
+        ("routestring in body",
+         _vb_req(b"/index.php",
+                 b"routestring=" + _vb_enc('ajax/render/widget_php')
+                 + b"&" + code)),
+        ("widgetConfig[code] in a multipart text part",
+         _vb_req(_VB_WP, _vb_mp(b'widgetConfig[code]', b'<?php echo 1;'),
+                 b"multipart/form-data; boundary=" + _VB_B)),
+        ("code in the query string",
+         _vb_req(_VB_WP + b"?" + code)),
+    ]
+    for label, raw in pos:
+        check(f"HTTP-126 fires on {label}",
+              _wp_codes(_wp_fire(raw), "HTTP-126") == [hw.CRITICAL])
+    neg = [
+        ("an empty code", _vb_req(_VB_WP, b"widgetConfig%5Bcode%5D=")),
+        ("code on another route",
+         _vb_req(b"/ajax/render/widget_foo", code)),
+        ("the route with no widgetConfig[code]",
+         _vb_req(_VB_WP, b"somethingelse=1")),
+        ("an unterminated widgetConfig[code name",
+         _vb_req(_VB_WP, b"widgetConfig%5Bcode=" + _vb_enc('<?php echo 1;'))),
+        # the CVE-2020-17496 shape, OUT by the preflight's correction: a
+        # tabbed container with a PHP module child is a legitimate
+        # sitebuilder setup and no fix is documented for it.
+        ("the subWidgets tab-panel render (17496, OUT)",
+         _vb_req(b"/ajax/render/widget_tabbedcontainer_tab_panel",
+                 b"subWidgets%5B0%5D%5Btemplate%5D=widget_php"
+                 b"&subWidgets%5B0%5D%5Bconfig%5D%5Bcode%5D="
+                 + _vb_enc('<?php echo 1;'))),
+        ("code in a multipart FILE part",
+         _vb_req(_VB_WP,
+                 _vb_mp(b'widgetConfig[code]', b'<?php echo 1;', b"x.php"),
+                 b"multipart/form-data; boundary=" + _VB_B)),
+    ]
+    for label, raw in neg:
+        check(f"HTTP-126 silent on {label}",
+              _wp_codes(_wp_fire(raw), "HTTP-126") == [])
+    # the session cookie is an annotation, never a gate: the finding stands
+    # either way, and its presence only colours the evidence.
+    with_cookie = _vb_req(_VB_WP, code,
+                          extra=b"Cookie: bb_sessionhash=abc123\r\n")
+    got = [f for f in hw.HttpWatch().feed("f", "c", "s", 80, with_cookie, True)
+           if f.code == "HTTP-126"]
+    check("HTTP-126 fires with a session cookie too", len(got) == 1)
+    check("HTTP-126 annotates the session cookie",
+          bool(got and got[0].evidence.get("vbulletin_session_cookie")))
+    without = [f for f in hw.HttpWatch().feed("f", "c", "s", 80,
+                                              _vb_req(_VB_WP, code), True)
+               if f.code == "HTTP-126"]
+    check("HTTP-126 annotation is false with no cookie",
+          bool(without) and not without[0].evidence
+          .get("vbulletin_session_cookie"))
+    check("HTTP-126 never reports the code itself",
+          bool(without) and "code" not in without[0].evidence
+          and "<?php" not in repr(without[0].evidence))
+
+
+def test_vb_registry():
+    for code, cves in (("HTTP-125", {"CVE-2026-137330"}),
+                       ("HTTP-126", {"CVE-2019-16759"})):
+        d = hw.FINDING_REGISTRY.get(code)
+        check(f"{code} registered", d is not None)
+        if d:
+            check(f"{code} CVE set", set(d.cves) == cves)
+            for cv in d.cves:
+                check(f"{code} catalog has {cv}", cv in hw.CVE_CATALOG)
+    check("CVE-2019-16759 is pinned in KEV",
+          hw.CVE_CATALOG["CVE-2019-16759"].get("kev") is True
+          and hw.CVE_CATALOG["CVE-2019-16759"].get("kev_added")
+          == "2021-11-03")
+    check("CVE-2026-137330 is pinned not-KEV",
+          hw.CVE_CATALOG["CVE-2026-137330"].get("kev") is False)
+    for cv in ("CVE-2026-137330", "CVE-2019-16759"):
+        check(f"{cv} pinned at 9.8", hw.CVE_CATALOG[cv]["score"] == 9.8)
 
 
 if __name__ == "__main__":
