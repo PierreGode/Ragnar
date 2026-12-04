@@ -150,6 +150,11 @@ def stale_phone_pairings(objects: dict, adapter_path: str) -> list:
     return out
 
 
+def pairable_turned_on(interface, changed) -> bool:
+    """An adapter PropertiesChanged signal that switches pairing on."""
+    return str(interface) == ADAPTER_IFACE and bool((changed or {}).get('Pairable', False))
+
+
 def drop_phone_pairings(bus, adapter_path: str, log=None) -> int:
     """Remove the pairings ``stale_phone_pairings`` finds. Returns how many."""
     import dbus
@@ -389,6 +394,31 @@ class BlePeripheral:
                 props.Set(ADAPTER_IFACE, 'Pairable', dbus.Boolean(False))
             except Exception:
                 pass  # non-fatal
+
+            # ...and keep it off while the link runs. BlueZ turns pairing back
+            # on whenever a pairing agent registers, and a desktop's Bluetooth
+            # widget (wf-panel-pi, blueman) registers one at every login, after
+            # Ragnar has started — so on a desktop image the box was pairable
+            # all day and answered the phone with a code to confirm. Pairings
+            # the box makes itself, and existing ones, are unaffected.
+            def on_adapter_props(interface, changed, invalidated):
+                if not pairable_turned_on(interface, changed):
+                    return
+                try:
+                    props.Set(ADAPTER_IFACE, 'Pairable', dbus.Boolean(False))
+                    self._log('something turned Bluetooth pairing back on (a '
+                              'desktop Bluetooth widget does this when it '
+                              'starts) — turned it off again; the app '
+                              'connects without pairing')
+                except Exception as _e:
+                    self._log(f'could not turn pairing off again: {_e}', 'warning')
+
+            try:
+                bus.add_signal_receiver(
+                    on_adapter_props, signal_name='PropertiesChanged',
+                    dbus_interface=DBUS_PROPS, bus_name=BLUEZ, path=adapter_path)
+            except Exception as _e:
+                self._log(f'cannot watch the pairing setting: {_e}', 'debug')
             try:
                 props.Set(ADAPTER_IFACE, 'DiscoverableTimeout', dbus.UInt32(180))
                 props.Set(ADAPTER_IFACE, 'Discoverable', dbus.Boolean(False))
