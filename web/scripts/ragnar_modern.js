@@ -12518,7 +12518,7 @@ const _HTTP_VERDICT_STYLE = {
     anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
     exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Docker Engine API exposed — a daemon is answering over cleartext HTTP, which is unauthenticated root on that host'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, Shellshock…), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, Shellshock…), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };

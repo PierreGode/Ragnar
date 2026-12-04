@@ -766,7 +766,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v16). **74 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v17). **76 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1048,6 +1048,29 @@ name-matched field) or `posture`:
   made inert. `HTTP-124` (high) — **Comment2Shell** (`CVE-2026-93485`): a comment whose blockquote
   `cite` value holds a raw CR or LF, scanned with kses's own tag boundary (a `>` ends the tag, so a
   newline after it is inert; a tab does not fire). Over h2c only the target-carried legs apply.
+- **vBulletin tier** (*v17*; `HTTP-125`, `126`, two CVEs, one on CISA KEV). Armed by the render
+  route — in the path or as a `routestring` parameter, in the query or the body — never by a port
+  or a vBulletin fingerprint, and each field is read by PHP's own parse of the parameter name, so a
+  dotted top-level name, a space or an unterminated bracket is matched as PHP would store it.
+  Carriers are the query string, urlencoded bodies and multipart *text* parts (a file part lands in
+  `$_FILES`, never `$_POST`, so it is excluded). Both rules work over h2c, because route and fields
+  can ride `:path`. `HTTP-125` — **vBulletin2Shell** (`CVE-2026-137330`): a
+  `contententry_editor` render whose `conversation[attachments][<index>][settings]` value is
+  accepted by a port of PHP's serialize grammar **and holds an object** (`O:` / `C:`) at any depth —
+  high, **critical** when `conversation[rawtext]` carries an `[ATTACH=CONFIG]` tag, the condition
+  under which the BBCode parser reads that settings field. A serialized array never fires, nor does
+  `settings[sub]` (an array, so nothing reaches `unserialize`). The grammar port was measured against
+  php-cli: a leading space, a lowercase `o:`, a truncated value or a length mismatch is refused as PHP
+  refuses it, trailing junk is accepted as PHP accepts it, and the one deliberate superset is a signed
+  length (`O:+8:`), for the older PHP vBulletin still runs on. The walk is bounded in depth and node
+  count; the finding reports the object's kind and class name, never the serialized bytes.
+  `HTTP-126` (**critical**) — the **widget_php render** (`CVE-2019-16759`, KEV): a non-empty
+  `widgetConfig[code]` on `ajax/render/widget_php`, a request vBulletin 5.5.5 made render nothing for
+  anybody, so no current client sends it. The code is never read or logged, only its length; a
+  vBulletin session cookie is noted in the evidence but never required. The 2020 tab-panel bypass
+  (`subWidgets[0][config][code]` on `widget_tabbedcontainer_tab_panel`) stays out: a tabbed
+  container with a PHP child is a legitimate sitebuilder setup and no fix is documented, so the shape
+  is pinned as a non-firing test.
 - **Tier F — attack-shaped request bodies** (*v3*; `HTTP-082`, `083`, `085`). Bodies are dechunked
   and parsed as multipart (each part decoded with its declared charset, UTF-8 and the wide
   encodings) or as form / query parameters, so a body any affected server accepts cannot slip past.
@@ -1093,7 +1116,7 @@ standard ports.
 
 **Verdicts**: `attack` (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request,
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
-AI pentest-tool marker, Drupal or WordPress attack request, reopened Drupal installer, Brotli or
+AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, reopened Drupal installer, Brotli or
 h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
@@ -1125,7 +1148,12 @@ for a Drupal site over IPv6 behind a Hop-by-Hop header and httpoxy over IPv4. v1
 cases (the double-encoded vs single-encoded pagename, an unparseable vs a clean REST batch on both
 route forms, integer vs non-integer `author_exclude`, the three upgrade-path grades, one vs two
 pingbacks, a cite newline vs a tab and a `>`-truncated tag, IPv6), with pcap legs for Comment2Shell
-over IPv6 behind a Hop-by-Hop header and the upgrade `setup-config.php` request over IPv4.
+over IPv6 behind a Hop-by-Hop header and the upgrade `setup-config.php` request over IPv4. v17 adds
+vBulletin cases (a settings object with and without the `[ATTACH=CONFIG]` tag, the `routestring`
+carrier, a serialized array, a leading space, `settings[sub]` and another route silent; the
+widget_php render on both route forms, an empty code and another widget silent; the 2020 tab-panel
+shape silent; IPv6), with pcap legs for the widget_php render over IPv6 behind a Hop-by-Hop header
+(the code text absent from the result) and a tagged settings object over IPv4.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,

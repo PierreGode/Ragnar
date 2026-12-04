@@ -242,7 +242,11 @@ FILE_CONTEXT_CVES = {
                                      # v7: Struts S2-017 / S2-033 / S2-037 asserted
                                      # as deferred, not walked.
                                      'CVE-2013-2248', 'CVE-2016-3087',
-                                     'CVE-2016-4438'},
+                                     'CVE-2016-4438',
+                                     # v17: the 2020 vBulletin subWidgets
+                                     # tab-panel bypass, asserted as a shape
+                                     # HTTP-126 must stay silent on.
+                                     'CVE-2020-17496'},
 }
 # Per-CVE owner overrides where a shared helper names another vendor's CVE.
 CVE_OWNER_OVERRIDE = {'CVE-2021-0254': 'Juniper Guard'}
@@ -327,6 +331,9 @@ NAMES = {
     'CVE-2026-60137': 'WordPress author_exclude SQLi (wp2shell chain)',
     'CVE-2026-119977': 'WordPress upgrade staging race',
     'CVE-2026-93485': 'WordPress Comment2Shell stored XSS',
+    'CVE-2026-137330': 'vBulletin2Shell (settings-object unserialize)',
+    'CVE-2019-16759': 'vBulletin widget_php RCE',
+    'CVE-2020-17496': 'vBulletin tab-panel bypass of the widget_php fix',
     'CVE-2022-26809': 'RPC runtime bind_ack underflow', 'CVE-2022-26925': 'PetitPotam-class LSA coercion',
     'CVE-2022-33647': 'Kerberos RC4-MD4 downgrade', 'CVE-2022-33679': 'Kerberos RC4-MD4 downgrade',
     'CVE-2023-48795': 'Terrapin', 'CVE-2023-50387': 'KeyTrap', 'CVE-2023-50868': 'NSEC3 CPU exhaustion',

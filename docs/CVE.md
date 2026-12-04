@@ -10,13 +10,13 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **539** distinct CVE IDs
-- **446** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
-- **84** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
+- **542** distinct CVE IDs
+- **448** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **85** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- **68** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **17** of them with known ransomware use; 13 more KEV CVEs are named but not detected (catalog version 2026.12.03)
-- Range **CVE-1999-0113** → **CVE-2026-136716**
+- **69** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **17** of them with known ransomware use; 14 more KEV CVEs are named but not detected (catalog version 2026.12.03)
+- Range **CVE-1999-0113** → **CVE-2026-137330**
 
 | Year | CVEs |
 |---|---|
@@ -36,14 +36,14 @@ detector works is in [nettools.md](nettools.md).
 | 2016 | 12 |
 | 2017 | 29 |
 | 2018 | 16 |
-| 2019 | 20 |
-| 2020 | 37 |
+| 2019 | 21 |
+| 2020 | 38 |
 | 2021 | 51 |
 | 2022 | 43 |
 | 2023 | 57 |
 | 2024 | 70 |
 | 2025 | 56 |
-| 2026 | 90 |
+| 2026 | 91 |
 
 ## By detector
 
@@ -69,7 +69,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 | 41 | 1 |
 | EIGRP Watch | 3 | 3 | 0 |
 | FTP Watch | 3 | 3 | 1 |
-| HTTP Watch | 91 | 61 | 30 |
+| HTTP Watch | 94 | 63 | 31 |
 | ICMP Watch | 3 | 3 | 0 |
 | IGMP / MLD Watch | 3 | 3 | 0 |
 | IPsec / IKE Watch | 5 | 5 | 0 |
@@ -133,6 +133,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2018-11776](https://nvd.nist.gov/vuln/detail/CVE-2018-11776) |  | context only |  | HTTP Watch |
 | [CVE-2018-14847](https://nvd.nist.gov/vuln/detail/CVE-2018-14847) | Winbox arbitrary file read | detected |  | MikroTik Guard |
 | [CVE-2019-10149](https://nvd.nist.gov/vuln/detail/CVE-2019-10149) | Exim ${...} expansion RCE | detected |  | SMTP Watch |
+| [CVE-2019-16759](https://nvd.nist.gov/vuln/detail/CVE-2019-16759) | vBulletin widget_php RCE | detected |  | HTTP Watch |
 | [CVE-2019-16928](https://nvd.nist.gov/vuln/detail/CVE-2019-16928) | Exim overlong EHLO overflow | detected |  | SMTP Watch |
 | [CVE-2020-0601](https://nvd.nist.gov/vuln/detail/CVE-2020-0601) | CurveBall | detected |  | Cert Watch |
 | [CVE-2020-0796](https://nvd.nist.gov/vuln/detail/CVE-2020-0796) | SMBGhost | detected | yes | SMB / Kerberos Watch |
@@ -140,6 +141,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2020-1472](https://nvd.nist.gov/vuln/detail/CVE-2020-1472) | Zerologon | detected | yes | RPC / NetLogon Watch |
 | [CVE-2020-3118](https://nvd.nist.gov/vuln/detail/CVE-2020-3118) | CDPwn | detected |  | CDP Watch |
 | [CVE-2020-11899](https://nvd.nist.gov/vuln/detail/CVE-2020-11899) | Ripple20 IPv6 OOB read | detected |  | APC Guard |
+| [CVE-2020-17496](https://nvd.nist.gov/vuln/detail/CVE-2020-17496) | vBulletin tab-panel bypass of the widget_php fix | context only |  | HTTP Watch |
 | [CVE-2020-17530](https://nvd.nist.gov/vuln/detail/CVE-2020-17530) |  | context only |  | HTTP Watch |
 | [CVE-2021-1675](https://nvd.nist.gov/vuln/detail/CVE-2021-1675) | PrintNightmare | detected | yes | RPC / NetLogon Watch |
 | [CVE-2021-26855](https://nvd.nist.gov/vuln/detail/CVE-2021-26855) |  | detected | yes | HTTP Watch |
@@ -327,6 +329,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2019-14462](https://nvd.nist.gov/vuln/detail/CVE-2019-14462) | libmodbus FC15/16 count OOB read | detected |  | Modbus Watch | — |
 | [CVE-2019-14463](https://nvd.nist.gov/vuln/detail/CVE-2019-14463) | libmodbus FC15/16 count OOB read | detected |  | Modbus Watch | — |
 | [CVE-2019-15846](https://nvd.nist.gov/vuln/detail/CVE-2019-15846) | Exim SNI/cert-DN RCE | detected |  | SMTP Watch | — |
+| [CVE-2019-16759](https://nvd.nist.gov/vuln/detail/CVE-2019-16759) | vBulletin widget_php RCE | detected | yes | HTTP Watch | — |
 | [CVE-2019-16928](https://nvd.nist.gov/vuln/detail/CVE-2019-16928) | Exim overlong EHLO overflow | detected | yes | SMTP Watch | — |
 | [CVE-2019-17185](https://nvd.nist.gov/vuln/detail/CVE-2019-17185) |  | context only |  | RADIUS Watch | — |
 | [CVE-2020-0601](https://nvd.nist.gov/vuln/detail/CVE-2020-0601) | CurveBall | detected | yes | Cert Watch | — |
@@ -361,6 +364,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2020-12695](https://nvd.nist.gov/vuln/detail/CVE-2020-12695) | CallStranger | detected |  | SSDP/UPnP Watch | — |
 | [CVE-2020-16898](https://nvd.nist.gov/vuln/detail/CVE-2020-16898) | Bad Neighbor | detected |  | ICMP Watch | — |
 | [CVE-2020-16899](https://nvd.nist.gov/vuln/detail/CVE-2020-16899) | RA DNSSL DoS | detected |  | ICMP Watch | — |
+| [CVE-2020-17496](https://nvd.nist.gov/vuln/detail/CVE-2020-17496) | vBulletin tab-panel bypass of the widget_php fix | context only | yes | HTTP Watch | — |
 | [CVE-2020-17530](https://nvd.nist.gov/vuln/detail/CVE-2020-17530) |  | context only | yes | HTTP Watch | — |
 | [CVE-2020-22845](https://nvd.nist.gov/vuln/detail/CVE-2020-22845) |  | detected |  | MikroTik Guard | — |
 | [CVE-2020-25583](https://nvd.nist.gov/vuln/detail/CVE-2020-25583) | RA DNSSL DoS (rtsold) | detected |  | ICMP Watch | — |
@@ -733,3 +737,4 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-132165](https://nvd.nist.gov/vuln/detail/CVE-2026-132165) | Drupal Fail2Install installer reopen | detected | yes | HTTP Watch | — |
 | [CVE-2026-132825](https://nvd.nist.gov/vuln/detail/CVE-2026-132825) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-136716](https://nvd.nist.gov/vuln/detail/CVE-2026-136716) | Drupal installer reopen (SA-CORE-2026-019) | detected | yes | HTTP Watch | — |
+| [CVE-2026-137330](https://nvd.nist.gov/vuln/detail/CVE-2026-137330) | vBulletin2Shell (settings-object unserialize) | detected |  | HTTP Watch | — |
