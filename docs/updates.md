@@ -225,6 +225,30 @@ planned package swap, and the desktop file manager keeps working. Ragnar itself
 doesn't use any of these packages, so it's safe either way. A headless unit
 doesn't need it at all.
 
+**On a box with a screen, don't approve removing `rpd-wayland-core`.** Seen on
+Raspberry Pi OS (trixie, December 2026): **`libcamera-ipa` 0.7.2 → 0.8.0** is
+held back, and **Upgrade anyway** removes `libcamera0.7`,
+`libspa-0.2-libcamera`, `pipewire-libcamera`, `rpd-common`, `rpd-x-core` and
+`rpd-wayland-core`. The `rpd-*` packages are Raspberry Pi's desktop
+meta-packages, and they depend on `pipewire-libcamera`. `rpd-wayland-core` also
+ships `/usr/share/wayland-sessions/rpd-labwc.desktop`, the session lightdm's
+autologin starts. Nothing changes until the next reboot. After it, lightdm logs
+`Failed to find session configuration rpd-labwc` in
+`/var/log/lightdm/lightdm.log` and stops at the login screen instead of logging
+in. Nothing that starts with the desktop runs: not the
+[kiosk](kiosk.md) in autostart mode, not any other app on the screen. A
+headless unit is unaffected.
+
+None of those removals is needed. The `+rpt5` builds of `libspa-0.2-libcamera`
+and `pipewire-libcamera` install fine alongside libcamera 0.8. Leave the
+package held back, or, if it has already been upgraded, put the desktop back
+(before the reboot if you can):
+
+```bash
+sudo apt-get install rpd-wayland-core rpd-common rpd-x-core   # also brings pipewire-libcamera back; removes nothing
+sudo systemctl restart lightdm                                 # or reboot
+```
+
 ### After an upgrade
 
 The card says **Reboot recommended** when a newer kernel is installed than the
