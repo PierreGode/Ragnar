@@ -4073,6 +4073,31 @@
                 <div id="wifidef-pa-body" class="text-sm text-gray-300"></div>
             </div>
 
+            <!-- Bluetooth side of WiFi Defense: Flipper Zero, trackers separated
+                 from their owner, drone Remote ID, Apple Continuity and your own
+                 devices (IRK), from the same BLE snapshot the ESP32 correlation
+                 uses (no extra scan). Backend: ble_defense.py via /api/wifidef/halehound. -->
+            <div id="wifidef-ble-inline" class="glass rounded-xl p-3 mb-4 border border-cyan-500/40 hidden">
+                <div class="flex items-center justify-between gap-2 flex-wrap mb-1">
+                    <h3 class="text-xs font-semibold text-cyan-300 flex items-center gap-2">🔵 Bluetooth around the box <span class="text-gray-500 font-normal">(Flipper Zero · trackers · drones · Apple · your devices — from this scan's BLE snapshot)</span></h3>
+                    <span id="wifidef-ble-verdict" class="px-3 py-1 rounded text-xs font-bold bg-slate-700 text-slate-300">— idle —</span>
+                </div>
+                <div id="wifidef-ble-counts" class="flex flex-wrap gap-2 mb-2 text-[11px]"></div>
+                <div id="wifidef-ble-findings" class="grid grid-cols-1 md:grid-cols-2 gap-2 mb-2"></div>
+                <div id="wifidef-ble-devices" class="text-[12px] text-gray-300"></div>
+                <details id="wifidef-irk" class="mt-2 text-[12px]" ontoggle="if (this.open) wifidefIrkLoad()">
+                    <summary class="cursor-pointer text-cyan-300 select-none">Your devices (Identity Resolving Keys)</summary>
+                    <p class="text-[11px] text-gray-500 mt-1">Phones, watches and earbuds advertise from addresses that change every few minutes. Add a device's IRK (from a computer it is paired with) and WiFi Defense names those addresses as yours. Keys stay on this box in an owner-only file and are shown only as a 4-character hint after saving.</p>
+                    <div id="wifidef-irk-list" class="mt-2 space-y-1"></div>
+                    <div class="flex flex-wrap gap-2 mt-2">
+                        <input id="wifidef-irk-label" type="text" maxlength="40" placeholder="Name, e.g. My phone" class="flex-1 bg-slate-800 border border-slate-700 rounded px-2 py-1.5 text-xs" style="min-width:140px">
+                        <input id="wifidef-irk-key" type="password" autocomplete="off" spellcheck="false" placeholder="IRK: 32 hex characters" class="flex-1 bg-slate-800 border border-slate-700 rounded px-2 py-1.5 text-xs font-mono" style="min-width:220px">
+                        <button onclick="wifidefIrkAdd()" class="bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1.5 rounded text-xs font-semibold">Add key</button>
+                    </div>
+                    <div id="wifidef-irk-status" class="text-[11px] text-gray-500 mt-1"></div>
+                </details>
+            </div>
+
             <!-- Threat detections -->
             <div id="wifidef-detections" class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5"></div>
 
@@ -10219,7 +10244,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261204-http-watch-v17"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261204-wifidef-tool-fingerprints"></script>
 
 
 

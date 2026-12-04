@@ -61,6 +61,12 @@ _WIFI_WEIGHTS = {
     ("beacon_flood", "beacon_warn"): 6,
     ("deauth", "flood"): 10,
     ("deauth", "seen"): 3,
+    # Frame-template fingerprints that name ESP32 firmware outright (Marauder /
+    # Bruce / Deauther deauth headers, the beacon-spam timestamp, Bruce's fixed
+    # Karma BSSID). Detections built by Linux tools (aireplay-ng, mdk4, bettercap)
+    # carry esp32=False and are skipped by score().
+    ("deauth_tool", "deauth_tool"): 30,
+    ("forged_beacon", "forged_beacon"): 24,
 }
 # Named ESP32 attack tools (hostname-matched signatures) score high; an unknown
 # ESP32 (rogue_espressif) is weaker corroboration.
@@ -496,6 +502,8 @@ def score(signals):
     # must not stack the wifi domain to its cap on its own.
     _wifi_seen = set()
     for det in signals.get("wifi", []) or []:
+        if det.get("esp32") is False:
+            continue        # named, but not an ESP32-class tool (aireplay-ng, mdk4, …)
         key = (det.get("type"), det.get("severity"))
         w = _WIFI_WEIGHTS.get(key)
         if w and key not in _wifi_seen:
@@ -1046,6 +1054,24 @@ def selftest():
     check("to_alert emits a halehound Watchtower alert",
           alert["source"] == "halehound" and alert["codes"] == ["HH-CONFIRM"],
           json.dumps({"src": alert["source"], "codes": alert["codes"]}))
+
+    # Frame-template fingerprints: ESP32 firmware scores, Linux tools don't.
+    esp_tool = score({"wifi": [{"type": "deauth_tool", "severity": "deauth_tool",
+                                "esp32": True, "detail": "Marauder template"}]})
+    check("ESP32 deauth template (Marauder/Bruce) feeds the wifi domain",
+          any(r.get("signal") == "deauth_tool" and r.get("weight") == 30
+              for r in esp_tool["reasons"]),
+          json.dumps(esp_tool.get("reasons")))
+    linux_tool = score({"wifi": [{"type": "deauth_tool", "severity": "deauth_tool",
+                                  "esp32": False, "detail": "aireplay-ng"}]})
+    check("Linux-tool deauth template (aireplay-ng) does not raise the ESP32 score",
+          not any(r.get("signal") == "deauth_tool" for r in linux_tool["reasons"]),
+          json.dumps(linux_tool.get("reasons")))
+    fw_tsf = score({"wifi": [{"type": "forged_beacon", "severity": "forged_beacon",
+                              "esp32": True, "detail": "firmware TSF"}]})
+    check("ESP32 beacon-spam timestamp feeds the wifi domain",
+          any(r.get("signal") == "forged_beacon" for r in fw_tsf["reasons"]),
+          json.dumps(fw_tsf.get("reasons")))
 
     passed = sum(1 for r in results if r["pass"])
     return {"pass": passed == len(results), "passed": passed,

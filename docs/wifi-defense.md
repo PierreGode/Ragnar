@@ -22,6 +22,10 @@ Wi-Fi attacks a defender cares about.
 | **KARMA / MANA** | An AP that answers probe requests for **many different SSIDs** — it pretends to be every network a client has ever joined. | A single BSSID that beacons/probe-responds for ≥ 5 distinct SSIDs. |
 | **Attack-tool SSID** *(tripwire)* | An AP beaconing under a **known ESP32/handheld attack-tool or captive-portal default name** — `EvilPortal` (ESP32 Marauder / Flipper EvilPortal), `Marauder`, `Ghost ESP`, `GARMR`, `Bruce`, `WiFi Pineapple`, `Pwnagotchi`, `Deauther`, … | The SSID, normalized (lowercased, spaces/`_`/`-` stripped so `Evil Portal` = `evil_portal` = `EvilPortal`), matches a curated attack-tool name list. **Cheap tripwire only** — an operator can rename the SSID to anything (`test`, `Starbucks`), so this catches lazy defaults, not a determined attacker. Critical when it hits (these names are never legitimate); carries a **"Probe captive portal…"** button. The name-independent catch is the next row. |
 | **ESP32 open soft-AP** *(name-independent)* | The **radio** behind EvilPortal/Marauder/Ghost ESP/GARMR is an **ESP32** — and renaming or hiding the SSID doesn't change the chip's burned-in MAC. | An **open** AP whose BSSID OUI is **Espressif** (curated OUI set + the IEEE `oui.txt` lookup). Fires regardless of SSID — catches a portal renamed to `test`. A **warning** on its own (a benign ESP32 IoT gadget in setup mode is also an open Espressif AP); it escalates to critical when it co-occurs with an attack-tool SSID / spoofed BSSID / duplicate, or an **active portal probe** confirms a credential page. Carries a **"Probe captive portal…"** button. *(Evadable only by spoofing the BSSID to a non-Espressif vendor — which then trips the duplicate/evil-twin checks instead.)* |
+| **Attack tool named** *(deauth header fingerprint)* | Injection tools write deauth frames from a fixed template instead of letting a driver fill the header, so the header names the tool. | Per transmitter, first transmissions only (frames with the Retry bit are ignored): **ESP32 Marauder / Bruce** — sequence number pinned at 4095, 314 µs duration, reason 2 (2+ frames); **ESP8266 Deauther / Minigotchi** — deauth + disassoc pairs, reason 1, sequence 0; **aireplay-ng** — reason 7 with its fixed 314 µs duration, 16+ frames; **bettercap / Pwnagotchi** — reason 7 with sequence numbers restarting at 0 and counting up (8+ in a row); **mdk4** — deauth and disassoc alternating 6+ times, each with its own reason code; **Bruce station deauther** — 6+ deauths to one client cycling through 3+ reason codes. A named tool is **critical**. Frames that are clearly not driver-built but match no single tool (a frozen sequence number, a self-numbered loop, deauth/disassoc pairs) are a **warning** ("crafted deauth frames"). An AP kicking several clients for different reasons, or a driver whose sequence numbers advance, never matches. |
+| **Forged beacon** | Beacons a real access point never sends, built by beacon-spam or exploit code. | **Critical** when the frame itself is fabricated: the beacon timestamp `0x0F8FF75183` hard-coded in ESP32 beacon-spam firmware (Marauder, Bruce, Deauther, Nemo); a timestamp that never moves (3+ frames over 1 s+); Bruce's fixed Karma BSSID `12:34:56:78:9A:BC` or Nemo's `00:00:00:00:00:xx`; a network name longer than 802.11's 32 bytes; an RSN element listing the same pairwise cipher twice. **Warning** ("weaponised beacon") when a field is abused: printf codes in the SSID (two or more, e.g. `%p%s%s%s%s%n`), a channel switch announced 100+ beacon intervals ahead (or 255), a Quiet element of 200+ TU. Size, RSN, channel-switch and Quiet checks need 2+ frames, so one corrupted frame never alerts. |
+| **Cloned BSSID** *(two radios, one AP)* | A second radio transmitting with a real AP's BSSID: the evil twin behind channel-switch and multi-channel man-in-the-middle attacks. | A beacon's timestamp is the AP's own µs clock. Each beacon joins the clock whose prediction it matches (±0.5 s); when two clocks on one BSSID both keep beaconing over the same stretch of capture (3+ beacons each), two radios are sharing the address. An AP reboot starts a new clock while the old one stops, so it never matches. **Critical**; the card says when the impersonated BSSID is in your trusted baseline. Single-BSSID "virtual cell" Wi-Fi systems share one BSSID across APs by design and will show here. |
+| **Drone (Remote ID)** | Drones broadcast their ID, position and pilot position (ASTM F3411 / EN 4709-002). | Wi-Fi beacon vendor element (`FA:0B:BC`, type `0x0D`) and Wi-Fi NAN service-discovery frames are decoded by `remote_id.py`: serial number or registration, aircraft type, status, position, height, speed and pilot position (positions open in OpenStreetMap when clicked). A **warning**, one card per drone. Bluetooth Remote ID shows in the Bluetooth box below. |
 | **Auth flood** | The 802.11 authentication DoS (`mdk4 a`, ESP32 Marauder/Bruce, **HaleHound Auth Flood**): authentication-request frames sprayed from many spoofed/random source MACs at one AP to exhaust its client table. | Auth frames grouped by **target BSSID**; a target hit by ≥ 30 frames from ≥ 12 **distinct** source MACs is flagged. A high **locally-administered** (randomized) source ratio (≥ 50 %) is the spoof signature that separates it from ordinary roaming — real association comes from a handful of burned-in client MACs, never dozens of randomized ones at once. |
 
 A big banner summarises the capture: **CLEAR**, **WARNING**, or **⚠ UNDER
@@ -201,6 +205,52 @@ Detection-only; the only state written is the trusted-AP baseline.
 | `POST /api/wifidef/halehound/portal-probe` | `{url}` → **actively** fetch a captive portal (read-only) and match the GARMR signature (see below) |
 | `GET /api/wifidef/selftest` | parser + detector self-test |
 | `GET /api/wifidef/halehound/selftest` | HaleHound correlation self-test |
+| `GET/POST/DELETE /api/wifidef/ble/irks` | list (label + 4-character hint) / add `{label, irk}` / remove `?id=` the Identity Resolving Keys for your own Bluetooth devices |
+| `GET /api/wifidef/ble/selftest` | Bluetooth side (`ble_defense.py`) + Remote ID decoder (`remote_id.py`) self-test |
+
+## Bluetooth around the box
+
+The same Bluetooth snapshot the ESP32 correlation uses (refreshed at most once
+a minute, so the radio isn't claimed on every Wi-Fi scan) is also read by
+`ble_defense.py`, and shown in its own **🔵 Bluetooth around the box** box:
+
+| Finding | How it's read | Alerts |
+|---------|---------------|--------|
+| **Flipper Zero** | It advertises its serial service as one of the 16-bit UUIDs `0x3080`-`0x3083`. Flipper Devices' company ID `0x0E29` on its own is their **BUSY Bar** desk display, which is listed as a device and never alerts. | Yes |
+| **Tracker separated from its owner** | The shared tracker format (service data `0xFCB2`: network ID + near-owner bit), Apple **Find My** adverts that carry the full public key (sent once an AirTag-class device is away from its owner), and **Google Find My Device** trackers in unwanted-tracking-protection mode (service data `0xFEAA`, frame `0x41`). A separated tracker keeps one address for up to a day, so WiFi Defense counts how long each has been near the box. | After **30 min** near the box; forgotten after an hour away |
+| **Drone (Remote ID)** | Service data `0xFFFA` (one message on Bluetooth 4, a message pack on Bluetooth 5 long range), decoded by `remote_id.py`. | Yes |
+| **Apple Continuity** | Earbuds model from proximity-pairing adverts (AirPods / Beats), and the activity an iPhone / iPad / Mac / Watch reports in Nearby Info: idle, screen on, playing audio or video, on a call, driving, watch unlocked. Activity codes outside the published table are left undescribed. | No (shown per device) |
+| **Your devices** | Phones, watches and earbuds advertise from resolvable private addresses that change every few minutes. Add a device's **Identity Resolving Key** under *Your devices* and those addresses are matched (AES `ah()`, Bluetooth Core Vol 3 Part H 2.2.2; keys in either byte order) and named as yours. Your devices never raise findings. | No |
+
+**Getting an IRK.** From a Linux computer the device is paired with:
+`sudo grep -A1 IdentityResolvingKey /var/lib/bluetooth/<adapter>/<device>/info`
+(the `Key=` value). Keys are saved on the box in `data/ble_irks.json`
+(owner-only, `0600`, git-ignored) and the UI only ever shows a 4-character hint.
+
+## Alerts (Watchtower)
+
+Named findings raise their own Watchtower alerts (unified alert pane, incident
+engine, Pushover), from manual scans and the headless 24/7 watch alike,
+deduplicated per source:
+
+| Code | Finding | Severity |
+|------|---------|----------|
+| `WD-DEAUTH-TOOL` | deauth frames carry a named tool's template | high |
+| `WD-DEAUTH-CRAFTED` | deauth frames built by an injection tool | medium |
+| `WD-FORGED-BEACON` | forged beacons | high |
+| `WD-BEACON-ABUSE` | weaponised beacon (printf SSID, channel switch, Quiet) | medium |
+| `WD-BSSID-CLONE` | two radios beaconing as one BSSID | high |
+| `WD-REMOTE-ID` | drone Remote ID over Wi-Fi | medium |
+| `BLE-FLIPPER` | Flipper Zero nearby | medium |
+| `BLE-TRACKER` | separated tracker near the box for 30 min | medium |
+| `BLE-REMOTE-ID` | drone Remote ID over Bluetooth | medium |
+
+The incident engine files the deauth-tool and weaponised-beacon codes under
+Wi-Fi DoS and the forged-beacon and cloned-BSSID codes under rogue AP, so with
+a handshake capture they form the evil-twin / handshake-harvest incidents. The
+ESP32-firmware fingerprints (Marauder / Bruce / Deauther deauth templates, the
+beacon-spam timestamp, Bruce's Karma BSSID) also feed the ESP32 attack-tool
+score below; the Linux tools (aireplay-ng, mdk4, bettercap) do not.
 
 ## ESP32 attack-tool correlation (HaleHound / Marauder / Bruce)
 
