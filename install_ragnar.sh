@@ -2919,10 +2919,12 @@ main() {
             log "INFO" "Attempting to auto-detect E-Paper display"
             
             EPD_VERSION=""
-            # No commas — a stray one made the first element "epd2in13b_V4,",
-            # so that model could never be auto-detected (the import always
-            # failed on the trailing comma).
-            EPD_VERSIONS=("epd2in13b_V4" "epd2in13_V4" "epd2in13_V3" "epd2in13_V2" "epd2in7_V2" "epd2in7" "epd2in13" "epd2in9_V2" "epd3in7" "epd4in26")
+            # A probe only checks that init() runs; the panels never answer
+            # with a model ID. So the first 2.13" driver tried "detects" every
+            # 2.13" panel. The three-colour B V4 is left out of the probe and
+            # asked about below instead: with it first, every black/white
+            # 2.13" panel was set up with the three-colour driver.
+            EPD_VERSIONS=("epd2in13_V4" "epd2in13_V3" "epd2in13_V2" "epd2in7_V2" "epd2in7" "epd2in13" "epd2in9_V2" "epd3in7" "epd4in26")
             
             for version in "${EPD_VERSIONS[@]}"; do
                 echo -e "${BLUE}Testing ${version}...${NC}"
@@ -2958,6 +2960,15 @@ except Exception as e:
                     EPD_VERSION="$version"
                     echo -e "${GREEN}✓ Detected E-Paper display: $EPD_VERSION${NC}"
                     log "SUCCESS" "Auto-detected E-Paper display: $EPD_VERSION"
+                    if [[ "$EPD_VERSION" == epd2in13* ]]; then
+                        echo -e "${YELLOW}A 2.13\" panel answered. Ragnar cannot tell its version from the wiring alone.${NC}"
+                        echo -e "${YELLOW}The three-colour \"B\" model shows red as well as black and white, and has a B on the sticker on its back.${NC}"
+                        read -p "Is it the three-colour B model (black/white/red)? (y/N): " epd_is_b
+                        if [[ "$epd_is_b" =~ ^[Yy]$ ]]; then
+                            EPD_VERSION="epd2in13b_V4"
+                            log "INFO" "Three-colour 2.13\" B panel confirmed: $EPD_VERSION"
+                        fi
+                    fi
                     break
                 else
                     # If GPIO busy, try to reset it before next attempt
@@ -2996,8 +3007,8 @@ except:
             echo "1.  epd2in13     (2.13\" 122x250)"
             echo "2.  epd2in13_V2  (2.13\" V2 122x250)"
             echo "3.  epd2in13_V3  (2.13\" V3 122x250)"
-            echo "4.  epd2in13_V4  (2.13\" V4 122x250)"
-            echo "5.  epd2in13b_V4  (2.13\" V4 122x250)"
+            echo "4.  epd2in13_V4  (2.13\" V4 black/white 122x250)"
+            echo "5.  epd2in13b_V4 (2.13\" B V4 black/white/RED 122x250)"
             echo "6.  epd2in7_V2   (2.7\"  V2 176x264)"
             echo "7.  epd2in7      (2.7\"  V1 176x264)"
             echo "8.  epd2in9_V2   (2.9\"  128x296)"
@@ -3022,6 +3033,9 @@ except:
             echo ""
             echo "19. No display (headless install)"
             echo ""
+            echo -e "${YELLOW}e-Paper: pick the version printed on the sticker on the back of the panel.${NC}"
+            echo -e "${YELLOW}4 and 5 are different panels: 5 is only for the three-colour B model (it shows red).${NC}"
+            echo -e "${YELLOW}A driver for another version can leave faint ghost images on the panel.${NC}"
             echo -e "${YELLOW}You can change this later in the web UI under Config → Display.${NC}"
             echo -e "${YELLOW}The 3.5\" TFT targets pure-SPI ILI9486/9488 boards (Waveshare 3.5\" C, MHS-3.5);${NC}"
             echo -e "${YELLOW}the older Waveshare 3.5\" (A/B) needs the vendor LCD-show/fbtft overlay instead.${NC}"

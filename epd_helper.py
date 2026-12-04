@@ -30,6 +30,57 @@ class EPDHelper:
     def __init__(self, epd_type):
         self.epd_type = epd_type
         self.epd = self._load_epd_module()
+        # Panels without partial refresh (three-colour "B" models) declare a
+        # minimum time between refreshes on their EPD class. They are drawn
+        # init -> display -> sleep, only when the picture changed and at most
+        # once per interval; the render loop can keep calling at its own pace.
+        self.min_interval = float(getattr(self.epd, 'MIN_REFRESH_INTERVAL', 0) or 0)
+        self._last_buf = None
+        self._last_refresh = None
+        self._asleep = False
+
+    @property
+    def slow_panel(self):
+        """True for a panel that is redrawn at most once per min_interval."""
+        return self.min_interval > 0
+
+    def _slow_refresh(self, image, force=False):
+        """Draw one frame on a slow panel: wake it, write both planes, put it
+        back to sleep. Returns True when the panel was redrawn.
+
+        Skipped when the picture is the one already on the panel, or when the
+        last redraw was less than min_interval ago (unless force). A skipped
+        frame is not queued: the render loop's next call brings the newest
+        picture, so the panel catches up as soon as the interval has passed.
+        """
+        buf = bytes(self.epd.getbuffer(image))
+        if buf == self._last_buf:
+            return False
+        now = time.monotonic()
+        if (not force and self._last_refresh is not None
+                and now - self._last_refresh < self.min_interval):
+            return False
+        # Counted before the attempt, so a failing panel is retried once per
+        # interval too, not on every frame of the render loop.
+        self._last_refresh = now
+        self.epd.init()
+        self._asleep = False
+        try:
+            self.epd.display(buf)
+        finally:
+            # Asleep (and the panel's power pin off) whether or not the
+            # write went through.
+            self._sleep_panel()
+        self._last_buf = buf
+        logger.info(f"{self.epd_type}: redrawn; next redraw no sooner than "
+                    f"{int(self.min_interval)} s from now.")
+        return True
+
+    def _sleep_panel(self):
+        if self._asleep:
+            return
+        self.epd.sleep()
+        self._asleep = True
 
     def _load_epd_module(self):
         try:
@@ -51,12 +102,17 @@ class EPDHelper:
                 self.epd.init(self.epd.lut_full_update)
             else:
                 self.epd.init()
+            self._asleep = False
             logger.info("EPD full update initialization complete.")
         except Exception as e:
             logger.error(f"Error initializing EPD for full update: {e}")
             raise
 
     def init_partial_update(self):
+        if self.slow_panel:
+            # Woken by _slow_refresh only when there is something to draw;
+            # the render loop calls this before every frame.
+            return
         try:
             if hasattr(self.epd, 'PART_UPDATE'):
                 self.epd.init(self.epd.PART_UPDATE)
@@ -80,6 +136,10 @@ class EPDHelper:
                 logger.warning(f"Image size {imw}x{imh} != EPD size {epd_w}x{epd_h}, resizing")
                 image = image.resize((epd_w, epd_h))
 
+            if self.slow_panel:
+                self._slow_refresh(image)
+                return
+
             buf = self.epd.getbuffer(image)
 
             if hasattr(self.epd, 'displayPartial'):
@@ -101,7 +161,14 @@ class EPDHelper:
 
     def clear(self):
         try:
+            if self.slow_panel and self._asleep:
+                self.epd.init()
+                self._asleep = False
             self.epd.Clear()
+            if self.slow_panel:
+                # A clear is a full colour refresh too.
+                self._last_buf = None
+                self._last_refresh = time.monotonic()
             logger.info("EPD cleared.")
         except Exception as e:
             logger.error(f"Error clearing EPD: {e}")
@@ -110,6 +177,10 @@ class EPDHelper:
     def display_full(self, image):
         """Display image on EPD using full update."""
         try:
+            if self.slow_panel:
+                # One-off screens (mode-switch notices) are drawn right away.
+                self._slow_refresh(image, force=True)
+                return
             self.epd.display(self.epd.getbuffer(image))
             logger.info("Full display update complete.")
         except Exception as e:
@@ -119,6 +190,11 @@ class EPDHelper:
     def sleep(self):
         """Put EPD to sleep mode."""
         try:
+            if self.slow_panel:
+                # Already asleep after its last redraw; a second sleep would
+                # write to the SPI port the driver has closed.
+                self._sleep_panel()
+                return
             self.epd.sleep()
             logger.info("EPD sleep mode activated.")
         except Exception as e:

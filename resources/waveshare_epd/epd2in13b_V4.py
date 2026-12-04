@@ -37,6 +37,15 @@ EPD_HEIGHT      = 250
 logger = logging.getLogger(__name__)
 
 class EPD:
+    # Three-colour (black/white/red) panel: no partial refresh, and every
+    # redraw runs the full colour waveform (about 15 s). Waveshare's notes for
+    # three-colour panels ask for at least 180 s between refreshes, and for the
+    # panel to be put to sleep once each refresh is done. EPDHelper reads these
+    # two values and redraws this panel as init -> display -> sleep, at most
+    # once per MIN_REFRESH_INTERVAL and only when the picture has changed.
+    PARTIAL_REFRESH = False
+    MIN_REFRESH_INTERVAL = 180
+
     def __init__(self):
         self.reset_pin = epdconfig.RST_PIN
         self.dc_pin = epdconfig.DC_PIN
@@ -226,42 +235,12 @@ class EPD:
     def TurnOnDisplay_Fast(self):
         self.TurnOnDisplay()
 
-    '''
-    function : Turn On Display Part
-    parameter:
-    '''
-    def TurnOnDisplayPart(self):
-        self.send_command(0x22) # Display Update Control
-        self.send_data(0xff)    # fast:0x0c, quality:0x0f, 0xcf
-        self.send_command(0x20) # Activate Display Update Sequence
-        self.ReadBusy()
-
-    '''
-    function : Sends the image buffer in RAM to e-Paper and partial refresh
-    parameter:
-        image : Image data
-    '''
+    # This panel has no partial refresh. Older code here "emulated" one with a
+    # bare reset pulse (no re-init, so the settings from init() were lost),
+    # wrote only the black plane, and still ran the full colour waveform on
+    # every call. The name stays for callers that look for it; it is now an
+    # ordinary full refresh of both planes.
     def displayPartial(self, image):
-        epdconfig.digital_write(self.reset_pin, 0)
-        epdconfig.delay_ms(1)
-        epdconfig.digital_write(self.reset_pin, 1)
-
-        self.send_command(0x3C) # BorderWavefrom
-        self.send_data(0x80)
-
-        self.send_command(0x01) # Driver output control
-        self.send_data(0xF9)
-        self.send_data(0x00)
-        self.send_data(0x00)
-
-        self.send_command(0x11) # data entry mode
-        self.send_data(0x03)
-
-        self.SetWindow(0, 0, self.width - 1, self.height - 1)
-        self.SetCursor(0, 0)
-
-        self.send_command(0x24) # WRITE_RAM
-        self.send_data2(image)
-        self.TurnOnDisplayPart()
+        self.display(image)
 
 ### END OF FILE ###
