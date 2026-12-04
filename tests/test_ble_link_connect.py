@@ -108,3 +108,14 @@ def test_stop_during_start_is_remembered(monkeypatch):
     p.stop()                                     # no main loop exists yet
     assert p._stop_requested is True
     release.set()
+
+
+def test_pairable_turned_on_only_for_the_adapter_switching_pairing_on():
+    iface = 'org.bluez.Adapter1'
+    assert bp.pairable_turned_on(iface, {'Pairable': True})
+    assert bp.pairable_turned_on(iface, {'Powered': True, 'Pairable': True})
+    assert not bp.pairable_turned_on(iface, {'Pairable': False})   # our own Set echoing back
+    assert not bp.pairable_turned_on(iface, {'Discoverable': True})
+    assert not bp.pairable_turned_on(iface, {})
+    assert not bp.pairable_turned_on(iface, None)
+    assert not bp.pairable_turned_on('org.bluez.Device1', {'Pairable': True})

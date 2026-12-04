@@ -4,6 +4,16 @@
 
 ### 2026-12-04
 
+#### fix(bluetooth): no more "wants to pair" prompts on the phone — the link keeps pairing off
+*branch `fix/ble-stay-unpairable`*
+
+- **Cause:** the link turns the adapter's pairing off when it starts, but BlueZ turns pairing back on whenever a pairing agent registers. A desktop's Bluetooth widget (wf-panel-pi on the Raspberry Pi OS desktop, or blueman) registers one at every login, which comes after Ragnar has started. On a unit with a desktop, the adapter was pairable all day. An iPhone connected through the app was shown "‹hostname› wants to pair" with a code to confirm, and the widget's agent offered that code to confirm on the unit.
+- **Fix:** while the link runs, `ble_peripheral.py` watches the adapter and turns pairing straight back off whenever anything turns it on, with one line in the log each time. The app needs no pairing (the link code, SPAKE2 and ChaCha20 secure it). Existing pairings, and pairings the unit starts itself, still work.
+- **Validation:** new unit test for the trigger (only the adapter, only pairing switching *on*, not our own off echoing back). Two mutations of it are each caught, and the Bluetooth suites pass 64/64. Live on the Pi 5 dev box (BlueZ 5.82, labwc desktop): restarting the panel turned `Pairable` on, and the same D-Bus watch turned it off within the same second (`bluetoothctl show` → `Pairable: no`).
+- **Docs:** [bluetooth.md › Changed from earlier releases](bluetooth.md#changed-from-earlier-releases)
+
+### 2026-12-04
+
 #### [#1137](https://github.com/PierreGode/Ragnar/pull/1137) — fix(epaper): three-colour 2.13" B V4 redrawn within the panel's limits; exact e-Paper model back in Config → Display
 *branch `fix/epaper-driver-safety` · 12 files · fixes #1134, #1121*
 

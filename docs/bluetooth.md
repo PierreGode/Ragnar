@@ -136,6 +136,14 @@ answer back at about BLE speed. It is a development switch and defaults to off.
   When the link starts, the unit removes its pairings with phones, tablets and
   computers; the Android app removes its own half and connects again. Pairings
   with other devices (controllers, speakers, sensors) stay.
+- **No pairing requests.** While the link is on, the unit refuses new pairings,
+  and it keeps refusing them: a desktop's Bluetooth widget (Raspberry Pi OS
+  desktop, blueman) turns pairing back on when it starts at login, and the
+  link turns it off again straight away. Before, a unit with a desktop was
+  pairable all day, and an iPhone using the app was shown
+  "‹hostname› wants to pair" with a code to confirm. The app needs no pairing:
+  the link code is what lets a phone in. Pairing a device from the unit itself,
+  and devices already paired, keep working.
 - **Faster to find.** While the link is on the unit advertises every
   100–150 ms (the kernel default is 1.28 s), so the app connects within a
   second or two.
