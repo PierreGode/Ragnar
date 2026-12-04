@@ -287,6 +287,15 @@ up in the wrong one: disable the kiosk, then re-enable it **from inside the
 desktop session** so the installer picks autostart mode. The wrapper now
 detects this and says so instead of crash-looping until the start limit trips.
 
+**Desktop Pi: after an OS update the screen shows a login prompt and the kiosk
+never starts.** Autostart mode runs inside the desktop session, so it needs
+lightdm to log the user in. If **OS Packages → Upgrade anyway** removed
+`rpd-wayland-core`, the `rpd-labwc` session is gone and lightdm waits at the
+login screen instead. `grep rpd-labwc /var/log/lightdm/lightdm.log` shows
+`Failed to find session configuration`, and `pgrep -af labwc` shows
+`-C /etc/xdg/labwc-greeter/` (the login screen) instead of your session. The fix
+is in [Held-back packages](updates.md#held-back-packages).
+
 **Logs (on the Pi):**
 - Wrapper log: `/var/log/ragnar/kiosk-wrapper.log` — board, RAM, the
   `input: touchscreen=… keyboard=… osk=…` line, which OSK launched, target URL.
