@@ -43,11 +43,11 @@ die()  { echo -e "${RED}[x]${NC} $*"; exit 1; }
 # in shared.py.
 DISPLAYS=(
     "st7735s|ST7735S      1.44\" LCD HAT + joystick 128x128 (Waveshare)"
-    "epd2in13_V4|epd2in13_V4  2.13\" e-Paper V4 122x250"
+    "epd2in13_V4|epd2in13_V4  2.13\" e-Paper V4 black/white 122x250"
     "epd2in13_V3|epd2in13_V3  2.13\" e-Paper V3 122x250"
     "epd2in13_V2|epd2in13_V2  2.13\" e-Paper V2 122x250"
     "epd2in13|epd2in13     2.13\" e-Paper V1 122x250"
-    "epd2in13b_V4|epd2in13b_V4 2.13\" e-Paper B V4 122x250"
+    "epd2in13b_V4|epd2in13b_V4 2.13\" e-Paper B V4 black/white/red 122x250"
     "epd2in7_V2|epd2in7_V2   2.7\"  e-Paper V2 176x264"
     "epd2in7|epd2in7      2.7\"  e-Paper V1 176x264"
     "epd2in9_V2|epd2in9_V2   2.9\"  e-Paper 128x296"

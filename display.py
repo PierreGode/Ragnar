@@ -1949,6 +1949,10 @@ class Display:
         """One frame to the panel without the per-update log line, for the
         camera view's several frames a second."""
         epd_img = _apply_epd_rotation(image, self.shared_data.screen_reversed)
+        if getattr(self.epd_helper, 'slow_panel', False) is True:
+            # Three-colour panels keep the helper's refresh limit.
+            self.epd_helper.display_partial(epd_img)
+            return
         try:
             epd = self.epd_helper.epd
             epd.displayPartial(epd.getbuffer(epd_img))

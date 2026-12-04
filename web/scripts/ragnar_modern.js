@@ -399,7 +399,7 @@ const configMetadata = {
     },
     epd_type: {
         label: "EPD Type",
-        description: "Model identifier for the connected display."
+        description: "The connected screen. For e-Paper, pick the exact version printed on the sticker on the back of the panel: a 2.13\" \"B\" panel (black, white and red) has its own driver, and a driver for another version can leave faint ghost images on the panel."
     },
     gc9a01_mascot_color: {
         label: "GC9A01 Mascot Tint Color",
@@ -635,11 +635,18 @@ function getConfigLabel(key) {
     return key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
 }
 
-// Map installed driver names to display size keys for the dropdown
+// e-Paper drivers listed by exact version in the dropdown: one size, several
+// panels that need different drivers (2.13" V1-V4 and the three-colour B V4).
+const EPD_EXACT_DRIVERS = ['epd2in13_V4', 'epd2in13b_V4', 'epd2in13_V3', 'epd2in13_V2', 'epd2in13',
+                           'epd2in7_V2', 'epd2in7'];
+const EPD_TRICOLOUR_DRIVERS = ['epd2in13b_V4'];
+
+// Map installed driver names to the dropdown's values
 function epdTypeToSizeKey(epd_type) {
     if (!epd_type || epd_type === 'auto') return 'auto';
-    if (epd_type.startsWith('epd2in13')) return '2in13';
-    if (epd_type.startsWith('epd2in7')) return '2in7';
+    if (EPD_EXACT_DRIVERS.includes(epd_type)) return epd_type;
+    if (epd_type.startsWith('epd2in13')) return 'epd2in13_V4';
+    if (epd_type.startsWith('epd2in7')) return 'epd2in7_V2';
     if (epd_type.startsWith('epd2in9')) return '2in9';
     if (epd_type.startsWith('epd3in7')) return '3in7';
     if (epd_type.startsWith('epd4in26')) return '4in26';
@@ -657,8 +664,13 @@ const displaySelectOptions = {
     epd_type: [
         { value: 'headless', label: 'Headless — no screen (web UI only)' },
         { value: 'auto', label: 'Auto-detect' },
-        { value: '2in13', label: '2.13" e-Paper (122x250)' },
-        { value: '2in7', label: '2.7" e-Paper (176x264)' },
+        { value: 'epd2in13_V4', label: '2.13" e-Paper V4 — black/white' },
+        { value: 'epd2in13b_V4', label: '2.13" e-Paper B V4 — black/white/red' },
+        { value: 'epd2in13_V3', label: '2.13" e-Paper V3 (122x250)' },
+        { value: 'epd2in13_V2', label: '2.13" e-Paper V2 (122x250)' },
+        { value: 'epd2in13', label: '2.13" e-Paper V1 (122x250)' },
+        { value: 'epd2in7_V2', label: '2.7" e-Paper V2 (176x264)' },
+        { value: 'epd2in7', label: '2.7" e-Paper V1 (176x264)' },
         { value: '2in9', label: '2.9" e-Paper (128x296)' },
         { value: '3in7', label: '3.7" e-Paper (280x480)' },
         { value: '4in26', label: '4.26" e-Paper (800x480)' },
@@ -26667,6 +26679,7 @@ function displayConfigForm(config) {
                             <select name="${key}" class="w-full px-4 py-2 rounded-lg bg-slate-700 border border-slate-600 focus:border-Ragnar-500 focus:ring-1 focus:ring-Ragnar-500">
                                 ${selectOptions.map(option => `<option value="${option.value}" ${option.value === String(selectedValue) ? 'selected' : ''}>${option.label}</option>`).join('')}
                             </select>
+                            ${key === 'epd_type' ? `<p id="cfg-epd-tricolour-note" class="text-xs text-amber-300" style="display:none">Three-colour panel: Ragnar redraws it when the picture changes, at most once every 3 minutes, and puts it to sleep after each redraw. A redraw takes about 15 seconds. These are the panel maker's limits.</p>` : ''}
                         </div>
                     `;
                 } else if (type === 'checkbox') {
@@ -26826,8 +26839,10 @@ function displayConfigForm(config) {
     const max7219BlockRow = document.getElementById('cfg-max7219-block-row');
     const brightnessRow = document.getElementById('cfg-display-brightness-row');
     const spiClockRow = document.getElementById('cfg-spi-clock-row');
+    const tricolourNote = document.getElementById('cfg-epd-tricolour-note');
     function syncDisplayRows() {
         const val = epdSelect ? epdSelect.value : '';
+        if (tricolourNote) tricolourNote.style.display = EPD_TRICOLOUR_DRIVERS.includes(val) ? '' : 'none';
         const isMax7219 = val === 'max7219_8panel' || val === 'max7219_4panel';
         const isSsd1306 = val === '0in96_oled';
         const isGc9a01 = val === '1in28_tft';

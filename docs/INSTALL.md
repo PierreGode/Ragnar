@@ -147,10 +147,31 @@ All 18 profiles are offered in both places:
 | Character LCD | `lcd1602` (16×2 I2C) |
 | LED matrix | `max7219_8panel`, `max7219_4panel` |
 
-In the web selector the e-Paper models are grouped by size (2.13", 2.7", …). If
-your current driver already matches the size you pick, the exact variant is
-kept — selecting "2.13"" on a box running `epd2in13_V4` leaves it on `_V4`
-rather than resetting it.
+In the web selector the 2.13" and 2.7" e-Paper panels are listed by exact
+version (V1, V2, V3, V4 and the three-colour B V4 for 2.13"; V1 and V2 for
+2.7"), since panels of the same size need different drivers. Pick the version
+printed on the sticker on the back of the panel. The other e-Paper sizes have
+one driver each and are listed by size.
+
+#### 2.13" V4 or B V4?
+
+They are different panels. The **B** model is three-colour (black, white and
+**red**) and has a B on its sticker; it needs `epd2in13b_V4`. The plain V4 is
+black/white and needs `epd2in13_V4`. A driver for the wrong version can leave
+faint ghost images burned into the panel.
+
+The installer can't tell them apart by itself: when a 2.13" panel answers its
+probe, it asks whether yours is the three-colour B model.
+
+A three-colour panel has no partial refresh, and each redraw takes about 15
+seconds. Waveshare's notes for three-colour panels ask for at least 180 s
+between refreshes and for the panel to sleep after each one. Ragnar follows
+that: it redraws the B panel only when the picture has changed, at most once
+every 3 minutes, and puts it to sleep (panel power off) after every redraw. The
+black/white panels keep their fast partial refresh.
+
+If a panel already shows ghost images, a few full refreshes with long breaks
+in between sometimes fade them. Burn-in from long overdriving may not go away.
 
 If the install log ends with `These display types will NOT work until fixed:`,
 that names the dependency that failed — a screen of that type will stay blank

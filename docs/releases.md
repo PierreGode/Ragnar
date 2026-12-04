@@ -4,6 +4,15 @@
 
 ### 2026-12-04
 
+#### [#1137](https://github.com/PierreGode/Ragnar/pull/1137) — fix(epaper): three-colour 2.13" B V4 redrawn within the panel's limits; exact e-Paper model back in Config → Display
+*branch `fix/epaper-driver-safety` · 12 files · fixes #1134, #1121*
+
+- **Three-colour panel no longer overdriven (#1134).** The 2.13" B V4 has no partial refresh, but it was driven like a black/white panel: two refreshes per frame, a frame about every second, and each "partial" refresh was really the full ~15 s colour waveform. In practice the panel ran its high-voltage waveform almost non-stop. Waveshare's notes for three-colour panels ask for at least 180 s between refreshes and sleep after each one. The panel is now drawn wake → draw → sleep (panel power off), only when the picture changed, and at most once every 3 minutes. A failed redraw also waits out the interval. The driver's fake partial refresh (a bare reset pulse with no re-init, black plane only) is now an ordinary full refresh of both planes. Black/white panels are unchanged.
+- **Exact model back in Config → Display (#1121).** The selector only offered "2.13" e-Paper" and kept whatever 2.13" driver was configured, so a wrong pick at install could only be fixed by editing `shared_config.json`. 2.13" V1/V2/V3/V4/B V4 and 2.7" V1/V2 are now listed by exact version. Picking one is a real driver change and restarts the service. When the B V4 is selected, a note says how Ragnar drives it.
+- **Installer.** The probe can't tell panels apart (`init()` succeeds on any 2.13"), and since July the three-colour driver was first in the probe list, so every working black/white 2.13" panel was set up as a B V4. It is now out of the probe, and when a 2.13" panel answers, the installer asks whether it is the three-colour B model. The manual menu labels V4 as black/white and B V4 as black/white/red, and warns that a driver for another version can leave ghost images. `installhead.sh` and the captive portal use the same labels.
+- **Validation:** new `tests/test_epd_tricolour.py`, 15/15. It runs the real B V4 driver against a recording GPIO/SPI stand-in and checks every command byte: init → black plane → red plane → update → sleep, no SPI write after sleep, the same picture never redrawn, a new one held for 180 s, one draw for the render loop's double call, a failed write still sleeping. All 14 mutations were caught. Full suite 2158 passed. The 3 failures also fail on `main`: `test_env_manager`, `test_zap_target_resolve`, and `test_pi_camera`, which fails at random on both. Config → Display rendered in headless Chromium at 390 px and 1100 px: each driver selects its own entry, the note shows only for B V4, no sideways scroll. Not run on a physical three-colour panel.
+- **Docs:** [INSTALL.md](INSTALL.md#213-v4-or-b-v4), [README (root)](../README.md)
+
 #### [#1136](https://github.com/PierreGode/Ragnar/pull/1136) — feat(wifidef): attack tools named from deauth frames, forged beacons, cloned BSSIDs, drone Remote ID, and a Bluetooth box
 *branch `feature/wifidef-tool-fingerprints` · 12 files*
 
