@@ -37315,7 +37315,61 @@ def register_network_diagnostics(app, logger=None):
                 })
         except Exception as exc:
             _log(f"wifidef/pineap assess/emit skipped: {exc}")
+
+        # --- Bluetooth side of WiFi Defense: Flipper Zero, trackers separated
+        # from their owner, drone Remote ID, Apple Continuity, your own devices
+        # (IRK). Same BLE snapshot, no extra scan.
+        ble_result = None
+        if ble_devices is not None:
+            try:
+                import ble_defense as _bd
+                ble_result = _bd.assess(ble_devices)
+                verdict['ble_defense'] = ble_result
+            except Exception as exc:
+                _log(f"wifidef/ble_defense assess skipped: {exc}")
+        _wifidef_emit_named(scan, ble_result)
         return verdict
+
+    # Named WiFi Defense findings -> Watchtower (unified alerts + incident
+    # engine). Tool fingerprints, forged beacons, cloned BSSIDs and drones name
+    # what is happening outright, so each raises its own alert; the generic
+    # floods keep flowing through the fused ESP32 / PineAP verdicts above.
+    _WIFIDEF_NAMED = {
+        ('deauth_tool', 'deauth_tool'): ('WD-DEAUTH-TOOL', 'Wi-Fi attack tool sending deauths', 'wifi-dos', 'high'),
+        ('deauth_tool', 'deauth_crafted'): ('WD-DEAUTH-CRAFTED', 'Crafted deauth frames (injection tool)', 'wifi-dos', 'medium'),
+        ('forged_beacon', 'forged_beacon'): ('WD-FORGED-BEACON', 'Forged Wi-Fi beacons', 'rogue-ap', 'high'),
+        ('forged_beacon', 'beacon_abuse'): ('WD-BEACON-ABUSE', 'Weaponised Wi-Fi beacon', 'wifi-dos', 'medium'),
+        ('bssid_clone', 'bssid_clone'): ('WD-BSSID-CLONE', 'Cloned BSSID: two radios beaconing as one access point', 'rogue-ap', 'high'),
+        ('remote_id', 'drone'): ('WD-REMOTE-ID', 'Drone broadcasting Remote ID', 'drone', 'medium'),
+    }
+
+    def _wifidef_emit_named(scan, ble_result):
+        try:
+            findings = []
+            for det in (scan or {}).get('detections') or []:
+                spec = _WIFIDEF_NAMED.get((det.get('type'), det.get('severity')))
+                if not spec:
+                    continue
+                code, name, klass, sev = spec
+                if det.get('tool'):
+                    name = '%s: %s' % (name, det['tool'])
+                findings.append({
+                    'code': code, 'name': name, 'severity': sev, 'klass': klass,
+                    'src': det.get('src') or det.get('bssid'), 'cves': [],
+                    'detail': {'text': det.get('detail'), 'ssid': det.get('ssid'),
+                               'rid': det.get('rid')},
+                })
+            if findings:
+                _guard_emit_jsonl('wifi_defense', {
+                    'interface': (scan or {}).get('interface'), 'findings': findings})
+            if ble_result:
+                import ble_defense as _bd
+                ble_findings = _bd.watchtower_findings(ble_result)
+                if ble_findings:
+                    _guard_emit_jsonl('ble_defense', {'interface': 'bluetooth',
+                                                      'findings': ble_findings})
+        except Exception as exc:
+            _log(f"wifidef named-finding emit skipped: {exc}")
 
     # Headless 24/7 watcher: capture a Wi-Fi window + a slowly-refreshed BLE
     # snapshot, fuse, emit. A cache keeps BLE off the hot loop (it briefly claims
@@ -37400,6 +37454,45 @@ def register_network_diagnostics(app, logger=None):
             scan, ble_devices, portal, data.get('subghz') is True,
             subghz_seconds=int(data.get('subghz_seconds') or 20))
         return jsonify(verdict)
+
+    @app.route('/api/wifidef/ble/irks', methods=['GET', 'POST', 'DELETE'])
+    def wifidef_ble_irks():
+        """Identity Resolving Keys for your own Bluetooth devices, so their
+        rotating private addresses are named as yours in WiFi Defense.
+
+        GET lists label + id + a 4-character hint (the key never leaves the
+        box once saved). POST {"label", "irk"} adds one; DELETE ?id= removes it.
+        Stored owner-only in data/ble_irks.json."""
+        import ble_defense as _bd
+        if request.method == 'POST':
+            data = request.get_json(silent=True) or {}
+            try:
+                added = _bd.add_irk(data.get('label'), data.get('irk'))
+            except ValueError as exc:
+                return _bad(str(exc))
+            _log("wifidef/ble/irks add")
+            return jsonify({'ok': True, 'added': added, 'irks': _bd.list_irks(),
+                            'crypto': _bd.HAS_CRYPTO})
+        if request.method == 'DELETE':
+            key_id = (request.args.get('id') or '').strip()
+            if not re.fullmatch(r'[0-9a-f]{10}', key_id):
+                return _bad('Provide the key id to remove')
+            removed = _bd.remove_irk(key_id)
+            _log("wifidef/ble/irks remove")
+            return jsonify({'ok': removed, 'irks': _bd.list_irks(),
+                            'crypto': _bd.HAS_CRYPTO})
+        return jsonify({'irks': _bd.list_irks(), 'crypto': _bd.HAS_CRYPTO})
+
+    @app.route('/api/wifidef/ble/selftest', methods=['GET'])
+    def wifidef_ble_selftest():
+        import ble_defense as _bd
+        import remote_id as _rid
+        _log("wifidef/ble/selftest")
+        a, b = _bd.selftest(), _rid.selftest()
+        return jsonify({'pass': a['pass'] and b['pass'],
+                        'passed': a['passed'] + b['passed'],
+                        'total': a['total'] + b['total'],
+                        'results': a['results'] + b['results']})
 
     @app.route('/api/wifidef/halehound/selftest', methods=['GET'])
     def wifidef_halehound_selftest():

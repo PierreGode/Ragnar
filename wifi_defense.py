@@ -14,6 +14,18 @@ classic wireless attacks a defender cares about:
   suddenly served by two BSSIDs.
 * **KARMA / MANA** — an AP that answers probe requests for *many different* SSIDs
   from a single BSSID (it pretends to be every network a client has ever joined).
+* **Attack-tool fingerprints** — injection tools build deauth frames from fixed
+  templates, so the header names the tool: ESP32 Marauder / Bruce, ESP8266
+  Deauther / Minigotchi, aireplay-ng, bettercap / Pwnagotchi, mdk4, Bruce's
+  station deauther, plus any injector whose sequence number never advances.
+* **Forged beacons** — beacons a real access point never sends: the timestamp
+  hard-coded in ESP32 beacon-spam firmware, a frozen timestamp, attack-tool
+  BSSIDs, SSIDs over the 32-byte limit, printf payloads, doubled RSN ciphers,
+  far-off channel-switch announcements and cell-silencing Quiet elements.
+* **Cloned BSSID** — two radios beaconing as one BSSID, told apart by their
+  beacon timestamps running on two separate clocks.
+* **Drone Remote ID** — drones broadcasting their ID, position and pilot
+  position in Wi-Fi beacons or NAN frames (decoded by remote_id.py).
 
 Everything here only **receives** — it never transmits a frame, never deauths
 anyone back. It's detection-only (a WIDS), not an attack tool.
@@ -36,12 +48,18 @@ import errno
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import threading
 import time
 
-_IW = "/usr/sbin/iw" if os.path.exists("/usr/sbin/iw") else "iw"
+try:
+    import remote_id as _rid           # drone Remote ID decoder (pure, stdlib only)
+except Exception:  # pragma: no cover - keep the WIDS working without it
+    _rid = None
+
+_IW ="/usr/sbin/iw" if os.path.exists("/usr/sbin/iw") else "iw"
 _STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "data", "wifi_defense.json")
 
@@ -49,7 +67,7 @@ _STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # the web UI (WIFIDEF_BUILD in ragnar_modern.js). The UI compares them and warns
 # if the running (long-lived) webapp still has an OLD wifi_defense module loaded,
 # i.e. the service wasn't restarted after a git pull. Kills stale-service guesswork.
-_BUILD = "20260902-halehound-toolnames"
+_BUILD = "20261204-wifidef-tool-fingerprints"
 
 # Detection thresholds (per capture window)
 _DEAUTH_FLOOD_MIN = 15      # deauth+disassoc frames => flood
@@ -77,6 +95,41 @@ _AUTH_FLOOD_MIN = 30        # auth frames at one BSSID => candidate flood
 _AUTH_FLOOD_SRCS = 12       # distinct source MACs at one BSSID => flood
 _AUTH_LA_RATIO = 0.5        # LA (randomized) source fraction => spoofed flood
 
+# Deauth attack-tool fingerprints. A driver fills in the duration and sequence
+# number of every frame it sends; injection tools write raw frames from a fixed
+# template instead, so those header fields stay constant (or follow the tool's
+# own loop) and name the tool. Retransmissions (Retry bit) legitimately repeat a
+# sequence number, so only first transmissions are judged.
+_DUR_TEMPLATE = 0x013A      # 314 µs, written into the Marauder/Bruce and aireplay-ng templates
+_SEQ_MARAUDER = 4095        # Marauder / Bruce: sequence number pinned at 4095, reason 2
+_TOOL_MIN_FRAMES = 2        # 4095 occurs by chance once in 4096 frames, so it must repeat
+_DEAUTHER_MIN = 4           # ESP8266 Deauther / Minigotchi: deauth+disassoc, reason 1, seq 0
+_AIREPLAY_MIN = 16          # aireplay-ng: reason 7 + 314 µs, sent in bursts of 64
+_SEQ_RAMP_MIN = 8           # bettercap / Pwnagotchi: seq 0,1,2,… restarting each burst
+_SEQ_RAMP_MAX = 64          # …its loop counts 0-63
+_ALTERNATION_MIN = 6        # deauth↔disassoc switches from one sender
+_REASON_ROTATE_MIN = 3      # Bruce's station deauther cycles reason codes
+_REASON_ROTATE_FRAMES = 6
+_FROZEN_SEQ_MIN = 8         # first transmissions from one sender all sharing one seq
+
+# Forged-beacon fingerprints.
+_FORGED_TSF = 0x0F8FF75183  # beacon timestamp hard-coded in ESP32 beacon-spam firmware
+_TOOL_BSSIDS = {"12:34:56:78:9a:bc": "Bruce (Karma attack)"}
+_TOOL_BSSID_PREFIXES = (("00:00:00:00:00:", "Nemo (M5Stack) beacon spam"),)
+_FROZEN_TSF_MIN = 3         # beacons repeating one timestamp…
+_FROZEN_TSF_SPAN = 1.0      # …across at least this many seconds of capture
+_SSID_MAX = 32              # 802.11 limit; longer names are driver-crash payloads
+_CSA_MAX_COUNT = 100        # TBTTs (~10 s): no AP announces a switch further ahead
+_QUIET_MAX_TU = 200         # a quiet interval this long silences the whole cell
+_ANOMALY_MIN_FRAMES = 2     # one corrupted frame must never raise these on its own
+_PRINTF_RE = re.compile(r"%(?:\d+\$)?[-+ #0]*\d*(?:\.\d+)?(?:hh|h|ll|l|z|j|t)?[diouxXspn]")
+
+# Cloned BSSID: a real AP's beacon timestamp (TSF) is one clock counting in µs.
+# A beacon joins a clock when its TSF is within the tolerance of that clock's
+# prediction; two clocks that both keep beaconing at the same time are two radios.
+_CLOCK_TOLERANCE_US = 500_000
+_CLOCK_MIN_BEACONS = 3
+
 # Channels the hopper cycles when no fixed channel is requested (2.4 GHz + the
 # common U-NII-1/3 5 GHz set). Kept short so each channel gets real dwell time.
 _HOP_CHANNELS = [1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161]
@@ -96,6 +149,7 @@ _MGMT_SUBTYPES = {
     0: "assoc_req", 1: "assoc_resp", 2: "reassoc_req", 3: "reassoc_resp",
     4: "probe_req", 5: "probe_resp", 8: "beacon", 10: "disassoc",
     11: "auth", 12: "deauth",
+    13: "action",       # kept only when it carries drone Remote ID (Wi-Fi NAN)
 }
 
 
@@ -566,6 +620,20 @@ def _frame_to_event(pkt):
     kind = _MGMT_SUBTYPES.get(d.subtype)
     if kind is None:
         return None
+    rid_nan = None
+    if kind == "action":
+        # Action frames are mostly block-ack / measurement chatter; keep only a
+        # NAN service-discovery frame that carries drone Remote ID.
+        if _rid is None:
+            return None
+        try:
+            rid_nan = _rid.from_nan_action(bytes(d.payload))
+        except Exception:
+            rid_nan = None
+        if not rid_nan:
+            return None
+    fc = int(getattr(d, "FCfield", 0) or 0)
+    sc = int(getattr(d, "SC", 0) or 0)
     ev = {
         "kind": kind,
         "src": (d.addr2 or "").lower() or None,     # transmitter
@@ -577,25 +645,51 @@ def _frame_to_event(pkt):
         "reason": None,
         # 802.11 Protected Frame bit (FC field 0x40). On PMF/802.11w networks a
         # genuine teardown is protected; an unprotected deauth is a spoof attempt.
-        "protected": bool(int(getattr(d, "FCfield", 0)) & 0x40),
+        "protected": bool(fc & 0x40),
         "ts": float(getattr(pkt, "time", 0) or 0),
+        # Header fields a driver fills in and an injection template freezes
+        # (see _name_deauth_tool). Retry = a retransmission of an earlier frame.
+        "seq": (sc >> 4) & 0x0FFF,
+        "duration": int(getattr(d, "ID", 0) or 0),
+        "retry": bool(fc & 0x08),
     }
+    if rid_nan:
+        ev["rid"] = rid_nan
+        ev["rid_transport"] = "Wi-Fi NAN"
     # SSID from the first SSID element (ID 0); note RSN (48) / WPA (221 vendor)
     # elements in the same pass so we can label security. Empty SSID = hidden.
+    # Element bodies are read raw (length byte + body) because Scapy dissects
+    # some IDs into subclasses that don't expose `.info`.
     el = pkt.getlayer(Dot11Elt)
     have_ssid = False
     has_rsn = has_wpa = False
     while el is not None and isinstance(el, Dot11Elt):
+        body = _elt_body(el)
         if el.ID == 0 and not have_ssid:
             try:
                 ev["ssid"] = el.info.decode(errors="replace")
             except Exception:
                 ev["ssid"] = None
+            ev["ssid_len"] = len(body)
             have_ssid = True
         elif el.ID == 48:
             has_rsn = True                      # RSN (WPA2/WPA3)
-        elif el.ID == 221 and bytes(el.info)[:4] == b"\x00\x50\xf2\x01":
-            has_wpa = True                      # Microsoft WPA1 vendor IE
+            if _rsn_duplicate_pairwise(body):
+                ev["rsn_dup"] = True
+        elif el.ID == 221:
+            if body[:4] == b"\x00\x50\xf2\x01" or bytes(getattr(el, "info", b"") or b"")[:4] == b"\x00\x50\xf2\x01":
+                has_wpa = True                  # Microsoft WPA1 vendor IE
+            elif _rid is not None and body[:3] == _rid.WIFI_BEACON_OUI:
+                rec = _rid.from_wifi_vendor_ie(body)
+                if rec:
+                    ev["rid"] = rec
+                    ev["rid_transport"] = "Wi-Fi beacon"
+        elif el.ID == 37 and len(body) >= 3:    # Channel Switch Announcement
+            ev["csa"] = {"channel": body[1], "count": body[2]}
+        elif el.ID == 60 and len(body) >= 4:    # Extended Channel Switch Announcement
+            ev["csa"] = {"channel": body[2], "count": body[3]}
+        elif el.ID == 40 and len(body) >= 4:    # Quiet element: duration in TU
+            ev["quiet_tu"] = struct.unpack_from("<H", body, 2)[0]
         el = el.payload.getlayer(Dot11Elt)
     # Security label for beacons / probe-resps: an EvilPortal-style open lure has
     # privacy=0 and no RSN/WPA element. Only "Open" is asserted with confidence;
@@ -609,6 +703,10 @@ def _frame_to_event(pkt):
                     cap = int(lyr.cap)
                 except Exception:
                     cap = 0
+                try:
+                    ev["tsf"] = int(lyr.timestamp)   # beacon timestamp, µs
+                except Exception:
+                    pass
                 break
         privacy = bool(cap & 0x10)              # capability Privacy bit
         if has_rsn:
@@ -638,6 +736,35 @@ def _frame_to_event(pkt):
     except Exception:
         pass
     return ev
+
+
+def _elt_body(el):
+    """Raw body of one dissected 802.11 element (without its ID/length header).
+
+    ``bytes(el)`` also carries every element after it, so cut at the element's
+    own length byte. Works for Scapy's specialised element classes too."""
+    try:
+        raw = bytes(el)
+        return raw[2:2 + raw[1]] if len(raw) >= 2 else b""
+    except Exception:
+        return b""
+
+
+def _rsn_duplicate_pairwise(body):
+    """True if an RSN element lists the same pairwise cipher suite twice.
+
+    Access points list each cipher once; beacon-forging code that appends its
+    suite to a copied template ends up with a doubled entry (e.g. CCMP, CCMP)."""
+    if len(body) < 8:
+        return False
+    try:
+        count = struct.unpack_from("<H", body, 6)[0]
+    except struct.error:
+        return False
+    if count < 2 or len(body) < 8 + 4 * count:
+        return False
+    suites = [body[8 + 4 * i: 12 + 4 * i] for i in range(count)]
+    return len(set(suites)) < len(suites)
 
 
 def _is_locally_administered(mac):
@@ -719,6 +846,8 @@ _ATTACK_TOOL_SSIDS = {
     "pwnagotchi", "minigotchi",
     # Iconic handheld attack platforms
     "wifipineapple", "flipperzero",
+    # Classic Linux injection toolkit: its default network name
+    "airjack",
 }
 
 
@@ -1846,10 +1975,334 @@ def do_airtime(interface, seconds=10, channel=None, auto_enable=True):
 
 # Severity → rank (3=critical, 2=warning, 1=info). Shared by analyze() and the
 # deep-scan merge (which appends wifiwatch findings after analyze() has run).
+# --------------------------------------------------------------------------
+# Attack-tool fingerprints · forged beacons · cloned BSSIDs · drone Remote ID
+# --------------------------------------------------------------------------
+
+def _seq_ramp_len(frames):
+    """Longest run of sequence numbers counting up by one from 0/1 and staying
+    below _SEQ_RAMP_MAX: the counter an injection loop writes into its own frames
+    (a driver's counter is shared with every other frame the radio sends)."""
+    best = run = 0
+    prev = None
+    for e in frames:
+        s = e.get("seq")
+        if s is None:
+            prev, run = None, 0
+            continue
+        if run and prev is not None and s == prev + 1 and s < _SEQ_RAMP_MAX:
+            run += 1
+        elif s <= 1:
+            run = 1
+        else:
+            run = 0
+        best = max(best, run)
+        prev = s
+    return best
+
+
+def _name_deauth_tool(frames):
+    """Name the injection tool behind one sender's deauth/disassoc frames.
+
+    ``frames`` are that sender's first transmissions (no Retry bit) in capture
+    order. Returns ``(tool, evidence, esp32, severity)`` or None. Severity is
+    ``deauth_tool`` when a specific tool's template matched and
+    ``deauth_crafted`` when the header was clearly not written by a driver but
+    no single tool can be named."""
+    n = len(frames)
+    if not n:
+        return None
+    kinds = {e["kind"] for e in frames}
+
+    def count(pred):
+        return sum(1 for e in frames if pred(e))
+
+    pinned = count(lambda e: e["kind"] == "deauth" and e.get("seq") == _SEQ_MARAUDER
+                   and e.get("reason") == 2 and e.get("duration") == _DUR_TEMPLATE)
+    if pinned >= _TOOL_MIN_FRAMES:
+        return ("ESP32 Marauder / Bruce",
+                f"{pinned} frames with the sequence number pinned at 4095, a 314 µs "
+                "duration and reason 2 (their deauth template)", True, "deauth_tool")
+
+    if {"deauth", "disassoc"} <= kinds:
+        pairs = count(lambda e: e.get("reason") == 1 and e.get("seq") == 0)
+        if pairs >= _DEAUTHER_MIN and pairs >= n * 0.8:
+            return ("ESP8266 Deauther / Minigotchi",
+                    f"{pairs} deauth + disassoc frames, all reason 1 and sequence "
+                    "number 0", True, "deauth_tool")
+
+    r7_template = count(lambda e: e.get("reason") == 7
+                        and e.get("duration") == _DUR_TEMPLATE)
+    if r7_template >= _AIREPLAY_MIN:
+        return ("aireplay-ng",
+                f"{r7_template} frames with reason 7 and the fixed 314 µs duration "
+                "of its deauth template", False, "deauth_tool")
+
+    ramp = _seq_ramp_len(frames)
+    if ramp >= _SEQ_RAMP_MIN:
+        if count(lambda e: e.get("reason") == 7) >= n * 0.8:
+            return ("bettercap / Pwnagotchi",
+                    f"reason 7 with sequence numbers restarting at 0 and counting up "
+                    f"({ramp} in a row): the tool numbers its own frames",
+                    False, "deauth_tool")
+        return ("deauth injector",
+                f"sequence numbers restart at 0 and count up ({ramp} in a row): "
+                "written by a tool, not by a driver", False, "deauth_crafted")
+
+    alternations = sum(1 for a, b in zip(frames, frames[1:]) if a["kind"] != b["kind"])
+    if alternations >= _ALTERNATION_MIN:
+        dr = {e.get("reason") for e in frames if e["kind"] == "deauth"} - {None}
+        ar = {e.get("reason") for e in frames if e["kind"] == "disassoc"} - {None}
+        if dr and ar and dr.isdisjoint(ar):
+            return ("mdk4",
+                    f"deauth and disassoc frames alternating {alternations} times, each "
+                    f"with its own reason code (deauth {sorted(dr)}, disassoc "
+                    f"{sorted(ar)})", False, "deauth_tool")
+        return ("deauth injector",
+                f"deauth and disassoc frames alternating {alternations} times",
+                False, "deauth_crafted")
+
+    by_dst = {}
+    for e in frames:
+        if e["kind"] == "deauth":
+            by_dst.setdefault(e.get("dst") or "?", []).append(e.get("reason"))
+    for dst, reasons in by_dst.items():
+        distinct = {r for r in reasons if r is not None}
+        if len(reasons) >= _REASON_ROTATE_FRAMES and len(distinct) >= _REASON_ROTATE_MIN:
+            return ("Bruce (station deauther)",
+                    f"{len(reasons)} deauth frames to {dst} cycling through "
+                    f"{len(distinct)} reason codes {sorted(distinct)}", True, "deauth_tool")
+
+    seqs = [e.get("seq") for e in frames if e.get("seq") is not None]
+    if len(seqs) >= _FROZEN_SEQ_MIN:
+        top = max(set(seqs), key=seqs.count)
+        same = seqs.count(top)
+        if same >= _FROZEN_SEQ_MIN and same >= len(seqs) * 0.8:
+            return ("deauth injector",
+                    f"{same} frames all numbered {top}: a driver advances the "
+                    "sequence number on every frame it sends", False, "deauth_crafted")
+    return None
+
+
+def _deauth_tool_detections(deauths):
+    """One detection per transmitter whose deauth/disassoc headers name a tool."""
+    by_src = {}
+    for e in deauths:
+        if e.get("src") and not e.get("retry"):
+            by_src.setdefault(e["src"], []).append(e)
+    out = []
+    for src, frames in by_src.items():
+        frames.sort(key=lambda e: e.get("ts") or 0.0)
+        hit = _name_deauth_tool(frames)
+        if not hit:
+            continue
+        tool, evidence, esp32, sev = hit
+        named = sev == "deauth_tool"
+        out.append({
+            "type": "deauth_tool", "severity": sev, "src": src, "tool": tool,
+            "frames": len(frames), "esp32": esp32, "evidence": evidence,
+            "targets": sorted({e.get("dst") or "?" for e in frames})[:6],
+            "channels": sorted({e["channel"] for e in frames if e.get("channel")}),
+            "detail": (f"deauth frames sent as {src} carry the {tool} fingerprint: "
+                       f"{evidence}" if named else
+                       f"deauth frames sent as {src} were built by an injection tool: "
+                       f"{evidence}"),
+        })
+    return out
+
+
+def _tool_bssid(bssid):
+    """Name of the attack firmware that uses this fixed BSSID, or None."""
+    b = (bssid or "").lower()
+    if b in _TOOL_BSSIDS:
+        return _TOOL_BSSIDS[b]
+    for prefix, name in _TOOL_BSSID_PREFIXES:
+        if b.startswith(prefix):
+            return name
+    return None
+
+
+def _printf_ssid(ssid):
+    """True for an SSID carrying two or more printf conversions (%s, %n, %x, …)."""
+    return bool(ssid) and len(_PRINTF_RE.findall(ssid)) >= 2
+
+
+def _frozen_tsf(frames):
+    """A timestamp repeated by _FROZEN_TSF_MIN+ frames across _FROZEN_TSF_SPAN+
+    seconds of capture, as {tsf, count, span}; or None."""
+    by_val = {}
+    for e in frames:
+        if e.get("tsf") is not None:
+            by_val.setdefault(e["tsf"], []).append(e.get("ts") or 0.0)
+    for tsf, times in by_val.items():
+        if len(times) >= _FROZEN_TSF_MIN:
+            span = max(times) - min(times)
+            if span >= _FROZEN_TSF_SPAN:
+                return {"tsf": tsf, "count": len(times), "span": span}
+    return None
+
+
+def _forged_beacon_detections(frames):
+    """Beacons / probe responses a real access point never sends, per BSSID.
+
+    ``forged_beacon`` (critical) when the frame itself is fabricated: firmware
+    timestamp, frozen timestamp, attack-tool BSSID, over-long SSID, doubled RSN
+    cipher. ``beacon_abuse`` (warning) when a field is weaponised: printf SSID,
+    a channel switch announced absurdly far ahead, a cell-silencing Quiet."""
+    by_src = {}
+    for e in frames:
+        if e.get("src"):
+            by_src.setdefault(e["src"], []).append(e)
+    out = []
+    for src, fs in by_src.items():
+        ssid = next((e.get("ssid") for e in fs if e.get("ssid")), None)
+        forged, abuse = [], []
+        esp32 = False
+        if any(e.get("tsf") == _FORGED_TSF for e in fs):
+            forged.append("its beacon timestamp is frozen at 0x0F8FF75183, the value "
+                          "hard-coded in ESP32 beacon-spam firmware (Marauder, Bruce, "
+                          "Deauther, Nemo)")
+            esp32 = True
+        else:
+            frozen = _frozen_tsf(fs)
+            if frozen:
+                forged.append(f"its beacon timestamp never moves ({frozen['count']} "
+                              f"frames over {frozen['span']:.1f} s all read "
+                              f"{frozen['tsf']}); a real access point's clock always "
+                              "counts up")
+        tool = _tool_bssid(src)
+        if tool:
+            forged.append(f"BSSID {src} is the fixed address used by {tool}")
+            esp32 = True
+        big = [e["ssid_len"] for e in fs if (e.get("ssid_len") or 0) > _SSID_MAX]
+        if len(big) >= _ANOMALY_MIN_FRAMES:
+            forged.append(f"a {max(big)}-byte network name (802.11 allows "
+                          f"{_SSID_MAX}), a known driver-crash payload")
+        if sum(1 for e in fs if e.get("rsn_dup")) >= _ANOMALY_MIN_FRAMES:
+            forged.append("its RSN element lists the same pairwise cipher twice, "
+                          "which no access point does")
+        printf = next((e["ssid"] for e in fs if _printf_ssid(e.get("ssid"))), None)
+        if printf:
+            abuse.append(f"printf format codes in the network name ({printf!r}), "
+                         "crafted to crash Wi-Fi stacks that print SSIDs unsafely")
+        csa = [e["csa"] for e in fs
+               if e.get("csa") and e["csa"]["count"] >= _CSA_MAX_COUNT]
+        if len(csa) >= _ANOMALY_MIN_FRAMES:
+            c = csa[-1]
+            abuse.append(f"a channel switch to channel {c['channel']} announced "
+                         f"{c['count']} beacon intervals ahead; access points announce "
+                         "a few, so this keeps clients waiting to follow it")
+        quiet = [e["quiet_tu"] for e in fs if (e.get("quiet_tu") or 0) >= _QUIET_MAX_TU]
+        if len(quiet) >= _ANOMALY_MIN_FRAMES:
+            abuse.append(f"a Quiet element of {max(quiet)} TU (~{max(quiet) * 1.024:.0f} "
+                         "ms) that orders every client in the cell to stop transmitting")
+        if not forged and not abuse:
+            continue
+        sev = "forged_beacon" if forged else "beacon_abuse"
+        label = "forged" if forged else "weaponised"
+        out.append({
+            "type": "forged_beacon", "severity": sev, "bssid": src, "ssid": ssid,
+            "reasons": forged + abuse, "esp32": esp32,
+            "detail": f"beacons from {src}"
+                      + (f" ('{ssid}')" if ssid else "")
+                      + f" are {label}: " + "; ".join(forged + abuse),
+        })
+    return out
+
+
+def _tsf_clocks(frames):
+    """Group one BSSID's beacons into the clocks their timestamps run on."""
+    clocks = []
+    for e in sorted(frames, key=lambda e: e.get("ts") or 0.0):
+        tsf, ts = e.get("tsf"), e.get("ts")
+        if tsf is None or not ts:
+            continue
+        for c in clocks:
+            if abs(tsf - (c["tsf"] + (ts - c["ts"]) * 1e6)) <= _CLOCK_TOLERANCE_US:
+                c["tsf"], c["ts"] = tsf, ts
+                c["n"] += 1
+                break
+        else:
+            clocks.append({"tsf": tsf, "ts": ts, "first_ts": ts, "n": 1})
+    return clocks
+
+
+def _bssid_clone_detections(frames, baseline=None, skip=()):
+    """Two radios beaconing as one BSSID: two timestamp clocks that are both
+    active over the same stretch of capture. A reboot starts a new clock but
+    the old one stops, so their spans don't overlap and nothing fires."""
+    trusted = set()
+    for bssids in (baseline or {}).values():
+        trusted.update(b.lower() for b in bssids)
+    by_src = {}
+    for e in frames:
+        src = e.get("src")
+        if src and src not in skip and e.get("tsf") is not None:
+            by_src.setdefault(src, []).append(e)
+    out = []
+    for src, fs in by_src.items():
+        live = [c for c in _tsf_clocks(fs) if c["n"] >= _CLOCK_MIN_BEACONS]
+        pair = next(((a, b) for i, a in enumerate(live) for b in live[i + 1:]
+                     if a["first_ts"] < b["ts"] and b["first_ts"] < a["ts"]), None)
+        if not pair:
+            continue
+        a, b = pair
+        offset = abs((a["tsf"] - a["ts"] * 1e6) - (b["tsf"] - b["ts"] * 1e6)) / 1e6
+        ssid = next((e.get("ssid") for e in fs if e.get("ssid")), None)
+        is_trusted = src.lower() in trusted
+        out.append({
+            "type": "bssid_clone", "severity": "bssid_clone", "bssid": src,
+            "ssid": ssid, "clocks": len(live), "offset_s": round(offset, 1),
+            "trusted": is_trusted,
+            "detail": f"two radios are beaconing as {src}"
+                      + (f" ('{ssid}')" if ssid else "")
+                      + f": their timestamps run on separate clocks {offset:,.1f} s "
+                      "apart, so one is copying the other's address"
+                      + (" — a trusted access point is being impersonated"
+                         if is_trusted else "")
+                      + " (evil twin / channel-switch man-in-the-middle)",
+        })
+    return out
+
+
+def _remote_id_detections(events):
+    """One detection per drone broadcasting Remote ID over Wi-Fi."""
+    if _rid is None:
+        return []
+    drones = {}
+    for e in events:
+        rec = e.get("rid")
+        if not rec:
+            continue
+        d = drones.setdefault(e.get("src") or "?", {"rid": {}, "transports": set(),
+                                                    "frames": 0, "rssi": None,
+                                                    "channel": None})
+        _rid.merge(d["rid"], rec)
+        d["transports"].add(e.get("rid_transport") or "Wi-Fi")
+        d["frames"] += 1
+        if e.get("rssi") is not None:
+            d["rssi"] = e["rssi"]
+        if e.get("channel"):
+            d["channel"] = e["channel"]
+    out = []
+    for src, d in drones.items():
+        transport = " + ".join(sorted(d["transports"]))
+        out.append({
+            "type": "remote_id", "severity": "drone", "src": src,
+            "transport": transport, "rid": d["rid"], "frames": d["frames"],
+            "rssi": d["rssi"], "channel": d["channel"],
+            "detail": f"drone Remote ID over {transport} from {src}: "
+                      + _rid.summary(d["rid"]),
+        })
+    return out
+
+
 _SEV_RANK = {"flood": 3, "evil_twin": 3, "karma": 3, "spoofed_bssid": 3,
              "attack_tool_ssid": 3, "wpa3_strip": 3, "pmkid": 3, "handshake": 3,
+             "deauth_tool": 3, "forged_beacon": 3, "bssid_clone": 3,
              "beacon_warn": 2, "auth_warn": 2,
              "esp32_open_ap": 2, "pnl_leak": 2,
+             "deauth_crafted": 2, "beacon_abuse": 2, "drone": 2,
              # duplicate_ssid is INFO, not a warning: without a baseline, any SSID
              # on 2+ cross-OUI BSSIDs (mesh, repeaters, a phone hotspot sharing a
              # home SSID, a travel router) trips it — "possible evil twin, set a
@@ -2183,6 +2636,17 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
                       "downgrade / evil twin",
         })
 
+    # --- Tool fingerprints in deauth headers, forged / weaponised beacons, two
+    # radios sharing one BSSID, and drones broadcasting Remote ID. ---
+    detections.extend(_deauth_tool_detections(deauths))
+    forged = _forged_beacon_detections(beacons + presp)
+    detections.extend(forged)
+    detections.extend(_bssid_clone_detections(
+        beacons + presp, baseline,
+        skip={d["bssid"] for d in forged if d["severity"] == "forged_beacon"}))
+    drones = _remote_id_detections(events)
+    detections.extend(drones)
+
     # Access-point inventory (for the UI table + baseline building)
     aps = {}
     for e in beacons:
@@ -2219,7 +2683,8 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
         "counts": {"deauth": len(deauths), "beacon": len(beacons),
                    "auth": sum(1 for e in events if e["kind"] == "auth"),
                    "probe_resp": len(presp),
-                   "probe_req": sum(1 for e in events if e["kind"] == "probe_req")},
+                   "probe_req": sum(1 for e in events if e["kind"] == "probe_req"),
+                   "drones": len(drones)},
         "airspace": airspace,
         "detections": detections,
         "aps": sorted(aps.values(), key=lambda a: -(a.get("rssi") or -999)),
@@ -2388,6 +2853,245 @@ def _selftest_pcap(path):
     # Evil twin: HomeNet also from an untrusted BSSID
     pkts.append(beacon("98:99:99:99:99:99", "HomeNet"))
     wrpcap(path, pkts)
+
+
+def _selftest_fingerprints(check):
+    """Craft frames for every tool fingerprint / forged-beacon / cloned-BSSID /
+    Remote ID detector (plus the look-alike legitimate cases each must ignore),
+    run them pcap -> parse -> analyze, and check the verdicts."""
+    import tempfile
+    from scapy.all import (RadioTap, Dot11, Dot11Beacon, Dot11Deauth, Dot11Disas,
+                           Dot11Elt, Raw, wrpcap)
+    t0 = 1_700_000_000.0
+    bcast = "ff:ff:ff:ff:ff:ff"
+    pkts = []
+
+    def mgmt(sub, src, dst, seq=0, dur=0, retry=False, bssid=None):
+        return (RadioTap(dBm_AntSignal=-48, ChannelFrequency=2437) /
+                Dot11(type=0, subtype=sub, addr1=dst, addr2=src, addr3=bssid or src,
+                      SC=(seq & 0x0FFF) << 4, ID=dur, FCfield=0x08 if retry else 0))
+
+    def kick(t, src, dst, reason, seq, dur=0, retry=False, disassoc=False):
+        p = (mgmt(10, src, dst, seq, dur, retry) / Dot11Disas(reason=reason)
+             if disassoc else
+             mgmt(12, src, dst, seq, dur, retry) / Dot11Deauth(reason=reason))
+        p.time = t
+        pkts.append(p)
+
+    def beacon(t, bssid, ssid=b"Net", tsf=None, elts=()):
+        if tsf is None:
+            tsf = int((t - t0 + 3600) * 1e6)       # a clock that counts with time
+        p = (mgmt(8, bssid, bcast) / Dot11Beacon(timestamp=tsf, cap=0x0011) /
+             Dot11Elt(ID=0, info=ssid))
+        for eid, body in elts:
+            p = p / Dot11Elt(ID=eid, info=body)
+        p.time = t
+        pkts.append(p)
+
+    # ---- deauth tool fingerprints -------------------------------------------
+    t = t0
+    for i in range(3):                              # Marauder / Bruce template
+        kick(t + i * 0.01, "24:6f:28:aa:bb:01", "cc:cc:cc:00:00:01", 2, 4095, 0x013A)
+    for i in range(3):                              # legit AP, advancing seq
+        kick(t + i * 0.01, "a0:a0:a0:00:00:01", "cc:cc:cc:00:00:02", 2, 100 + i, 0x013A)
+    kick(t, "a0:a0:a0:00:00:02", "cc:cc:cc:00:00:03", 2, 4095, 0x013A)  # 1 chance hit
+    for i in range(6):                              # ESP8266 Deauther pairs
+        kick(t + i * 0.01, "5c:cf:7f:00:00:02", "cc:cc:cc:00:00:04", 1, 0,
+             disassoc=bool(i % 2))
+    for i in range(20):                             # aireplay-ng
+        kick(t + i * 0.01, "00:11:22:33:44:55", "cc:cc:cc:00:00:05", 7, 1000 + i, 0x013A)
+    for burst in range(2):                          # bettercap / Pwnagotchi loop
+        for s in range(10):
+            kick(t + burst + s * 0.01, "00:c0:ca:11:22:33", "cc:cc:cc:00:00:06", 7, s)
+    for i in range(8):                              # mdk4 alternation
+        kick(t + i * 0.01, "00:c0:ca:44:55:66", "cc:cc:cc:00:00:07",
+             8 if i % 2 else 3, 300 + i * 7, disassoc=bool(i % 2))
+    for i, r in enumerate([1, 4, 6, 1, 4, 6]):      # Bruce station deauther
+        kick(t + i * 0.01, "30:ae:a4:00:00:03", "cc:cc:cc:00:00:08", r, 200 + i * 3)
+    for i, r in enumerate([1, 4, 6, 1, 4, 6]):      # legit AP: varied reasons, many clients
+        kick(t + i * 0.01, "a0:a0:a0:00:00:03", "cc:cc:cc:01:00:%02x" % i, r, 400 + i * 9)
+    for i in range(10):                             # unknown injector, frozen seq
+        kick(t + i * 0.01, "a0:a0:a0:00:00:04", "cc:cc:cc:00:00:09", 3, 777)
+    for i in range(10):                             # retransmissions repeat the seq
+        kick(t + i * 0.01, "a0:a0:a0:00:00:05", "cc:cc:cc:00:00:0a", 3, 500, retry=True)
+
+    # ---- forged / weaponised beacons ----------------------------------------
+    rsn_dup = bytes.fromhex("0100" "000fac04" "0200" "000fac04" "000fac04"
+                            "0100" "000fac02" "0000")
+    rsn_ok = bytes.fromhex("0100" "000fac04" "0100" "000fac04" "0100" "000fac02" "0000")
+    for i in range(10):                             # legit AP (counting clock, RSN ok)
+        beacon(t0 + i * 0.1024, "aa:bb:cc:00:00:12", b"LegitAP", elts=[(48, rsn_ok)])
+    beacon(t0, "02:11:22:33:44:55", b"Free WiFi", tsf=_FORGED_TSF)       # firmware TSF
+    for i in range(5):                              # two Bruce boards, same fixed BSSID
+        beacon(t0 + i * 0.2, "12:34:56:78:9a:bc", b"Starbucks")
+        beacon(t0 + i * 0.2 + 0.1, "12:34:56:78:9a:bc", b"Starbucks",
+               tsf=7_000_000 + int((i * 0.2 + 0.1) * 1e6))
+    for i in range(4):                              # frozen timestamp, 1.5 s
+        beacon(t0 + i * 0.5, "aa:bb:cc:00:00:20", b"Frozen", tsf=12345)
+    for i in range(2):                              # 40-byte SSID, twice
+        beacon(t0 + i * 0.3, "aa:bb:cc:00:00:30", b"A" * 40)
+    beacon(t0, "aa:bb:cc:00:00:31", b"B" * 40)       # once: could be corruption
+    for i in range(2):                              # doubled CCMP in RSN
+        beacon(t0 + i * 0.3, "aa:bb:cc:00:00:32", b"DupRSN", elts=[(48, rsn_dup)])
+    for i in range(2):                              # CSA countdown 255
+        beacon(t0 + i * 0.3, "aa:bb:cc:00:00:40", b"CsaNet", elts=[(37, bytes([1, 36, 255]))])
+    for i in range(3):                              # legit DFS evacuation, count 10
+        beacon(t0 + i * 0.3, "aa:bb:cc:00:00:41", b"DfsNet",
+               elts=[(37, bytes([1, 36, 10 - i]))])
+    for i in range(2):                              # Quiet 1000 TU
+        beacon(t0 + i * 0.3, "aa:bb:cc:00:00:42", b"QuietNet",
+               elts=[(40, bytes([1, 0]) + struct.pack("<HH", 1000, 0))])
+    for i in range(3):                              # short measurement quiets (10 TU)
+        beacon(t0 + i * 0.3, "aa:bb:cc:00:00:43", b"MeasureNet",
+               elts=[(40, bytes([1, 0]) + struct.pack("<HH", 10, 0))])
+    beacon(t0, "aa:bb:cc:00:00:44", b"%p%s%s%s%s%n")
+    beacon(t0, "aa:bb:cc:00:00:45", b"100%nice")
+    beacon(t0, "aa:bb:cc:00:00:46", b"AirJack")
+
+    # ---- cloned BSSID (two clocks) vs a reboot vs one radio ------------------
+    for i in range(6):
+        ta = t0 + i * 0.2
+        beacon(ta, "aa:bb:cc:00:00:10", b"CloneMe", tsf=50_000_000_000 + int(i * 0.2e6))
+        beacon(ta + 0.1, "aa:bb:cc:00:00:10", b"CloneMe",
+               tsf=9_000_000 + int((i * 0.2 + 0.1) * 1e6))
+    for i in range(10):                             # AP reboots halfway: clock restarts
+        tr = t0 + i * 0.1
+        tsf = (50_000_000_000 + int(i * 0.1e6)) if i < 5 else int((i - 5) * 0.1e6 + 2e6)
+        beacon(tr, "aa:bb:cc:00:00:11", b"Rebooter", tsf=tsf)
+
+    # ---- drone Remote ID: Wi-Fi beacon + NAN ---------------------------------
+    if _rid is not None:
+        pack = _rid.build_pack(_rid.build_basic_id("1581F5FKD229400EZ5"),
+                               _rid.build_location(59.3293, 18.0686),
+                               _rid.build_system(59.3301, 18.0702))
+        beacon(t0, "60:60:1f:00:00:01", b"DroneBeacon",
+               elts=[(221, _rid.build_wifi_vendor_ie(pack))])
+        nan = mgmt(13, "60:60:1f:00:00:02", "51:6f:9a:01:00:00") / Raw(
+            load=_rid.build_nan_action(pack))
+        nan.time = t0
+        pkts.append(nan)
+        other = mgmt(13, "60:60:1f:00:00:03", "ff:ff:ff:ff:ff:ff") / Raw(
+            load=bytes([0x03, 0x00, 0x01, 0x02]))      # block-ack chatter
+        other.time = t0
+        pkts.append(other)
+
+    tmp = os.path.join(tempfile.mkdtemp(), "fp.pcap")
+    try:
+        wrpcap(tmp, pkts)
+        events = parse_pcap(tmp)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    res = analyze(events, baseline={"CloneMe": ["aa:bb:cc:00:00:10"]})
+    dets = res["detections"]
+    tool = {d["src"]: d for d in dets if d["type"] == "deauth_tool"}
+    beac = {d["bssid"]: d for d in dets if d["type"] == "forged_beacon"}
+    clone = {d["bssid"]: d for d in dets if d["type"] == "bssid_clone"}
+    rid = {d["src"]: d for d in dets if d["type"] == "remote_id"}
+
+    def tool_is(src, name, sev="deauth_tool"):
+        d = tool.get(src, {})
+        return d.get("tool") == name and d.get("severity") == sev
+
+    check("parser: seq / duration / retry read from the 802.11 header",
+          any(e.get("seq") == 4095 and e.get("duration") == 0x013A for e in events)
+          and any(e.get("retry") for e in events))
+    check("deauth tool: ESP32 Marauder / Bruce template (seq 4095, 314 µs, reason 2)",
+          tool_is("24:6f:28:aa:bb:01", "ESP32 Marauder / Bruce")
+          and tool["24:6f:28:aa:bb:01"].get("esp32") is True,
+          json.dumps(tool.get("24:6f:28:aa:bb:01")))
+    check("deauth tool: driver-built deauths with advancing seq are not a tool",
+          "a0:a0:a0:00:00:01" not in tool, json.dumps(tool.get("a0:a0:a0:00:00:01")))
+    check("deauth tool: one frame that happens to be seq 4095 is not enough",
+          "a0:a0:a0:00:00:02" not in tool)
+    check("deauth tool: ESP8266 Deauther / Minigotchi (reason 1, seq 0 pairs)",
+          tool_is("5c:cf:7f:00:00:02", "ESP8266 Deauther / Minigotchi"),
+          json.dumps(tool.get("5c:cf:7f:00:00:02")))
+    check("deauth tool: aireplay-ng (reason 7 + 314 µs bursts)",
+          tool_is("00:11:22:33:44:55", "aireplay-ng")
+          and tool["00:11:22:33:44:55"].get("esp32") is False,
+          json.dumps(tool.get("00:11:22:33:44:55")))
+    check("deauth tool: bettercap / Pwnagotchi (seq restarting at 0, reason 7)",
+          tool_is("00:c0:ca:11:22:33", "bettercap / Pwnagotchi"),
+          json.dumps(tool.get("00:c0:ca:11:22:33")))
+    check("deauth tool: mdk4 (deauth/disassoc alternating, own reason each)",
+          tool_is("00:c0:ca:44:55:66", "mdk4"), json.dumps(tool.get("00:c0:ca:44:55:66")))
+    check("deauth tool: Bruce station deauther (reasons cycling at one client)",
+          tool_is("30:ae:a4:00:00:03", "Bruce (station deauther)"),
+          json.dumps(tool.get("30:ae:a4:00:00:03")))
+    check("deauth tool: AP kicking many clients for different reasons is not a tool",
+          "a0:a0:a0:00:00:03" not in tool, json.dumps(tool.get("a0:a0:a0:00:00:03")))
+    check("deauth tool: frozen sequence number = crafted (warning, unnamed)",
+          tool_is("a0:a0:a0:00:00:04", "deauth injector", "deauth_crafted"),
+          json.dumps(tool.get("a0:a0:a0:00:00:04")))
+    check("deauth tool: retransmissions (Retry bit) never count as frozen",
+          "a0:a0:a0:00:00:05" not in tool)
+
+    def has_reason(bssid, needle, sev):
+        d = beac.get(bssid, {})
+        return d.get("severity") == sev and needle in d.get("detail", "")
+
+    check("forged beacon: ESP32 firmware timestamp 0x0F8FF75183",
+          has_reason("02:11:22:33:44:55", "0x0F8FF75183", "forged_beacon")
+          and beac["02:11:22:33:44:55"].get("esp32") is True,
+          json.dumps(beac.get("02:11:22:33:44:55")))
+    check("forged beacon: Bruce Karma BSSID 12:34:56:78:9A:BC",
+          has_reason("12:34:56:78:9a:bc", "Bruce", "forged_beacon"))
+    check("forged beacon: frozen timestamp across 1.5 s",
+          has_reason("aa:bb:cc:00:00:20", "never moves", "forged_beacon"),
+          json.dumps(beac.get("aa:bb:cc:00:00:20")))
+    check("forged beacon: 40-byte SSID seen twice",
+          has_reason("aa:bb:cc:00:00:30", "40-byte", "forged_beacon"))
+    check("forged beacon: a single over-long SSID frame is ignored (corruption)",
+          "aa:bb:cc:00:00:31" not in beac)
+    check("forged beacon: doubled CCMP in the RSN element",
+          has_reason("aa:bb:cc:00:00:32", "same pairwise cipher", "forged_beacon"))
+    check("weaponised beacon: channel switch countdown 255",
+          has_reason("aa:bb:cc:00:00:40", "255 beacon intervals", "beacon_abuse"))
+    check("weaponised beacon: normal DFS channel switch (count 10) is ignored",
+          "aa:bb:cc:00:00:41" not in beac)
+    check("weaponised beacon: Quiet element of 1000 TU",
+          has_reason("aa:bb:cc:00:00:42", "1000 TU", "beacon_abuse"))
+    check("weaponised beacon: short measurement Quiet (10 TU) is ignored",
+          "aa:bb:cc:00:00:43" not in beac)
+    check("weaponised beacon: printf SSID %p%s%s%s%s%n",
+          has_reason("aa:bb:cc:00:00:44", "printf", "beacon_abuse"))
+    check("weaponised beacon: a lone % in a name ('100%nice') is ignored",
+          "aa:bb:cc:00:00:45" not in beac)
+    check("forged beacon: a legit AP with a counting clock is clean",
+          "aa:bb:cc:00:00:12" not in beac, json.dumps(beac.get("aa:bb:cc:00:00:12")))
+    check("attack-tool SSID: AirJack default name",
+          any(d.get("severity") == "attack_tool_ssid" and d.get("bssid") == "aa:bb:cc:00:00:46"
+              for d in dets))
+    check("cloned BSSID: two interleaved timestamp clocks on one BSSID",
+          clone.get("aa:bb:cc:00:00:10", {}).get("severity") == "bssid_clone"
+          and clone["aa:bb:cc:00:00:10"].get("trusted") is True,
+          json.dumps(clone.get("aa:bb:cc:00:00:10")))
+    check("cloned BSSID: an AP reboot (clock restarts, old one stops) is not a clone",
+          "aa:bb:cc:00:00:11" not in clone, json.dumps(clone.get("aa:bb:cc:00:00:11")))
+    check("cloned BSSID: one radio with one clock is not a clone",
+          "aa:bb:cc:00:00:12" not in clone)
+    check("cloned BSSID: two boards on a known attack-tool BSSID are reported once "
+          "(forged), not again as a clone", "12:34:56:78:9a:bc" in beac
+          and "12:34:56:78:9a:bc" not in clone)
+    if _rid is not None:
+        check("Remote ID: drone decoded from a Wi-Fi beacon vendor element",
+              rid.get("60:60:1f:00:00:01", {}).get("rid", {}).get("uas_id")
+              == "1581F5FKD229400EZ5"
+              and rid["60:60:1f:00:00:01"].get("transport") == "Wi-Fi beacon",
+              json.dumps(rid.get("60:60:1f:00:00:01")))
+        check("Remote ID: drone decoded from a Wi-Fi NAN action frame (pilot position)",
+              rid.get("60:60:1f:00:00:02", {}).get("rid", {}).get("operator_lat")
+              is not None and rid["60:60:1f:00:00:02"].get("transport") == "Wi-Fi NAN",
+              json.dumps(rid.get("60:60:1f:00:00:02")))
+        check("Remote ID: other action frames are dropped by the parser",
+              not any(e.get("src") == "60:60:1f:00:00:03" for e in events))
+        check("Remote ID: drone count reported", res["counts"].get("drones") == 2,
+              json.dumps(res["counts"]))
+    check("new detectors raise the threat level to critical",
+          res["threat"] == "critical", res["threat"])
 
 
 def selftest():
@@ -3093,6 +3797,12 @@ def selftest():
           and mesh.get("verdict") == "open", json.dumps(mesh))
     check("isolation: WDS/mesh backhaul frames counted",
           iso["wds_frames"] == 1, str(iso["wds_frames"]))
+
+    try:
+        _selftest_fingerprints(check)
+    except Exception as exc:  # a crash here must show as a failure, not vanish
+        check("tool fingerprints / forged beacons / clone / Remote ID self-test ran",
+              False, repr(exc))
 
     passed = sum(1 for r in results if r["pass"])
     return {"pass": passed == len(results), "passed": passed,

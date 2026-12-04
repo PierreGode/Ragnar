@@ -150,6 +150,10 @@ _CODE_CAT = {
     # halehound_watch multitool verdict (any confidence tier).
     'HH-CONFIRM': 'attack_multitool', 'HH-LIKELY': 'attack_multitool',
     'HH-POSSIBLE': 'attack_multitool',
+    # WiFi Defense named findings (tool fingerprints, forged beacons, clones).
+    'WD-DEAUTH-TOOL': 'wifi_dos', 'WD-DEAUTH-CRAFTED': 'wifi_dos',
+    'WD-BEACON-ABUSE': 'wifi_dos',
+    'WD-FORGED-BEACON': 'wifi_rogue_ap', 'WD-BSSID-CLONE': 'wifi_rogue_ap',
     'handshake_harvest': 'wifi_handshake', 'pmkid_harvest': 'wifi_handshake',
     'wpa_downgrade': 'wifi_downgrade', 'wpa3_transition': 'wifi_downgrade',
     # arp_guard
@@ -550,6 +554,19 @@ def _self_test():
     ck('halehound alert -> one incident', len(incs) == 1)
     ck('halehound incident named', incs[0]['pattern'] == 'halehound_multitool')
     ck('halehound incident critical', incs[0]['severity'] == 'critical')
+
+    # 6c) WiFi Defense named findings join the Wi-Fi attack chains ----------
+    ck('WD-BSSID-CLONE -> wifi_rogue_ap',
+       'wifi_rogue_ap' in categorize(_alert('wifi_defense', ['WD-BSSID-CLONE'], 1)))
+    ck('WD-DEAUTH-TOOL -> wifi_dos',
+       'wifi_dos' in categorize(_alert('wifi_defense', ['WD-DEAUTH-TOOL'], 1)))
+    eng = IncidentEngine()
+    eng.ingest(_alert('wifi_defense', ['WD-DEAUTH-TOOL'], 700, src='24:6f:28:aa:bb:01'))
+    eng.ingest(_alert('wifiwatch', ['handshake_harvest'], 705, src='24:6f:28:aa:bb:01'))
+    incs = eng.incidents()
+    ck('named deauth tool + handshake capture -> handshake-harvest incident',
+       len(incs) == 1 and incs[0]['pattern'] in ('wifi_handshake_harvest',
+                                                 'evil_twin_handshake_capture'))
 
     # 7) summary shape ------------------------------------------------------
     eng = IncidentEngine()

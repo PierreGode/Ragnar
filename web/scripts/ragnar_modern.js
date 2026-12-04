@@ -5392,7 +5392,7 @@ function _wifidefUpdateRunUI() {
 // Must match wifi_defense.py `_BUILD`. If the running service reports something
 // else, the webapp is executing an OLD wifi_defense module (service not restarted
 // after a git pull) — the #1 cause of "the fix didn't work in the web UI".
-const WIFIDEF_BUILD = '20260902-halehound-toolnames';
+const WIFIDEF_BUILD = '20261204-wifidef-tool-fingerprints';
 
 function _wifidefFillIfaces() {
     fetch('/api/wifidef/interfaces').then(r => r.json()).then(d => {
@@ -5870,7 +5870,8 @@ function wifidefRender() {
         det.innerHTML = '<div class="glass rounded-xl p-4 text-sm text-green-300 md:col-span-2">✓ No wireless attacks detected in this capture.</div>';
     } else {
         det.innerHTML = d.detections.map(x => {
-            const crit = ['flood', 'evil_twin', 'karma', 'spoofed_bssid', 'attack_tool_ssid', 'wpa3_strip', 'pmkid', 'handshake'].includes(x.severity);
+            const crit = ['flood', 'evil_twin', 'karma', 'spoofed_bssid', 'attack_tool_ssid', 'wpa3_strip', 'pmkid', 'handshake', 'deauth_tool', 'forged_beacon', 'bssid_clone'].includes(x.severity);
+            const ssidHtml = x.ssid ? _esc(x.ssid) : '<span class=\'text-gray-500 italic\'>hidden</span>';
             const info = ['band_steering', 'wpa3_transition', 'wpa3_mixed', 'duplicate_ssid', 'rogue_lure'].includes(x.severity);
             const border = crit ? 'border-l-4 border-red-500'
                 : info ? 'border-l-4 border-emerald-500' : 'border-l-4 border-amber-500';
@@ -5886,7 +5887,7 @@ function wifidefRender() {
                 body = `<div>${x.ssids} SSIDs from ${x.bssids} BSSIDs${laTag}.</div>`;
             } else if (x.type === 'karma') {
                 title = '🎣 KARMA / MANA rogue AP';
-                body = `<div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.bssid)}</div><div>answered ${x.ssid_count} SSIDs: ${(x.ssids || []).join(', ')}</div>`;
+                body = `<div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.bssid)}</div><div>answered ${x.ssid_count} SSIDs: ${(x.ssids || []).map(_esc).join(', ')}</div>`;
             } else if (x.type === 'rogue_ap') {
                 title = x.severity === 'attack_tool_ssid' ? '☠️ Attack-tool SSID (EvilPortal/Marauder/Ghost ESP class)'
                     : x.severity === 'esp32_open_ap' ? '🛰️ ESP32 open soft-AP (Espressif radio — name-independent)'
@@ -5896,11 +5897,11 @@ function wifidefRender() {
                     : x.severity === 'band_steering' ? '📶 Band-steering / mesh (benign)'
                     : '⚠ Duplicate SSID';
                 const bssids = (x.rogue_bssids || x.bssids || (x.bssid ? [x.bssid] : []));
-                body = `<div>SSID <b>${x.ssid || '<span class=\'text-gray-500 italic\'>hidden</span>'}</b></div><div class="font-mono text-[11px] text-gray-400">${bssids.map(b => _wifidefMacLink(b, x.ssid)).join(', ')}</div>`;
+                body = `<div>SSID <b>${ssidHtml}</b></div><div class="font-mono text-[11px] text-gray-400">${bssids.map(b => _wifidefMacLink(b, x.ssid)).join(', ')}</div>`;
                 // A lure / spoofed AP is the shape of a captive-portal evil twin —
                 // offer a one-click active probe (needs an adapter joined to it).
                 if (x.severity === 'rogue_lure' || x.severity === 'spoofed_bssid' || x.severity === 'attack_tool_ssid' || x.severity === 'esp32_open_ap') {
-                    body += `<button onclick="event.stopPropagation(); wifidefProbePortal('${_esc(x.ssid || '')}')" class="mt-2 bg-fuchsia-600 hover:bg-fuchsia-700 text-white px-2 py-1 rounded text-[11px] font-semibold">Probe captive portal…</button>`;
+                    body += `<button onclick="event.stopPropagation(); wifidefProbePortal(decodeURIComponent('${encodeURIComponent(x.ssid || '').replace(/'/g, '%27')}'))" class="mt-2 bg-fuchsia-600 hover:bg-fuchsia-700 text-white px-2 py-1 rounded text-[11px] font-semibold">Probe captive portal…</button>`;
                 }
             } else if (x.type === 'auth_flood') {
                 title = x.severity === 'flood' ? '🌊 Auth flood (client-table exhaustion)' : '⚠ Auth frames seen';
@@ -5926,8 +5927,24 @@ function wifidefRender() {
                 const ss = (x.ssids || []);
                 body = `<div>Client <span class="font-mono">${_wifidefMacLink(x.station)}</span> is broadcasting its saved networks — evil-twin/KARMA bait.</div>`
                     + (ss.length ? `<div class="text-[11px] text-gray-400">${ss.slice(0, 8).map(_esc).join(', ')}${ss.length > 8 ? '…' : ''}</div>` : '');
+            } else if (x.type === 'deauth_tool') {
+                title = x.severity === 'deauth_tool' ? `🛠️ Attack tool: ${_esc(x.tool)}` : '🛠️ Crafted deauth frames (injection tool)';
+                const tg = (x.targets || []).map(_esc).join(', ');
+                body = `<div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.src)}${tg ? ' → ' + tg : ''}</div>`
+                    + `<div>${x.frames} frame${x.frames === 1 ? '' : 's'}${(x.channels || []).length ? ' · ch ' + x.channels.join(', ') : ''}</div>`;
+            } else if (x.type === 'forged_beacon') {
+                title = x.severity === 'forged_beacon' ? '🧪 Forged beacons' : '⚠ Weaponised beacon';
+                body = `<div>SSID <b>${ssidHtml}</b></div><div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.bssid, x.ssid)}</div>`;
+            } else if (x.type === 'bssid_clone') {
+                title = '👥 Cloned BSSID (two radios, one access point)';
+                body = `<div>SSID <b>${ssidHtml}</b>${x.trusted ? ' <span class="text-red-300">(trusted AP)</span>' : ''}</div>`
+                    + `<div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.bssid, x.ssid)}</div>`
+                    + `<div class="text-[11px] text-gray-400">beacon clocks ${Number(x.offset_s || 0).toLocaleString()} s apart</div>`;
+            } else if (x.type === 'remote_id') {
+                title = '🚁 Drone broadcasting Remote ID';
+                body = _wifidefDroneHtml(x.rid, x.src, x.transport, x.rssi, true);
             }
-            return `<div class="glass rounded-xl p-4 ${border}"><div class="font-semibold text-sm mb-1">${title}</div><div class="text-sm text-gray-300">${body}</div><div class="text-[11px] text-gray-500 mt-1">${x.detail || ''}${body.indexOf('wifiPivotFromDefense') >= 0 ? ' <span class="text-gray-600">· click a MAC to inspect it in Signal Intelligence</span>' : ''}</div></div>`;
+            return `<div class="glass rounded-xl p-4 ${border}"><div class="font-semibold text-sm mb-1">${title}</div><div class="text-sm text-gray-300">${body}</div><div class="text-[11px] text-gray-500 mt-1">${_esc(x.detail || '')}${body.indexOf('wifiPivotFromDefense') >= 0 ? ' <span class="text-gray-600">· click a MAC to inspect it in Signal Intelligence</span>' : ''}</div></div>`;
         }).join('');
     }
     // Counts
@@ -5948,7 +5965,7 @@ function wifidefRender() {
     const trusted = null;
     if (!d.aps || !d.aps.length) body.innerHTML = '<tr><td colspan="5" class="py-4 text-center text-gray-500">No beacons captured (wrong channel? try “hop”).</td></tr>';
     else body.innerHTML = d.aps.map(a => `<tr class="border-b border-slate-800/50 cursor-pointer hover:bg-slate-800/40" title="Open in Signal Intelligence" onclick="wifiPivotFromDefense('${a.bssid}','${encodeURIComponent(a.ssid || '').replace(/'/g, '%27')}', false)">
-        <td class="py-1 pr-2">${a.ssid || '<span class=\'text-gray-500 italic\'>hidden</span>'}</td>
+        <td class="py-1 pr-2">${a.ssid ? _esc(a.ssid) : '<span class=\'text-gray-500 italic\'>hidden</span>'}</td>
         <td class="py-1 pr-2 font-mono text-[11px]">${a.bssid}</td>
         <td class="py-1 pr-2">${a.channel == null ? '—' : a.channel}</td>
         <td class="py-1 pr-2">${a.rssi == null ? '—' : a.rssi + ' dBm'}</td>
@@ -6034,6 +6051,7 @@ async function _wifidefFusion(opts) {
         // Fold the passive Wi-Fi Pineapple / PineAP verdict (scored from the same
         // capture, returned as v.pineap by the halehound endpoint) into its box.
         _wifidefRenderPineap(v.pineap);
+        _wifidefRenderBle(v.ble_defense, bt);
     } catch (e) {
         body.innerHTML = '<span class="text-red-300">ESP32 correlation failed.</span>';
     }
@@ -6064,6 +6082,142 @@ function _wifidefRenderPineap(pa) {
     } else {
         body.innerHTML = '<div class="text-[12px] text-emerald-300">✓ No passive PineAP-pool signature in this scan. The <b>Active probe</b> is the strongest check — it asks for a random SSID and sees if anything answers.</div>';
     }
+}
+
+// Drone Remote ID card body (Wi-Fi detections and Bluetooth findings share it).
+// Positions open in OpenStreetMap only when clicked.
+function _wifidefDroneHtml(rid, src, transport, rssi, linkMac) {
+    rid = rid || {};
+    const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
+    const pos = (la, lo) => (num(la) !== null && num(lo) !== null)
+        ? `<a href="https://www.openstreetmap.org/?mlat=${la}&mlon=${lo}#map=17/${la}/${lo}" target="_blank" rel="noopener noreferrer" class="underline decoration-dotted hover:text-white">${la.toFixed(5)}, ${lo.toFixed(5)}</a>`
+        : '';
+    const ids = (rid.ids || []).map(i => `${_esc(i.id)} <span class="text-gray-500">(${_esc(i.type)})</span>`).join(' · ');
+    let h = `<div class="font-mono text-[11px] text-gray-400">${linkMac ? _wifidefMacLink(src) : _esc(src || '')}`
+        + `${transport ? ' · ' + _esc(transport) : ''}${num(rssi) !== null ? ' · ' + rssi + ' dBm' : ''}</div>`;
+    h += `<div>${ids || (rid.operator_id ? 'Operator ' + _esc(rid.operator_id) : '<span class="text-gray-500">no ID sent</span>')}</div>`;
+    const facts = [rid.ua_type, rid.status].filter(x => x && x !== 'unspecified' && x !== 'undeclared').map(_esc);
+    if (num(rid.height_m) !== null) facts.push(`${rid.height_m.toFixed(0)} m up`);
+    else if (num(rid.alt_m) !== null) facts.push(`${rid.alt_m.toFixed(0)} m altitude`);
+    if (num(rid.speed_ms) !== null) facts.push(`${rid.speed_ms.toFixed(1)} m/s`);
+    if (facts.length) h += `<div class="text-[11px] text-gray-400">${facts.join(' · ')}</div>`;
+    const dp = pos(rid.lat, rid.lon), pp = pos(rid.operator_lat, rid.operator_lon);
+    if (dp) h += `<div class="text-[11px]">Drone at ${dp}</div>`;
+    if (pp) h += `<div class="text-[11px]">Pilot at ${pp}${rid.operator_location ? ' <span class="text-gray-500">(' + _esc(rid.operator_location) + ')</span>' : ''}</div>`;
+    if (rid.self_id) h += `<div class="text-[11px] text-gray-400">"${_esc(rid.self_id)}"</div>`;
+    return h;
+}
+
+// Bluetooth side of WiFi Defense (ble_defense.py): findings + what each nearby
+// device says about itself, plus the IRK list for your own devices.
+function _wifidefRenderBle(b, bt) {
+    const box = document.getElementById('wifidef-ble-inline');
+    const vb = document.getElementById('wifidef-ble-verdict');
+    const cnt = document.getElementById('wifidef-ble-counts');
+    const fd = document.getElementById('wifidef-ble-findings');
+    const dv = document.getElementById('wifidef-ble-devices');
+    if (!box || !vb || !cnt || !fd || !dv) return;
+    box.classList.remove('hidden');
+    if (!b) {
+        vb.textContent = 'not scanned';
+        vb.className = 'px-3 py-1 rounded text-xs font-bold bg-slate-700 text-slate-300';
+        cnt.innerHTML = '';
+        fd.innerHTML = '';
+        dv.innerHTML = `<div class="text-[12px] text-gray-500">${bt && bt.error ? _esc(bt.error) : 'Bluetooth scan unavailable on this box right now.'}</div>`;
+        return;
+    }
+    const c = b.counts || {};
+    const alerts = (b.findings || []).filter(f => f.alert);
+    if (alerts.length) {
+        vb.textContent = `${alerts.length} alert${alerts.length === 1 ? '' : 's'}`;
+        vb.className = 'px-3 py-1 rounded text-xs font-bold bg-red-600 text-white';
+    } else if ((b.findings || []).length) {
+        vb.textContent = 'watching';
+        vb.className = 'px-3 py-1 rounded text-xs font-bold bg-amber-500 text-slate-900';
+    } else {
+        vb.textContent = 'clear';
+        vb.className = 'px-3 py-1 rounded text-xs font-bold bg-emerald-600 text-white';
+    }
+    const chip = (n, label, hot) => `<span class="px-2 py-0.5 rounded bg-slate-800 border ${hot && n ? 'border-red-600/60 text-red-300' : 'border-slate-700 text-gray-300'}"><b>${n || 0}</b> ${label}</span>`;
+    cnt.innerHTML = chip(c.devices, 'devices') + chip(c.apple, 'Apple') + chip(c.trackers, 'trackers')
+        + chip(c.separated, 'separated', true) + chip(c.flipper, 'Flipper Zero', true)
+        + chip(c.drones, 'drones', true) + chip(c.mine, 'yours');
+    fd.innerHTML = (b.findings || []).map(f => {
+        const border = f.alert ? 'border-l-4 border-red-500' : 'border-l-4 border-amber-500';
+        let title = '', body = '';
+        if (f.type === 'flipper_zero') {
+            title = '🐬 Flipper Zero nearby';
+            body = `<div class="font-mono text-[11px] text-gray-400">${_esc(f.mac)}${f.name ? ' · ' + _esc(f.name) : ''}${f.rssi != null ? ' · ' + f.rssi + ' dBm' : ''}</div>`;
+        } else if (f.type === 'tracker_separated') {
+            title = f.alert ? '📍 Separated tracker staying near the box' : '📍 Tracker separated from its owner';
+            body = `<div class="font-mono text-[11px] text-gray-400">${_esc(f.mac)} · ${_esc(f.network || '')}${f.rssi != null ? ' · ' + f.rssi + ' dBm' : ''}</div>`
+                + `<div class="text-[11px]">near this box ${Math.round(f.minutes || 0)} min</div>`;
+        } else if (f.type === 'remote_id') {
+            title = '🚁 Drone broadcasting Remote ID';
+            body = _wifidefDroneHtml(f.rid, f.mac, 'Bluetooth', f.rssi, false);
+        } else {
+            title = _esc(f.type);
+        }
+        return `<div class="glass rounded-lg p-3 ${border}"><div class="font-semibold text-xs mb-1">${title}</div><div class="text-sm text-gray-300">${body}</div><div class="text-[11px] text-gray-500 mt-1">${_esc(f.detail || '')}</div></div>`;
+    }).join('');
+    const rows = b.devices || [];
+    if (!rows.length) {
+        dv.innerHTML = `<div class="text-[12px] text-gray-500">${c.devices || 0} Bluetooth devices heard; none advertise anything WiFi Defense decodes.</div>`;
+    } else {
+        dv.innerHTML = '<div class="text-[11px] text-gray-500 mb-1">What nearby devices say about themselves</div>'
+            + rows.slice(0, 40).map(r => {
+                const notes = (r.notes || []).map(n => `<span class="text-gray-400">${_esc(n)}</span>`).join(' · ');
+                return `<div class="flex flex-wrap items-center gap-2 py-1 border-b border-slate-800">`
+                    + `<span class="font-semibold ${r.mine ? 'text-emerald-300' : 'text-gray-200'}">${_esc(r.what || r.name || 'Device')}</span>`
+                    + `<span class="font-mono text-[11px] text-gray-500">${_esc(r.mac)}</span>`
+                    + (r.rssi != null ? `<span class="text-[11px] text-gray-500">${r.rssi} dBm</span>` : '')
+                    + (notes ? `<span class="text-[11px]">${notes}</span>` : '')
+                    + `</div>`;
+            }).join('');
+    }
+    if (!_wifidef.irkLoaded) wifidefIrkLoad();
+}
+
+function _wifidefRenderIrks(d) {
+    const list = document.getElementById('wifidef-irk-list');
+    const st = document.getElementById('wifidef-irk-status');
+    if (!list) return;
+    _wifidef.irkLoaded = true;
+    const irks = (d && d.irks) || [];
+    list.innerHTML = irks.length ? irks.map(k =>
+        `<div class="flex flex-wrap items-center gap-2"><span class="text-emerald-300">${_esc(k.label)}</span>`
+        + `<span class="font-mono text-[11px] text-gray-500">${_esc(k.hint)}</span>`
+        + `<button onclick="wifidefIrkRemove('${String(k.id).replace(/[^0-9a-f]/g, '')}')" class="ml-auto bg-slate-700 hover:bg-slate-600 text-gray-200 px-2 py-0.5 rounded text-[11px]">Remove</button></div>`
+    ).join('') : '<div class="text-[11px] text-gray-500">No keys saved yet.</div>';
+    if (st && d && d.crypto === false) st.textContent = '⚠ The Python cryptography package is missing, so saved keys cannot be matched yet.';
+}
+
+function wifidefIrkLoad() {
+    return fetch('/api/wifidef/ble/irks').then(r => r.json()).then(_wifidefRenderIrks).catch(() => {});
+}
+
+function wifidefIrkAdd() {
+    const lab = document.getElementById('wifidef-irk-label');
+    const key = document.getElementById('wifidef-irk-key');
+    const st = document.getElementById('wifidef-irk-status');
+    if (!lab || !key) return;
+    st.textContent = 'Saving…';
+    fetch('/api/wifidef/ble/irks', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: lab.value, irk: key.value }),
+    }).then(r => r.json()).then(d => {
+        if (d.error) { st.textContent = '⚠ ' + d.error; return; }
+        key.value = '';
+        lab.value = '';
+        st.textContent = 'Saved. Your device will be named on the next scan.';
+        _wifidefRenderIrks(d);
+    }).catch(() => { st.textContent = '⚠ Could not save the key.'; });
+}
+
+function wifidefIrkRemove(id) {
+    if (!id || !confirm('Remove this key?')) return;
+    fetch('/api/wifidef/ble/irks?id=' + encodeURIComponent(id), { method: 'DELETE' })
+        .then(r => r.json()).then(_wifidefRenderIrks).catch(() => {});
 }
 
 // ACTIVE PineAP probe — the ONE test that transmits. Sends probes for random,

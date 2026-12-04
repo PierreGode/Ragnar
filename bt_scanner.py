@@ -410,6 +410,46 @@ def parse_scan_stream(text):
     return devices
 
 
+# A bluetoothctl hex-dump row: "  10 05 01 18 3c 4d 7e        ....<M~"
+_HEX_ROW = re.compile(r"^((?:[0-9a-fA-F]{2} )*[0-9a-fA-F]{2})(?:\s{2,}.*)?$")
+
+
+def _parse_info_payloads(text):
+    """Advertised UUIDs plus manufacturer / service-data payloads (hex) from
+    ``bluetoothctl info`` text — the same fields the D-Bus path reads."""
+    out = {"adv_uuids": [], "mfg_data": {}, "svc_data": {}}
+    cur_mfg = cur_svc = None
+    target = None                       # (dict, key) the next hex rows belong to
+    for raw in text.splitlines():
+        s = raw.strip()
+        mk = re.match(r"ManufacturerData\.Key:\s*0x([0-9a-fA-F]+)", s)
+        if mk:
+            cur_mfg, target = "%04x" % int(mk.group(1), 16), None
+            continue
+        if s.startswith("ManufacturerData.Value"):
+            target = (out["mfg_data"], cur_mfg) if cur_mfg else None
+            continue
+        if s.startswith("ServiceData.Key") or s.startswith("ServiceData.UUID"):
+            su = _short_uuid_from_text(s)
+            cur_svc, target = ("%04x" % su if su is not None else None), None
+            continue
+        if s.startswith("ServiceData.Value"):
+            target = (out["svc_data"], cur_svc) if cur_svc else None
+            continue
+        hx = _HEX_ROW.match(s)
+        if target is not None and hx:
+            bucket, key = target
+            bucket[key] = bucket.get(key, "") + hx.group(1).replace(" ", "").lower()
+            continue
+        target = None
+        mu = re.match(r"UUID:.*\(([0-9a-fA-F-]{36})\)", s)
+        if mu:
+            su = _short_uuid(mu.group(1))
+            if su is not None and su not in out["adv_uuids"]:
+                out["adv_uuids"].append(su)
+    return out
+
+
 def parse_info(text):
     """Parse ``bluetoothctl info <mac>`` into a dict (pure)."""
     t = _strip_ansi(text)
@@ -441,6 +481,7 @@ def parse_info(text):
             su = _short_uuid_from_text(ln)
             if su is not None and su not in info["service_uuids"]:
                 info["service_uuids"].append(su)
+    info.update(_parse_info_payloads(t))
     m = re.search(r"^\s*TxPower:\s*(?:0x[0-9a-fA-F]+\s*)?\(?(-?\d+)\)?", t, re.M)
     if m:
         info["tx_power"] = int(m.group(1))
@@ -644,6 +685,26 @@ def _discover_dbus(hci, duration):
                 su = _short_uuid(str(k))
                 if su is not None and su not in service_uuids:
                     service_uuids.append(su)
+        # Payload bytes (hex) per company ID / service, and the advertised
+        # 16-bit service UUID list: what ble_defense decodes (trackers, Remote
+        # ID, Apple Continuity, Flipper Zero's serial service).
+        mfg_data = {}
+        for k, v in (md or {}).items():
+            ki = _dbus_int(k)
+            hx = _dbus_bytes_hex(v)
+            if ki is not None and hx is not None:
+                mfg_data["%04x" % ki] = hx
+        svc_data = {}
+        for k, v in (sd or {}).items():
+            su = _short_uuid(str(k))
+            hx = _dbus_bytes_hex(v)
+            if su is not None and hx is not None:
+                svc_data["%04x" % su] = hx
+        adv_uuids = []
+        for u in d.get("UUIDs") or []:
+            su = _short_uuid(str(u))
+            if su is not None and su not in adv_uuids:
+                adv_uuids.append(su)
         devices.append({
             "mac": str(d.get("Address", "")).upper(),
             "name": str(d["Name"]) if d.get("Name") else None,
@@ -654,8 +715,19 @@ def _discover_dbus(hci, duration):
             "tx_power": _dbus_int(d.get("TxPower")),
             "company_key": company_key,
             "service_uuids": service_uuids,
+            "adv_uuids": adv_uuids,
+            "mfg_data": mfg_data,
+            "svc_data": svc_data,
         })
     return devices, None
+
+
+def _dbus_bytes_hex(v):
+    """Hex string of a D-Bus byte array (ay / variant of ay), or None."""
+    try:
+        return bytes(bytearray(int(b) & 0xFF for b in v)).hex()
+    except Exception:
+        return None
 
 
 def _scan_stream(controller_hci, duration):
@@ -692,6 +764,12 @@ def _scan_bluetoothctl(hci, duration):
         for su in info.get("service_uuids", []) or []:
             if su not in merged:
                 merged.append(su)
+        adv = d.setdefault("adv_uuids", [])
+        for su in info.get("adv_uuids", []) or []:
+            if su not in adv:
+                adv.append(su)
+        d.setdefault("mfg_data", {}).update(info.get("mfg_data") or {})
+        d.setdefault("svc_data", {}).update(info.get("svc_data") or {})
         devices.append(d)
     return devices
 
@@ -771,6 +849,22 @@ Device 4A:AE:49:C9:5F:2B (random)
 \tAlias: 4A-AE-49-C9-5F-2B
 \tManufacturerData.Key: 0x004c (76)
 \tRSSI: 0xffffffb0 (-80)
+"""
+
+# A Flipper Zero / Find My / Remote ID style info dump: advertised UUID list plus
+# manufacturer- and service-data hex rows (two rows for the long Apple payload).
+_SAMPLE_INFO_PAYLOADS = """\
+Device C2:11:22:33:44:01 (random)
+\tName: Uw1n1p
+\tUUID: Vendor specific           (00003082-0000-1000-8000-00805f9b34fb)
+\tManufacturerData.Key: 0x004c (76)
+\tManufacturerData.Value:
+  12 19 10 11 11 11 11 11 11 11 11 11 11 11 11 11  ................
+  11 11 11 11 11 11 11 11 11 11 11                 ...........
+\tServiceData.Key: 0000fcb2-0000-1000-8000-00805f9b34fb
+\tServiceData.Value:
+  01 00                                            ..
+\tRSSI: 0xffffffc4 (-60)
 """
 
 _SAMPLE_LIST = """\
@@ -889,6 +983,19 @@ def selftest():
     check("interference: empty scan => zero pressure",
           all(c["pressure"] == 0 for c in
               analyze_interference([])["wifi_channels"]))
+
+    # --- advert payloads (bluetoothctl fallback path) ---
+    pl = parse_info(_SAMPLE_INFO_PAYLOADS)
+    check("info: advertised 16-bit service UUID list parsed (Flipper 0x3082)",
+          pl.get("adv_uuids") == [0x3082], str(pl.get("adv_uuids")))
+    check("info: manufacturer-data payload joined across hex rows",
+          pl.get("mfg_data", {}).get("004c", "").startswith("121910")
+          and len(pl["mfg_data"]["004c"]) == 27 * 2, str(pl.get("mfg_data")))
+    check("info: service-data payload keyed by its 16-bit UUID",
+          pl.get("svc_data") == {"fcb2": "0100"}, str(pl.get("svc_data")))
+    check("info: RSSI line after a hex dump still parsed", pl.get("rssi") == -60,
+          str(pl.get("rssi")))
+    check("D-Bus byte array to hex", _dbus_bytes_hex([0x10, 0x05, 255]) == "1005ff")
 
     passed = sum(1 for r in results if r["pass"])
     return {"pass": passed == len(results), "passed": passed,
