@@ -41,7 +41,30 @@ matrix to zoom (`/web/images/osi/`).
 
 <img src="ragnar_osi_visibility_matrix.jpg" alt="Ragnar module visibility matrix: OSI layer × vantage tier" width="1080" />
 
+### \*Shell family coverage
 
+The named remote-code-execution families Ragnar detects on the wire, sorted by CVSS. There are
+21 families with 39 CVEs between them, and 14 of the families are on CISA KEV.
+[HTTP Watch](#http-watch) raises an alarm for every row. [DHCP Guardian](#dhcp-guardian) also
+catches ShellShock in DHCP options, and [LDAP Watch](#ldap-watch) also catches Log4Shell in LDAP
+traffic.
+
+31 of the 39 CVEs are detected directly. The other 8 leave no trace of their own on the wire, so
+the alarm comes from another CVE in the same row:
+
+- **ProxyLogon:** CVE-2021-26857, CVE-2021-26858 and CVE-2021-27065 run after the
+  CVE-2021-26855 SSRF.
+- **ProxyShell:** CVE-2021-34523 and CVE-2021-31207 run after the CVE-2021-34473 autodiscover
+  SSRF.
+- **ProxyNotShell:** CVE-2022-41082 runs after CVE-2022-41040.
+- **ToolShell:** CVE-2025-53770 is reached through the CVE-2025-49706 / CVE-2025-53771 sign-out
+  bypass.
+- **PHPAfterShell:** CVE-2026-115560 is set off by the server's PHP settings alone, so that row's
+  alarm is CVE-2026-126714.
+
+The status of each CVE is in the [CVE index](CVE.md).
+
+<img src="ragnar_shell_cve_coverage.jpg" alt="The *Shell family: named remote-code-execution flaws Ragnar detects on the wire, with CVE IDs, affected software, CVSS and CISA KEV status" width="1080" />
 
 ### Tool index
 

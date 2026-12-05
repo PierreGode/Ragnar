@@ -4,6 +4,13 @@
 
 ### 2026-12-05
 
+#### docs(nettools): *Shell family coverage graphic
+*branch `feature/shell-cve-coverage-graphic`*
+
+- **New graphic in nettools.md:** a *\*Shell family coverage* section under the module visibility matrix. It shows the 21 named remote-code-execution families Ragnar detects on the wire (39 CVEs, 14 families on CISA KEV), sorted by CVSS.
+- **Caption from Ragnar's own index:** 31 of the 39 CVEs are detected directly. The other 8 are chain steps with nothing of their own on the wire (ProxyLogon ×3, ProxyShell ×2, ProxyNotShell, ToolShell) or a trigger in the server's PHP settings alone (PHPAfterShell's CVE-2026-115560). Each of those is flagged through another CVE in the same row. Every row's KEV marking matches the CISA catalog (2026.12.04).
+- **Docs:** [nettools.md › \*Shell family coverage](nettools.md#shell-family-coverage)
+
 #### feat(net): HTTP Watch v18 — cPanel Basic-auth session injection (CVE-2026-41940) and Basic-auth control bytes
 *branch `feature/http-watch-v18`*
 
