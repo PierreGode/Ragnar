@@ -332,6 +332,7 @@ NAMES = {
     'CVE-2026-119977': 'WordPress upgrade staging race',
     'CVE-2026-93485': 'WordPress Comment2Shell stored XSS',
     'CVE-2026-137330': 'vBulletin2Shell (settings-object unserialize)',
+    'CVE-2026-41940': 'cPanel Basic-auth session-file injection',
     'CVE-2019-16759': 'vBulletin widget_php RCE',
     'CVE-2020-17496': 'vBulletin tab-panel bypass of the widget_php fix',
     'CVE-2022-26809': 'RPC runtime bind_ack underflow', 'CVE-2022-26925': 'PetitPotam-class LSA coercion',

@@ -766,7 +766,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v17). **76 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v18). **78 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1071,6 +1071,21 @@ name-matched field) or `posture`:
   (`subWidgets[0][config][code]` on `widget_tabbedcontainer_tab_panel`) stays out: a tabbed
   container with a PHP child is a legitimate sitebuilder setup and no fix is documented, so the shape
   is pinned as a non-firing test.
+- **cPanel and Basic-auth control bytes** (*v18*; `HTTP-127`, `128`, Tier E). RFC 7617 says a decoded
+  Basic user-id or password must not contain control characters, so one in a decoded credential is
+  attacker-shaped. The credential is decoded leniently (whitespace, URL-safe alphabet, missing or extra
+  padding; an undecodable value fires nothing) and is **never logged**. `HTTP-127` (**critical**) — a
+  CR or LF in a cPanel context: a `whostmgrsession` / `cpsession` / `webmailsession` cookie on the
+  request, or a cPanel port (2082 / 2086 / 2095 cleartext, 2083 / 2087 / 2096 behind a TLS offloader).
+  That newline is the session-file line injection of **`CVE-2026-41940`** (CISA KEV, known ransomware
+  use): cpsrvd wrote the password into the pre-auth session file unfiltered, so injected `key=value`
+  lines (`successful_internal_auth_with_timestamp`, `user=root`, …) forged a root session; the fix
+  stores it encoded. Corroboration rides along without gating — the injected key **names** (never
+  values), a session cookie missing its hex tail, a recent `POST /login/?login_only=1` from the same
+  client, a `307` leaking `/cpsess<digits>`. `HTTP-128` (high, no CVE) — any C0 / DEL control byte in a
+  decoded Basic credential outside that context; `HTTP-127` supersedes it, so one request never gets
+  both. A cleartext cPanel exploit also trips `HTTP-040` (credentials in the clear) — two independent
+  facts. Over h2c only the cookie context applies (h2 carries no port or client address).
 - **Tier F — attack-shaped request bodies** (*v3*; `HTTP-082`, `083`, `085`). Bodies are dechunked
   and parsed as multipart (each part decoded with its declared charset, UTF-8 and the wide
   encodings) or as form / query parameters, so a body any affected server accepts cannot slip past.
@@ -1108,15 +1123,18 @@ name-matched field) or `posture`:
 port-scoped and admits IPv6 with a bare `ip6` term — `(tcp port 80 or …) or ip6` — because libpcap's
 `tcp port N` misses any IPv6 packet carrying an extension header; the port decision for IPv6 is made
 after dissection. Default ports: 80, 8080, 8000, 8888 (HTTP), 2375 / 4243 (Docker Engine API),
-5985 (WinRM), 50051 (gRPC), 9339 / 6030 / 57400 (gNMI); the card takes a custom comma-separated
-list. The Docker ports are Ragnar's addition: the engine recognises a daemon on any port, but the
+2082 / 2083 / 2086 / 2087 / 2095 / 2096 (cPanel), 5985 (WinRM), 50051 (gRPC), 9339 / 6030 / 57400
+(gNMI); the card takes a custom comma-separated list. The Docker and cPanel ports are Ragnar's
+addition (the engine's own default list leaves both out, while its cPanel rule uses those ports as
+context): the engine recognises a daemon on any port, but the
 port decision is made for both address families before a flow reaches it, and the engine's own
 default list leaves 2375 / 4243 out — without them the Docker tier would never see a daemon on its
 standard ports.
 
 **Verdicts**: `attack` (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request,
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
-AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, reopened Drupal installer, Brotli or
+AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, cPanel session injection or a
+control byte in a Basic credential, reopened Drupal installer, Brotli or
 h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
@@ -1153,7 +1171,11 @@ vBulletin cases (a settings object with and without the `[ATTACH=CONFIG]` tag, t
 carrier, a serialized array, a leading space, `settings[sub]` and another route silent; the
 widget_php render on both route forms, an empty code and another widget silent; the 2020 tab-panel
 shape silent; IPv6), with pcap legs for the widget_php render over IPv6 behind a Hop-by-Hop header
-(the code text absent from the result) and a tagged settings object over IPv4.
+(the code text absent from the result) and a tagged settings object over IPv4. v18 adds cPanel /
+Basic-auth cases (a CR/LF with a cPanel cookie, on a cPanel port, and with no cPanel context; another
+control byte; clean and undecodable credentials silent; the credential and injected values never in
+the finding; IPv6; the cPanel default ports), with pcap legs for an injection to WHM's cleartext port
+2086 over IPv4 and one carrying a cPanel cookie over IPv6 behind a Hop-by-Hop header.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,

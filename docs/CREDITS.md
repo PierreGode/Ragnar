@@ -14,18 +14,18 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **448 CVEs detected from the wire**, out of **542** distinct CVE IDs named in Ragnar's
+- **449 CVEs detected from the wire**, out of **543** distinct CVE IDs named in Ragnar's
   code. The other 94 are named but not detected: 85 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
   group, and the generated **[CVE Index](CVE.md)** lists every ID with its detector and status.
-- **69 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
-  17 of them with known ransomware use. 14 more KEV CVEs are named as context.
+- **70 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
+  18 of them with known ransomware use. 14 more KEV CVEs are named as context.
   [CISA KEV coverage](#cisa-kev-coverage) lists them by detector.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
   **CVE-2026-137330** (vBulletin2Shell, a settings value PHP unserializes into an object).
-- **Weighted to the current threat wave:** just over half of the named IDs (274 of 542) are
-  from 2023–2026: 57 from 2023, 70 from 2024, 56 from 2025 and 91 from 2026. Another 132 are
+- **Weighted to the current threat wave:** just over half of the named IDs (275 of 543) are
+  from 2023–2026: 57 from 2023, 70 from 2024, 56 from 2025 and 92 from 2026. Another 132 are
   from 2020–2022 (38 / 51 / 43).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
@@ -33,8 +33,8 @@ behind them is Solarflere's work.
   Aruba, APC, Liebert) and **Dell Guard** as a standalone daemon.
 - **62 self-test suites** check every detector offline; see the end of this page.
 
-_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 4 December 2026
-(after HTTP Watch v17; KEV catalog 2026.12.03). The index is regenerated with every detector
+_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 5 December 2026
+(after HTTP Watch v18; KEV catalog 2026.12.04). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
@@ -46,7 +46,7 @@ list is in the [CVE Index › CISA KEV](CVE.md#cisa-kev).
 
 | Detector | KEV CVEs detected |
 |---|---|
-| HTTP Watch (31) | **Shellshock** CVE-2014-6271 / CVE-2014-6278 / CVE-2014-7169 · **MS15-034** CVE-2015-1635 · HTTP.sys Accept-Encoding CVE-2021-31166 · **HTTP/2 Rapid Reset** CVE-2023-44487 · Struts S2-016 CVE-2013-2251, S2-032 CVE-2016-3081, S2-045 CVE-2017-5638† · **Drupalgeddon 2 / 3** CVE-2018-7600† / CVE-2018-7602† · **ProxyLogon** CVE-2021-26855† · **ProxyShell** CVE-2021-34473† · **ProxyNotShell** CVE-2022-41040† · **Log4Shell** CVE-2021-44228† / CVE-2021-45046† · **Spring4Shell** CVE-2022-22965 · **ToolShell** CVE-2025-49706† · **React2Shell** CVE-2025-55182† · Drupal placeholder-key SQL injection CVE-2026-9082 · Drupal **Fail2Install** CVE-2026-132165 and installer reopen CVE-2026-136716 · WordPress pagename traversal CVE-2026-87902, REST batch desync CVE-2026-63030, `author_exclude` CVE-2026-60137 and upgrade-staging race CVE-2026-119977 · vBulletin `widget_php` render CVE-2019-16759 · Apache Axis SOAP Fault CVE-2026-90436 · **PHP2Shell** CVE-2026-109618 / CVE-2026-109619 · **Brotli** block-switch write CVE-2026-111497 |
+| HTTP Watch (32) | **Shellshock** CVE-2014-6271 / CVE-2014-6278 / CVE-2014-7169 · **MS15-034** CVE-2015-1635 · HTTP.sys Accept-Encoding CVE-2021-31166 · **HTTP/2 Rapid Reset** CVE-2023-44487 · Struts S2-016 CVE-2013-2251, S2-032 CVE-2016-3081, S2-045 CVE-2017-5638† · **Drupalgeddon 2 / 3** CVE-2018-7600† / CVE-2018-7602† · **ProxyLogon** CVE-2021-26855† · **ProxyShell** CVE-2021-34473† · **ProxyNotShell** CVE-2022-41040† · **Log4Shell** CVE-2021-44228† / CVE-2021-45046† · **Spring4Shell** CVE-2022-22965 · **ToolShell** CVE-2025-49706† · **React2Shell** CVE-2025-55182† · Drupal placeholder-key SQL injection CVE-2026-9082 · Drupal **Fail2Install** CVE-2026-132165 and installer reopen CVE-2026-136716 · WordPress pagename traversal CVE-2026-87902, REST batch desync CVE-2026-63030, `author_exclude` CVE-2026-60137 and upgrade-staging race CVE-2026-119977 · vBulletin `widget_php` render CVE-2019-16759 · cPanel session-file injection CVE-2026-41940† · Apache Axis SOAP Fault CVE-2026-90436 · **PHP2Shell** CVE-2026-109618 / CVE-2026-109619 · **Brotli** block-switch write CVE-2026-111497 |
 | SNMP Watch (8) | Cisco IOS / IOS XE SNMP RCE CVE-2017-6736 / -6737 / -6738 / -6739 / -6740 / -6742 / -6743 / -6744 |
 | RPC / NetLogon Watch (6) | **Zerologon** CVE-2020-1472† · **PrintNightmare** CVE-2021-1675† / CVE-2021-34527† · **PetitPotam** CVE-2021-36942† · LSA coercion CVE-2022-26925 · HTTP.sys Accept-Encoding CVE-2021-31166 |
 | Juniper Guard (4) | Junos J-Web chain CVE-2023-36844 / CVE-2023-36845 / CVE-2023-36846 / CVE-2023-36847 |
@@ -327,6 +327,11 @@ end to end is not evidence of safety.
   grammar would turn into an object, critical when the `[ATTACH=CONFIG]` tag that triggers
   it rides along, and the `widget_php` render (CVE-2019-16759, CISA KEV), PHP code handed to
   the widget template, always critical. The code itself is never logged.
+- **cPanel and Basic auth,** from RFC 7617's rule that a decoded Basic credential carries no
+  control characters: a CR or LF in a cPanel credential (a cPanel session cookie, or one of cPanel's
+  ports) is the session-file line injection that forges a root session (CVE-2026-41940, CISA KEV,
+  known ransomware use), and any control byte elsewhere is flagged without a CVE. Only the injected
+  key names are reported, never the credential.
 
 #### Windows and Active Directory
 
