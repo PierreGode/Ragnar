@@ -322,6 +322,14 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "A widget_php render carrying a non-empty widgetConfig[code], a "
            "request a patched vBulletin renders for nobody",
            ["CVE-2019-16759"]),
+        # ---- cPanel tier (X1, X2) ----------------------------------------
+        _f("HTTP-127", "cpanel_basic_auth_crlf", "E", CRITICAL, EXACT,
+           "cPanel Basic credentials whose base64 decodes to bytes carrying a "
+           "CR or LF - the session-file line injection of CVE-2026-41940",
+           ["CVE-2026-41940"]),
+        _f("HTTP-128", "http_basic_auth_ctl", "E", HIGH, EXACT,
+           "Basic credentials whose base64 decodes to bytes carrying a C0/DEL "
+           "control character, an RFC 7617 violation no compliant client sends"),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -602,6 +610,35 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "and 7.1.4/7.1.5 with it). No CVSS vector was published. "
                 "HTTP-122 reports the attempt, which is all the wire shows - "
                 "winning the race is not visible.",
+    },
+    "CVE-2026-41940": {
+        "score": 9.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": True, "kev_added": "2026-04-30", "kev_due": "2026-05-03",
+        "kev_ransomware": True, "cwe": "CWE-306",
+        "note": "cPanel & WHM / WP Squared session-file CRLF auth bypass to "
+                "RCE. cpsrvd wrote the password from a Basic credential into "
+                "the pre-auth session file without filtering control "
+                "characters, so a CR/LF in the decoded credential injected "
+                "extra key=value lines "
+                "(successful_internal_auth_with_timestamp, user=root, "
+                "tfa_verified, hasroot) and forged a root session; the "
+                "cookie's ,<obhex> tail is stripped so the password is not "
+                "re-encoded. Fixed by moving input filtering into the "
+                "session-save routine (the stored password is always "
+                "encoded) across every maintained track: 11.86.0.41, "
+                "11.110.0.97, 11.118.0.63, 11.126.0.54, 11.130.0.19, "
+                "11.132.0.29, 11.134.0.20, 11.136.0.5 and later; WP Squared "
+                "before 11.136.1.7. Affects cPanel & WHM from 11.40. Mass "
+                "exploited since ~2026-02-23 (Mirai, filemanager backdoor); "
+                "CISA KEV with known ransomware campaign use. Metadata "
+                "confirmed against CIRCL on 2026-12-04 (cisa.gov not "
+                "reached from the sandbox; cPanel is closed/licence-gated "
+                "and was not run). HTTP-127 inverts the fix: the stored "
+                "password now carries no raw control byte, so a CR/LF in a "
+                "decoded Basic credential to a cPanel endpoint is the "
+                "attack, not legitimate traffic (RFC 7617 section 2 forbids "
+                "control characters in a user-id or password).",
     },
     "CVE-2026-137330": {
         "score": 9.8,
@@ -3099,6 +3136,214 @@ def check_java4shell_fields(headers: Sequence[Tuple[bytes, bytes]],
 
 def check_java4shell(msg: ParsedMessage) -> List[Finding]:
     return check_java4shell_fields(msg.headers)
+
+
+# === cPanel tier (X1 HTTP-127, X2 HTTP-128) ===============================
+#
+# Both rules key on a structural fact RFC 7617 section 2 forbids: a decoded
+# Basic user-id or password "MUST NOT contain any control characters". No
+# compliant client ever sends one, so a control byte in the decoded
+# credential is attacker-shaped, not a payload signature. X1 is the cPanel
+# session-file CRLF line injection of CVE-2026-41940; X2 is the generic
+# posture line for any control byte, reusing the Java4Shell scheme split but
+# - unlike Java4Shell, which never decodes - decoding leniently to inspect
+# the bytes. The injected key NAMES and the other corroborating signals are
+# ANNOTATIONS that never gate, which keeps X1 out of the rejected signature
+# engine: the trigger is the control byte alone.
+CPANEL_COOKIES = (b"whostmgrsession", b"cpsession", b"webmailsession")
+# Native cleartext cPanel/WHM/webmail ports, and the TLS ports as seen behind
+# an offloader (cpsrvd receives cleartext there, so the sensor does too).
+CPANEL_PORTS = frozenset({2082, 2086, 2095, 2083, 2087, 2096})
+# Names the exploit injects as extra session lines. Reported as names only;
+# their values are never logged, and their presence never gates the finding.
+CPANEL_INJECT_KEYS = (b"successful_internal_auth_with_timestamp",
+                      b"user", b"tfa_verified", b"hasroot")
+CPANEL_LOGIN_WINDOW = 120.0        # a POST /login precursor this recent annotates
+# C0 controls plus DEL. CR (0x0D) and LF (0x0A) are the X1 subset.
+_CTL_BYTES = frozenset(range(0x00, 0x20)) | {0x7F}
+_B64_ALPHABET_STD = frozenset(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+import re as _re
+_CPSESS_RE = _re.compile(rb"/cpsess\d{10}")
+
+
+def basic_decode_lenient(token: bytes) -> Optional[bytes]:
+    """Decode a Basic token as a lenient superset of RFC 4648.
+
+    cpsrvd's own base64 strictness is not known (closed source, not run), so
+    this accepts what a tolerant decoder would: surrounding and internal
+    whitespace, the URL-safe alphabet, and missing or extra padding. A value
+    that cannot be decoded at all - a lone trailing character, or nothing
+    left after cleanup - returns None and fires nothing.
+    """
+    import base64
+    t = bytes(c for c in token if c not in b" \t\r\n\x0b\x0c")
+    t = t.replace(b"-", b"+").replace(b"_", b"/")
+    t = t.rstrip(b"=")
+    if not t:
+        return None
+    if any(c not in _B64_ALPHABET_STD for c in t):
+        return None            # a non-alphabet byte: a client bug, not decodable here
+    if len(t) % 4 == 1:
+        return None            # a single leftover base64 char is not decodable
+    t = t + b"=" * ((-len(t)) % 4)
+    try:
+        out = base64.b64decode(t, validate=False)
+    except Exception:
+        return None
+    return out or None
+
+
+def _basic_tokens(msg: ParsedMessage) -> List[bytes]:
+    """Every Basic credential token on the request, scheme case-insensitive."""
+    out: List[bytes] = []
+    for raw in (msg.get_all(b"authorization")
+                + msg.get_all(b"proxy-authorization")):
+        parts = raw.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == b"basic":
+            out.append(parts[1].strip(b" \t"))
+    return out
+
+
+class CpanelArmory:
+    """Per-client corroboration for the cPanel tier - annotations only.
+
+    Keyed by the client address, because the attack reuses one client across
+    several connections (the failed POST /login, the injected GET, the
+    token-replay GETs). Nothing here gates a finding; it only enriches the
+    evidence so an operator can tell an attempt from one that landed.
+    """
+
+    def __init__(self) -> None:
+        self.clients: Dict[str, Dict[str, float]] = {}
+
+    def mark_login(self, client: str, now: float) -> None:
+        self.clients.setdefault(client, {})["login"] = now
+
+    def login_recent(self, client: str, now: float, window: float) -> bool:
+        e = self.clients.get(client)
+        return bool(e and 0.0 <= now - e.get("login", -1e18) <= window)
+
+    def mark_cpsess(self, client: str, now: float) -> None:
+        self.clients.setdefault(client, {})["cpsess"] = now
+
+    def cpsess_seen(self, client: str, now: float, ttl: float) -> bool:
+        e = self.clients.get(client)
+        return bool(e and 0.0 <= now - e.get("cpsess", -1e18) <= ttl)
+
+
+def observe_cpanel_response(msg: ParsedMessage, peer: Optional[Tuple[str, str, int]],
+                            armory: Optional["CpanelArmory"], now: float) -> None:
+    """Record a 307 whose Location leaks /cpsessNNNNNNNNNN (the injection
+    landed on an unpatched server). Response-side, annotation only."""
+    if armory is None or peer is None or msg.kind != "response":
+        return
+    if (msg.status or 0) != 307:
+        return
+    loc = msg.get(b"location") or b""
+    if _CPSESS_RE.search(loc):
+        armory.mark_cpsess(peer[0], now)
+
+
+def check_cpanel_basic(msg: ParsedMessage,
+                       peer: Optional[Tuple[str, str, int]] = None,
+                       armory: Optional["CpanelArmory"] = None,
+                       now: float = 0.0,
+                       flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-127 (X1) and HTTP-128 (X2)."""
+    if msg.kind != "request":
+        return []
+    client = peer[0] if peer else ""
+    dst_port = peer[2] if peer else 0
+
+    # Precursor annotation: a failed pre-auth POST /login/?login_only=1 arms
+    # the client window. Marking it is all this does; it never gates.
+    if armory is not None and client and (msg.method or b"").upper() == b"POST":
+        path = (msg.target or b"")
+        base, _, query = path.partition(b"?")
+        if base.rstrip(b"/").endswith(b"/login") or base.endswith(b"login.cgi"):
+            if b"login_only=1" in query:
+                armory.mark_login(client, now)
+
+    tokens = _basic_tokens(msg)
+    if not tokens:
+        return []
+
+    # cPanel context: a session cookie on this request, or a cPanel port.
+    cookie_names: List[str] = []
+    cookie_no_hex_tail = False
+    for raw in msg.get_all(b"cookie"):
+        for k, v in parse_cookie(raw):
+            if k.lower() in CPANEL_COOKIES:
+                cookie_names.append(k.lower().decode("latin-1"))
+                # the live exploit strips the ",<obhex>" tail so the stored
+                # password is not re-encoded; a value without it is a tell.
+                tail = v.rsplit(b",", 1)
+                if len(tail) != 2 or not tail[1] or any(
+                        c not in b"0123456789abcdefABCDEF" for c in tail[1]):
+                    cookie_no_hex_tail = True
+    port_ctx = dst_port in CPANEL_PORTS
+    cpanel_ctx = bool(cookie_names) or port_ctx
+
+    out: List[Finding] = []
+    for token in tokens:
+        decoded = basic_decode_lenient(token)
+        if decoded is None:
+            continue
+        ctl = sorted({b for b in decoded if b in _CTL_BYTES})
+        if not ctl:
+            continue
+        cr = decoded.count(0x0D)
+        lf = decoded.count(0x0A)
+        if (cr or lf) and cpanel_ctx:
+            # X1 - CVE-2026-41940. Supersedes X2 on this request.
+            inj = [k.decode("latin-1") for k in CPANEL_INJECT_KEYS
+                   if k + b"=" in decoded]
+            ev = {
+                "cve": "CVE-2026-41940", "kev": True,
+                "port": dst_port,
+                "context": ("session_cookie" if cookie_names else "cpanel_port"),
+                "cookie_names": sorted(set(cookie_names)) or None,
+                "cr_count": cr, "lf_count": lf,
+                "scheme": "Basic",
+                # annotations - never gates
+                "cookie_missing_hex_tail": cookie_no_hex_tail or None,
+                "injected_key_names": inj or None,
+                "login_precursor_120s": bool(
+                    armory and client
+                    and armory.login_recent(client, now, CPANEL_LOGIN_WINDOW))
+                    or None,
+                "cpsess_leak_seen_from_client": bool(
+                    armory and client
+                    and armory.cpsess_seen(client, now, 3600.0)) or None,
+                "note": "A cPanel Basic credential base64-decodes to bytes "
+                        "carrying a CR/LF. RFC 7617 forbids control "
+                        "characters in a credential, and the CVE-2026-41940 "
+                        "fix stores the password always-encoded, so this is "
+                        "the session-file line injection, not legitimate "
+                        "traffic. Injected key names and the login/cpsess "
+                        "signals are corroboration only; the decoded "
+                        "credential is never logged.",
+            }
+            out.append(make_finding("HTTP-127", ev, flow=flow_id))
+        else:
+            # X2 - generic RFC 7617 control-byte posture. Covers a CR/LF with
+            # no cPanel context and any other control byte; X1 has already
+            # claimed the cPanel CR/LF case above, so never two findings.
+            ev = {
+                "port": dst_port,
+                "scheme": "Basic",
+                "ctl_bytes": ["0x%02X" % b for b in ctl],
+                "ctl_count": sum(1 for b in decoded if b in _CTL_BYTES),
+                "host": (msg.get(b"host") or b"").decode("latin-1") or None,
+                "note": "Basic credentials base64-decode to bytes carrying a "
+                        "C0/DEL control character, which RFC 7617 section 2 "
+                        "forbids in a user-id or password. No compliant "
+                        "client sends this. The decoded credential is never "
+                        "logged.",
+            }
+            out.append(make_finding("HTTP-128", ev, flow=flow_id))
+    return out
 
 
 
@@ -11422,9 +11667,17 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           host_hint: bytes = b"",
                           req_path_hint: bytes = b"",
                           now: float = 0.0,
+                          peer: Optional[Tuple[str, str, int]] = None,
+                          cpanel_armory: Optional["CpanelArmory"] = None,
                           ) -> List[Finding]:
     """Run every Tier A/B/C rule over one parsed message."""
     findings: List[Finding] = []
+    # cPanel tier: observe a /cpsess 307 leak (response side), then run the
+    # Basic-auth control-byte rules (request side). Both tolerate peer/armory
+    # being None (the synthetic call sites).
+    observe_cpanel_response(msg, peer, cpanel_armory, now)
+    findings.extend(check_cpanel_basic(msg, peer, cpanel_armory, now,
+                                       flow_id=None))
 
     cl_vals = msg.get_all(b"content-length")
     te_vals = msg.get_all(b"transfer-encoding")
@@ -12519,6 +12772,22 @@ class H2ConnectionState:
                 headers, obs_fold=False, cfg=self.cfg, flow_id=self.flow_id))
             findings.extend(check_java4shell_fields(
                 headers, flow_id=self.flow_id))
+            # cPanel X1/X2 read only the Authorization/Cookie headers and the
+            # request line, so h2c costs nothing. peer is None here (the h2
+            # connection state carries no port or client address and the
+            # README records that gap), so X2 gets its generic h2c coverage
+            # for any control byte, and X1 still fires when a cPanel session
+            # cookie rides the request - the preflight asks for no port-based
+            # X1 h2c case. The precursor/cpsess annotations need the armory,
+            # which is not plumbed here, so they are simply absent on h2c.
+            _cp_msg = ParsedMessage(kind="request")
+            _cp_msg.method = hmap.get(b":method", b"")
+            _cp_msg.target = path
+            _cp_msg.headers = [(n, v) for n, v in headers
+                               if not n.startswith(b":")]
+            findings.extend(check_cpanel_basic(
+                _cp_msg, peer=None, armory=None, now=0.0,
+                flow_id=self.flow_id))
             findings.extend(check_tool_markers(
                 list(headers), path, flow_id=self.flow_id))
             findings.extend(check_django_raster_fields(
@@ -12890,6 +13159,7 @@ class HttpWatch:
         # Which (host, server) pairs have shown installed-Drupal evidence.
         # On the analyzer, not the flow, for the same reason as the others.
         self.drupal_armory = DrupalArmory()
+        self.cpanel_armory = CpanelArmory()
         self.attack_dedup = LeakDedup(ATTACK_DEDUP_WINDOW)
         # Tier T: per (code, source, destination) latch, its own window so a
         # scan's thousands of requests collapse to one finding that carries
@@ -13249,7 +13519,9 @@ class HttpWatch:
                         server_key=docker_server_key(fl.dst, fl.port),
                         drupal_armory=self.drupal_armory,
                         host_hint=fl.last_request_host,
-                        req_path_hint=fl.last_request_path, now=now))
+                        req_path_hint=fl.last_request_path, now=now,
+                        peer=(fl.src, fl.dst, fl.port),
+                        cpanel_armory=self.cpanel_armory))
                 break
 
             if not d.head_analysed:
@@ -13264,7 +13536,9 @@ class HttpWatch:
                     server_key=docker_server_key(fl.dst, fl.port),
                     drupal_armory=self.drupal_armory,
                     host_hint=fl.last_request_host,
-                    req_path_hint=fl.last_request_path, now=now)
+                    req_path_hint=fl.last_request_path, now=now,
+                    peer=(fl.src, fl.dst, fl.port),
+                    cpanel_armory=self.cpanel_armory)
                 findings.extend(msg_findings)
                 findings.extend(
                     self._drupal_pathinfo_escalate(fl, msg, msg_findings))

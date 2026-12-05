@@ -2,6 +2,19 @@
 
 ## Releases
 
+### 2026-12-05
+
+#### feat(net): HTTP Watch v18 — cPanel Basic-auth session injection (CVE-2026-41940) and Basic-auth control bytes
+*branch `feature/http-watch-v18`*
+
+- **HTTP Watch v18** (engine re-vendored, 76 → 78 codes). RFC 7617 forbids control characters in a decoded Basic credential, so one there is attacker-shaped:
+  - `HTTP-127` (critical) — a CR or LF in a **cPanel** credential (a cPanel session cookie on the request, or one of cPanel's ports): the session-file line injection that forges a root session, **CVE-2026-41940** (CISA KEV, known ransomware use). The injected key names, a session cookie missing its hex tail, a recent login POST and a leaked `/cpsess` redirect are recorded as corroboration; the credential itself is never logged.
+  - `HTTP-128` (high, no CVE) — any control byte in a decoded Basic credential outside that context; `HTTP-127` supersedes it on the same request.
+- **cPanel's ports are watched by default.** The cPanel rule uses ports 2082 / 2086 / 2095 (cleartext) and 2083 / 2087 / 2096 (behind a TLS offloader) as context, but the engine's own default port list leaves them out, so cpsrvd's cleartext listeners were never captured. Ragnar's default list now adds them (as it did for Docker's in v9); an explicit port list still wins.
+- **CVE index 542 / 448 → 543 / 449** (named / detected); KEV-listed detections 69 → 70.
+- **Validation:** vendored self-test 3620/3620; conformance 961/961; dual-stack parity 744/744; cross-check 1662/1662 with 21 environment skips; bite **357/357** (every injected regression caught). The drop's README states 3622 self-test checks where the shipped suite has 3620 (reported upstream). Adapter suite 148 → 158 scenarios (the cookie and port contexts, CR/LF without context, other control bytes, clean and undecodable credentials silent, credential and injected values never in a finding, IPv6, the default ports, and pcap legs for an injection to WHM's port 2086 over IPv4 and one with a cPanel cookie over IPv6 behind a Hop-by-Hop header); four mutations (the default ports, the supersede rule, a credential leak) each caught. All 62 Detector Self-Test suites green. Live on loopback with a real `tcpdump` capture on the default ports: an injection to 127.0.0.1:2086 raised `HTTP-127` (critical), a control byte on another port raised `HTTP-128`, and the secret never appeared in a finding.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-04
 
 #### fix(bluetooth): no more "wants to pair" prompts on the phone — the link keeps pairing off

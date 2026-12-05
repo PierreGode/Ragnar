@@ -10,12 +10,12 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **542** distinct CVE IDs
-- **448** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **543** distinct CVE IDs
+- **449** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **85** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- **69** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **17** of them with known ransomware use; 14 more KEV CVEs are named but not detected (catalog version 2026.12.03)
+- **70** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **18** of them with known ransomware use; 14 more KEV CVEs are named but not detected (catalog version 2026.12.04)
 - Range **CVE-1999-0113** → **CVE-2026-137330**
 
 | Year | CVEs |
@@ -43,7 +43,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 57 |
 | 2024 | 70 |
 | 2025 | 56 |
-| 2026 | 91 |
+| 2026 | 92 |
 
 ## By detector
 
@@ -69,7 +69,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 | 41 | 1 |
 | EIGRP Watch | 3 | 3 | 0 |
 | FTP Watch | 3 | 3 | 1 |
-| HTTP Watch | 94 | 63 | 31 |
+| HTTP Watch | 95 | 64 | 32 |
 | ICMP Watch | 3 | 3 | 0 |
 | IGMP / MLD Watch | 3 | 3 | 0 |
 | IPsec / IKE Watch | 5 | 5 | 0 |
@@ -102,7 +102,7 @@ detector works is in [nettools.md](nettools.md).
 
 ## CISA KEV
 
-Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.03). *Ransomware* marks known use in ransomware campaigns.
+Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.04). *Ransomware* marks known use in ransomware campaigns.
 
 | CVE | Name | Status | Ransomware | Detector(s) |
 |---|---|---|---|---|
@@ -177,6 +177,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-18577](https://nvd.nist.gov/vuln/detail/CVE-2026-18577) |  | context only |  | HTTP Watch |
 | [CVE-2026-20133](https://nvd.nist.gov/vuln/detail/CVE-2026-20133) | Catalyst SD-WAN Manager API flaw | detected |  | Cisco Guard |
 | [CVE-2026-24061](https://nvd.nist.gov/vuln/detail/CVE-2026-24061) | inetutils telnetd auth bypass | detected |  | Telnet Watch |
+| [CVE-2026-41940](https://nvd.nist.gov/vuln/detail/CVE-2026-41940) | cPanel Basic-auth session-file injection | detected | yes | HTTP Watch |
 | [CVE-2026-60137](https://nvd.nist.gov/vuln/detail/CVE-2026-60137) | WordPress author_exclude SQLi (wp2shell chain) | detected |  | HTTP Watch |
 | [CVE-2026-63030](https://nvd.nist.gov/vuln/detail/CVE-2026-63030) | WordPress REST batch desync (wp2shell) | detected |  | HTTP Watch |
 | [CVE-2026-86060](https://nvd.nist.gov/vuln/detail/CVE-2026-86060) | MikroTrick username escalation (RouterOS) | detected |  | MikroTik Guard |
@@ -689,6 +690,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-37462](https://nvd.nist.gov/vuln/detail/CVE-2026-37462) |  | context only |  | BGP Path Watch | — |
 | [CVE-2026-41089](https://nvd.nist.gov/vuln/detail/CVE-2026-41089) | LongLogon | detected |  | LDAP Watch | — |
 | [CVE-2026-41417](https://nvd.nist.gov/vuln/detail/CVE-2026-41417) |  | context only |  | HTTP Watch | — |
+| [CVE-2026-41940](https://nvd.nist.gov/vuln/detail/CVE-2026-41940) | cPanel Basic-auth session-file injection | detected | yes (ransomware) | HTTP Watch | — |
 | [CVE-2026-42580](https://nvd.nist.gov/vuln/detail/CVE-2026-42580) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-42584](https://nvd.nist.gov/vuln/detail/CVE-2026-42584) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-42585](https://nvd.nist.gov/vuln/detail/CVE-2026-42585) |  | detected |  | HTTP Watch | — |

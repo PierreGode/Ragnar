@@ -16897,17 +16897,24 @@ def _http_default_ports(hw):
     but a flow only reaches it through a port decision (the IPv4 leg of the capture
     filter, and dissect_packet for both families), and the engine's own default list
     leaves the Docker ports out (its lab adds 2375 by hand). Without them the v9
-    Docker tier would never see a daemon on its standard ports here."""
+    Docker tier would never see a daemon on its standard ports here.
+
+    v18 adds the engine's cPanel port set (CPANEL_PORTS: 2082 / 2086 / 2095 native
+    cleartext, 2083 / 2087 / 2096 behind a TLS offloader) for the same reason: the
+    cPanel Basic-auth CR/LF rule (HTTP-127, CVE-2026-41940) uses those ports as its
+    context, and the engine's defaults leave them out, so cpsrvd's own cleartext
+    listeners would otherwise never be captured."""
     hints = tuple(getattr(getattr(hw, 'WATCH_DEFAULTS', None),
                           'docker_port_hints', ()) or ())
-    return tuple(sorted(set(hw.DEFAULT_TCP_PORTS) | set(hints)))
+    cpanel = tuple(getattr(hw, 'CPANEL_PORTS', ()) or ())
+    return tuple(sorted(set(hw.DEFAULT_TCP_PORTS) | set(hints) | set(cpanel)))
 
 
 def _http_ports(ports=None):
     """Watched TCP ports: the engine's defaults (HTTP 80/8080/8000/8888, WinRM 5985,
-    gRPC 50051, gNMI 9339/6030/57400) plus the Docker Engine API ports 2375/4243,
-    unless a valid list is given. Accepts a list or a comma/space separated string;
-    at most 32 ports."""
+    gRPC 50051, gNMI 9339/6030/57400) plus the Docker Engine API ports 2375/4243 and
+    the cPanel ports 2082/2083/2086/2087/2095/2096, unless a valid list is given.
+    Accepts a list or a comma/space separated string; at most 32 ports."""
     hw = _http_import()
     if not ports:
         return _http_default_ports(hw)
@@ -17181,7 +17188,9 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     CVE-2026-63030 / CVE-2026-60137, upgrade-staging requests CVE-2026-119977, an
     XML-RPC multicall carrying several pingbacks, Comment2Shell CVE-2026-93485), the
     v17 vBulletin tier (vBulletin2Shell settings object CVE-2026-137330, widget_php
-    render CVE-2019-16759), Brotli block-switch
+    render CVE-2019-16759), the v18 cPanel Basic-auth CR/LF session-file injection
+    (CVE-2026-41940) and any control byte in a decoded Basic credential, Brotli
+    block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
     CONTINUATION, HPACK, gRPC header and metadata). Dual-stack. HIGH / CRITICAL
@@ -17238,7 +17247,8 @@ def _http_selftest():
     v8 AD CS ESC8 rules, the v9 Docker Engine API tier (including the default
     ports that let it see 2375/4243), the v10 BuildKit gateway entitlement
     bypass, the v13 AI pentest-tool markers and GeoDjango raster write, the
-    v14 Drupal tier and httpoxy, the v16 WordPress tier and the v17 vBulletin tier, each
+    v14 Drupal tier and httpoxy, the v16 WordPress tier, the v17 vBulletin tier and the
+    v18 cPanel / Basic-auth control-byte rules (with the cPanel default ports), each
     with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
@@ -18056,6 +18066,48 @@ def _http_selftest():
        and vb(b'/ajax/render/widget_php', _vb_code, src='fd00::9', dst='fd00::6')
        == {('HTTP-126', 'critical')})
 
+    # v18 cPanel / Basic-auth control byte. RFC 7617 forbids control characters in a
+    # decoded Basic credential; a CR/LF in a cPanel context (session cookie, or a cPanel
+    # port) is the CVE-2026-41940 session-file line injection (HTTP-127), any other
+    # control byte or a CR/LF elsewhere is HTTP-128. The decoded credential is never
+    # logged - only the injected key NAMES and counts are.
+    import base64 as _b64c
+    _cp_inj = b'root:S3cretPw\r\nsuccessful_internal_auth_with_timestamp=1764899999\r\nuser=rootv'
+
+    def cpb(cred, port=80, cookie=None, src='10.0.0.9', dst='10.0.0.5'):
+        h = (b'GET /login/ HTTP/1.1\r\nHost: cp.example\r\nAuthorization: Basic '
+             + _b64c.b64encode(cred) + b'\r\n' + (b'Cookie: ' + cookie + b'\r\n' if cookie else b'')
+             + b'\r\n')
+        return hw.HttpWatch().feed('cp', src, dst, port, h, True, now=1.0)
+
+    def cpc(fs):
+        return {(f.code, f.severity) for f in fs if f.code in ('HTTP-127', 'HTTP-128')}
+    ck('http127_cpanel_crlf_cookie_context',
+       cpc(cpb(_cp_inj, cookie=b'whostmgrsession=%3aabc')) == {('HTTP-127', 'critical')}
+       and hw.FINDING_REGISTRY['HTTP-127'].cves == ('CVE-2026-41940',))
+    ck('http127_cpanel_port_context',
+       cpc(cpb(_cp_inj, port=2086)) == {('HTTP-127', 'critical')})   # supersedes 128
+    ck('http128_crlf_without_cpanel_context', cpc(cpb(_cp_inj)) == {('HTTP-128', 'high')})
+    ck('http128_other_control_byte', cpc(cpb(b'user:pa\x01ss')) == {('HTTP-128', 'high')})
+    ck('http127_128_clean_and_undecodable_silent',
+       not cpc(cpb(b'user:password', port=2086))
+       and not cpc(hw.HttpWatch().feed('cpu', '10.0.0.9', '10.0.0.5', 2086,
+                                       b'GET / HTTP/1.1\r\nHost: x\r\nAuthorization: Basic '
+                                       b'!!!notb64!!!\r\n\r\n', True, now=1.0)))
+    _cpf = cpb(_cp_inj, cookie=b'cpsession=x')
+    _cpd = json.dumps([f.to_dict() for f in _cpf], default=str)
+    ck('http127_credential_values_never_logged',
+       'S3cretPw' not in _cpd and '1764899999' not in _cpd and 'rootv' not in _cpd
+       and _b64c.b64encode(_cp_inj).decode() not in _cpd
+       and [f.evidence.get('injected_key_names') for f in _cpf if f.code == 'HTTP-127']
+       == [['successful_internal_auth_with_timestamp', 'user']])
+    ck('http127_ipv6_parity',
+       cpc(cpb(_cp_inj, cookie=b'cpsession=x', src='fd00::9', dst='fd00::5'))
+       == {('HTTP-127', 'critical')})
+    # the engine leaves the cPanel ports out of its own defaults; Ragnar adds them.
+    ck('cpanel_default_ports_included',
+       set(hw.CPANEL_PORTS) <= set(_http_ports()) and _http_ports('80,8080') == (80, 8080))
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -18098,12 +18150,13 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 76 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
-    # v16 WordPress and v17 vBulletin tiers sit in F); every attributed CVE is pinned in
+    # catalog shape: 78 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E); every
+    # attributed CVE is pinned in
     # the catalog with a score; nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 76
+       len(hw.FINDING_REGISTRY) == 78
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -18238,6 +18291,17 @@ def _http_selftest():
                         b'Host: forum\r\nContent-Type: application/x-www-form-urlencoded\r\n'
                         b'Content-Length: %d\r\n\r\n' % len(b) + b)(
                 vb_settings(_vb_obj, tag=True))),
+            # v18: a CVE-2026-41940 injection to WHM's cleartext port 2086 over IPv4
+            # (only reachable because the default ports now include the cPanel set),
+            # and one carrying a cPanel session cookie over IPv6 behind a Hop-by-Hop.
+            Ether(**em) / IP(src='192.168.1.57', dst='192.168.1.58')
+            / TCP(sport=40070, dport=2086, flags='PA')
+            / Raw(load=b'GET /login/ HTTP/1.1\r\nHost: whm\r\nAuthorization: Basic '
+                       + _b64c.b64encode(_cp_inj) + b'\r\n\r\n'),
+            Ether(**em) / IPv6(src='fd00::90', dst='fd00::91') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40071, dport=80, flags='PA')
+            / Raw(load=b'GET /login/ HTTP/1.1\r\nHost: cp\r\nAuthorization: Basic '
+                       + _b64c.b64encode(_cp_inj) + b'\r\nCookie: cpsession=x\r\n\r\n'),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -18303,6 +18367,13 @@ def _http_selftest():
         ck('pcap_http125_settings_object_critical',
            any(f['code'] == 'HTTP-125' and f['af'] == 'ipv4' and f['severity'] == 'critical'
                for f in rr.get('findings', [])))
+        ck('pcap_http127_cpanel_default_port_2086',
+           any(f['code'] == 'HTTP-127' and f['port'] == 2086 and f['af'] == 'ipv4'
+               for f in rr.get('findings', [])))
+        ck('pcap_http127_cpanel_cookie_ipv6_exthdr',
+           any(f['code'] == 'HTTP-127' and f['af'] == 'ipv6'
+               for f in rr.get('findings', []))
+           and 'S3cretPw' not in json.dumps(rr.get('findings', []), default=str))
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')
            == [{'site': 'drupal.example', 'server': '[fd00::61]:80', 'major': 11}])

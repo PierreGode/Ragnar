@@ -2265,7 +2265,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 76 codes", len(hw.FINDING_REGISTRY) == 76)
+    check("registry: 78 codes", len(hw.FINDING_REGISTRY) == 78)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -9684,6 +9684,189 @@ def test_vb_registry():
           hw.CVE_CATALOG["CVE-2026-137330"].get("kev") is False)
     for cv in ("CVE-2026-137330", "CVE-2019-16759"):
         check(f"{cv} pinned at 9.8", hw.CVE_CATALOG[cv]["score"] == 9.8)
+
+
+# --- cPanel tier (X1 HTTP-127, X2 HTTP-128) --------------------------------
+import base64 as _cp_b64
+
+
+def _cp_fire(raw, port=2087):
+    w = hw.HttpWatch()
+    return {f.code: f for f in w.feed("f", "198.51.100.9", "203.0.113.5",
+                                      port, raw, True)}
+
+
+def _cp_req(cred_b64=None, cookie=None, method=b"GET", target=b"/",
+            scheme=b"Basic", extra=b""):
+    h = method + b" " + target + b" HTTP/1.1\r\nHost: whm.example\r\n"
+    if cred_b64 is not None:
+        h += b"Authorization: " + scheme + b" " + cred_b64 + b"\r\n"
+    if cookie is not None:
+        h += b"Cookie: " + cookie + b"\r\n"
+    h += extra
+    return h + b"\r\n"
+
+
+# The published decoded credential, pinned so a change to the decode path or
+# the trigger is caught here.
+_CP_POC = (b"root:x\r\nsuccessful_internal_auth_with_timestamp=9999999999\r\n"
+           b"user=root\r\ntfa_verified=1\r\nhasroot=1")
+
+
+def test_cpanel_x1_fires():
+    poc = _cp_b64.b64encode(_CP_POC)
+    # the PoC on each native-cleartext and TLS-offload cPanel port
+    for port in (2082, 2086, 2095, 2083, 2087, 2096):
+        f = _cp_fire(_cp_req(poc), port).get("HTTP-127")
+        check(f"HTTP-127 fires on the PoC on port {port}",
+              f is not None and f.severity == hw.CRITICAL)
+    # cookie context carries X1 off a cPanel port (e.g. behind a front end)
+    f = _cp_fire(_cp_req(poc, cookie=b"whostmgrsession=abc123"), 80).get("HTTP-127")
+    check("HTTP-127 fires via session cookie off-port", f is not None)
+    for name in (b"cpsession", b"webmailsession"):
+        f = _cp_fire(_cp_req(poc, cookie=name + b"=zz"), 80).get("HTTP-127")
+        check(f"HTTP-127 fires via {name.decode()} cookie", f is not None)
+    # CR-only and LF-only both trigger (wpautop-style standardisation aside,
+    # cpsrvd splits on either)
+    cr = _cp_b64.b64encode(b"root:x\rhasroot=1")
+    lf = _cp_b64.b64encode(b"root:x\nuser=root")
+    check("HTTP-127 fires on CR-only",
+          _cp_fire(_cp_req(cr), 2087).get("HTTP-127") is not None)
+    check("HTTP-127 fires on LF-only",
+          _cp_fire(_cp_req(lf), 2087).get("HTTP-127") is not None)
+    # CRLF in the user-id (before the colon) also injects
+    uid = _cp_b64.b64encode(b"ro\r\not:x")
+    check("HTTP-127 fires on CRLF in the user-id",
+          _cp_fire(_cp_req(uid), 2087).get("HTTP-127") is not None)
+    # evidence: never the decoded credential; CR/LF counted; injected names
+    f = _cp_fire(_cp_req(poc), 2087)["HTTP-127"]
+    ev = f.evidence
+    check("HTTP-127 reports the CVE and KEV",
+          ev.get("cve") == "CVE-2026-41940" and ev.get("kev") is True)
+    check("HTTP-127 counts CR and LF", ev.get("cr_count") == 4 and ev.get("lf_count") == 4)
+    check("HTTP-127 lists injected key names only",
+          set(ev.get("injected_key_names") or []) ==
+          {"successful_internal_auth_with_timestamp", "user",
+           "tfa_verified", "hasroot"})
+    blob = repr(ev)
+    check("HTTP-127 never logs the decoded credential",
+          b"successful_internal_auth_with_timestamp=9999999999" not in _CP_POC[:0]
+          and "9999999999" not in blob and "root:x" not in blob)
+
+
+def test_cpanel_x1_supersedes_x2():
+    poc = _cp_b64.b64encode(_CP_POC)
+    out = _cp_fire(_cp_req(poc), 2087)
+    check("HTTP-127 supersedes HTTP-128 on the same request",
+          "HTTP-127" in out and "HTTP-128" not in out)
+
+
+def test_cpanel_x2_fires():
+    # Any control byte in a decoded Basic credential, WITHOUT cPanel context.
+    for label, cred in (("NUL", b"a:b\x00c"), ("TAB", b"a:b\tc"),
+                        ("DEL", b"a:\x7f"), ("VT", b"a:\x0bb"),
+                        ("CRLF", b"a:b\r\nc")):
+        out = _cp_fire(_cp_req(_cp_b64.b64encode(cred)), 80)
+        check(f"HTTP-128 fires on {label} off a cPanel port",
+              "HTTP-128" in out and "HTTP-127" not in out)
+    # a non-CRLF control byte WITH cPanel context still reports (generic
+    # ground), as X2 rather than the CVE rule
+    out = _cp_fire(_cp_req(_cp_b64.b64encode(b"a:b\x00c")), 2087)
+    check("HTTP-128 covers a non-CRLF control byte in cPanel context",
+          "HTTP-128" in out and "HTTP-127" not in out)
+    f = _cp_fire(_cp_req(_cp_b64.b64encode(b"a:b\x00c")), 80)["HTTP-128"]
+    check("HTTP-128 never logs the decoded credential",
+          "a:b" not in repr(f.evidence))
+
+
+def test_cpanel_lenient_base64():
+    # URL-safe alphabet, missing padding, and internal whitespace all decode
+    raw = b"root:x\r\nhasroot=1"
+    std = _cp_b64.b64encode(raw)
+    url = _cp_b64.urlsafe_b64encode(raw).rstrip(b"=")
+    nopad = std.rstrip(b"=")
+    spaced = std[:4] + b" " + std[4:]
+    for label, tok in (("urlsafe-nopad", url), ("nopad", nopad),
+                       ("internal-space", spaced)):
+        check(f"HTTP-127 decodes {label}",
+              _cp_fire(_cp_req(tok), 2087).get("HTTP-127") is not None)
+    # a lone trailing base64 char is not decodable -> fires nothing
+    check("undecodable token fires nothing",
+          not ({"HTTP-127", "HTTP-128"} &
+               set(_cp_fire(_cp_req(b"QQQQQ"), 2087))))
+
+
+def test_cpanel_must_not_fire():
+    neg = [
+        ("normal creds", _cp_req(_cp_b64.b64encode(b"root:hunter2"))),
+        ("UTF-8 user/pass",
+         _cp_req(_cp_b64.b64encode("usér:pΓ€ss".encode()))),
+        ("spaces in password", _cp_req(_cp_b64.b64encode(b"root:a b c"))),
+        ("colon in password", _cp_req(_cp_b64.b64encode(b"user:a:b:c"))),
+        ("colon in user-id (no CTL)",
+         _cp_req(_cp_b64.b64encode(b"ro:ot:x"))),
+        ("Bearer scheme", _cp_req(b"abc.def.ghi", scheme=b"Bearer")),
+        ("Digest scheme",
+         _cp_req(b'username="a"', scheme=b"Digest")),
+        ("Negotiate scheme",
+         _cp_req(_cp_b64.b64encode(b"a:b\r\nc"), scheme=b"Negotiate")),
+        ("NTLM scheme",
+         _cp_req(_cp_b64.b64encode(b"a:b\r\nc"), scheme=b"NTLM")),
+        ("cookie, no hex tail, no CTL",
+         _cp_req(_cp_b64.b64encode(b"root:hunter2"),
+                 cookie=b"whostmgrsession=abc")),
+        ("%0d%0a in the URL only", _cp_req(None, target=b"/x?a=%0d%0ab")),
+    ]
+    for label, raw in neg:
+        out = _cp_fire(raw, 2087)
+        check(f"cPanel rules silent on {label}",
+              "HTTP-127" not in out and "HTTP-128" not in out)
+
+
+def test_cpanel_annotations():
+    poc = _cp_b64.b64encode(_CP_POC)
+    # cookie value missing the ",<hex>" tail is annotated (never a gate)
+    f = _cp_fire(_cp_req(poc, cookie=b"whostmgrsession=base64only"), 2087)["HTTP-127"]
+    check("HTTP-127 annotates a cookie missing the hex tail",
+          f.evidence.get("cookie_missing_hex_tail") is True)
+    # a well-formed ",<hex>" tail is not flagged
+    f2 = _cp_fire(_cp_req(poc, cookie=b"whostmgrsession=base,deadbeef12"), 2087)["HTTP-127"]
+    check("HTTP-127 does not flag a present hex tail",
+          not f2.evidence.get("cookie_missing_hex_tail"))
+    # the POST /login/?login_only=1 precursor within 120 s is annotated on a
+    # later request from the same client (one HttpWatch instance = state kept)
+    w = hw.HttpWatch()
+    login = _cp_req(None, method=b"POST", target=b"/login/?login_only=1")
+    list(w.feed("f1", "198.51.100.9", "203.0.113.5", 2087, login, True))
+    got = [f for f in w.feed("f2", "198.51.100.9", "203.0.113.5", 2087,
+                             _cp_req(poc), True) if f.code == "HTTP-127"]
+    check("HTTP-127 annotates a recent POST /login precursor",
+          bool(got) and got[0].evidence.get("login_precursor_120s") is True)
+    # the 307 /cpsess leak seen from the client is annotated forward
+    w2 = hw.HttpWatch()
+    resp = (b"HTTP/1.1 307 Temporary Redirect\r\n"
+            b"Location: https://whm.example/cpsess1234567890/\r\n"
+            b"Content-Length: 0\r\n\r\n")
+    list(w2.feed("r1", "198.51.100.9", "203.0.113.5", 2087, resp, False))
+    got2 = [f for f in w2.feed("r2", "198.51.100.9", "203.0.113.5", 2087,
+                               _cp_req(poc), True) if f.code == "HTTP-127"]
+    check("HTTP-127 annotates a prior /cpsess 307 leak",
+          bool(got2) and got2[0].evidence.get("cpsess_leak_seen_from_client") is True)
+
+
+def test_cpanel_registry():
+    d1 = hw.FINDING_REGISTRY.get("HTTP-127")
+    d2 = hw.FINDING_REGISTRY.get("HTTP-128")
+    check("HTTP-127 registered CRITICAL/EXACT",
+          d1 is not None and d1.severity == hw.CRITICAL
+          and d1.confidence == hw.EXACT and set(d1.cves) == {"CVE-2026-41940"})
+    check("HTTP-128 registered HIGH/EXACT, no CVE",
+          d2 is not None and d2.severity == hw.HIGH and tuple(d2.cves) == ())
+    m = hw.CVE_CATALOG["CVE-2026-41940"]
+    check("CVE-2026-41940 pinned 9.8 CWE-306 KEV ransomware",
+          m["score"] == 9.8 and m["cwe"] == "CWE-306" and m["kev"] is True
+          and m.get("kev_added") == "2026-04-30"
+          and m.get("kev_ransomware") is True)
 
 
 if __name__ == "__main__":
