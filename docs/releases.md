@@ -4,6 +4,28 @@
 
 ### 2026-12-06
 
+#### fix(mesh): the Install meshtastic button installs it, or says why it can't
+*branch `fix/meshtastic-install`*
+
+Users pressed **⬇ Install meshtastic** on the Mesh Nodes page and were left on the same "meshtastic Python package not installed" screen with no reason given.
+
+- **Why nothing showed:**
+  - The page checks Ragnar's status every 5 seconds. Each check put the plain "not installed" text back over the install's error, so the error was gone within seconds.
+  - The button also counted an install as a success when only paho-mqtt (the MQTT library) installed, then went straight back to "not installed".
+  - pip ran inside the web request, for up to 20 minutes. When a proxy or a slow board cut that request off, the button simply reset.
+- **Now:**
+  - The install runs on Ragnar in the background. The page shows each step and keeps the result on screen: pip's own error lines, or "Ragnar can't reach pypi.org" when it has no internet. The full pip output goes to `data/logs/meshtastic_install.log`.
+  - pip is the one belonging to the Python that Ragnar runs, and Ragnar installs `python3-pip` with apt when it is missing. When an apt-installed dependency blocks pip ("Cannot uninstall …, installed by debian"), it retries with `--ignore-installed`.
+  - Ragnar loads meshtastic, and paho-mqtt for the MQTT feed, without a restart (MQTT used to need one). If the running Ragnar still can't load the new copy, the page says it is installed and offers **↻ Restart Ragnar**.
+  - `POST /api/net/mesh/install` starts the install, and `GET` reports its progress; `/api/net/mesh/status` also carries it as `install`.
+- **Validation:**
+  - The new install ran in fresh Debian 12 (Python 3.11), Debian 13 (3.13) and Kali (3.14) containers under `python3 -OO`, as the service runs. meshtastic and paho-mqtt installed and loaded in the same process in about 10 s. With no network, the page got the "can't reach pypi.org" message.
+  - The old code installed fine in the same containers, so a failed pip run on those systems was never the problem; the page hid whatever went wrong elsewhere.
+  - In headless Chromium at phone and desktop size, with the install states simulated, the error stayed on screen through two 5-second status checks. Install → error → retry → restart all worked.
+  - `tests/test_meshtastic_install.py` (14 tests) and the Mesh GPS suite pass.
+  - Mutations caught: removing the status check's install state (the error vanished again), the `--ignore-installed` retry, or the restart path each failed a test.
+- **Docs:** `docs/sdr-subghz.md` (Mesh Nodes install and the API table).
+
 #### feat(net): HTTP Watch v20 — ConnectWise tier: ScreenConnect SetupWizard bypass (CVE-2024-1709) and Automate agents in cleartext (CVE-2025-11492)
 *branch `feature/http-watch-v20`*
 

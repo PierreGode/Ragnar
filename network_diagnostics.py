@@ -37071,10 +37071,14 @@ def register_network_diagnostics(app, logger=None):
         _log("net/mesh/stop")
         return jsonify(meshtastic_node.stop())
 
-    @app.route('/api/net/mesh/install', methods=['POST'])
+    # POST starts the pip install in the background; GET (and /status's
+    # "install" field) reports its progress, result and pip's error.
+    @app.route('/api/net/mesh/install', methods=['GET', 'POST'])
     def net_mesh_install():
+        if request.method == 'GET':
+            return jsonify(meshtastic_node.install_status())
         _log("net/mesh/install")
-        return jsonify(meshtastic_node.install())
+        return jsonify(meshtastic_node.install_start())
 
     # Meshtastic MQTT (Internet bridge) — independent of the USB node, so it can
     # run with no device at all (like APRS-IS for APRS).

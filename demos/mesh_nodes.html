@@ -251,13 +251,39 @@
   function setMode(m){ mode=m; var el=document.getElementById('s-mode');
     el.className='tag '+(m==='live'?'live':(m==='synth'?'synth':'idle'));
     el.textContent=(m==='live'?'connected':(m==='synth'?'synthetic':'idle')); }
-  function showVeil(t,s,inst){veilT.textContent=t;veilS.textContent=s||'';veil.classList.add('show');veilInstall.style.display=inst?'inline-block':'none';}
+  // btn: falsy = no button, true/'install' = Install, 'busy' = disabled while
+  // installing, 'restart' = Restart Ragnar, 'restarting' = disabled while it restarts.
+  var VEIL_BTN={install:'⬇ Install meshtastic',busy:'Installing…',restart:'↻ Restart Ragnar',restarting:'Restarting…'};
+  function showVeil(t,s,btn){veilT.textContent=t;veilS.textContent=s||'';veil.classList.add('show');
+    var m=btn===true?'install':(btn||''); veilInstall.style.display=m?'inline-block':'none';
+    veilInstall.dataset.act=m; veilInstall.disabled=(m==='busy'||m==='restarting'); if(m) veilInstall.textContent=VEIL_BTN[m];}
   function hideVeil(){veil.classList.remove('show');}
-  veilInstall.addEventListener('click',function(){ veilInstall.textContent='Installing…'; veilInstall.disabled=true;
-    fetch('/api/net/mesh/install',{method:'POST'}).then(function(r){return r.json();}).then(function(res){
-      veilInstall.textContent='⬇ Install meshtastic'; veilInstall.disabled=false;
-      if(res&&res.ok){ hideVeil(); checkStatus(); } else { showVeil('Install did not complete',(res&&res.error)||'pip failed — try: pip install meshtastic',true); }
-    }).catch(function(){ veilInstall.textContent='⬇ Install meshtastic'; veilInstall.disabled=false; });
+  // The install runs on Ragnar in the background; /status carries its state
+  // ("install"), so every status check redraws it instead of the plain
+  // "not installed" text, and pip's own error stays on screen.
+  var restartingUntil=0, installTimer=null;
+  function installVeil(inst){
+    if(!inst) return false;
+    if(inst.running){ showVeil('Installing meshtastic…',(inst.stage||'Installing')+' — about a minute, longer on a Pi Zero. You can leave this page; the install carries on.','busy'); return true; }
+    if(inst.restart_needed){
+      if(Date.now()<restartingUntil){ showVeil('Restarting Ragnar…','The page reconnects by itself in about half a minute.','restarting'); return true; }
+      showVeil('meshtastic is installed','Restart Ragnar to load it. A restart stops whatever Ragnar is running right now, such as a scan or a drive.','restart'); return true; }
+    if(inst.ok===false&&inst.error){ showVeil('Install did not complete',String(inst.error).replace(/([^.…])$/,'$1.')+' Full pip output: data/logs/meshtastic_install.log','install'); return true; }
+    return false;
+  }
+  function pollInstall(){ clearTimeout(installTimer);
+    fetch('/api/net/mesh/install').then(function(r){return r.json();}).then(function(inst){
+      if(inst&&inst.running){ installVeil(inst); installTimer=setTimeout(pollInstall,2000); } else checkStatus();
+    }).catch(function(){ installTimer=setTimeout(pollInstall,4000); });
+  }
+  veilInstall.addEventListener('click',function(){
+    if(veilInstall.dataset.act==='restart'){ restartingUntil=Date.now()+120000;
+      showVeil('Restarting Ragnar…','The page reconnects by itself in about half a minute.','restarting');
+      fetch('/api/system/restart-service',{method:'POST'}).catch(function(){}); return; }
+    showVeil('Installing meshtastic…','Starting pip…','busy');
+    fetch('/api/net/mesh/install',{method:'POST'}).then(function(r){return r.json();}).then(function(inst){
+      installVeil(inst); pollInstall();
+    }).catch(function(){ showVeil('Install did not start','Ragnar did not answer. Check that it is running, then try again.','install'); });
   });
 
   // ---- Node filter / sort (client-side over the polled roster) ----
@@ -579,7 +605,8 @@
       if(det.available){ dt.className='tag live'; dt.textContent=(det.usb_desc||'Meshtastic')+' ready'+(st.running&&det.local_daemon?(st.gps_shared?' · GPS from Ragnar':' · waiting for GPS fix'):''); if(running||mqttOn)hideVeil(); }
       else { dt.className='tag idle'; dt.textContent=det.error?'no node':'detecting…';
         if(DEMO_ON){ if(!running&&!mqttOn) synthMode(); }
-        else if(!running&&!mqttOn){ setMode('idle'); showVeil('No Meshtastic node', (det.error||'Plug a Meshtastic device in via USB')+' — or connect ☁ MQTT to watch the mesh over the Internet with no node.', det.tools_installed===false); } }
+        else if(!running&&!mqttOn){ setMode('idle');
+          if(!(det.tools_installed===false&&installVeil(st.install))) showVeil('No Meshtastic node', (det.error||'Plug a Meshtastic device in via USB')+' — or connect ☁ MQTT to watch the mesh over the Internet with no node.', det.tools_installed===false); } }
     }).catch(function(){ if(DEMO_ON) synthMode(); });
   }
 
