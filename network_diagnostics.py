@@ -16860,7 +16860,17 @@ _HTTP_CRED_CODES = frozenset(('HTTP-040', 'HTTP-041', 'HTTP-042', 'HTTP-043',
 # (unauthenticated root on that host), not an attack in progress. The request-side
 # Docker codes (HTTP-104..107: host escape, Leaky Vessels, the AuthZ bypass framings)
 # stay 'attack'.
-_HTTP_EXPOSURE_CODES = frozenset(('HTTP-103',))
+# v20: ConnectWise Automate agents talking to their server over plain HTTP (HTTP-130,
+# CVE-2025-11492) is the same kind of claim - a server's configuration, seen on the
+# wire, not an attack request - so it is an exposure too. The ScreenConnect
+# SetupWizard bypass (HTTP-129) is an attack.
+_HTTP_EXPOSURE_CODES = frozenset(('HTTP-103', 'HTTP-130'))
+# Evidence keys that mark a finding as a different, more material event than an
+# earlier finding of the same code on the same client -> server pair. The engine gives
+# each its own dedup slot (v19 ProxyLogon write stage; v20 Automate code fetch), and
+# the fold has to keep them apart the same way, or the routine finding that arrives
+# first swallows the one that matters.
+_HTTP_ROW_MARKS = ('proxylogon_stage', 'cleartext_code_fetch')
 _HTTP_BROTLI = None        # cached (probe-or-None, status dict): arm once per process
 
 
@@ -16903,18 +16913,27 @@ def _http_default_ports(hw):
     cleartext, 2083 / 2087 / 2096 behind a TLS offloader) for the same reason: the
     cPanel Basic-auth CR/LF rule (HTTP-127, CVE-2026-41940) uses those ports as its
     context, and the engine's defaults leave them out, so cpsrvd's own cleartext
-    listeners would otherwise never be captured."""
+    listeners would otherwise never be captured.
+
+    v20 adds the ScreenConnect web UI's on-prem default, plain HTTP on 8040
+    (SCREENCONNECT_DEFAULT_PORT): the SetupWizard bypass (HTTP-129, CVE-2024-1709)
+    fires on any port, but the engine's defaults leave 8040 out, so a stock
+    ScreenConnect server would never be captured. Automate agents use 80, which is
+    already in."""
     hints = tuple(getattr(getattr(hw, 'WATCH_DEFAULTS', None),
                           'docker_port_hints', ()) or ())
     cpanel = tuple(getattr(hw, 'CPANEL_PORTS', ()) or ())
-    return tuple(sorted(set(hw.DEFAULT_TCP_PORTS) | set(hints) | set(cpanel)))
+    sc = getattr(hw, 'SCREENCONNECT_DEFAULT_PORT', None)
+    return tuple(sorted(set(hw.DEFAULT_TCP_PORTS) | set(hints) | set(cpanel)
+                        | ({sc} if sc else set())))
 
 
 def _http_ports(ports=None):
     """Watched TCP ports: the engine's defaults (HTTP 80/8080/8000/8888, WinRM 5985,
-    gRPC 50051, gNMI 9339/6030/57400) plus the Docker Engine API ports 2375/4243 and
-    the cPanel ports 2082/2083/2086/2087/2095/2096, unless a valid list is given.
-    Accepts a list or a comma/space separated string; at most 32 ports."""
+    gRPC 50051, gNMI 9339/6030/57400) plus the Docker Engine API ports 2375/4243,
+    the cPanel ports 2082/2083/2086/2087/2095/2096 and ScreenConnect's 8040, unless a
+    valid list is given. Accepts a list or a comma/space separated string; at most
+    32 ports."""
     hw = _http_import()
     if not ports:
         return _http_default_ports(hw)
@@ -16936,7 +16955,8 @@ def _http_verdict(findings, traffic=True):
     (Tier E/F, including the Docker host-escape / Leaky Vessels / AuthZ-bypass
     requests), Brotli or h2/gRPC finding) >
     credential-exposure (high Tier C credentials in the clear) > exposure (a Docker
-    Engine API answering over cleartext, with no attack request seen) > anomaly (warn
+    Engine API answering over cleartext, or ConnectWise Automate agent traffic in
+    cleartext, with no attack request seen) > anomaly (warn
     posture: CL+TE, obs-fold, Host conflict, slow-read, h2c on gNMI, trailers to
     http.sys) > observed (info only: h2c in use, TRACE, bare LF) > clean /
     no-traffic. Every token already lives in the Net Integrity verdict sets."""
@@ -16983,14 +17003,19 @@ def _http_server_label(key):
 
 
 def _http_row_key(f, src, dst, port):
-    """The row a finding folds into: code, client, server, port - plus the v19
-    ProxyLogon write-stage annotation. In the real chain the unannotated session
-    HTTP-086 (/ecp/proxyLogon.ecp) comes first from the same client to the same
-    server, so folding on the code alone would keep that row's evidence and drop the
-    annotation. The engine gives the annotated finding its own dedup slot for the
-    same reason."""
-    stage = (getattr(f, 'evidence', None) or {}).get('proxylogon_stage')
-    return (f.code, stage, src, dst, port)
+    """The row a finding folds into: code, severity, client, server, port - plus the
+    annotations in _HTTP_ROW_MARKS. The first finding of a row keeps its evidence and
+    severity, so anything the engine reports separately has to stay separate here:
+      * v19: in the real ProxyLogon chain the unannotated session HTTP-086
+        (/ecp/proxyLogon.ecp) comes first, then the write stage;
+      * v20: a ScreenConnect attacker GETs /SetupWizard.aspx/ (HTTP-129 high) and
+        then POSTs to it (critical, the administrator is created), and an Automate
+        agent checks in (HTTP-130) before it fetches code in cleartext.
+    Folding on the code alone would show the first, routine one with a count and
+    drop the material one."""
+    ev = getattr(f, 'evidence', None) or {}
+    return (f.code, f.severity, tuple(ev.get(k) for k in _HTTP_ROW_MARKS),
+            src, dst, port)
 
 
 def _http_analyze(packets, ports):
@@ -16998,8 +17023,9 @@ def _http_analyze(packets, ports):
     engine. dissect_packet() makes the port + direction decision after dissection
     (dual-stack, extension headers included); feed() classifies each flow by its
     first bytes and returns findings. The same finding on the same client -> server
-    pair is folded into one row with a count (_http_row_key; a ProxyLogon write stage
-    keeps its own row). No persistence — pure/testable."""
+    pair is folded into one row with a count (_http_row_key; a ProxyLogon write stage,
+    a ScreenConnect wizard POST and an Automate code fetch keep their own rows). No
+    persistence — pure/testable."""
     hw = _http_import()
     probe, brotli = _http_brotli()
     watch = hw.HttpWatch(tcp_ports=ports, cfg=hw.WatchConfig(brotli=probe))
@@ -17053,10 +17079,32 @@ def _http_analyze(packets, ports):
     def _stage(f):
         return (f.get('evidence') or {}).get('proxylogon_stage')
 
-    # within a code, the write-stage row (likely compromise) comes before the attempt.
+    def _code_fetch(f):
+        return bool((f.get('evidence') or {}).get('cleartext_code_fetch'))
+
+    def _marked(f):
+        ev = f.get('evidence') or {}
+        return any(ev.get(k) for k in _HTTP_ROW_MARKS)
+
+    def _note(f):
+        ev = f.get('evidence') or {}
+        if _stage(f):
+            return (' — webshell write stage: OAB virtual-directory reset through the '
+                    'SSRF (CVE-2021-26858 / CVE-2021-27065)')
+        if _code_fetch(f):
+            return (' — the agent downloaded code over plain HTTP, the leg a file swap '
+                    'rides (CVE-2025-11493)')
+        if ev.get('same_host_automate'):
+            return ' — this server also runs ConnectWise Automate in cleartext'
+        if ev.get('same_host_screenconnect'):
+            return ' — a ScreenConnect SetupWizard bypass was also aimed at this server'
+        return ''
+
+    # within a code (and severity), the marked row - a likely compromise or a code
+    # download - comes before the routine one.
     findings = sorted(agg.values(),
                       key=lambda x: (-_HTTP_SEV_RANK.get(x['severity'], 0), x['code'],
-                                     not _stage(x)))
+                                     not _marked(x)))
     st = watch.stats
     traffic = bool(st.get('http1_messages') or st.get('h2_frames'))
     verdict = _http_verdict(findings, traffic)
@@ -17065,9 +17113,7 @@ def _http_analyze(packets, ports):
     if findings:
         reasons = ['%s %s %s (%s → %s port %s)%s%s' % (
             f['severity'], f['code'], f['summary'], f['client'], f['server'],
-            f['port'], (' ×%d' % f['count']) if f['count'] > 1 else '',
-            (' — webshell write stage: OAB virtual-directory reset through the SSRF '
-             '(CVE-2021-26858 / CVE-2021-27065)') if _stage(f) else '')
+            f['port'], (' ×%d' % f['count']) if f['count'] > 1 else '', _note(f))
             for f in findings[:8]]
     elif traffic:
         reasons = ['Cleartext HTTP observed (%d flow(s), %d HTTP/1 message(s), %d h2 '
@@ -17113,6 +17159,19 @@ def _http_analyze(packets, ports):
         dr_sites.append({'site': site[:80], 'server': _http_server_label(srv),
                          'major': (ent or {}).get('major')})
     drupal = {'installed_sites': len(dr_sites), 'sites': dr_sites[:20]}
+    # v20 ConnectWise tier. The engine's armory records every server it has seen
+    # serving Automate /LabTech/ traffic in cleartext (fed before HTTP-130's 24 h
+    # per-pair dedup, so a folded check-in still counts) and any bare version string
+    # an Agent.aspx response stated, verbatim and compared against nothing.
+    cw_srv = getattr(getattr(watch, 'connectwise_armory', None), 'servers', None) or {}
+    cw_auto = [{'server': str(k)[:80],           # address only (RFC 5952), no port
+                'version': (ent or {}).get('version')
+                if isinstance((ent or {}).get('version'), str) else None}
+               for k, ent in cw_srv.items() if 'automate' in (ent or {})]
+    connectwise = {'automate_server_count': len(cw_auto),
+                   'automate_servers': cw_auto[:20],
+                   'code_fetch': sum(f['count'] for f in findings if _code_fetch(f)),
+                   'requests_folded': int(st.get('automate_cleartext_suppressed', 0))}
     bk_grants = getattr(getattr(watch, 'buildkit_armory', None), 'grants', None) or {}
     buildkit = {'builds_seen': len(bk_grants),
                 'builds': [{'server': _http_server_label(k[0]),
@@ -17139,6 +17198,7 @@ def _http_analyze(packets, ports):
             'php_scalar_record_shape': int(st.get('php_scalar_record_shape', 0)),
             'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
             'docker': docker, 'buildkit': buildkit, 'drupal': drupal,
+            'connectwise': connectwise,
             # v19: HTTP-086 findings marked as the ProxyLogon webshell write stage (the OAB
             # virtual-directory reset sent through the SSRF), over all rows. The engine
             # reports a repeat on one client -> server pair at most once per 5 minutes.
@@ -17212,7 +17272,10 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     XML-RPC multicall carrying several pingbacks, Comment2Shell CVE-2026-93485), the
     v17 vBulletin tier (vBulletin2Shell settings object CVE-2026-137330, widget_php
     render CVE-2019-16759), the v18 cPanel Basic-auth CR/LF session-file injection
-    (CVE-2026-41940) and any control byte in a decoded Basic credential, Brotli
+    (CVE-2026-41940) and any control byte in a decoded Basic credential, the v20
+    ConnectWise tier (ScreenConnect SetupWizard PathInfo bypass CVE-2024-1709 on the
+    default port 8040 or any other, Automate agent traffic in cleartext CVE-2025-11492
+    and its code downloads; see result['connectwise']), Brotli
     block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
@@ -17271,8 +17334,10 @@ def _http_selftest():
     ports that let it see 2375/4243), the v10 BuildKit gateway entitlement
     bypass, the v13 AI pentest-tool markers and GeoDjango raster write, the
     v14 Drupal tier and httpoxy, the v16 WordPress tier, the v17 vBulletin tier, the
-    v18 cPanel / Basic-auth control-byte rules (with the cPanel default ports) and the
-    v19 ProxyLogon write-stage annotation (kept on its own row), each
+    v18 cPanel / Basic-auth control-byte rules (with the cPanel default ports), the
+    v19 ProxyLogon write-stage annotation (kept on its own row) and the v20 ConnectWise
+    tier (ScreenConnect GET / POST on their own rows over the default port 8040,
+    Automate cleartext as an exposure, its code download on its own row), each
     with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
@@ -18187,6 +18252,99 @@ def _http_selftest():
        and _http_row_key(_pl_b[0], 'c', 's', 80)
        == _http_row_key(pl86(plreq(_pl_reset))[0], 'c', 's', 80))
 
+    # v20 ConnectWise tier. HTTP-129: a SetupWizard.aspx segment followed by '/' is the
+    # ScreenConnect auth bypass (CVE-2024-1709) - high on GET (the wizard opens),
+    # critical on POST (the administrator is created); the bare page, the query and a
+    # doubly-encoded slash stay silent. HTTP-130: Automate /LabTech/ traffic in
+    # cleartext is an exposure, reported once per client -> server pair, and a code
+    # download in a response is a finding of its own.
+    def cwreq(target, method=b'GET', body=b'', ctype=None):
+        h = method + b' ' + target + b' HTTP/1.1\r\nHost: sc.corp\r\n'
+        if ctype:
+            h += b'Content-Type: ' + ctype + b'\r\n'
+        if body or method == b'POST':
+            h += b'Content-Length: %d\r\n' % len(body)
+        return h + b'\r\n' + body
+
+    def cwresp(body):
+        return (b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(body)) + body
+
+    def cwf(raw, w=None, fid='cw', src='10.0.0.9', dst='10.0.0.5', port=8040, now=1.0,
+            client=True):
+        w = w or hw.HttpWatch()
+        return [f for f in w.feed(fid, src, dst, port, raw, client, now=now)
+                if f.code in ('HTTP-129', 'HTTP-130')]
+    _cw_form = b'application/x-www-form-urlencoded'
+    _cw_vs = b'__VIEWSTATE=cwViewStateCanary&__EVENTVALIDATION=y'
+    _cw_get = cwf(cwreq(b'/SetupWizard.aspx/'))
+    _cw_post = cwf(cwreq(b'/SetupWizard.aspx/', b'POST', _cw_vs, _cw_form))
+    ck('http129_get_high_post_critical',
+       [(f.code, f.severity) for f in _cw_get] == [('HTTP-129', 'high')]
+       and [(f.code, f.severity) for f in _cw_post] == [('HTTP-129', 'critical')]
+       and _cw_post[0].evidence.get('wizard_postback') is True
+       and _cw_get[0].evidence.get('sc_default_port') is True
+       and tuple(_cw_post[0].cves) == ('CVE-2024-1709',)
+       and 'cwViewStateCanary' not in json.dumps(_cw_post[0].to_dict(), default=str))
+    ck('http129_near_misses_silent',
+       not cwf(cwreq(b'/SetupWizard.aspx'))                # the page itself (first setup)
+       and not cwf(cwreq(b'/SetupWizard.aspx?x=/'))        # the query is never a carrier
+       and not cwf(cwreq(b'/SetupWizard.aspx%252Fx'))      # decoded once, no boundary
+       and not cwf(cwreq(b'/SetupWizard.aspxx/'))
+       and not cwf(b'GET / HTTP/1.1\r\nHost: sc\r\nReferer: /SetupWizard.aspx/x\r\n\r\n'))
+    ck('http129_encoded_and_prefixed',
+       [f.evidence.get('encoding_evasion')
+        for f in cwf(cwreq(b'/SetupWizard.aspx%2Fx'))] == [True]
+       and [f.severity for f in cwf(cwreq(b'/sc/SETUPWIZARD.ASPX/x'), port=80)] == ['high'])
+    ck('http129_ipv6_parity',
+       [f.severity for f in cwf(cwreq(b'/SetupWizard.aspx/'), src='fd00::9',
+                                dst='fd00::5')] == ['high'])
+    # the real attack on one client -> server pair: the GET, then the POST. The engine
+    # reports both (severity-split dedup slot) and the fold keeps them on two rows.
+    _cw_w = hw.HttpWatch()
+    _cw_a = cwf(cwreq(b'/SetupWizard.aspx/'), _cw_w, 'w1', now=1.0)
+    _cw_b = cwf(cwreq(b'/SetupWizard.aspx/', b'POST', _cw_vs, _cw_form), _cw_w, 'w2',
+                now=2.0)
+    ck('http129_get_post_own_rows',
+       [f.severity for f in _cw_a] == ['high'] and [f.severity for f in _cw_b] == ['critical']
+       and _http_row_key(_cw_a[0], 'c', 's', 8040) != _http_row_key(_cw_b[0], 'c', 's', 8040))
+    _lt_chk = cwreq(b'/LabTech/Agent.aspx')
+    _lt_w = hw.HttpWatch()
+    _lt_1 = cwf(_lt_chk, _lt_w, 'l1', port=80, now=1.0)
+    _lt_1b = cwf(_lt_chk, _lt_w, 'l2', port=80, now=2.0)        # same pair: latched
+    cwf(cwreq(b'/LabTech/Deployment.aspx?InstallerToken=t'), _lt_w, 'l3', port=80, now=3.0)
+    _lt_2 = cwf(cwresp(b'MZ\x90\x00' + b'\x00' * 60), _lt_w, 'l3', port=80, now=3.1,
+                client=False)
+    ck('http130_exposure_once_per_pair',
+       [(f.code, f.severity) for f in _lt_1] == [('HTTP-130', 'high')]
+       and not _lt_1b
+       and _lt_1[0].evidence.get('endpoint_class') == 'agent'
+       and _lt_1[0].evidence.get('default_port') is True
+       and tuple(_lt_1[0].cves) == ('CVE-2025-11492',)
+       and _lt_w.stats.get('automate_cleartext_suppressed', 0) == 2)
+    ck('http130_code_fetch_own_row',
+       [(f.evidence.get('cleartext_code_fetch'), f.evidence.get('code_carrier'))
+        for f in _lt_2] == [(True, 'pe')]
+       and _http_row_key(_lt_1[0], 'c', 's', 80) != _http_row_key(_lt_2[0], 'c', 's', 80))
+    ck('http130_near_misses',
+       not cwf(cwreq(b'/LabTechX/Agent.aspx'), port=80)
+       and not cwf(cwreq(b'/x?p=/LabTech/'), port=80)
+       and [f.evidence.get('endpoint_class')
+            for f in cwf(cwreq(b'/rmm/labtech/other.aspx'), port=80)] == ['unclassified'])
+    ck('http130_ipv6_parity',
+       [f.code for f in cwf(_lt_chk, src='fd00::9', dst='fd00::5', port=80)]
+       == ['HTTP-130'])
+    # CW-A2: a SetupWizard bypass against a server already seen serving Automate agents
+    # in cleartext says so - the takeover lands on the box that scripts the fleet.
+    _x_w = hw.HttpWatch()
+    cwf(_lt_chk, _x_w, 'x1', port=80, now=1.0)
+    ck('http129_same_host_automate',
+       [f.evidence.get('same_host_automate')
+        for f in cwf(cwreq(b'/SetupWizard.aspx/'), _x_w, 'x2', now=2.0)] == [True]
+       and [f.evidence.get('same_host_automate') for f in _cw_get] == [None])
+    # the engine leaves ScreenConnect's on-prem default port out; Ragnar adds it.
+    ck('screenconnect_default_port_included',
+       8040 in _http_ports() and _http_ports('80,8080') == (80, 8080))
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -18224,18 +18382,20 @@ def _http_selftest():
        and _http_verdict([mk('HTTP-103', 'high'), mk('HTTP-105', 'critical')]) == 'attack'
        and _http_verdict([mk('HTTP-103', 'high'), mk('HTTP-040', 'high')])
        == 'credential-exposure'
+       and _http_verdict([mk('HTTP-130', 'high')]) == 'exposure'
+       and _http_verdict([mk('HTTP-130', 'high'), mk('HTTP-129', 'high')]) == 'attack'
        and _http_verdict([mk('HTTP-001', 'warn')]) == 'anomaly'
        and _http_verdict([mk('HTTP-060', 'info')]) == 'observed'
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 78 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
-    # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E); every
-    # attributed CVE is pinned in
-    # the catalog with a score; nothing deferred is also attributed.
+    # catalog shape: 80 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E, the v20
+    # ScreenConnect rule in E and the Automate one in C); every attributed CVE is
+    # pinned in the catalog with a score; nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 78
+       len(hw.FINDING_REGISTRY) == 80
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -18252,7 +18412,9 @@ def _http_selftest():
        _http_normalize({'code': 'HTTP-103', 'severity': 'high',
                         'confidence': 'exact'})['klass'] == 'EXPOSURE'
        and _http_normalize({'code': 'HTTP-105', 'severity': 'critical',
-                            'confidence': 'exact'})['klass'] == 'ATTACK')
+                            'confidence': 'exact'})['klass'] == 'ATTACK'
+       and _http_normalize({'code': 'HTTP-130', 'severity': 'high',
+                            'confidence': 'posture'})['klass'] == 'EXPOSURE')
 
     # the vendored engine's own full suite. Its counters are module
     # globals, so reset them first or a second panel run would accumulate; it
@@ -18392,6 +18554,34 @@ def _http_selftest():
             / TCP(sport=40082, dport=80, flags='PA') / Raw(load=plreq(_pl_sess)),
             Ether(**em) / IPv6(src='fd00::a0', dst='fd00::a1') / IPv6ExtHdrHopByHop()
             / TCP(sport=40083, dport=80, flags='PA') / Raw(load=plreq(_pl_reset)),
+            # v20 ConnectWise, over IPv4: an Automate agent checks in on 80 (its server
+            # states a version), then downloads an installer that is a PE; then a
+            # SetupWizard GET and POST against the same server on ScreenConnect's 8040
+            # (only reachable because the default ports now include it).
+            Ether(**em) / IP(src='192.168.1.61', dst='192.168.1.62')
+            / TCP(sport=40090, dport=80, flags='PA') / Raw(load=_lt_chk),
+            Ether(**em) / IP(src='192.168.1.62', dst='192.168.1.61')
+            / TCP(sport=80, dport=40090, flags='PA') / Raw(load=cwresp(b'2025.8.141')),
+            Ether(**em) / IP(src='192.168.1.61', dst='192.168.1.62')
+            / TCP(sport=40091, dport=80, flags='PA')
+            / Raw(load=cwreq(b'/LabTech/Deployment.aspx?InstallerToken=t')),
+            Ether(**em) / IP(src='192.168.1.62', dst='192.168.1.61')
+            / TCP(sport=80, dport=40091, flags='PA')
+            / Raw(load=cwresp(b'MZ\x90\x00' + b'\x00' * 60)),
+            Ether(**em) / IP(src='192.168.1.63', dst='192.168.1.62')
+            / TCP(sport=40092, dport=8040, flags='PA') / Raw(load=cwreq(b'/SetupWizard.aspx/')),
+            Ether(**em) / IP(src='192.168.1.63', dst='192.168.1.62')
+            / TCP(sport=40093, dport=8040, flags='PA')
+            / Raw(load=cwreq(b'/SetupWizard.aspx/', b'POST', _cw_vs, _cw_form)),
+            # ...and over IPv6 behind a Hop-by-Hop header: a check-in, then an MSI.
+            Ether(**em) / IPv6(src='fd00::b0', dst='fd00::b1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40094, dport=80, flags='PA') / Raw(load=_lt_chk),
+            Ether(**em) / IPv6(src='fd00::b0', dst='fd00::b1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40095, dport=80, flags='PA')
+            / Raw(load=cwreq(b'/LabTech/Deployment.aspx')),
+            Ether(**em) / IPv6(src='fd00::b1', dst='fd00::b0') / IPv6ExtHdrHopByHop()
+            / TCP(sport=80, dport=40095, flags='PA')
+            / Raw(load=cwresp(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1' + b'\x00' * 56)),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -18472,6 +18662,28 @@ def _http_selftest():
             ck('pcap_http086_write_stage_own_row_' + _af_,
                _rows == ['webshell_write', None])           # annotated row sorts first
         ck('pcap_proxylogon_write_stage_counted', rr.get('proxylogon_write_stage') == 2)
+        ck('pcap_http129_screenconnect_default_port',
+           [(f['severity'], f['count'], (f.get('evidence') or {}).get('same_host_automate'))
+            for f in rr.get('findings', [])
+            if f['code'] == 'HTTP-129' and f.get('client') == '192.168.1.63'
+            and f['port'] == 8040 and f['af'] == 'ipv4']
+           == [('critical', 1, True), ('high', 1, True)]
+           and 'cwViewStateCanary' not in json.dumps(rr.get('findings', []), default=str))
+        for _cl_, _af_, _ver_ in (('192.168.1.61', 'ipv4', '2025.8.141'),
+                                  ('fd00::b0', 'ipv6', None)):
+            _rows = [((f.get('evidence') or {}).get('cleartext_code_fetch'),
+                      (f.get('evidence') or {}).get('server_version'))
+                     for f in rr.get('findings', [])
+                     if f['code'] == 'HTTP-130' and f.get('client') == _cl_
+                     and f['af'] == _af_ and f.get('count') == 1]
+            ck('pcap_http130_code_fetch_own_row_' + _af_,
+               _rows == [(True, _ver_), (None, None)])      # the download sorts first
+        _cwr = rr.get('connectwise') or {}
+        ck('pcap_connectwise_reported',
+           _cwr.get('automate_server_count') == 2 and _cwr.get('code_fetch') == 2
+           and _cwr.get('requests_folded') == 2
+           and sorted((s['server'], s['version']) for s in _cwr.get('automate_servers', []))
+           == [('192.168.1.62', '2025.8.141'), ('fd00::b1', None)])
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')
            == [{'site': 'drupal.example', 'server': '[fd00::61]:80', 'major': 11}])

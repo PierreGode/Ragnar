@@ -27,6 +27,7 @@ import json
 import urllib.parse
 import base64
 import binascii
+import ipaddress
 import re
 import sys
 import unicodedata
@@ -330,6 +331,14 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
         _f("HTTP-128", "http_basic_auth_ctl", "E", HIGH, EXACT,
            "Basic credentials whose base64 decodes to bytes carrying a C0/DEL "
            "control character, an RFC 7617 violation no compliant client sends"),
+        _f("HTTP-129", "screenconnect_setupwizard_pathinfo", "E", HIGH, EXACT,
+           "ScreenConnect SetupWizard.aspx reached with PathInfo - the "
+           "setup-filter auth bypass of CVE-2024-1709 (Critical on POST)",
+           ["CVE-2024-1709"]),
+        _f("HTTP-130", "automate_agent_cleartext", "C", HIGH, POSTURE,
+           "ConnectWise Automate agent traffic under /LabTech/ carried in "
+           "cleartext - the enabling condition of CVE-2025-11492",
+           ["CVE-2025-11492"]),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -610,6 +619,65 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "and 7.1.4/7.1.5 with it). No CVSS vector was published. "
                 "HTTP-122 reports the attempt, which is all the wire shows - "
                 "winning the race is not visible.",
+    },
+    "CVE-2024-1709": {
+        "score": 10.0,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "kev": True,
+        "kev_added": "2024-02-22",
+        "kev_due": "2024-02-29",
+        "kev_ransomware": True,
+        "cwe": "CWE-288",
+        "note": "ConnectWise ScreenConnect SetupWizard.aspx authentication "
+                "bypass. The setup filter compared Request.Path against "
+                "'/SetupWizard.aspx' exactly, while ASP.NET serves "
+                "/SetupWizard.aspx/<anything> as the same page with the tail "
+                "carried in PathInfo, so the check missed it and the setup "
+                "wizard opened on an already-configured instance - an "
+                "unauthenticated attacker creates an administrator and "
+                "reaches RCE through an extension. Fixed in ScreenConnect "
+                "23.9.8 (Feb 2024) by testing the resolved handler instead "
+                "of the path string; 23.9.7 and earlier are affected. "
+                "Metadata and KEV membership confirmed against NVD and a "
+                "direct read of CISA's KEV catalog (catalogVersion "
+                "2026.12.04, from cisagov's own repository) on 2026-12-06; "
+                "ScreenConnect is closed, licence-gated and Windows-only "
+                "and was not run. CWE-288 is the CNA's; NVD records "
+                "NVD-CWE-Other. HTTP-129 inverts the fix: no ScreenConnect "
+                "client sends PathInfo on that page, patched or not, so the "
+                "segment boundary the bypass needs is the whole finding.",
+    },
+    "CVE-2025-11492": {
+        "score": 9.6,
+        "vector": "CVSS:3.1/AV:A/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "kev": False,
+        "cwe": "CWE-319",
+        "note": "ConnectWise Automate agent-server communication could be "
+                "configured to use HTTP instead of HTTPS, letting an on-path "
+                "actor intercept, modify or replay agent traffic. Fixed in "
+                "Automate 2025.9 (2025-10-16), which forces agents onto "
+                "HTTPS. Scored 9.6 by the CNA (AV:A/AC:L/S:C); NVD's primary "
+                "is 7.5 (AV:A/AC:H/S:U) - the CNA figure is carried here "
+                "because it reflects the on-path position this detector "
+                "actually observes. Not in CISA's KEV catalog as of "
+                "catalogVersion 2026.12.04 (direct read, 2026-12-06). "
+                "HTTP-130 is an exposure finding, not a vulnerable verdict: "
+                "cleartext /LabTech/ traffic IS the enabling condition, so "
+                "seeing it is the whole claim.",
+    },
+    "CVE-2025-11493": {
+        "score": 8.8,
+        "vector": "CVSS:3.1/AV:A/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": False,
+        "cwe": "CWE-494",
+        "note": "ConnectWise Automate agent downloaded code without an "
+                "integrity check, so an on-path actor could substitute the "
+                "file. Fixed in Automate 2025.9. CNA 8.8 (AV:A); NVD primary "
+                "7.5. Not in CISA's KEV catalog as of catalogVersion "
+                "2026.12.04 (direct read, 2026-12-06). No finding code of "
+                "its own: under TLS it has nothing on the wire at all, and "
+                "the cleartext leg where a substitution would ride is the "
+                "cleartext_code_fetch annotation on HTTP-130.",
     },
     "CVE-2026-41940": {
         "score": 9.8,
@@ -1319,6 +1387,72 @@ DEFERRED_CVES: Dict[str, str] = {
         "collides with real unrendered-template traffic. Struts S2-045 "
         "stacks three fixed conditions set by the victim's own code, which "
         "is why one is in and the other is not."
+    ),
+    # ---- ConnectWise tier (Preflight W). Ten CVEs walked, all OUT; the
+    # grounds are per-CVE, not a blanket vendor verdict.
+    "CVE-2026-84869": (
+        "ScreenConnect client-side flaw (9.9, KEV 2026-09-11). The traffic "
+        "travels over the relay on 8041, a proprietary AES-256 protocol, "
+        "and the server is unaffected - nothing structural is on the wire "
+        "httpwatch can see. Reopens on a published relay-protocol decode "
+        "showing file-transfer actions in cleartext. The SCKit rogue-relay "
+        "activity tied to it is IOC-feed territory (relay domains and IPs), "
+        "not a structural rule."
+    ),
+    "CVE-2024-1708": (
+        "ScreenConnect ZipSlip path traversal (8.4, KEV 2026-04-28, known "
+        "ransomware use). Post-authentication, and the authentication it "
+        "needs is reached through CVE-2024-1709, which HTTP-129 already "
+        "flags on the same server. Detecting it on its own would mean "
+        "inflating upload bodies to inspect archive entry names - a body "
+        "sink this module does not have and a cost that buys nothing the "
+        "1709 finding does not already give an operator. No reopener as a "
+        "rule of its own."
+    ),
+    "CVE-2025-3935": (
+        "ScreenConnect ViewState deserialization (KEV 2025-06-02). The "
+        "ViewState is validly signed with the machine keys the attacker "
+        "already stole, so the request is cryptographically indistinguishable "
+        "from a legitimate one, and the gadget chain inside it is "
+        "attacker-chosen - matching it would be the signature engine this "
+        "module rejects. No reopener."
+    ),
+    "CVE-2026-3564": (
+        "ScreenConnect (9.0). A token forged with the real machine keys is "
+        "byte-for-byte indistinguishable from a legitimate one, so there is "
+        "no zero-FP discriminator. No reopener."
+    ),
+    "CVE-2025-11493": (
+        "Automate agent code download without an integrity check (8.8 CNA). "
+        "No code of its own: under TLS it has nothing on the wire at all, "
+        "and the cleartext leg where a file substitution would ride is the "
+        "cleartext_code_fetch annotation on HTTP-130, which fires on a PE "
+        "or MSI/OLE magic in a /LabTech/ response body."
+    ),
+    "CVE-2026-9089": (
+        "ConnectWise Automate agent (8.8). The same no-integrity-check "
+        "class as CVE-2025-11493: a malicious component looks like any "
+        "other component on the wire. The cleartext leg it would ride is "
+        "already HTTP-130."
+    ),
+    "CVE-2026-6066": (
+        "Automate Solution Center. Disclosure ceiling: the advisory names "
+        "no host, port or path, so there is nothing to key on. Reopens on a "
+        "pre-2026.4 capture naming the connections."
+    ),
+    "CVE-2026-0695": (
+        "ConnectWise Manage/PSA (8.7). Authenticated stored XSS in a "
+        "free-form field, carried over HTTPS. Manage is not in the tier at "
+        "all: every 2025-2026 PSA CVE walked is authenticated, sits in a "
+        "free-form field and travels under TLS."
+    ),
+    "CVE-2026-0696": (
+        "ConnectWise Manage/PSA. A missing HttpOnly flag, visible only in a "
+        "Set-Cookie inside TLS."
+    ),
+    "CVE-2025-7204": (
+        "ConnectWise Manage/PSA. Authenticated information disclosure whose "
+        "requests look like ordinary application traffic."
     ),
     "CVE-2021-27065": (
         "The ProxyLogon post-auth file write (7.8, KEV 2021-11-03). No code "
@@ -2265,6 +2399,11 @@ ATTACK_CODES = frozenset({
     "HTTP-100", "HTTP-101",
     "HTTP-104", "HTTP-105", "HTTP-106", "HTTP-107",
     "HTTP-108",
+    # CW1. CW2 (HTTP-130) is deliberately NOT here: it is an exposure claim
+    # about a server's configuration, and it carries its own 24 h per
+    # (client, server) latch with a request count, because agents check in
+    # constantly and the attack_dedup window is far shorter.
+    "HTTP-129",
 })
 
 # Codes whose claim is about the server, not the request. Rate-limited per
@@ -4067,6 +4206,520 @@ def canonical_uri_path(value: bytes) -> Optional[bytes]:
     if not v.startswith(b"/"):
         v = b"/" + v
     return remove_dot_segments(pct_decode(v))
+
+
+# ---------------------------------------------------------------------------
+# ConnectWise tier (HTTP-129 / HTTP-130): ScreenConnect + Automate
+# ---------------------------------------------------------------------------
+# Preflight W. Two rules and two annotations over one MSP stack, because
+# Automate ships an integrated on-prem ScreenConnect and both run on the same
+# servers. Only two surfaces are ever in view: the ScreenConnect web UI
+# (on-prem default is plain HTTP on 8040) and Automate agent traffic under
+# /LabTech/ over HTTP. The ScreenConnect relay on 8041 is a proprietary
+# AES-256 protocol and everything under TLS is out of view by construction.
+#
+# Neither product was run: both are closed, licence-gated and Windows-only.
+# That is the exact scope of the claim and says nothing about whether the
+# behaviour can be measured elsewhere. CW1's decode parity rests on
+# documented HTTP.sys/ASP.NET behaviour plus the published exploit shapes,
+# cross-checked against .NET's own System.Uri in the xcheck tier.
+
+SCREENCONNECT_WIZARD = b"setupwizard.aspx"
+SCREENCONNECT_DEFAULT_PORT = 8040
+AUTOMATE_SEGMENT = b"labtech"
+AUTOMATE_DEFAULT_PORT = 80
+
+# Endpoint set E. Only these two are verified, from ConnectWise's own agent
+# PowerShell module: it tests a server with /LabTech/Agent.aspx and pulls
+# installers from /LabTech/Deployment.aspx. Everything else a real server
+# serves is labelled 'unclassified' rather than guessed at - the build gate
+# for widening this is the cs-uri-stem column of Solarflere's own Automate
+# IIS logs, which names every live endpoint without decrypting anything.
+AUTOMATE_ENDPOINTS: Dict[bytes, str] = {
+    b"agent.aspx": "agent",
+    b"deployment.aspx": "deployment",
+}
+
+# PE and MSI/OLE container magic, for CW-A1. First bytes of a response body
+# only; nothing in a body is ever logged.
+CODE_MAGIC: Tuple[Tuple[bytes, str], ...] = (
+    (b"MZ", "pe"),
+    (b"\xd0\xcf\x11\xe0", "msi_ole"),
+)
+
+_CW_UNICODE_ESCAPE = re.compile(rb"%u([0-9A-Fa-f]{4})")
+CONNECTWISE_ARMORY_TTL = 7 * 86400.0
+CONNECTWISE_ARMORY_MAX = 4096
+AUTOMATE_DEDUP_WINDOW = 86400.0
+
+
+def cw_unicode_decode(value: bytes) -> bytes:
+    """Resolve IIS %uXXXX escapes. Non-ASCII code points are left alone.
+
+    HTTP.sys accepts this legacy form, and the discriminators both rules key
+    on are ASCII, so only the ASCII range can change a verdict. A code point
+    above 0x7F is encoded back as UTF-8 so the segment keeps its length
+    rather than silently becoming a different string.
+    """
+    if b"%u" not in value and b"%U" not in value:
+        return value
+
+    def sub(m: "re.Match") -> bytes:
+        cp = int(m.group(1), 16)
+        try:
+            return chr(cp).encode("utf-8")
+        except (ValueError, UnicodeEncodeError):      # surrogate halves
+            return m.group(0)
+
+    return _CW_UNICODE_ESCAPE.sub(sub, value)
+
+
+def cw_normalize_path(target: Optional[bytes]) -> Optional[Dict[str, Any]]:
+    """Normalize a request target as a SUPERSET of HTTP.sys and ASP.NET.
+
+    Returns the normalized path, its segments (case-folded, empties
+    dropped) and whether the raw form differed from the normalized one.
+    None when there is nothing usable.
+
+    A superset is the safe direction HERE, and only because both rules key
+    on discriminators no legitimate client ever sends. If ScreenConnect or
+    IIS does not in fact apply one of these decodings, accepting it can
+    only catch an attempt that would have failed - it cannot invent a
+    finding on legitimate traffic. The same latitude would be wrong on a
+    rule whose discriminator appears in ordinary requests.
+
+    Order is load-bearing. %uXXXX and percent-escapes are resolved first,
+    then backslashes fold to '/' (so a decoded %5C separates segments the
+    way HTTP.sys treats it, which canonical_uri_path deliberately does not
+    do because System.Uri folds before decoding). Dot segments resolve
+    before trailing dots and spaces are stripped, so '..' is a dot segment
+    and not an empty one. Decoding runs ONCE: a doubly-encoded %252F stays
+    literal, as it does on the wire.
+    """
+    if target is None:
+        return None
+    raw = target.strip(b" \t")
+    if not raw:
+        return None
+    v = raw
+    # absolute-form (proxy) target or protocol-relative: keep the path
+    m = _SCHEME.match(v)
+    if m and v[m.end():m.end() + 2] == b"//":
+        rest = v[m.end() + 2:]
+        slash = rest.find(b"/")
+        v = rest[slash:] if slash >= 0 else b"/"
+    # No protocol-relative branch. canonical_uri_path has one because it
+    # judges a Referer, which is a URI reference where //host/x names an
+    # authority. The carrier HERE is the request target, and an origin-form
+    # target is a PATH: IIS reads //SetupWizard.aspx// as a path with an
+    # empty leading segment, not as a host, which is why the preflight
+    # lists that shape as a positive.
+    # query and fragment are never carriers for either rule
+    for sep in (b"#", b"?"):
+        i = v.find(sep)
+        if i >= 0:
+            v = v[:i]
+    before_decode = v
+    v = pct_decode(cw_unicode_decode(v))
+    v = v.replace(b"\\", b"/")
+    had_trailing_slash = v.endswith(b"/")
+    segs: List[bytes] = []
+    for seg in v.split(b"/"):
+        if not seg or seg == b".":
+            continue
+        if seg == b"..":
+            if segs:
+                segs.pop()
+            continue
+        # HTTP.sys strips trailing dots and spaces from a segment, which is
+        # why SetupWizard.aspx./x reaches the same handler. It strips the
+        # TRAIL only: SetupWizard.aspx.bak keeps its extension and is a
+        # different file, which is what makes that fixture a negative.
+        segs.append(seg.rstrip(b". ").lower())
+    segs = [sg for sg in segs if sg]
+    norm = b"/" + b"/".join(segs)
+    if had_trailing_slash and len(norm) > 1:
+        norm += b"/"
+    return {
+        "path": norm,
+        "segments": segs,
+        "trailing_slash": had_trailing_slash,
+        # Compared against the PATH as it arrived, not the whole target, so
+        # a query string alone is never reported as an evasion. Case
+        # folding alone is not one either: it is how the server compares.
+        "evasion": norm != before_decode.lower(),
+    }
+
+
+def cw_setupwizard_match(norm: Dict[str, Any]) -> bool:
+    """Is a setupwizard.aspx segment followed by a '/'?
+
+    That slash is the whole discriminator. Before ScreenConnect 23.9.8 the
+    setup filter compared Request.Path against '/SetupWizard.aspx'
+    exactly, while ASP.NET serves /SetupWizard.aspx/<anything> as the same
+    page with the tail in PathInfo - so the check missed it and the wizard
+    opened on an already-configured instance. The fix tests the resolved
+    handler instead of the path string. No ScreenConnect client sends
+    PathInfo on that page, patched or not, which is why a bare trailing
+    slash is enough: Horizon3's PoC was exactly /SetupWizard.aspx/.
+    Any prefix is allowed, since the application can sit in a virtual
+    directory. The attacker owns everything after the slash and this rule
+    never looks at it.
+    """
+    segs = norm["segments"]
+    for i, seg in enumerate(segs):
+        if seg != SCREENCONNECT_WIZARD:
+            continue
+        if segs[i + 1:] or norm["trailing_slash"]:
+            return True
+    return False
+
+
+def cw_automate_match(norm: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Is this Automate agent traffic, and which endpoint class?
+
+    A whole 'labtech' segment at any depth, because Automate can sit under
+    a sub-path. The class is a label only and never gates: an endpoint not
+    in the verified set is 'unclassified', not dropped.
+    """
+    segs = norm["segments"]
+    for i, seg in enumerate(segs):
+        if seg != AUTOMATE_SEGMENT:
+            continue
+        nxt = segs[i + 1] if segs[i + 1:] else b""
+        return {
+            "endpoint_class": AUTOMATE_ENDPOINTS.get(nxt, "unclassified"),
+            "endpoint": nxt.decode("latin-1")[:64],
+            "depth": i,
+        }
+    return None
+
+
+class ConnectWiseArmory:
+    """Per-server table behind CW-A2, the cross-product annotation.
+
+    Keyed by server address alone, canonicalised per RFC 5952 so the same
+    IPv6 server written two ways is one entry. It outlives flows because
+    the two products are seen on different connections: ScreenConnect on
+    8040 and the agents on 80. Annotation only - an empty table can remove
+    context from a finding but never a finding, so nothing here gates.
+    """
+
+    def __init__(self, ttl: float = CONNECTWISE_ARMORY_TTL,
+                 cap: int = CONNECTWISE_ARMORY_MAX) -> None:
+        self.ttl = ttl
+        self.cap = cap
+        self.servers: "OrderedDict[str, Dict[str, float]]" = OrderedDict()
+
+    @staticmethod
+    def key(server: str) -> str:
+        try:
+            return ipaddress.ip_address(server).compressed
+        except ValueError:
+            return server.lower()
+
+    def _mark(self, server: str, what: str, now: float) -> None:
+        k = self.key(server)
+        entry = self.servers.get(k)
+        if entry is None:
+            entry = {}
+            self.servers[k] = entry
+        entry[what] = now
+        self.servers.move_to_end(k)
+        while len(self.servers) > self.cap:
+            self.servers.popitem(last=False)
+
+    def _seen(self, server: str, what: str, now: float) -> bool:
+        entry = self.servers.get(self.key(server))
+        if not entry:
+            return False
+        at = entry.get(what)
+        return at is not None and 0.0 <= now - at <= self.ttl
+
+    def mark_automate(self, server: str, now: float) -> None:
+        self._mark(server, "automate", now)
+
+    def automate_seen(self, server: str, now: float) -> bool:
+        return self._seen(server, "automate", now)
+
+    def mark_screenconnect(self, server: str, now: float) -> None:
+        self._mark(server, "screenconnect", now)
+
+    def mark_version(self, server: str, version: str, now: float) -> None:
+        """Record a version string a server stated about itself.
+
+        A version belongs to the SERVER, not to one request, which is what
+        makes it recordable at all: HTTP-130 fires on a request and a later
+        response cannot amend it, so the version is kept here and carried
+        on that server's next finding. It is stored verbatim and compared
+        against nothing - the mapping between Automate's internal build
+        numbers and 2025.9 is not verified, so a comparison would be a
+        guess dressed as a fact.
+        """
+        k = self.key(server)
+        self._mark(server, "version_at", now)
+        self.servers[k]["version"] = version        # type: ignore[assignment]
+
+    def version_for(self, server: str, now: float) -> Optional[str]:
+        entry = self.servers.get(self.key(server))
+        if not entry:
+            return None
+        at = entry.get("version_at")
+        if at is None or not (0.0 <= now - at <= self.ttl):
+            return None
+        v = entry.get("version")
+        return v if isinstance(v, str) else None
+
+    def screenconnect_seen(self, server: str, now: float) -> bool:
+        return self._seen(server, "screenconnect", now)
+
+
+def check_screenconnect_wizard(msg: ParsedMessage,
+                               peer: Optional[Tuple[str, str, int]] = None,
+                               armory: Optional["ConnectWiseArmory"] = None,
+                               now: float = 0.0,
+                               response_status: Optional[int] = None,
+                               body: bytes = b"",
+                               body_visible: bool = False,
+                               flow_id: Optional[str] = None
+                               ) -> List[Finding]:
+    """HTTP-129 (CW1): the SetupWizard.aspx PathInfo auth bypass.
+
+    High on GET, Critical on POST - a GET opens the wizard, the POST is the
+    step that creates the administrator (the Metasploit module POSTs
+    __VIEWSTATE to /SetupWizard.aspx/).
+    """
+    if msg.kind != "request":
+        return []
+    norm = cw_normalize_path(msg.target)
+    if norm is None or not cw_setupwizard_match(norm):
+        return []
+    method = (msg.method or b"").upper()
+    ev: Dict[str, Any] = {
+        "method": method.decode("latin-1")[:16],
+        "raw_path": (msg.target or b"").decode("latin-1")[:256],
+        "normalized_path": norm["path"].decode("latin-1")[:256],
+    }
+    if peer:
+        ev["client"] = peer[0]
+        ev["server"] = peer[1]
+        ev["server_port"] = peer[2]
+        if peer[2] == SCREENCONNECT_DEFAULT_PORT:
+            ev["sc_default_port"] = True
+        if armory is not None:
+            armory.mark_screenconnect(peer[1], now)
+            if armory.automate_seen(peer[1], now):
+                # CW-A2: the 1709 takeover lands on the box that pushes
+                # scripts to the whole agent fleet. Triage that first.
+                ev["same_host_automate"] = True
+    if norm["evasion"]:
+        ev["encoding_evasion"] = True
+    if method == b"POST":
+        ctype = (msg.get(b"content-type") or b"").lower()
+        if (b"application/x-www-form-urlencoded" in ctype and body_visible
+                and b"__VIEWSTATE" in body):
+            # Presence only. The body is never logged: it carries the
+            # wizard's own state and, on a live attack, credentials.
+            ev["wizard_postback"] = True
+    if response_status is not None:
+        # Recorded, not interpreted. This preflight makes no claim about
+        # what a patched server answers.
+        ev["response_status"] = response_status
+    return [make_finding("HTTP-129", ev,
+                         severity=CRITICAL if method == b"POST" else HIGH,
+                         flow=flow_id)]
+
+
+def check_automate_cleartext(msg: ParsedMessage,
+                             peer: Optional[Tuple[str, str, int]] = None,
+                             armory: Optional["ConnectWiseArmory"] = None,
+                             dedup: Optional["LeakDedup"] = None,
+                             now: float = 0.0,
+                             stats: Optional[Dict[str, int]] = None,
+                             flow_id: Optional[str] = None
+                             ) -> List[Finding]:
+    """HTTP-130 (CW2): Automate agent traffic in cleartext (CVE-2025-11492).
+
+    An EXPOSURE finding, not a vulnerable/not-vulnerable verdict. Being
+    seen in cleartext IS the enabling condition ConnectWise's own bulletin
+    describes - agent communications 'could be configured to use HTTP
+    instead of HTTPS', letting an on-path actor intercept, modify or
+    replay agent-server traffic. Automate 2025.9 forces agents onto HTTPS,
+    so on a current server this only fires for agents that never updated
+    or were left configured for HTTP.
+
+    Only ever called on a cleartext leg: httpwatch sees HTTP/1.x and h2c
+    and nothing else, so observing the request at all is the condition.
+    """
+    if msg.kind != "request":
+        return []
+    norm = cw_normalize_path(msg.target)
+    if norm is None:
+        return []
+    hit = cw_automate_match(norm)
+    if hit is None:
+        return []
+    # Feed the armory before the dedup, so a suppressed request still
+    # records the server for CW-A2. Seeing the prefix is enough; no
+    # finding is needed.
+    if peer and armory is not None:
+        armory.mark_automate(peer[1], now)
+    if peer and dedup is not None:
+        allowed, suppressed = dedup.allow(
+            (f"HTTP-130|{peer[0]}|{peer[1]}", peer[2]), now)
+        if not allowed:
+            if stats is not None:
+                stats["automate_cleartext_suppressed"] = stats.get(
+                    "automate_cleartext_suppressed", 0) + 1
+            return []
+        request_count = suppressed + 1
+    else:
+        request_count = 1
+    ev: Dict[str, Any] = {
+        "endpoint_class": hit["endpoint_class"],
+        "endpoint": hit["endpoint"],
+        "normalized_path": norm["path"].decode("latin-1")[:256],
+        "request_count": request_count,
+        "dedup_window_seconds": (dedup.window if dedup is not None
+                                 else AUTOMATE_DEDUP_WINDOW),
+    }
+    if peer:
+        ev["client"] = peer[0]
+        ev["server"] = peer[1]
+        ev["server_port"] = peer[2]
+        if peer[2] == AUTOMATE_DEFAULT_PORT:
+            ev["default_port"] = True
+        if armory is not None and armory.screenconnect_seen(peer[1], now):
+            ev["same_host_screenconnect"] = True
+        if armory is not None:
+            ver = armory.version_for(peer[1], now)
+            if ver is not None:
+                ev["server_version"] = ver
+    return [make_finding("HTTP-130", ev, flow=flow_id)]
+
+
+def automate_code_response(msg: ParsedMessage, raw: bytes,
+                           req_path_hint: bytes) -> Optional[Dict[str, Any]]:
+    """CW-A1: does a cleartext /LabTech/ response carry code?
+
+    An MZ (PE) or D0 CF 11 E0 (MSI/OLE) magic in the first body bytes, or
+    a Deployment.aspx installer response. This is the leg CVE-2025-11493's
+    file substitution would ride: with no integrity check on what the
+    agent fetches, an on-path actor swaps the bytes. Under TLS that CVE
+    has nothing on the wire at all, which is why it gets no code of its
+    own and rides CW2 as an annotation.
+    """
+    if msg.kind != "response":
+        return None
+    norm = cw_normalize_path(req_path_hint)
+    if norm is None:
+        return None
+    hit = cw_automate_match(norm)
+    if hit is None:
+        return None
+    head = raw[msg.body_offset:msg.body_offset + 8] if msg.body_offset else b""
+    for magic, kind in CODE_MAGIC:
+        if head.startswith(magic):
+            return {"carrier": kind, "endpoint_class": hit["endpoint_class"]}
+    if hit["endpoint_class"] == "deployment":
+        return {"carrier": "deployment_response",
+                "endpoint_class": hit["endpoint_class"]}
+    return None
+
+
+def observe_automate_version(msg: ParsedMessage, raw: bytes,
+                             req_path_hint: bytes,
+                             peer: Optional[Tuple[str, str, int]],
+                             armory: Optional["ConnectWiseArmory"],
+                             now: float) -> None:
+    """Record a bare version string from an Agent.aspx response body.
+
+    Response side, annotation only, and nothing but the version is read:
+    agent payloads carry ConnectWise's own obfuscation and may hold
+    credentials, so no other body byte is touched or logged.
+    """
+    if msg.kind != "response" or not peer or armory is None:
+        return
+    norm = cw_normalize_path(req_path_hint)
+    if norm is None:
+        return
+    hit = cw_automate_match(norm)
+    if hit is None or hit["endpoint_class"] != "agent":
+        return
+    ver = automate_server_version(msg, raw)
+    if ver is not None:
+        armory.mark_version(peer[1], ver, now)
+
+
+def check_automate_code_fetch(msg: ParsedMessage, raw: bytes,
+                              req_path_hint: bytes,
+                              peer: Optional[Tuple[str, str, int]] = None,
+                              armory: Optional["ConnectWiseArmory"] = None,
+                              dedup: Optional["LeakDedup"] = None,
+                              now: float = 0.0,
+                              stats: Optional[Dict[str, int]] = None,
+                              flow_id: Optional[str] = None
+                              ) -> List[Finding]:
+    """CW-A1 on the response leg: HTTP-130 carrying cleartext_code_fetch.
+
+    The annotation belongs on a CW2 finding, and a response cannot amend
+    one already emitted, so the code fetch emits its own HTTP-130 under a
+    SEPARATE latch slot. That separation is deliberate and was the lesson
+    of the ProxyLogon write-stage annotation: a shared slot lets the
+    routine event (an agent checking in, which fires first) swallow the
+    material one. Routine check-ins stay at one finding per pair per 24 h,
+    and a code fetch adds at most one more in the same window.
+    """
+    hit = automate_code_response(msg, raw, req_path_hint)
+    if hit is None:
+        return []
+    norm = cw_normalize_path(req_path_hint)
+    if norm is None:
+        return []
+    if peer and armory is not None:
+        armory.mark_automate(peer[1], now)
+    request_count = 1
+    if peer and dedup is not None:
+        allowed, suppressed = dedup.allow(
+            (f"HTTP-130|code_fetch|{peer[0]}|{peer[1]}", peer[2]), now)
+        if not allowed:
+            if stats is not None:
+                stats["automate_cleartext_suppressed"] = stats.get(
+                    "automate_cleartext_suppressed", 0) + 1
+            return []
+        request_count = suppressed + 1
+    ev: Dict[str, Any] = {
+        "cleartext_code_fetch": True,
+        "code_carrier": hit["carrier"],
+        "endpoint_class": hit["endpoint_class"],
+        "normalized_path": norm["path"].decode("latin-1")[:256],
+        "request_count": request_count,
+        "dedup_window_seconds": (dedup.window if dedup is not None
+                                 else AUTOMATE_DEDUP_WINDOW),
+        "response_status": msg.status,
+    }
+    if peer:
+        ev["client"] = peer[0]
+        ev["server"] = peer[1]
+        ev["server_port"] = peer[2]
+        if peer[2] == AUTOMATE_DEFAULT_PORT:
+            ev["default_port"] = True
+        if armory is not None and armory.screenconnect_seen(peer[1], now):
+            ev["same_host_screenconnect"] = True
+        if armory is not None:
+            ver = armory.version_for(peer[1], now)
+            if ver is not None:
+                ev["server_version"] = ver
+    return [make_finding("HTTP-130", ev, flow=flow_id)]
+
+
+def automate_server_version(msg: ParsedMessage, raw: bytes) -> Optional[str]:
+    """A bare version string in an Agent.aspx response body, or None."""
+    body = raw[msg.body_offset:msg.body_offset + 64] if msg.body_offset else b""
+    text = body.strip().decode("latin-1", "replace")
+    if text and re.fullmatch(r"[0-9]+(\.[0-9]+){1,3}", text):
+        return text
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -11834,9 +12487,28 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           now: float = 0.0,
                           peer: Optional[Tuple[str, str, int]] = None,
                           cpanel_armory: Optional["CpanelArmory"] = None,
+                          connectwise_armory: Optional["ConnectWiseArmory"] = None,
+                          automate_dedup: Optional["LeakDedup"] = None,
                           ) -> List[Finding]:
     """Run every Tier A/B/C rule over one parsed message."""
     findings: List[Finding] = []
+    # ConnectWise tier: CW1 on the request target, CW2 on cleartext
+    # /LabTech/ traffic, CW-A1 on a code-bearing /LabTech/ response. Every
+    # one tolerates peer/armory/dedup being None (the synthetic call sites);
+    # without a peer there is no dedup, which only the live analyzer needs.
+    findings.extend(check_screenconnect_wizard(
+        msg, peer=peer, armory=connectwise_armory, now=now,
+        body=raw[msg.body_offset:] if msg.body_offset else b"",
+        body_visible=bool(msg.body_offset), flow_id=None))
+    findings.extend(check_automate_cleartext(
+        msg, peer=peer, armory=connectwise_armory, dedup=automate_dedup,
+        now=now, stats=stats, flow_id=None))
+    if msg.kind == "response":
+        observe_automate_version(msg, raw, req_path_hint, peer,
+                                 connectwise_armory, now)
+        findings.extend(check_automate_code_fetch(
+            msg, raw, req_path_hint, peer=peer, armory=connectwise_armory,
+            dedup=automate_dedup, now=now, stats=stats, flow_id=None))
     # cPanel tier: observe a /cpsess 307 leak (response side), then run the
     # Basic-auth control-byte rules (request side). Both tolerate peer/armory
     # being None (the synthetic call sites).
@@ -12637,8 +13309,19 @@ class H2ConnectionState:
                  cfg: WatchConfig = WATCH_DEFAULTS,
                  php_cfg: Optional[PhpCookieConfig] = None,
                  buildkit_armory: Optional[BuildkitArmory] = None,
-                 server_key: str = ""):
+                 server_key: str = "",
+                 peer: Optional[Tuple[str, str, int]] = None,
+                 connectwise_armory: Optional["ConnectWiseArmory"] = None,
+                 automate_dedup: Optional["LeakDedup"] = None):
         self.flow_id = flow_id
+        # Carried for the ConnectWise tier: h2c IS a cleartext leg, so CW2
+        # applies there, and without the peer its 24 h per-pair dedup could
+        # not work and an agent fleet would flood. Deliberately NOT passed
+        # to the cPanel rules, whose own preflight asked for no port-based
+        # X1 h2c case; that gap stays exactly as it was recorded.
+        self.peer = peer
+        self.connectwise_armory = connectwise_armory
+        self.automate_dedup = automate_dedup
         self.synced = synced
         if php_cfg is not None:
             cfg = replace(cfg, php=php_cfg)
@@ -12953,6 +13636,21 @@ class H2ConnectionState:
             findings.extend(check_cpanel_basic(
                 _cp_msg, peer=None, armory=None, now=0.0,
                 flow_id=self.flow_id))
+            # ConnectWise tier over decoded h2 headers. Both rules read only
+            # :method and :path, so h2c costs nothing. CW1's wizard_postback
+            # annotation needs a body, which DATA frames never reach, so it
+            # is simply absent here.
+            _cw_msg = ParsedMessage(kind="request")
+            _cw_msg.method = hmap.get(b":method", b"")
+            _cw_msg.target = path
+            _cw_msg.headers = [(n, v) for n, v in headers
+                               if not n.startswith(b":")]
+            findings.extend(check_screenconnect_wizard(
+                _cw_msg, peer=self.peer, armory=self.connectwise_armory,
+                now=0.0, body_visible=False, flow_id=self.flow_id))
+            findings.extend(check_automate_cleartext(
+                _cw_msg, peer=self.peer, armory=self.connectwise_armory,
+                dedup=self.automate_dedup, now=0.0, flow_id=self.flow_id))
             findings.extend(check_tool_markers(
                 list(headers), path, flow_id=self.flow_id))
             findings.extend(check_django_raster_fields(
@@ -13325,6 +14023,11 @@ class HttpWatch:
         # On the analyzer, not the flow, for the same reason as the others.
         self.drupal_armory = DrupalArmory()
         self.cpanel_armory = CpanelArmory()
+        # ConnectWise tier. The armory outlives flows because ScreenConnect
+        # (8040) and the Automate agents (80) are seen on different
+        # connections to the same server, which is what CW-A2 ties together.
+        self.connectwise_armory = ConnectWiseArmory()
+        self.automate_dedup = LeakDedup(AUTOMATE_DEDUP_WINDOW)
         self.attack_dedup = LeakDedup(ATTACK_DEDUP_WINDOW)
         # Tier T: per (code, source, destination) latch, its own window so a
         # scan's thousands of requests collapse to one finding that carries
@@ -13336,6 +14039,7 @@ class HttpWatch:
             "flows": 0, "http1_messages": 0, "h2_frames": 0, "findings": 0,
             "leaks_suppressed": 0, "tierf_inspect_truncated": 0,
             "attacks_suppressed": 0,
+            "automate_cleartext_suppressed": 0,
             "posture_suppressed": 0,
             "tool_markers_suppressed": 0,
             "toolshell_signout_nonallowlisted": 0,
@@ -13361,6 +14065,7 @@ class HttpWatch:
         for k in dead:
             del self.flows[k]
         self.leak_dedup.expire(now)
+        self.automate_dedup.expire(now)
         self.attack_dedup.expire(now)
 
     # -- the feed ---------------------------------------------------------
@@ -13391,7 +14096,10 @@ class HttpWatch:
                 fl.h2 = H2ConnectionState(
                     flow_id, synced=True, cfg=self.cfg,
                     buildkit_armory=self.buildkit_armory,
-                    server_key=docker_server_key(fl.dst, fl.port))
+                    server_key=docker_server_key(fl.dst, fl.port),
+                    peer=(fl.src, fl.dst, fl.port),
+                    connectwise_armory=self.connectwise_armory,
+                    automate_dedup=self.automate_dedup)
                 del d.buf[:len(H2_PREFACE)]
 
         if fl.protocol == "h2c":
@@ -13458,6 +14166,17 @@ class HttpWatch:
             # Annotated repeats are still rate-limited against each other.
             stage = f.evidence.get("proxylogon_stage")
             slot = f"{f.code}|{stage}" if stage else f.code
+            # HTTP-129 splits by severity for the same reason, and the
+            # sealed lab is what caught it: a ScreenConnect attacker sends
+            # GET /SetupWizard.aspx/ (high, the wizard opens) and then
+            # POSTs to it (critical, the administrator is created) from one
+            # client to one server. A shared slot let the high finding
+            # swallow the critical one, so the operator saw the attempt and
+            # not the step that landed. Narrow on purpose: this splits the
+            # ONE code whose severity depends on the request, rather than
+            # changing how every attack-class rule is rate-limited.
+            if f.code == "HTTP-129":
+                slot = f"{slot}|{f.severity}"
             allowed, suppressed = self.attack_dedup.allow(
                 (f"{slot}|{fl.src}|{fl.dst}", fl.port), now)
             if not allowed:
@@ -13647,7 +14366,10 @@ class HttpWatch:
                     fl.h2 = H2ConnectionState(
                         fl.flow_id, synced=True, cfg=self.cfg,
                         buildkit_armory=self.buildkit_armory,
-                        server_key=docker_server_key(fl.dst, fl.port))
+                        server_key=docker_server_key(fl.dst, fl.port),
+                        peer=(fl.src, fl.dst, fl.port),
+                        connectwise_armory=self.connectwise_armory,
+                        automate_dedup=self.automate_dedup)
                     # The preface is NOT stripped here. It usually has
                     # not arrived yet - the client sends it after this 101 -
                     # so _feed_h2 owns it for both orderings.
@@ -13694,7 +14416,9 @@ class HttpWatch:
                         host_hint=fl.last_request_host,
                         req_path_hint=fl.last_request_path, now=now,
                         peer=(fl.src, fl.dst, fl.port),
-                        cpanel_armory=self.cpanel_armory))
+                        cpanel_armory=self.cpanel_armory,
+                        connectwise_armory=self.connectwise_armory,
+                        automate_dedup=self.automate_dedup))
                 break
 
             if not d.head_analysed:
@@ -13711,7 +14435,9 @@ class HttpWatch:
                     host_hint=fl.last_request_host,
                     req_path_hint=fl.last_request_path, now=now,
                     peer=(fl.src, fl.dst, fl.port),
-                    cpanel_armory=self.cpanel_armory)
+                    cpanel_armory=self.cpanel_armory,
+                    connectwise_armory=self.connectwise_armory,
+                    automate_dedup=self.automate_dedup)
                 findings.extend(msg_findings)
                 findings.extend(
                     self._drupal_pathinfo_escalate(fl, msg, msg_findings))

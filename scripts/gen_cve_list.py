@@ -185,7 +185,13 @@ CONTEXT_CVES = {'CVE-2019-6111', 'CVE-2020-11897',
                 # stage (26858 / 27065) is an annotation on HTTP-086 that never changes
                 # its CVE list, and the adapter and card name them only to explain it;
                 # 26857 (UM deserialization) gets no annotation. Named, never detected.
-                'CVE-2021-26857', 'CVE-2021-26858', 'CVE-2021-27065'}
+                'CVE-2021-26857', 'CVE-2021-26858', 'CVE-2021-27065',
+                # HTTP Watch v20: CVE-2025-11493 (Automate agent code download with no
+                # integrity check) stays in DEFERRED_CVES. Its cleartext leg is the
+                # cleartext_code_fetch annotation on HTTP-130, whose CVE list is
+                # CVE-2025-11492 only; the catalog, self-test and adapter name it to
+                # explain that. Named, never detected.
+                'CVE-2025-11493'}
 # Deliberately wrong IDs inside a vendored module's own mutation-test fixtures
 # (ptpwatch v4's README bite list swaps CVE-2024-42861 for this). Never a detection.
 IGNORED_CVES = {'CVE-2024-99999',
@@ -252,7 +258,15 @@ FILE_CONTEXT_CVES = {
                                      # v17: the 2020 vBulletin subWidgets
                                      # tab-panel bypass, asserted as a shape
                                      # HTTP-126 must stay silent on.
-                                     'CVE-2020-17496'},
+                                     'CVE-2020-17496',
+                                     # v20: the ConnectWise CVEs walked and kept
+                                     # out (ScreenConnect, Automate, Manage/PSA),
+                                     # asserted to stay in DEFERRED_CVES.
+                                     'CVE-2024-1708', 'CVE-2025-3935',
+                                     'CVE-2026-3564', 'CVE-2026-84869',
+                                     'CVE-2026-9089', 'CVE-2026-6066',
+                                     'CVE-2026-0695', 'CVE-2026-0696',
+                                     'CVE-2025-7204'},
 }
 # Per-CVE owner overrides where a shared helper names another vendor's CVE.
 CVE_OWNER_OVERRIDE = {'CVE-2021-0254': 'Juniper Guard'}
@@ -271,6 +285,18 @@ NAMES = {
     'CVE-2021-26855': 'ProxyLogon SSRF', 'CVE-2021-26857': 'ProxyLogon UM deserialization',
     'CVE-2021-26858': 'ProxyLogon post-auth file write',
     'CVE-2021-27065': 'ProxyLogon post-auth file write (OAB reset)',
+    'CVE-2024-1709': 'ScreenConnect SetupWizard auth bypass',
+    'CVE-2024-1708': 'ScreenConnect ZipSlip',
+    'CVE-2025-3935': 'ScreenConnect ViewState deserialization',
+    'CVE-2026-84869': 'ScreenConnect client (relay)',
+    'CVE-2026-3564': 'ScreenConnect forged token',
+    'CVE-2025-11492': 'Automate agent traffic in cleartext',
+    'CVE-2025-11493': 'Automate agent code download without integrity check',
+    'CVE-2026-9089': 'Automate agent component without integrity check',
+    'CVE-2026-6066': 'Automate Solution Center',
+    'CVE-2026-0695': 'ConnectWise PSA stored XSS',
+    'CVE-2026-0696': 'ConnectWise PSA cookie without HttpOnly',
+    'CVE-2025-7204': 'ConnectWise PSA information disclosure',
     'CVE-2015-8011': 'lldpd lldp_decode Management Address overflow',
     'CVE-2022-4338': 'Open vSwitch LLDP Auto Attach integer underflow',
     'CVE-2014-9222': 'Misfortune Cookie', 'CVE-2025-41426': 'Liebert RDU101 / IS-UNITY HTTP method overflow',

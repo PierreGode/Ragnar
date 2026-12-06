@@ -14,18 +14,18 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **449 CVEs detected from the wire**, out of **545** distinct CVE IDs named in Ragnar's
-  code. The other 96 are named but not detected: 87 as context, 6 as **active** checks in
+- **451 CVEs detected from the wire**, out of **557** distinct CVE IDs named in Ragnar's
+  code. The other 106 are named but not detected: 97 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
   group, and the generated **[CVE Index](CVE.md)** lists every ID with its detector and status.
-- **70 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
-  18 of them with known ransomware use. 16 more KEV CVEs are named as context.
+- **71 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
+  19 of them with known ransomware use. 19 more KEV CVEs are named as context.
   [CISA KEV coverage](#cisa-kev-coverage) lists them by detector.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
   **CVE-2026-137330** (vBulletin2Shell, a settings value PHP unserializes into an object).
-- **Weighted to the current threat wave:** just over half of the named IDs (275 of 545) are
-  from 2023–2026: 57 from 2023, 70 from 2024, 56 from 2025 and 92 from 2026. Another 134 are
+- **Weighted to the current threat wave:** just over half of the named IDs (287 of 557) are
+  from 2023–2026: 57 from 2023, 72 from 2024, 60 from 2025 and 98 from 2026. Another 134 are
   from 2020–2022 (38 / 53 / 43).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
@@ -34,19 +34,19 @@ behind them is Solarflere's work.
 - **62 self-test suites** check every detector offline; see the end of this page.
 
 _Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 6 December 2026
-(after HTTP Watch v19; KEV catalog 2026.12.04). The index is regenerated with every detector
+(after HTTP Watch v20; KEV catalog 2026.12.04). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
 ### CISA KEV coverage
 
 The KEV CVEs each detector identifies on the wire. † marks known ransomware use. A CVE that
-two watchers detect is listed under both, so the rows add up to more than 69. The generated
+two watchers detect is listed under both, so the rows add up to more than 71. The generated
 list is in the [CVE Index › CISA KEV](CVE.md#cisa-kev).
 
 | Detector | KEV CVEs detected |
 |---|---|
-| HTTP Watch (32) | **Shellshock** CVE-2014-6271 / CVE-2014-6278 / CVE-2014-7169 · **MS15-034** CVE-2015-1635 · HTTP.sys Accept-Encoding CVE-2021-31166 · **HTTP/2 Rapid Reset** CVE-2023-44487 · Struts S2-016 CVE-2013-2251, S2-032 CVE-2016-3081, S2-045 CVE-2017-5638† · **Drupalgeddon 2 / 3** CVE-2018-7600† / CVE-2018-7602† · **ProxyLogon** CVE-2021-26855† · **ProxyShell** CVE-2021-34473† · **ProxyNotShell** CVE-2022-41040† · **Log4Shell** CVE-2021-44228† / CVE-2021-45046† · **Spring4Shell** CVE-2022-22965 · **ToolShell** CVE-2025-49706† · **React2Shell** CVE-2025-55182† · Drupal placeholder-key SQL injection CVE-2026-9082 · Drupal **Fail2Install** CVE-2026-132165 and installer reopen CVE-2026-136716 · WordPress pagename traversal CVE-2026-87902, REST batch desync CVE-2026-63030, `author_exclude` CVE-2026-60137 and upgrade-staging race CVE-2026-119977 · vBulletin `widget_php` render CVE-2019-16759 · cPanel session-file injection CVE-2026-41940† · Apache Axis SOAP Fault CVE-2026-90436 · **PHP2Shell** CVE-2026-109618 / CVE-2026-109619 · **Brotli** block-switch write CVE-2026-111497 |
+| HTTP Watch (33) | **Shellshock** CVE-2014-6271 / CVE-2014-6278 / CVE-2014-7169 · **MS15-034** CVE-2015-1635 · HTTP.sys Accept-Encoding CVE-2021-31166 · **HTTP/2 Rapid Reset** CVE-2023-44487 · Struts S2-016 CVE-2013-2251, S2-032 CVE-2016-3081, S2-045 CVE-2017-5638† · **Drupalgeddon 2 / 3** CVE-2018-7600† / CVE-2018-7602† · **ProxyLogon** CVE-2021-26855† · **ProxyShell** CVE-2021-34473† · **ProxyNotShell** CVE-2022-41040† · **Log4Shell** CVE-2021-44228† / CVE-2021-45046† · **Spring4Shell** CVE-2022-22965 · **ToolShell** CVE-2025-49706† · **React2Shell** CVE-2025-55182† · Drupal placeholder-key SQL injection CVE-2026-9082 · Drupal **Fail2Install** CVE-2026-132165 and installer reopen CVE-2026-136716 · WordPress pagename traversal CVE-2026-87902, REST batch desync CVE-2026-63030, `author_exclude` CVE-2026-60137 and upgrade-staging race CVE-2026-119977 · vBulletin `widget_php` render CVE-2019-16759 · cPanel session-file injection CVE-2026-41940† · ScreenConnect SetupWizard bypass CVE-2024-1709† · Apache Axis SOAP Fault CVE-2026-90436 · **PHP2Shell** CVE-2026-109618 / CVE-2026-109619 · **Brotli** block-switch write CVE-2026-111497 |
 | SNMP Watch (8) | Cisco IOS / IOS XE SNMP RCE CVE-2017-6736 / -6737 / -6738 / -6739 / -6740 / -6742 / -6743 / -6744 |
 | RPC / NetLogon Watch (6) | **Zerologon** CVE-2020-1472† · **PrintNightmare** CVE-2021-1675† / CVE-2021-34527† · **PetitPotam** CVE-2021-36942† · LSA coercion CVE-2022-26925 · HTTP.sys Accept-Encoding CVE-2021-31166 |
 | Juniper Guard (4) | Junos J-Web chain CVE-2023-36844 / CVE-2023-36845 / CVE-2023-36846 / CVE-2023-36847 |
@@ -59,11 +59,14 @@ list is in the [CVE Index › CISA KEV](CVE.md#cisa-kev).
 | LDAP Watch (2) | **Log4Shell** delivery CVE-2021-44228† / CVE-2021-45046† |
 | One each | TLS Watch: **Heartbleed** CVE-2014-0160 · Cert Watch: **CurveBall** CVE-2020-0601 · DNS Watch: **SIGRed** CVE-2020-1350 · FTP Watch: ProFTPD mod_copy CVE-2015-3306 · Telnet Watch: inetutils telnetd auth bypass CVE-2026-24061 · CDP Watch: **CDPwn** CVE-2020-3118 · BFD Watch: Cisco BFD DoS CVE-2018-0155 · APC Guard: **Ripple20** CVE-2020-11899 · Arista Guard: EOS tunnel decapsulation CVE-2026-7473 |
 
-The 16 KEV CVEs named as context only are all in HTTP Watch: the follow-on halves of chains
+The 19 KEV CVEs named as context only are all in HTTP Watch: the follow-on halves of chains
 whose first half it detects (the ProxyLogon steps after its SSRF, CVE-2021-26857,
 CVE-2021-26858 and CVE-2021-27065; the Exchange chain CVE-2021-31207,
-CVE-2021-34523 and CVE-2022-41082, OWASSRF CVE-2022-41080, and the ToolShell
-deserialization CVE-2025-53770), three Struts OGNL bugs whose expression sits in a
+CVE-2021-34523 and CVE-2022-41082, OWASSRF CVE-2022-41080, the ToolShell
+deserialization CVE-2025-53770, and the ScreenConnect ZipSlip CVE-2024-1708†, reached
+only through the CVE-2024-1709 bypass it flags), two more ScreenConnect CVEs with nothing
+distinct on the wire (the ViewState deserialization CVE-2025-3935, signed with stolen
+machine keys, and the client-side CVE-2026-84869 on the encrypted 8041 relay), three Struts OGNL bugs whose expression sits in a
 free-form location (CVE-2017-9791, S2-057 CVE-2018-11776, S2-061 CVE-2020-17530), the
 Confluence OGNL bug CVE-2022-26134, kept as the contrast that defines the Struts gate,
 three N-central CVEs with no published mechanism (CVE-2026-18556, CVE-2026-18577,
@@ -337,6 +340,14 @@ end to end is not evidence of safety.
   whose redirected request resets an OAB virtual directory is marked as the web-shell write
   (CVE-2021-26858 / CVE-2021-27065, CISA KEV), separating a likely compromise from an attempt.
   The two stay context in the index, because the mark rides on the CVE-2021-26855 finding.
+- **ConnectWise,** ScreenConnect and Automate as one stack, since they often share a server: a
+  `SetupWizard.aspx` segment followed by a `/` is the fix for the ScreenConnect setup-wizard
+  takeover inverted (CVE-2024-1709, CISA KEV, known ransomware use; high on the GET that opens
+  the wizard, critical on the POST that creates the administrator), and Automate agent traffic
+  under `/LabTech/` over plain HTTP is the enabling condition of CVE-2025-11492, reported as an
+  exposure once per agent and server per day. A program or installer the agent downloads over
+  plain HTTP gets its own finding, the leg CVE-2025-11493's file swap rides; that CVE stays
+  context, because the finding is filed under CVE-2025-11492.
 
 #### Windows and Active Directory
 
@@ -501,12 +512,12 @@ nothing to the counts above:
 
 ### Named, not detected
 
-87 CVEs are named in detector code as context. The table adds up to 91 because four FRR
+97 CVEs are named in detector code as context. The table adds up to 101 because four FRR
 OSPF CVEs are named by both OSPF Watch and SR-MPLS Watch.
 
 | Detector | Context CVEs | Why they are named |
 |---|---|---|
-| HTTP Watch | 31 | Deferred: no wire discriminator, below the 6.5 bar, or decided by host configuration. The gRPC accept-loop bug with no wire artifact, two gRPC HPACK / `-bin` bugs below the bar, a grpc-js local-API prototype pollution and Netty's `setUri()` library misuse (whose wire effect the generic smuggling rules already catch); Struts OGNL in a free-form location (CVE-2017-9791, S2-057 CVE-2018-11776, S2-061 CVE-2020-17530) and the REST-plugin / open-redirect siblings not walked (S2-017 CVE-2013-2248, S2-033 CVE-2016-3087, S2-037 CVE-2016-4438); the Confluence OGNL contrast (CVE-2022-26134); a PHP session-handler bug decided by host configuration (CVE-2026-115560); the Log4j recursion DoS below the bar (CVE-2021-45105) and the JDBC-appender bug that needs the logging configuration (CVE-2021-44832); the Exchange chain CVEs that arrive with free-form content (CVE-2021-31207, CVE-2021-34523, CVE-2022-41082) and the ProxyLogon steps after the SSRF (CVE-2021-26857, UM deserialization with no fixed grammar; CVE-2021-26858 / CVE-2021-27065, the post-auth file writes, whose OAB-reset stage HTTP-086 marks as an annotation without claiming them), OWASSRF (CVE-2022-41080, a different endpoint) and the ToolShell deserialization half (CVE-2025-53770); four N-central CVEs — the second stage reached only through the bypass HTTP Watch already detects (CVE-2026-86207) and three with no published mechanism (CVE-2026-18556, CVE-2026-18577, CVE-2026-86218); the two BuildKit Leaky Vessels siblings with no wire discriminator (CVE-2024-23651, a cache-mount race, and CVE-2024-23652, a teardown traversal); the GeoDjango VRT SSRF (CVE-2026-87890), which stays out on attacker latitude; and the vBulletin tab-panel bypass (CVE-2020-17496), whose request is also a legitimate site-builder setup. |
+| HTTP Watch | 41 | Deferred: no wire discriminator, below the 6.5 bar, or decided by host configuration. The gRPC accept-loop bug with no wire artifact, two gRPC HPACK / `-bin` bugs below the bar, a grpc-js local-API prototype pollution and Netty's `setUri()` library misuse (whose wire effect the generic smuggling rules already catch); Struts OGNL in a free-form location (CVE-2017-9791, S2-057 CVE-2018-11776, S2-061 CVE-2020-17530) and the REST-plugin / open-redirect siblings not walked (S2-017 CVE-2013-2248, S2-033 CVE-2016-3087, S2-037 CVE-2016-4438); the Confluence OGNL contrast (CVE-2022-26134); a PHP session-handler bug decided by host configuration (CVE-2026-115560); the Log4j recursion DoS below the bar (CVE-2021-45105) and the JDBC-appender bug that needs the logging configuration (CVE-2021-44832); the Exchange chain CVEs that arrive with free-form content (CVE-2021-31207, CVE-2021-34523, CVE-2022-41082) and the ProxyLogon steps after the SSRF (CVE-2021-26857, UM deserialization with no fixed grammar; CVE-2021-26858 / CVE-2021-27065, the post-auth file writes, whose OAB-reset stage HTTP-086 marks as an annotation without claiming them), OWASSRF (CVE-2022-41080, a different endpoint) and the ToolShell deserialization half (CVE-2025-53770); four N-central CVEs — the second stage reached only through the bypass HTTP Watch already detects (CVE-2026-86207) and three with no published mechanism (CVE-2026-18556, CVE-2026-18577, CVE-2026-86218); the two BuildKit Leaky Vessels siblings with no wire discriminator (CVE-2024-23651, a cache-mount race, and CVE-2024-23652, a teardown traversal); the GeoDjango VRT SSRF (CVE-2026-87890), which stays out on attacker latitude; the vBulletin tab-panel bypass (CVE-2020-17496), whose request is also a legitimate site-builder setup; and the ConnectWise CVEs walked and kept out — ScreenConnect's ZipSlip (CVE-2024-1708, post-auth behind the CVE-2024-1709 bypass HTTP Watch already flags), ViewState deserialization and forged tokens signed with stolen machine keys (CVE-2025-3935, CVE-2026-3564), the client bug on the encrypted relay (CVE-2026-84869), Automate's code download without an integrity check (CVE-2025-11493, whose cleartext leg HTTP-130 marks) and its sibling (CVE-2026-9089), the Solution Center advisory that names no host, port or path (CVE-2026-6066), and three ConnectWise Manage (PSA) bugs that are authenticated and travel under TLS (CVE-2026-0695, CVE-2026-0696, CVE-2025-7204). |
 | BGP Path Watch | 14 | Malformed-attribute posture advisories: byte-level parser bugs the text-based watcher cannot reconstruct (the standalone BGP tap does byte-level detection). |
 | OSPF Watch | 12 | Opaque-LSA and ospf6d posture advisories, for the same reason. |
 | SR-MPLS Watch | 10 | `CVE_REFERENCES`: SR-plane CVEs that are disputed, owned by another watcher, or reference-only. |

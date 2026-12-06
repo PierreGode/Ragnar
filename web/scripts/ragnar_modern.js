@@ -12683,8 +12683,8 @@ const _HTTP_VERDICT_STYLE = {
     observed:              ['bg-sky-950/40 border-sky-900 text-sky-300', 'ℹ Informational — h2c in use, a TRACE request or bare-LF line endings'],
     anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
-    exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Docker Engine API exposed — a daemon is answering over cleartext HTTP, which is unauthenticated root on that host'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, cPanel session injection, Shellshock…), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
+    exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Management service exposed in cleartext — a Docker Engine API answering over HTTP (unauthenticated root on that host) or ConnectWise Automate agents talking to their server over HTTP'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, cPanel session injection, ScreenConnect SetupWizard bypass, Shellshock…), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };
@@ -12764,6 +12764,14 @@ async function runHttpWatch() {
         if (d.proxylogon_write_stage) {
             html += `<p class="text-xs text-red-300 mb-2 break-words">Exchange: ${d.proxylogon_write_stage} ProxyLogon finding(s) are the web-shell write stage, an OAB virtual-directory reset sent through the SSRF (CVE-2021-26858 / CVE-2021-27065). If that Exchange server is unpatched, treat it as likely compromised: check its OAB virtual directory settings and look for new .aspx files.</p>`;
         }
+        const cw = d.connectwise || {};
+        if (cw.automate_server_count) {
+            const cl = (cw.automate_servers || []).map(x => escapeHtml(x.server || '') + (x.version ? ' (reports version ' + escapeHtml(x.version) + ')' : '')).join(', ');
+            html += `<p class="text-xs text-amber-300 mb-2 break-words">ConnectWise Automate: ${cw.automate_server_count} server(s) talk to their agents over plain HTTP — ${cl}${cw.automate_server_count > (cw.automate_servers || []).length ? ' …' : ''}. Anyone on the path can read, change or replay that traffic (CVE-2025-11492). Automate 2025.9 and later moves agents to HTTPS: update the server, then any agent still set to HTTP.${cw.requests_folded ? ` ${cw.requests_folded} more agent request(s) were folded in (one finding per agent and server per 24 hours).` : ''}</p>`;
+        }
+        if (cw.code_fetch) {
+            html += `<p class="text-xs text-red-300 mb-2 break-words">ConnectWise Automate: ${cw.code_fetch} agent download(s) of code (an installer or program) went over plain HTTP. Before Automate 2025.9 the agent did not check what it downloaded, so anyone on the path could have swapped it (CVE-2025-11493). Check the hosts of those agents.</p>`;
+        }
         if (d.tool_markers_suppressed) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">AI pentest tools: ${d.tool_markers_suppressed} more request(s) carrying a tool marker already reported were folded in (one finding per tool marker, source and destination per hour).</p>`;
         }
@@ -12792,15 +12800,19 @@ async function runHttpWatch() {
                 const sev = _HTTP_SEV_COLOR[f.severity] || 'text-gray-400';
                 const cves = (f.cves || []).join(', ');
                 const ev = _httpEvidence(f.evidence);
-                const plStage = (f.evidence && f.evidence.proxylogon_stage)
-                    ? '<div class="text-[11px] text-red-300 mt-0.5 break-words">Web-shell write stage: OAB virtual-directory reset through the SSRF (CVE-2021-26858 / CVE-2021-27065)</div>' : '';
+                const fe = f.evidence || {};
+                let rowNote = '';
+                if (fe.proxylogon_stage) rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">Web-shell write stage: OAB virtual-directory reset through the SSRF (CVE-2021-26858 / CVE-2021-27065)</div>';
+                if (fe.cleartext_code_fetch) rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">Code download over plain HTTP: anyone on the path could have swapped it (CVE-2025-11493)</div>';
+                if (fe.same_host_automate) rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">This server also runs ConnectWise Automate in cleartext: a takeover here reaches every agent it manages</div>';
+                if (fe.same_host_screenconnect) rowNote += '<div class="text-[11px] text-amber-300 mt-0.5 break-words">A ScreenConnect SetupWizard bypass (HTTP-129) was also aimed at this server</div>';
                 html += `<tr class="border-t border-slate-800 align-top">
                     <td class="nd-card-head px-2 py-1 font-mono whitespace-nowrap ${sev}" data-label="Code">${escapeHtml(f.code)} <span class="text-gray-500">tier ${escapeHtml(f.tier || '')}</span>${f.count > 1 ? ` <span class="text-gray-500">×${f.count}</span>` : ''}</td>
                     <td class="px-2 py-1 whitespace-nowrap ${sev}" data-label="Severity">${escapeHtml(f.severity)} <span class="text-gray-500">${escapeHtml(f.confidence || '')}</span></td>
                     <td class="px-2 py-1 font-mono text-gray-400 whitespace-nowrap" data-label="Client → server">${escapeHtml(f.client || '')} → ${escapeHtml(f.server || '')}:${escapeHtml(String(f.port || ''))}</td>
                     <td class="px-2 py-1 text-gray-400 whitespace-nowrap" data-label="AF">${escapeHtml(f.af || '')}</td>
                     <td class="px-2 py-1 font-mono text-gray-400 whitespace-nowrap" data-label="CVE">${cves ? escapeHtml(cves) + (f.kev ? ' <span class="text-red-300">KEV</span>' : '') : '—'}</td>
-                    <td class="px-2 py-1 whitespace-normal" style="min-width:14rem" data-label="Finding"><div style="min-width:0;flex:1 1 auto;text-align:left">${escapeHtml(f.summary || f.name || '')}${plStage}${ev ? `<div class="text-[11px] text-gray-400 mt-0.5 break-words">${ev}</div>` : ''}</div></td>
+                    <td class="px-2 py-1 whitespace-normal" style="min-width:14rem" data-label="Finding"><div style="min-width:0;flex:1 1 auto;text-align:left">${escapeHtml(f.summary || f.name || '')}${rowNote}${ev ? `<div class="text-[11px] text-gray-400 mt-0.5 break-words">${ev}</div>` : ''}</div></td>
                 </tr>`;
             });
             html += '</tbody></table></div>';
