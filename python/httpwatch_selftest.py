@@ -9869,5 +9869,218 @@ def test_cpanel_registry():
           and m.get("kev_ransomware") is True)
 
 
+# ---------------------------------------------------------------------------
+# Preflight V: ProxyLogon write-stage annotation on HTTP-086
+# (CVE-2021-26858 / CVE-2021-27065). Annotation only - no code of its own.
+# ---------------------------------------------------------------------------
+_PL_HOST = b"a]@exch01.example.test:444"
+_PL_VER = b"#~1941997017"
+PL_FIXTURES = {
+    # name: (cookie value, parent fires, annotated)
+    "POS1": (_PL_HOST + b"/ecp/DDI/DDIService.svc/SetObject?schema="
+             b"ResetOABVirtualDirectory&msExchEcpCanary=PLACEHOLDER" + _PL_VER,
+             True, True),
+    "POS2": (_PL_HOST + b"/ecp/DDI/DDIService.svc/SetObject?schema="
+             b"resetoabvirtualdirectory&msExchEcpCanary=PLACEHOLDER" + _PL_VER,
+             True, True),
+    "POS3": (_PL_HOST + b"%2Fecp%2FDDI%2FDDIService.svc%2FSetObject%3Fschema"
+             b"%3DResetOABVirtualDirectory%26msExchEcpCanary%3DPLACEHOLDER"
+             b"%23~1941997017", True, True),
+    "NEG1": (_PL_HOST + b"/ecp/proxyLogon.ecp" + _PL_VER, True, False),
+    "NEG2": (_PL_HOST + b"/ecp/DDI/DDIService.svc/SetObject?schema="
+             b"OABVirtualDirectory&msExchEcpCanary=PLACEHOLDER" + _PL_VER,
+             True, False),
+    "NEG4": (_PL_HOST + b"/owa/DDI/DDIService.svc/SetObject?schema="
+             b"ResetOABVirtualDirectory&msExchEcpCanary=PLACEHOLDER" + _PL_VER,
+             True, False),
+}
+PL_RESET_TARGET = (b"/ecp/DDI/DDIService.svc/SetObject?schema="
+                   b"ResetOABVirtualDirectory&msExchEcpCanary=PLACEHOLDER")
+
+
+def _pl_req(cookie=None, target=b"/ecp/y.js", method=b"POST"):
+    h = method + b" " + target + b" HTTP/1.1\r\nHost: exch.example.test\r\n"
+    if cookie is not None:
+        h += b"Cookie: " + cookie + b"\r\n"
+    return h + b"Content-Length: 0\r\n\r\n"
+
+
+def _pl_fire(raw, src="198.51.100.9", dst="203.0.113.5"):
+    w = hw.HttpWatch()
+    return [f for f in w.feed("pl", src, dst, 80, raw, True)
+            if f.code == "HTTP-086"]
+
+
+def _pl_h2(fields):
+    st = hw.H2ConnectionState("plh2", synced=True)
+    blk = b"".join(_hpack_literal(n, v) for n, v in fields)
+    return [f for f in st.feed([hw.H2Frame(len(blk), hw.FRAME_HEADERS,
+                                           hw.FLAG_END_HEADERS, 1, blk)],
+                               from_client=True, now=1.0)
+            if f.code == "HTTP-086"]
+
+
+def test_proxylogon_stage_fixtures():
+    for name, (val, parent, ann) in PL_FIXTURES.items():
+        got = _pl_fire(_pl_req(b"X-BEResource=" + val))
+        check(f"stage {name}: parent HTTP-086 fires", bool(got) == parent)
+        stage = got[0].evidence.get("proxylogon_stage") if got else None
+        check(f"stage {name}: annotated={ann}",
+              (stage == "webshell_write") == ann)
+        if ann and got:
+            e = got[0].evidence
+            check(f"stage {name}: carrier is the embedded back end",
+                  e.get("proxylogon_stage_carrier") == "embedded_backend")
+            check(f"stage {name}: attribution text exact",
+                  e.get("proxylogon_stage_attribution") ==
+                  "CVE-2021-26858/CVE-2021-27065 stage "
+                  "(OAB virtual-directory reset via SSRF)")
+            check(f"stage {name}: severity unchanged",
+                  got[0].severity == hw.CRITICAL
+                  and got[0].confidence == hw.EXACT)
+            check(f"stage {name}: CVE list unchanged",
+                  tuple(got[0].cves) == ("CVE-2021-26855",))
+    # POS3 is the percent-encoded form: the rule's own single decode
+    got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS3"][0]))
+    check("stage POS3: matched on the decoded form",
+          got and got[0].evidence["evaluated_on"] == "percent_decoded")
+    # NEG3: a legitimate admin reset, no injected cookie - nothing at all
+    got = _pl_fire(_pl_req(b"ASP.NET_SessionId=abc; X-BEResource="
+                           b"EXCH01~1942062522", target=PL_RESET_TARGET))
+    check("stage NEG3: legitimate admin reset fires nothing", not got)
+    got = _pl_fire(_pl_req(None, target=PL_RESET_TARGET))
+    check("stage NEG3: no cookie at all fires nothing", not got)
+
+
+def test_proxylogon_stage_outer_and_anon():
+    # outer request-target superset: parent from the cookie, stage from the
+    # outer target, labelled as such
+    got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["NEG1"][0],
+                           target=PL_RESET_TARGET))
+    check("stage outer: annotated on the outer request-target",
+          got and got[0].evidence.get("proxylogon_stage") == "webshell_write")
+    check("stage outer: carrier says outer_target",
+          got and got[0].evidence.get("proxylogon_stage_carrier")
+          == "outer_target")
+    enc = (b"/ecp/DDI/DDIService.svc/SetObject%3Fschema%3DResetOAB"
+           b"VirtualDirectory")
+    got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["NEG1"][0],
+                           target=enc))
+    check("stage outer: one percent-decode of the outer target",
+          got and got[0].evidence.get("proxylogon_stage") == "webshell_write")
+    # the embedded carrier wins when both hold
+    got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS1"][0],
+                           target=PL_RESET_TARGET))
+    check("stage outer: embedded carrier preferred when both match",
+          got and got[0].evidence.get("proxylogon_stage_carrier")
+          == "embedded_backend")
+    # X-AnonResource-Backend is covered by the parent, so by the stage too
+    got = _pl_fire(_pl_req(b"X-AnonResource-Backend="
+                           + PL_FIXTURES["POS1"][0]))
+    check("stage anon cookie: annotated",
+          got and got[0].evidence.get("proxylogon_stage") == "webshell_write")
+    got = _pl_fire(_pl_req(b"X-AnonResource-Backend="
+                           + PL_FIXTURES["NEG2"][0]))
+    check("stage anon cookie: Set stage not annotated",
+          got and "proxylogon_stage" not in got[0].evidence)
+    # one finding, never two
+    got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS1"][0]))
+    check("stage: one HTTP-086 per cookie, no extra finding", len(got) == 1)
+    check("stage: code count unchanged at 78",
+          len(hw.FINDING_REGISTRY) == 78)
+    # IPv6 endpoints, same verdicts
+    for name, (val, parent, ann) in PL_FIXTURES.items():
+        got = _pl_fire(_pl_req(b"X-BEResource=" + val),
+                       src="2001:db8::9", dst="2001:db8::5")
+        stage = got[0].evidence.get("proxylogon_stage") if got else None
+        check(f"stage {name} over IPv6: same verdict",
+              bool(got) == parent and (stage == "webshell_write") == ann)
+
+
+def test_proxylogon_stage_h2c():
+    for name, (val, parent, ann) in PL_FIXTURES.items():
+        got = _pl_h2([(b":method", b"POST"), (b":path", b"/ecp/y.js"),
+                      (b":authority", b"exch.example.test"),
+                      (b"cookie", b"X-BEResource=" + val)])
+        stage = got[0].evidence.get("proxylogon_stage") if got else None
+        check(f"stage {name} h2c: parent={parent} annotated={ann}",
+              bool(got) == parent and (stage == "webshell_write") == ann)
+    got = _pl_h2([(b":method", b"POST"), (b":path", PL_RESET_TARGET),
+                  (b":authority", b"exch.example.test")])
+    check("stage NEG3 h2c: nothing fires", not got)
+    got = _pl_h2([(b":method", b"POST"), (b":path", PL_RESET_TARGET),
+                  (b"cookie", b"X-BEResource=" + PL_FIXTURES["NEG1"][0])])
+    check("stage outer h2c: :path carries the superset",
+          got and got[0].evidence.get("proxylogon_stage_carrier")
+          == "outer_target")
+
+
+def test_proxylogon_stage_matcher_units():
+    L = hw.ps_like
+    for t, p, want in [
+        ("ResetOABVirtualDirectory", "*Reset*VirtualDirectory", True),
+        ("RESETOABVIRTUALDIRECTORY", "*Reset*VirtualDirectory", True),
+        ("ResetOWAVirtualDirectory", "*Reset*VirtualDirectory", True),
+        ("OABVirtualDirectory", "*Reset*VirtualDirectory", False),
+        ("ResetOABVirtualDirectoryX", "*Reset*VirtualDirectory", False),
+        ("", "*", True), ("", "?", False), ("a", "?", True),
+        ("abc", "a[b-c]c", True), ("adc", "a[b-c]c", False),
+        ("a*c", "a`*c", True), ("abc", "a`*c", False),
+        ("", "`", True), ("`", "`", False), ("abc`", "abc`", True),
+        ("abc", "abc`", False),
+    ]:
+        check(f"ps_like({t!r}, {p!r}) == {want}", L(t, p) == want)
+    M = hw.proxylogon_stage_match
+    check("stage match: fragment ends the target",
+          not M(b"/ecp/DDI/DDIService.svc/SetObject#?schema=ResetOAB"
+                b"VirtualDirectory"))
+    check("stage match: schema name case-insensitive",
+          M(b"/ecp/ddi/ddiservice.svc/setobject?SCHEMA=ResetOAB"
+            b"VirtualDirectory"))
+    check("stage match: other parameter carrying the word does not count",
+          not M(b"/ecp/DDI/DDIService.svc/SetObject?x=ResetOAB"
+                b"VirtualDirectory"))
+    check("stage match: no second decode of the schema value",
+          not M(b"/ecp/DDI/DDIService.svc/SetObject?schema=%52esetOAB"
+                b"VirtualDirectory"))
+    check("embedded target: after the first @",
+          hw.proxylogon_embedded_target(b"x@h:444/ecp/a") == b"/ecp/a")
+    check("embedded target: a '/' in the junk before '@' is skipped",
+          hw.proxylogon_embedded_target(b"a/b@h:444/ecp/a") == b"/ecp/a")
+    check("embedded target: none without a path",
+          hw.proxylogon_embedded_target(b"x@h:444") is None)
+    check("CVE-2021-26857 deferred, parent only",
+          "CVE-2021-26857" in hw.DEFERRED_CVES
+          and "signature" in hw.DEFERRED_CVES["CVE-2021-26857"])
+    for cve in ("CVE-2021-26858", "CVE-2021-27065"):
+        check(f"{cve} deferred and names the annotation",
+              "proxylogon_stage" in hw.DEFERRED_CVES.get(cve, ""))
+
+
+def test_proxylogon_stage_survives_dedup():
+    """The real chain from one client to one server: session establishment
+    first, then the write stage. The attack dedup must not swallow the
+    stage (found in the sealed lab), and must still rate-limit repeats."""
+    w = hw.HttpWatch()
+    src, dst = "198.51.100.9", "203.0.113.5"
+
+    def send(val, fid, now):
+        return [f for f in w.feed(fid, src, dst, 80,
+                                  _pl_req(b"X-BEResource=" + val), True,
+                                  now=now) if f.code == "HTTP-086"]
+    a = send(PL_FIXTURES["NEG1"][0], "c1", 1.0)
+    check("dedup: session-establishment HTTP-086 emitted", len(a) == 1)
+    b = send(PL_FIXTURES["POS1"][0], "c2", 2.0)
+    check("dedup: write stage surfaces after an unannotated HTTP-086",
+          len(b) == 1 and b[0].evidence.get("proxylogon_stage")
+          == "webshell_write")
+    c = send(PL_FIXTURES["POS2"][0], "c3", 3.0)
+    check("dedup: a repeated write stage is still rate-limited", not c)
+    d = send(PL_FIXTURES["NEG2"][0], "c4", 4.0)
+    check("dedup: an unannotated repeat is still rate-limited", not d)
+    check("dedup: suppressions counted",
+          w.stats["attacks_suppressed"] >= 2)
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -16982,12 +16982,24 @@ def _http_server_label(key):
     return shown[:80]
 
 
+def _http_row_key(f, src, dst, port):
+    """The row a finding folds into: code, client, server, port - plus the v19
+    ProxyLogon write-stage annotation. In the real chain the unannotated session
+    HTTP-086 (/ecp/proxyLogon.ecp) comes first from the same client to the same
+    server, so folding on the code alone would keep that row's evidence and drop the
+    annotation. The engine gives the annotated finding its own dedup slot for the
+    same reason."""
+    stage = (getattr(f, 'evidence', None) or {}).get('proxylogon_stage')
+    return (f.code, stage, src, dst, port)
+
+
 def _http_analyze(packets, ports):
     """Feed scapy packets (any iterable — a PcapReader streams) through the vendored
     engine. dissect_packet() makes the port + direction decision after dissection
     (dual-stack, extension headers included); feed() classifies each flow by its
     first bytes and returns findings. The same finding on the same client -> server
-    pair is folded into one row with a count. No persistence — pure/testable."""
+    pair is folded into one row with a count (_http_row_key; a ProxyLogon write stage
+    keeps its own row). No persistence — pure/testable."""
     hw = _http_import()
     probe, brotli = _http_brotli()
     watch = hw.HttpWatch(tcp_ports=ports, cfg=hw.WatchConfig(brotli=probe))
@@ -17017,7 +17029,7 @@ def _http_analyze(packets, ports):
         fl = watch.flows.get(d['flow_id'])
         service = fl.service if fl is not None else None
         for f in fs:
-            key = (f.code, d['src'], d['dst'], d['port'])
+            key = _http_row_key(f, d['src'], d['dst'], d['port'])
             row = agg.get(key)
             if row is not None:
                 row['count'] += 1
@@ -17038,17 +17050,24 @@ def _http_analyze(packets, ports):
         if seen['dissected'] % 2000 == 0 and ts is not None:
             watch.expire(ts)
 
+    def _stage(f):
+        return (f.get('evidence') or {}).get('proxylogon_stage')
+
+    # within a code, the write-stage row (likely compromise) comes before the attempt.
     findings = sorted(agg.values(),
-                      key=lambda x: (-_HTTP_SEV_RANK.get(x['severity'], 0), x['code']))
+                      key=lambda x: (-_HTTP_SEV_RANK.get(x['severity'], 0), x['code'],
+                                     not _stage(x)))
     st = watch.stats
     traffic = bool(st.get('http1_messages') or st.get('h2_frames'))
     verdict = _http_verdict(findings, traffic)
     by_sev = {s: sum(1 for f in findings if f['severity'] == s)
               for s in ('critical', 'high', 'warn', 'info')}
     if findings:
-        reasons = ['%s %s %s (%s → %s port %s)%s' % (
+        reasons = ['%s %s %s (%s → %s port %s)%s%s' % (
             f['severity'], f['code'], f['summary'], f['client'], f['server'],
-            f['port'], (' ×%d' % f['count']) if f['count'] > 1 else '')
+            f['port'], (' ×%d' % f['count']) if f['count'] > 1 else '',
+            (' — webshell write stage: OAB virtual-directory reset through the SSRF '
+             '(CVE-2021-26858 / CVE-2021-27065)') if _stage(f) else '')
             for f in findings[:8]]
     elif traffic:
         reasons = ['Cleartext HTTP observed (%d flow(s), %d HTTP/1 message(s), %d h2 '
@@ -17120,6 +17139,10 @@ def _http_analyze(packets, ports):
             'php_scalar_record_shape': int(st.get('php_scalar_record_shape', 0)),
             'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
             'docker': docker, 'buildkit': buildkit, 'drupal': drupal,
+            # v19: HTTP-086 findings marked as the ProxyLogon webshell write stage (the OAB
+            # virtual-directory reset sent through the SSRF), over all rows. The engine
+            # reports a repeat on one client -> server pair at most once per 5 minutes.
+            'proxylogon_write_stage': sum(f['count'] for f in findings if _stage(f)),
             # v13 tier T: each AI pentest-tool marker reports once per (code, source,
             # destination) per hour; the rest of a scan's requests are counted here.
             'tool_markers_suppressed': int(st.get('tool_markers_suppressed', 0)),
@@ -17247,8 +17270,9 @@ def _http_selftest():
     v8 AD CS ESC8 rules, the v9 Docker Engine API tier (including the default
     ports that let it see 2375/4243), the v10 BuildKit gateway entitlement
     bypass, the v13 AI pentest-tool markers and GeoDjango raster write, the
-    v14 Drupal tier and httpoxy, the v16 WordPress tier, the v17 vBulletin tier and the
-    v18 cPanel / Basic-auth control-byte rules (with the cPanel default ports), each
+    v14 Drupal tier and httpoxy, the v16 WordPress tier, the v17 vBulletin tier, the
+    v18 cPanel / Basic-auth control-byte rules (with the cPanel default ports) and the
+    v19 ProxyLogon write-stage annotation (kept on its own row), each
     with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
@@ -18108,6 +18132,61 @@ def _http_selftest():
     ck('cpanel_default_ports_included',
        set(hw.CPANEL_PORTS) <= set(_http_ports()) and _http_ports('80,8080') == (80, 8080))
 
+    # v19 ProxyLogon write stage: an annotation on HTTP-086, not a code. When the request
+    # redirected through the SSRF is the OAB virtual-directory reset (ECP SetObject with a
+    # schema -like '*Reset*VirtualDirectory'), the finding says it is the CVE-2021-26858 /
+    # CVE-2021-27065 webshell write, not just an attempt. Severity and CVE list unchanged.
+    _pl_h = b'a]@exch01.example.test:444'
+    _pl_v = b'#~1941997017'
+    _pl_ddi = b'/ecp/DDI/DDIService.svc/SetObject?schema='
+    _pl_sess = _pl_h + b'/ecp/proxyLogon.ecp' + _pl_v
+    _pl_reset = _pl_h + _pl_ddi + b'ResetOABVirtualDirectory&msExchEcpCanary=P' + _pl_v
+
+    def plreq(cookie, target=b'/ecp/y.js'):
+        return (b'POST ' + target + b' HTTP/1.1\r\nHost: exch.example\r\nCookie: '
+                b'X-BEResource=' + cookie + b'\r\nContent-Length: 0\r\n\r\n')
+
+    def pl86(raw, w=None, fid='pl', src='10.0.0.9', dst='10.0.0.5', now=1.0):
+        w = w or hw.HttpWatch()
+        return [f for f in w.feed(fid, src, dst, 80, raw, True, now=now)
+                if f.code == 'HTTP-086']
+
+    def plstage(fs):
+        return [f.evidence.get('proxylogon_stage') for f in fs]
+    _pl_r = pl86(plreq(_pl_reset))
+    ck('http086_write_stage_annotated',
+       plstage(_pl_r) == ['webshell_write']
+       and _pl_r[0].evidence.get('proxylogon_stage_carrier') == 'embedded_backend'
+       and _pl_r[0].severity == 'critical'
+       and tuple(_pl_r[0].cves) == ('CVE-2021-26855',))
+    ck('http086_write_stage_near_misses_plain',
+       plstage(pl86(plreq(_pl_sess))) == [None]               # session establishment
+       and plstage(pl86(plreq(_pl_h + _pl_ddi + b'SetOABVirtualDirectory' + _pl_v))) == [None]
+       and plstage(pl86(plreq(_pl_h + _pl_ddi + b'OABVirtualDirectory' + _pl_v))) == [None]
+       and plstage(pl86(plreq(_pl_h + b'/owa/DDI/DDIService.svc/SetObject?schema='
+                              b'ResetOABVirtualDirectory' + _pl_v))) == [None])
+    # an administrator resetting the OAB directory in ECP sends the same request with a
+    # well-formed back-end cookie: no HTTP-086, so no annotation either.
+    ck('http086_write_stage_never_alone',
+       not pl86(plreq(b'exch01.example.test~1941997017',
+                      target=_pl_ddi + b'ResetOABVirtualDirectory')))
+    ck('http086_write_stage_outer_target',
+       [(f.evidence.get('proxylogon_stage'), f.evidence.get('proxylogon_stage_carrier'))
+        for f in pl86(plreq(_pl_h + _pl_v, target=_pl_ddi + b'ResetOABVirtualDirectory'))]
+       == [('webshell_write', 'outer_target')])
+    ck('http086_write_stage_ipv6_parity',
+       plstage(pl86(plreq(_pl_reset), src='fd00::9', dst='fd00::5')) == ['webshell_write'])
+    # the real chain on one client -> server pair: both findings reach the adapter, and
+    # the fold keeps the annotated one on its own row; repeats of either still fold.
+    _pl_w = hw.HttpWatch()
+    _pl_a = pl86(plreq(_pl_sess), _pl_w, 'c1', now=1.0)
+    _pl_b = pl86(plreq(_pl_reset), _pl_w, 'c2', now=2.0)
+    ck('http086_write_stage_own_row',
+       len(_pl_a) == 1 and plstage(_pl_b) == ['webshell_write']
+       and _http_row_key(_pl_a[0], 'c', 's', 80) != _http_row_key(_pl_b[0], 'c', 's', 80)
+       and _http_row_key(_pl_b[0], 'c', 's', 80)
+       == _http_row_key(pl86(plreq(_pl_reset))[0], 'c', 's', 80))
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -18302,6 +18381,17 @@ def _http_selftest():
             / TCP(sport=40071, dport=80, flags='PA')
             / Raw(load=b'GET /login/ HTTP/1.1\r\nHost: cp\r\nAuthorization: Basic '
                        + _b64c.b64encode(_cp_inj) + b'\r\nCookie: cpsession=x\r\n\r\n'),
+            # v19: the ProxyLogon chain on one client -> server pair, each request on its
+            # own connection: session establishment, then the OAB reset (write stage).
+            # Over IPv4, and over IPv6 behind a Hop-by-Hop header.
+            Ether(**em) / IP(src='192.168.1.59', dst='192.168.1.60')
+            / TCP(sport=40080, dport=80, flags='PA') / Raw(load=plreq(_pl_sess)),
+            Ether(**em) / IP(src='192.168.1.59', dst='192.168.1.60')
+            / TCP(sport=40081, dport=80, flags='PA') / Raw(load=plreq(_pl_reset)),
+            Ether(**em) / IPv6(src='fd00::a0', dst='fd00::a1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40082, dport=80, flags='PA') / Raw(load=plreq(_pl_sess)),
+            Ether(**em) / IPv6(src='fd00::a0', dst='fd00::a1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40083, dport=80, flags='PA') / Raw(load=plreq(_pl_reset)),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -18374,6 +18464,14 @@ def _http_selftest():
            any(f['code'] == 'HTTP-127' and f['af'] == 'ipv6'
                for f in rr.get('findings', []))
            and 'S3cretPw' not in json.dumps(rr.get('findings', []), default=str))
+        for _cl_, _af_ in (('192.168.1.59', 'ipv4'), ('fd00::a0', 'ipv6')):
+            _rows = [(f.get('evidence') or {}).get('proxylogon_stage')
+                     for f in rr.get('findings', [])
+                     if f['code'] == 'HTTP-086' and f.get('client') == _cl_
+                     and f['af'] == _af_ and f.get('count') == 1]
+            ck('pcap_http086_write_stage_own_row_' + _af_,
+               _rows == ['webshell_write', None])           # annotated row sorts first
+        ck('pcap_proxylogon_write_stage_counted', rr.get('proxylogon_write_stage') == 2)
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')
            == [{'site': 'drupal.example', 'server': '[fd00::61]:80', 'major': 11}])

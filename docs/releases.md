@@ -2,6 +2,19 @@
 
 ## Releases
 
+### 2026-12-06
+
+#### feat(net): HTTP Watch v19 — ProxyLogon web-shell write stage on HTTP-086, and the *Shell family coverage graphic
+*branch `feature/http-watch-v19`*
+
+- **HTTP Watch v19** (engine re-vendored, still 78 codes). A ProxyLogon finding (`HTTP-086`, CVE-2021-26855) now says when the request sent through the SSRF is the **web-shell write stage**: an OAB virtual-directory reset (`/ecp/DDI/DDIService.svc/SetObject` with a `schema` PowerShell `-like '*Reset*VirtualDirectory'`), the step of CVE-2021-26858 / CVE-2021-27065 (CISA KEV) that Microsoft's own `Test-ProxyLogon.ps1` looks for in Exchange's logs. It is an annotation, not a code: it rides only on an HTTP-086 that already fired and changes neither severity nor the CVE list. An administrator's own reset in ECP is not flagged. CVE-2021-26857 (UM deserialization) is named as deferred, with no annotation.
+- **Integration fix: the write stage gets its own row.** The real chain sends the unannotated session request (`/ecp/proxyLogon.ecp`) first, from the same client to the same server. The engine gives the annotated finding its own dedup slot, but Ragnar's fold still merged findings by code, client, server and port, so the card showed one HTTP-086 ×2 without the annotation (reproduced over IPv4 and IPv6). The fold now keys on the stage too, the annotated row sorts first, and the result carries `proxylogon_write_stage`. The card shows a red line telling you what to check on the Exchange server.
+- **HTTP Watch card on phones:** the Finding cell's summary, notes and evidence now stack in one column. Before, each sat in its own narrow column beside the label, so a long summary wrapped one letter per line.
+- **\*Shell family coverage** graphic in nettools.md, under the module visibility matrix. It shows 21 named remote-code-execution families Ragnar detects on the wire, with 32 CVEs between them and 14 families on CISA KEV. This is the corrected render: 31 of the 32 are detected directly, and ToolShell's CVE-2025-53770 is reached through the bypass HTTP Watch flags. Every row's KEV marking matches the CISA catalog. Replaces #1140.
+- **CVE index 543 / 449 → 545 / 449** (named / detected). CVE-2021-26857 and CVE-2021-26858 are named for the first time, as context, like CVE-2021-27065. The generator marked all three "detected" from their mentions, so they are now in its context list. ProxyLogon names were added for the four CVEs. KEV: 70 detected, 16 named as context (catalog 2026.12.04, unchanged).
+- **Validation:** vendored self-test 3702/3702; conformance 987/987; dual-stack parity 776/776; cross-check 1665/1665 with 21 environment skips; bite **368/368**; pwsh oracle 26 checks; adapter HTTP suite 158 → 167 with six mutations caught; 62 Detector Self-Test suites green; live loopback chain check passes.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [nettools.md › \*Shell family coverage](nettools.md#shell-family-coverage), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-05
 
 #### feat(net): HTTP Watch v18 — cPanel Basic-auth session injection (CVE-2026-41940) and Basic-auth control bytes
