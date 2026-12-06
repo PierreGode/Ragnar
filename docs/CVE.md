@@ -10,12 +10,12 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **545** distinct CVE IDs
-- **449** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
-- **87** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
+- **557** distinct CVE IDs
+- **451** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **97** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- **70** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **18** of them with known ransomware use; 16 more KEV CVEs are named but not detected (catalog version 2026.12.04)
+- **71** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **19** of them with known ransomware use; 19 more KEV CVEs are named but not detected (catalog version 2026.12.04)
 - Range **CVE-1999-0113** → **CVE-2026-137330**
 
 | Year | CVEs |
@@ -41,9 +41,9 @@ detector works is in [nettools.md](nettools.md).
 | 2021 | 53 |
 | 2022 | 43 |
 | 2023 | 57 |
-| 2024 | 70 |
-| 2025 | 56 |
-| 2026 | 92 |
+| 2024 | 72 |
+| 2025 | 60 |
+| 2026 | 98 |
 
 ## By detector
 
@@ -69,7 +69,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 | 41 | 1 |
 | EIGRP Watch | 3 | 3 | 0 |
 | FTP Watch | 3 | 3 | 1 |
-| HTTP Watch | 97 | 64 | 32 |
+| HTTP Watch | 109 | 66 | 33 |
 | ICMP Watch | 3 | 3 | 0 |
 | IGMP / MLD Watch | 3 | 3 | 0 |
 | IPsec / IKE Watch | 5 | 5 | 0 |
@@ -167,7 +167,10 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2023-36846](https://nvd.nist.gov/vuln/detail/CVE-2023-36846) |  | detected |  | Juniper Guard |
 | [CVE-2023-36847](https://nvd.nist.gov/vuln/detail/CVE-2023-36847) |  | detected |  | Juniper Guard |
 | [CVE-2023-44487](https://nvd.nist.gov/vuln/detail/CVE-2023-44487) | HTTP/2 Rapid Reset | detected |  | HTTP Watch |
+| [CVE-2024-1708](https://nvd.nist.gov/vuln/detail/CVE-2024-1708) | ScreenConnect ZipSlip | context only | yes | HTTP Watch |
+| [CVE-2024-1709](https://nvd.nist.gov/vuln/detail/CVE-2024-1709) | ScreenConnect SetupWizard auth bypass | detected | yes | HTTP Watch |
 | [CVE-2024-20399](https://nvd.nist.gov/vuln/detail/CVE-2024-20399) |  | detected |  | Cisco Guard |
+| [CVE-2025-3935](https://nvd.nist.gov/vuln/detail/CVE-2025-3935) | ScreenConnect ViewState deserialization | context only |  | HTTP Watch |
 | [CVE-2025-20352](https://nvd.nist.gov/vuln/detail/CVE-2025-20352) |  | detected |  | Cisco Guard |
 | [CVE-2025-33073](https://nvd.nist.gov/vuln/detail/CVE-2025-33073) | SMB reflective relay | detected |  | SMB / Kerberos Watch |
 | [CVE-2025-49706](https://nvd.nist.gov/vuln/detail/CVE-2025-49706) |  | detected | yes | HTTP Watch |
@@ -182,6 +185,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-41940](https://nvd.nist.gov/vuln/detail/CVE-2026-41940) | cPanel Basic-auth session-file injection | detected | yes | HTTP Watch |
 | [CVE-2026-60137](https://nvd.nist.gov/vuln/detail/CVE-2026-60137) | WordPress author_exclude SQLi (wp2shell chain) | detected |  | HTTP Watch |
 | [CVE-2026-63030](https://nvd.nist.gov/vuln/detail/CVE-2026-63030) | WordPress REST batch desync (wp2shell) | detected |  | HTTP Watch |
+| [CVE-2026-84869](https://nvd.nist.gov/vuln/detail/CVE-2026-84869) | ScreenConnect client (relay) | context only |  | HTTP Watch |
 | [CVE-2026-86060](https://nvd.nist.gov/vuln/detail/CVE-2026-86060) | MikroTrick username escalation (RouterOS) | detected |  | MikroTik Guard |
 | [CVE-2026-86218](https://nvd.nist.gov/vuln/detail/CVE-2026-86218) |  | context only |  | HTTP Watch |
 | [CVE-2026-87902](https://nvd.nist.gov/vuln/detail/CVE-2026-87902) | WordPress pagename template traversal | detected |  | HTTP Watch |
@@ -526,6 +530,8 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2023-50387](https://nvd.nist.gov/vuln/detail/CVE-2023-50387) | KeyTrap | detected |  | DNS Doctor (active), DNS Watch | — |
 | [CVE-2023-50868](https://nvd.nist.gov/vuln/detail/CVE-2023-50868) | NSEC3 CPU exhaustion | detected |  | DNS Doctor (active), DNS Watch | — |
 | [CVE-2023-51713](https://nvd.nist.gov/vuln/detail/CVE-2023-51713) | ProFTPD make_ftp_cmd OOB read | detected |  | FTP Watch | — |
+| [CVE-2024-1708](https://nvd.nist.gov/vuln/detail/CVE-2024-1708) | ScreenConnect ZipSlip | context only | yes (ransomware) | HTTP Watch | — |
+| [CVE-2024-1709](https://nvd.nist.gov/vuln/detail/CVE-2024-1709) | ScreenConnect SetupWizard auth bypass | detected | yes (ransomware) | HTTP Watch | — |
 | [CVE-2024-3596](https://nvd.nist.gov/vuln/detail/CVE-2024-3596) | BlastRADIUS | detected |  | Arista Guard, RADIUS Watch, network_diagnostics | — |
 | [CVE-2024-3661](https://nvd.nist.gov/vuln/detail/CVE-2024-3661) | TunnelVision | detected |  | DHCP Guardian | — |
 | [CVE-2024-5872](https://nvd.nist.gov/vuln/detail/CVE-2024-5872) |  | detected |  | Arista Guard | — |
@@ -600,11 +606,15 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2025-0936](https://nvd.nist.gov/vuln/detail/CVE-2025-0936) |  | detected |  | Arista Guard | — |
 | [CVE-2025-1259](https://nvd.nist.gov/vuln/detail/CVE-2025-1259) |  | detected |  | Arista Guard | — |
 | [CVE-2025-1260](https://nvd.nist.gov/vuln/detail/CVE-2025-1260) |  | detected |  | Arista Guard | — |
+| [CVE-2025-3935](https://nvd.nist.gov/vuln/detail/CVE-2025-3935) | ScreenConnect ViewState deserialization | context only | yes | HTTP Watch | — |
 | [CVE-2025-5089](https://nvd.nist.gov/vuln/detail/CVE-2025-5089) |  | detected |  | Arista Guard | — |
+| [CVE-2025-7204](https://nvd.nist.gov/vuln/detail/CVE-2025-7204) | ConnectWise PSA information disclosure | context only |  | HTTP Watch | — |
 | [CVE-2025-8677](https://nvd.nist.gov/vuln/detail/CVE-2025-8677) |  | detected |  | DNS Watch | — |
 | [CVE-2025-8872](https://nvd.nist.gov/vuln/detail/CVE-2025-8872) | Arista EOS OSPFv3 DoS | detected |  | Arista Guard | OSPF Watch |
 | [CVE-2025-8873](https://nvd.nist.gov/vuln/detail/CVE-2025-8873) |  | detected |  | Arista Guard | — |
 | [CVE-2025-10948](https://nvd.nist.gov/vuln/detail/CVE-2025-10948) |  | detected |  | MikroTik Guard | — |
+| [CVE-2025-11492](https://nvd.nist.gov/vuln/detail/CVE-2025-11492) | Automate agent traffic in cleartext | detected |  | HTTP Watch | — |
+| [CVE-2025-11493](https://nvd.nist.gov/vuln/detail/CVE-2025-11493) | Automate agent code download without integrity check | context only |  | HTTP Watch | — |
 | [CVE-2025-20111](https://nvd.nist.gov/vuln/detail/CVE-2025-20111) | NX-OS health-monitor frame DoS | detected |  | Cisco Guard | — |
 | [CVE-2025-20154](https://nvd.nist.gov/vuln/detail/CVE-2025-20154) | TWAMP server OOB array-access reload | detected |  | Cisco Guard | — |
 | [CVE-2025-20164](https://nvd.nist.gov/vuln/detail/CVE-2025-20164) |  | detected |  | Cisco Guard | — |
@@ -652,14 +662,19 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2025-61481](https://nvd.nist.gov/vuln/detail/CVE-2025-61481) |  | detected |  | MikroTik Guard | — |
 | [CVE-2025-66478](https://nvd.nist.gov/vuln/detail/CVE-2025-66478) |  | detected |  | HTTP Watch | — |
 | [CVE-2025-68615](https://nvd.nist.gov/vuln/detail/CVE-2025-68615) | snmptrapd overflow | detected |  | SNMP Watch | — |
+| [CVE-2026-0695](https://nvd.nist.gov/vuln/detail/CVE-2026-0695) | ConnectWise PSA stored XSS | context only |  | HTTP Watch | — |
+| [CVE-2026-0696](https://nvd.nist.gov/vuln/detail/CVE-2026-0696) | ConnectWise PSA cookie without HttpOnly | context only |  | HTTP Watch | — |
 | [CVE-2026-2291](https://nvd.nist.gov/vuln/detail/CVE-2026-2291) |  | detected |  | DNS Watch | — |
 | [CVE-2026-2332](https://nvd.nist.gov/vuln/detail/CVE-2026-2332) |  | detected |  | HTTP Watch | — |
+| [CVE-2026-3564](https://nvd.nist.gov/vuln/detail/CVE-2026-3564) | ScreenConnect forged token | context only |  | HTTP Watch | — |
 | [CVE-2026-4890](https://nvd.nist.gov/vuln/detail/CVE-2026-4890) |  | detected |  | DNS Watch | — |
 | [CVE-2026-4891](https://nvd.nist.gov/vuln/detail/CVE-2026-4891) |  | detected |  | DNS Watch | — |
 | [CVE-2026-5172](https://nvd.nist.gov/vuln/detail/CVE-2026-5172) |  | detected |  | DNS Watch | — |
+| [CVE-2026-6066](https://nvd.nist.gov/vuln/detail/CVE-2026-6066) | Automate Solution Center | context only |  | HTTP Watch | — |
 | [CVE-2026-7473](https://nvd.nist.gov/vuln/detail/CVE-2026-7473) |  | detected | yes | Arista Guard | — |
 | [CVE-2026-7668](https://nvd.nist.gov/vuln/detail/CVE-2026-7668) |  | detected |  | MikroTik Guard | — |
 | [CVE-2026-9082](https://nvd.nist.gov/vuln/detail/CVE-2026-9082) | Drupal JSON:API placeholder-key SQLi | detected | yes | HTTP Watch | — |
+| [CVE-2026-9089](https://nvd.nist.gov/vuln/detail/CVE-2026-9089) | Automate agent component without integrity check | context only |  | HTTP Watch | — |
 | [CVE-2026-10723](https://nvd.nist.gov/vuln/detail/CVE-2026-10723) |  | detected |  | DNS Watch | — |
 | [CVE-2026-11705](https://nvd.nist.gov/vuln/detail/CVE-2026-11705) |  | detected |  | Arista Guard | — |
 | [CVE-2026-11721](https://nvd.nist.gov/vuln/detail/CVE-2026-11721) |  | detected |  | DNS Watch | — |
@@ -721,6 +736,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-81642](https://nvd.nist.gov/vuln/detail/CVE-2026-81642) | DNS compression-pointer loop | detected |  | DNS Watch | — |
 | [CVE-2026-81736](https://nvd.nist.gov/vuln/detail/CVE-2026-81736) |  | detected |  | DNS Watch | — |
 | [CVE-2026-84411](https://nvd.nist.gov/vuln/detail/CVE-2026-84411) |  | detected |  | MikroTik Guard | — |
+| [CVE-2026-84869](https://nvd.nist.gov/vuln/detail/CVE-2026-84869) | ScreenConnect client (relay) | context only | yes | HTTP Watch | — |
 | [CVE-2026-86060](https://nvd.nist.gov/vuln/detail/CVE-2026-86060) | MikroTrick username escalation (RouterOS) | detected | yes | MikroTik Guard | — |
 | [CVE-2026-86206](https://nvd.nist.gov/vuln/detail/CVE-2026-86206) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-86207](https://nvd.nist.gov/vuln/detail/CVE-2026-86207) |  | context only |  | HTTP Watch | — |

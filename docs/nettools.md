@@ -780,7 +780,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v19). **78 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v20). **80 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1113,6 +1113,48 @@ name-matched field) or `posture`:
   decoded Basic credential outside that context; `HTTP-127` supersedes it, so one request never gets
   both. A cleartext cPanel exploit also trips `HTTP-040` (credentials in the clear) — two independent
   facts. Over h2c only the cookie context applies (h2 carries no port or client address).
+- **ConnectWise — ScreenConnect and Automate** (*v20*; `HTTP-129` in Tier E, `HTTP-130` in Tier C).
+  One tier for the two products, because Automate ships an integrated on-prem ScreenConnect and both
+  run on the same servers. Only two surfaces are ever in cleartext: the ScreenConnect web UI (on-prem
+  default plain HTTP on **8040**) and Automate agent traffic under `/LabTech/`. The ScreenConnect relay
+  on 8041 is encrypted, and so is everything under TLS. Neither product was run (both are closed,
+  licensed and Windows-only); the path rules are cross-checked against .NET's own `System.Uri` and
+  ASP.NET Core `PathString`.
+  - `HTTP-129` — **ScreenConnect SetupWizard bypass** (`CVE-2024-1709`, CVSS 10.0, CISA KEV, known
+    ransomware use): a `SetupWizard.aspx` path segment followed by a `/`. Before 23.9.8 the setup
+    filter compared the path string exactly, while ASP.NET serves `/SetupWizard.aspx/<anything>` as
+    the same page, so the wizard reopened on a configured server and an unauthenticated attacker
+    created an administrator. No ScreenConnect client sends a path tail on that page, so the slash is
+    the whole finding. **High on GET** (the wizard opens), **critical on POST** (the administrator is
+    created); the two get separate dedup slots in the engine and separate rows in Ragnar, so the GET
+    that comes first never hides the POST. Any prefix counts (a virtual directory), and the path is
+    normalized as a superset of IIS / ASP.NET (percent-decoding including `%2F` / `%5C`, IIS `%uXXXX`,
+    backslashes, repeated slashes, `.` / `..`, trailing dots and spaces, case), decoded **once**, so
+    `%252F` stays inside the segment. The query string, the fragment, every header (Referer included)
+    and the body are never carriers. The bare page `/SetupWizard.aspx` is left out (first setup
+    visits it). Annotations, none of which gate: `sc_default_port`, `wizard_postback` (a form POST
+    carrying `__VIEWSTATE`; the body is never logged), `encoding_evasion` and `same_host_automate`.
+  - `HTTP-130` — **Automate agent traffic in cleartext** (`CVE-2025-11492`, CNA 9.6; not on KEV): any
+    request under a `labtech` path segment, at any depth, over plain HTTP. An **exposure**, not an
+    attack: ConnectWise's bulletin says agent traffic could be configured to use HTTP, letting anyone
+    on the path read, change or replay it, and Automate 2025.9 moves agents to HTTPS. Reported once per
+    agent → server pair per 24 hours with an exact `request_count`; the endpoint is labelled `agent`
+    (`Agent.aspx`), `deployment` (`Deployment.aspx`) or `unclassified`, and the label never gates. A
+    bare version string in an `Agent.aspx` response is kept verbatim as `server_version` and compared
+    against nothing. A **code download** in a cleartext `/LabTech/` response (a PE or MSI magic, or a
+    `Deployment.aspx` installer) is the leg where `CVE-2025-11493`'s file swap would ride; it gets its
+    **own** HTTP-130 with `cleartext_code_fetch`, its own engine latch and its own row in Ragnar, so
+    the routine check-in that arrives first never swallows it. `CVE-2025-11493` stays context, since
+    the finding is filed under `CVE-2025-11492`. Bodies are never logged.
+  - **Same server** (`same_host_automate` / `same_host_screenconnect`): a SetupWizard bypass against a
+    server already seen serving Automate agents in cleartext says so (the takeover would land on the
+    box that scripts the whole fleet), and the reverse on HTTP-130. It never gates or changes severity.
+  - Kept out, with reasons in the engine: ScreenConnect ZipSlip `CVE-2024-1708` (post-auth behind
+    `CVE-2024-1709`), ViewState deserialization `CVE-2025-3935` and forged tokens `CVE-2026-3564`
+    (signed with stolen machine keys, so indistinguishable on the wire), the client bug
+    `CVE-2026-84869` (encrypted relay), Automate `CVE-2026-9089` and `CVE-2026-6066`, and three
+    ConnectWise Manage (PSA) bugs that are authenticated and travel under TLS (`CVE-2026-0695`,
+    `CVE-2026-0696`, `CVE-2025-7204`).
 - **Tier F — attack-shaped request bodies** (*v3*; `HTTP-082`, `083`, `085`). Bodies are dechunked
   and parsed as multipart (each part decoded with its declared charset, UTF-8 and the wide
   encodings) or as form / query parameters, so a body any affected server accepts cannot slip past.
@@ -1150,10 +1192,10 @@ name-matched field) or `posture`:
 port-scoped and admits IPv6 with a bare `ip6` term — `(tcp port 80 or …) or ip6` — because libpcap's
 `tcp port N` misses any IPv6 packet carrying an extension header; the port decision for IPv6 is made
 after dissection. Default ports: 80, 8080, 8000, 8888 (HTTP), 2375 / 4243 (Docker Engine API),
-2082 / 2083 / 2086 / 2087 / 2095 / 2096 (cPanel), 5985 (WinRM), 50051 (gRPC), 9339 / 6030 / 57400
-(gNMI); the card takes a custom comma-separated list. The Docker and cPanel ports are Ragnar's
-addition (the engine's own default list leaves both out, while its cPanel rule uses those ports as
-context): the engine recognises a daemon on any port, but the
+2082 / 2083 / 2086 / 2087 / 2095 / 2096 (cPanel), 8040 (ScreenConnect), 5985 (WinRM), 50051 (gRPC),
+9339 / 6030 / 57400 (gNMI); the card takes a custom comma-separated list. The Docker, cPanel and
+ScreenConnect ports are Ragnar's addition (the engine's own default list leaves them out, while its
+cPanel and ScreenConnect rules use those ports as context): the engine recognises a daemon on any port, but the
 port decision is made for both address families before a flow reaches it, and the engine's own
 default list leaves 2375 / 4243 out — without them the Docker tier would never see a daemon on its
 standard ports.
@@ -1161,19 +1203,22 @@ standard ports.
 **Verdicts**: `attack` (a critical / high framing, HTTP.sys, PHP-leak, attack-shaped request,
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
 AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, cPanel session injection or a
-control byte in a Basic credential, reopened Drupal installer, Brotli or
-h2c / gRPC finding) ·
+control byte in a Basic credential, reopened Drupal installer, ScreenConnect SetupWizard bypass,
+Brotli or h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
-answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
+answering over cleartext, or ConnectWise Automate agents talking to their server over HTTP, with no
+attack request seen) · `anomaly` (warn posture) · `observed`
 (info only — h2c in use, TRACE, bare LF) · `clean` · `no-traffic`. The same finding on the same
-client → server pair is folded into one row with a count (a ProxyLogon write stage keeps its own row). HTTP Watch runs in the **Network Integrity**
+client → server pair is folded into one row with a count; a different severity, a ProxyLogon write
+stage and an Automate code download each keep their own row. HTTP Watch runs in the **Network Integrity**
 rotation, and its HIGH / CRITICAL findings stream to **Watchtower** (`/var/log/ragnar/http_watch.jsonl`).
 The engine also states its considered-and-rejected CVEs (`DEFERRED_CVES`) — no wire artifact, below
 the 6.5 bar, a local-API defect, host configuration rather than wire bytes (the PHP
 session-handler `CVE-2026-115560`; phpAfterShell `CVE-2026-126714` was here until v5 found its
 wire shape), a free-form OGNL location (Struts
 `CVE-2017-9791` / `CVE-2018-11776` / `CVE-2020-17530`), a chain step with no fixed grammar of its
-own (the post-SSRF ProxyLogon steps `CVE-2021-26857` / `-26858` / `-27065`), or another watcher's — so the CVE count never
+own (the post-SSRF ProxyLogon steps `CVE-2021-26857` / `-26858` / `-27065`), something signed
+with stolen keys or carried only under TLS (the ConnectWise CVEs above), or another watcher's — so the CVE count never
 quietly overstates. Detector Self-Test runs the engine's full suite plus smuggling, redaction,
 WinRM-suppression, Range-boundary, Shellshock / S2-045 / Spring4Shell, ProxyLogon / ProxyShell /
 ToolShell, phpAfterShell / Log4Shell / Text4Shell, Struts / Rack / Axis / SOAP / N-central, ESC8
@@ -1208,7 +1253,14 @@ ProxyLogon write-stage cases (the reset annotated with its severity and CVE list
 session request, `Set…VirtualDirectory`, a schema without `Reset` and an `/owa/` path not
 annotated; an administrator's reset with a well-formed cookie silent; the outer-target carrier;
 IPv6; the chain's two findings on separate rows), with pcap legs for the whole chain over IPv4 and
-over IPv6 behind a Hop-by-Hop header.
+over IPv6 behind a Hop-by-Hop header. v20 adds ConnectWise cases (the SetupWizard GET high and POST
+critical with the ViewState never logged; the bare page, the query, a doubly-encoded slash, a longer
+name and a Referer silent; `%2F` flagged as an evasion and a prefixed, upper-case path; IPv6; the GET
+and POST on separate rows; an Automate check-in latched per pair, its code download on a separate
+row, endpoint labels and near-misses; the same-server link; the ScreenConnect default port), with
+pcap legs for an Automate check-in, version and PE download followed by a SetupWizard GET and POST on
+8040 against the same server over IPv4, and a check-in and MSI download over IPv6 behind a Hop-by-Hop
+header.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1222,9 +1274,11 @@ over IPv6 behind a Hop-by-Hop header.
   HTTP-108 can judge; build ids are left out), `tool_markers_suppressed`, and
   `django_raster_body_truncated` / `django_raster_body_over_cap` (bodies past this module's 1 MiB
   read, or past Django's own 2.5 MiB limit), `drupal` — the installed Drupal sites recognised
-  (`site`, `server`, Drupal `major`) — and `proxylogon_write_stage` (HTTP-086 findings marked as the
+  (`site`, `server`, Drupal `major`) — `proxylogon_write_stage` (HTTP-086 findings marked as the
   ProxyLogon web-shell write stage; the engine reports a repeat on one client → server pair at most
-  once per 5 minutes)
+  once per 5 minutes) and `connectwise` — `automate_server_count` and `automate_servers` (each server
+  seen serving Automate agents in cleartext, with any version it stated), `code_fetch` (agent code
+  downloads over plain HTTP) and `requests_folded` (agent requests folded into the 24-hour latch)
 
 ### MAC Watch
 **Detection-only** MAC-spoofing + randomization monitor — it *never spoofs or

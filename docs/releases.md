@@ -4,6 +4,29 @@
 
 ### 2026-12-06
 
+#### feat(net): HTTP Watch v20 — ConnectWise tier: ScreenConnect SetupWizard bypass (CVE-2024-1709) and Automate agents in cleartext (CVE-2025-11492)
+*branch `feature/http-watch-v20`*
+
+- **HTTP Watch v20** (engine re-vendored, 78 → 80 codes). A ConnectWise tier covers ScreenConnect and Automate as one stack, since they often share a server.
+  - `HTTP-129`: a `SetupWizard.aspx` path segment followed by a `/`. This is the ScreenConnect setup-wizard takeover (CVE-2024-1709, CVSS 10.0, CISA KEV, known ransomware use). The GET that opens the wizard is high, and the POST that creates the administrator is critical. The path is normalized the way IIS and ASP.NET read it, decoded once.
+  - `HTTP-130`: Automate agent traffic under `/LabTech/` over plain HTTP (CVE-2025-11492). It is an **exposure**, reported once per agent and server per day.
+  - When an agent downloads a program or installer over plain HTTP, that download gets its own HTTP-130. That is the leg the file swap of CVE-2025-11493 rides.
+  - A ScreenConnect attack on a server that also runs Automate says so.
+  - Ten more ConnectWise CVEs are named as deferred, with reasons.
+- **Integration fixes:**
+  - **Three fold bugs.** The engine reports each of these as a separate finding, but Ragnar's fold merged rows by code, client, server and port, so the first finding hid the second. All three are reproduced and fixed. The fold now also keys on severity and on the code-download mark, and the marked row sorts first.
+    - The ScreenConnect GET and POST showed as one "high ×2" row, so the critical POST was hidden.
+    - An agent's check-in hid its code download.
+  - **Port 8040.** ScreenConnect's default port was missing from the watched ports, so a stock ScreenConnect server was never captured. Port 8040 is now watched by default.
+  - **Verdict.** Automate cleartext made the card say "attack". It now gives the `exposure` verdict (Watchtower class EXPOSURE), the same as an exposed Docker daemon.
+  - **New result field.** The result carries `connectwise`: the Automate servers seen with any version they stated, code downloads, and folded agent requests. The card shows a line for each, plus a note on each affected row.
+- **CVE index 545 / 449 → 557 / 451** (named / detected).
+  - CVE-2024-1709 and CVE-2025-11492 are detected.
+  - CVE-2025-11493 and the nine deferred ConnectWise CVEs are context. The generator marked all ten "detected" from the catalog note and the vendored self-test's deferred asserts, so they are now in its context lists.
+  - KEV: 71 detected, 19 named as context (catalog 2026.12.04, unchanged).
+- **Validation:** vendored self-test 4006/4006; conformance 1090/1090; dual-stack parity 905/905; cross-check 1688/1688 with 21 environment skips (23 new .NET checks); bite **405/405**; adapter HTTP suite 167 → 182 with ten mutations caught; 62 Detector Self-Test suites green; live loopback ConnectWise check passes.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 #### feat(net): HTTP Watch v19 — ProxyLogon web-shell write stage on HTTP-086, and the *Shell family coverage graphic
 *branch `feature/http-watch-v19`*
 
