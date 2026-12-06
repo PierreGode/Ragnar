@@ -33,6 +33,7 @@ CLI
 """
 
 import glob
+import importlib
 import json
 import os
 import subprocess
@@ -65,10 +66,10 @@ _MQTT_MAX_PPS = 90         # process at most N MQTT packets/sec (the public fire
                            # CPU + lock churn and just sample — the map still fills fast)
 
 
-def _run(args, timeout=6):
+def _run(args, timeout=6, env=None):
     try:
         p = subprocess.run(args, capture_output=True, text=True,
-                           timeout=timeout, check=False)
+                           timeout=timeout, check=False, env=env)
         return p.returncode, p.stdout, p.stderr
     except FileNotFoundError:
         return 127, "", "not found"
@@ -82,12 +83,17 @@ def _run(args, timeout=6):
 # Detection
 # --------------------------------------------------------------------------
 
-def _have_meshtastic():
+def _meshtastic_import_error():
+    """None when this process can import meshtastic, else why it can't."""
     try:
         import meshtastic  # noqa: F401
-        return True
-    except Exception:
-        return False
+        return None
+    except Exception as exc:
+        return "%s: %s" % (type(exc).__name__, exc)
+
+
+def _have_meshtastic():
+    return _meshtastic_import_error() is None
 
 
 def parse_lsusb_for_mesh(text):
@@ -1312,6 +1318,7 @@ def status():
     st = _link.status()
     st["mqtt"] = _mqtt.status()
     st["detect"] = detect()
+    st["install"] = install_status()
     # merged counts across both sources
     st["messages"] = st.get("messages", 0) + st["mqtt"].get("messages", 0)
     return st
@@ -1364,38 +1371,220 @@ def messages():
     return {"messages": merged[-_MSG_RING:], "count": len(merged)}
 
 
-def _pip_install(pkg):
-    for args in (["pip3", "install", "--break-system-packages", pkg],
-                 ["pip3", "install", pkg]):
-        rc, o, e = _run(args, timeout=600)
+# --------------------------------------------------------------------------
+# One-click install. The page's button starts it in the background and polls
+# install_status(): pip can take a minute on a Pi 4/5 and much longer on a Pi
+# Zero that has to build a wheel, far longer than a web request should wait.
+# --------------------------------------------------------------------------
+
+INSTALL_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "data", "logs", "meshtastic_install.log")
+_PIP_TIMEOUT = 1800        # per pip run; a Pi Zero building protobuf from source is slow
+_PIP_ENV = {"PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1",
+            "PIP_ROOT_USER_ACTION": "ignore", "DEBIAN_FRONTEND": "noninteractive"}
+_install_lock = threading.Lock()
+_install_state = {"running": False, "stage": "", "started": 0, "finished": 0,
+                  "ok": None, "error": None, "warning": None,
+                  "restart_needed": False, "output": ""}
+
+
+def pip_needs_ignore_installed(text):
+    """pip stopped because it can't remove an apt-installed copy of a dependency
+    (a pip that isn't Debian's own refuses: "Cannot uninstall …, RECORD file not
+    found … installed by debian"). Installing over it with --ignore-installed works."""
+    low = (text or "").lower()
+    return ("uninstall-no-record-file" in low or "cannot uninstall" in low
+            or "record file not found" in low)
+
+
+def pip_offline(text):
+    """pip could not reach the package index at all (no internet / no DNS)."""
+    return any(k in (text or "") for k in (
+        "NewConnectionError", "Temporary failure in name resolution",
+        "Name or service not known", "Network is unreachable",
+        "Failed to establish a new connection", "ConnectTimeoutError"))
+
+
+def pip_failure_summary(text, limit=320):
+    """The lines of pip output that say why it failed (pure)."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    lines = [ln for ln in lines if not ln.startswith("$ ")]
+    picked = [ln for ln in lines if ln.lower().startswith(("error:", "×", "╰─>", "hint:"))]
+    if not picked:
+        picked = [ln for ln in lines if not ln.upper().startswith(("WARNING", "NOTE"))][-2:]
+    if not picked:
+        return "pip gave no output"
+    msg = " ".join(picked[:4])
+    return msg if len(msg) <= limit else msg[:limit - 1] + "…"
+
+
+def _set_install(**kw):
+    with _install_lock:
+        _install_state.update(kw)
+
+
+def _pip_command():
+    """pip for the interpreter Ragnar runs, so the package lands where this
+    process imports from (a ``pip3`` on PATH can belong to another Python).
+    Installs python3-pip when it is missing. Returns (argv, note)."""
+    py = sys.executable or "python3"
+    env = dict(os.environ, **_PIP_ENV)
+    if _run([py, "-m", "pip", "--version"], timeout=60, env=env)[0] == 0:
+        return [py, "-m", "pip"], ""
+    note = "pip was missing — installed python3-pip with apt\n"
+    for step in (["apt-get", "install", "-y", "--no-install-recommends", "python3-pip"],
+                 ["apt-get", "update"],
+                 ["apt-get", "install", "-y", "--no-install-recommends", "python3-pip"]):
+        rc, o, e = _run(step, timeout=600, env=env)
+        note += "$ %s\n%s%s" % (" ".join(step), o or "", e or "")
+        if step[1] == "install" and rc == 0:
+            break
+    if _run([py, "-m", "pip", "--version"], timeout=60, env=env)[0] == 0:
+        return [py, "-m", "pip"], note
+    if _run(["pip3", "--version"], timeout=60, env=env)[0] == 0:
+        return ["pip3"], note
+    return None, note
+
+
+def _pip_install(pip, pkg):
+    """Install one package; returns (ok, output). Starts the way the Ragnar
+    installer does (--break-system-packages), drops that flag for a pip too old
+    to know it, and adds --ignore-installed when an apt-installed dependency is
+    in the way."""
+    env = dict(os.environ, **_PIP_ENV)
+    flags = ["--break-system-packages"]
+    out = ""
+    for _ in range(3):
+        argv = pip + ["install"] + flags + [pkg]
+        rc, o, e = _run(argv, timeout=_PIP_TIMEOUT, env=env)
+        text = (o or "") + (e or "")
+        if rc == 124:
+            text += "\nERROR: pip did not finish within %d minutes" % (_PIP_TIMEOUT // 60)
+        out += "$ %s\n%s\n" % (" ".join(argv), text)
         if rc == 0:
-            return (o or "") + (e or "")
-    return (o or "") + (e or "")
+            return True, out
+        if "--break-system-packages" in flags and "no such option: --break-system-packages" in text:
+            flags.remove("--break-system-packages")
+            continue
+        if "--ignore-installed" not in flags and pip_needs_ignore_installed(text):
+            flags.append("--ignore-installed")
+            continue
+        break
+    return False, out
+
+
+def _refresh_imports():
+    """Let this running process see what pip just added: drop the import
+    system's cached directory listings, add any site-packages folder pip
+    created after start-up, and pick up paho-mqtt for the MQTT source."""
+    global _mqtt_client
+    importlib.invalidate_caches()
+    try:
+        import site
+        dirs = list(site.getsitepackages())
+        if site.ENABLE_USER_SITE:
+            dirs.append(site.getusersitepackages())
+        for d in dirs:
+            if d and d not in sys.path and os.path.isdir(d):
+                site.addsitedir(d)
+    except Exception:
+        pass
+    if _mqtt_client is None:
+        try:
+            import paho.mqtt.client as client
+            _mqtt_client = client
+        except Exception:
+            pass
+
+
+def _installed_for_next_start():
+    """A fresh interpreter (what Ragnar runs after a restart) imports meshtastic."""
+    return _run([sys.executable or "python3", "-c", "import meshtastic"], timeout=180)[0] == 0
+
+
+def _write_install_log(text):
+    try:
+        os.makedirs(os.path.dirname(INSTALL_LOG), exist_ok=True)
+        with open(INSTALL_LOG, "w") as fh:
+            fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "meshtastic install\n" + text)
+    except Exception:
+        pass
 
 
 def install():
-    """One-click install of meshtastic (serial node) + paho-mqtt (MQTT/transmit)."""
-    # Ensure pip3 exists (fresh Pi OS images sometimes ship without it).
-    if _run(["pip3", "--version"], timeout=10)[0] == 127:
-        env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
-        try:
-            subprocess.run(["apt-get", "install", "-y", "--no-install-recommends", "python3-pip"],
-                           capture_output=True, text=True, timeout=300, check=False, env=env)
-        except Exception:
-            pass
-    out = ""
+    """Install meshtastic (USB node) and paho-mqtt (MQTT source/transmit) with
+    pip, then load them into this process. Blocking — the web button runs it
+    through install_start(). The full pip output goes to INSTALL_LOG."""
+    log = ""
+    mesh_out = ""
+    warning = None
+    _set_install(stage="Finding pip")
+    pip, note = _pip_command()
+    log += note
+    if pip is None:
+        err = "pip is missing and apt could not install it — run: sudo apt install python3-pip"
+        _write_install_log(log + "\n" + err + "\n")
+        return {"ok": False, "restart_needed": False, "error": err, "warning": None,
+                "output": "\n".join(log.strip().splitlines()[-12:]), "detect": detect()}
     if not _have_meshtastic():
-        out += _pip_install("meshtastic")
-    if _mqtt_client is None:                     # MQTT source/transmit
-        out += "\n" + _pip_install("paho-mqtt")
-    # re-probe paho (import cache): a fresh install won't flip _mqtt_client until
-    # restart, so report success on the pip result rather than the live import.
-    ok = _have_meshtastic() or ("paho-mqtt" in out.lower())
-    err = None
-    if not _have_meshtastic() and _mqtt_client is None:
-        err = "pip could not install meshtastic/paho-mqtt — check network/pip3"
-    return {"ok": ok if err is None else False, "detect": detect(),
-            "output": "\n".join(out.strip().splitlines()[-12:]), "error": err}
+        _set_install(stage="Installing meshtastic with pip")
+        _ok, mesh_out = _pip_install(pip, "meshtastic")
+        log += mesh_out
+    if _mqtt_client is None:
+        _set_install(stage="Installing paho-mqtt with pip (for MQTT)")
+        paho_ok, paho_out = _pip_install(pip, "paho-mqtt")
+        log += paho_out
+        if not paho_ok:
+            warning = "paho-mqtt did not install, so MQTT stays off: " + (
+                "no internet" if pip_offline(paho_out) else pip_failure_summary(paho_out))
+    _set_install(stage="Loading meshtastic")
+    _refresh_imports()
+    why = _meshtastic_import_error()
+    restart_needed, err = False, None
+    if why is not None:
+        log += "\nthis process still cannot import meshtastic: %s\n" % why
+        if _installed_for_next_start():
+            restart_needed = True        # on disk; this process had an older copy of a dependency loaded
+        else:
+            if pip_offline(mesh_out):
+                err = ("Ragnar can't reach pypi.org, so pip can't download meshtastic. "
+                       "Connect Ragnar to the internet and try again.")
+            elif mesh_out:
+                err = "pip could not install meshtastic: " + pip_failure_summary(mesh_out)
+            else:
+                err = "meshtastic does not import: " + why
+    _write_install_log(log + ("\nERROR: %s\n" % err if err else "\nOK\n"))
+    return {"ok": err is None, "restart_needed": restart_needed, "error": err,
+            "warning": warning, "output": "\n".join(log.strip().splitlines()[-12:]),
+            "detect": detect()}
+
+
+def _install_job():
+    try:
+        res = install()
+    except Exception as exc:  # pragma: no cover - defensive
+        res = {"ok": False, "error": "the install stopped: %s" % exc, "warning": None,
+               "restart_needed": False, "output": ""}
+    _set_install(running=False, finished=time.time(), stage="", ok=res.get("ok"),
+                 error=res.get("error"), warning=res.get("warning"),
+                 restart_needed=bool(res.get("restart_needed")), output=res.get("output", ""))
+
+
+def install_status():
+    with _install_lock:
+        return dict(_install_state)
+
+
+def install_start():
+    """Start the install in the background (once); returns install_status()."""
+    with _install_lock:
+        if _install_state["running"]:
+            return dict(_install_state)
+        _install_state.update(running=True, stage="Starting", started=time.time(),
+                              finished=0, ok=None, error=None, warning=None,
+                              restart_needed=False, output="")
+    threading.Thread(target=_install_job, daemon=True, name="meshtastic-install").start()
+    return install_status()
 
 
 # --------------------------------------------------------------------------

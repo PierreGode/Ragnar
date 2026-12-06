@@ -292,6 +292,23 @@ qualify. The meshtastic library's own auto-detect would otherwise fall back to
 - **Needs the `meshtastic` pip package** (serial) and **paho-mqtt** (MQTT) —
   installed best-effort by the installer/updater; if missing, the page shows an
   **⬇ Install meshtastic** button (`POST /api/net/mesh/install`, installs both).
+  The install runs on Ragnar in the background, so you can leave the page:
+  - The page shows each step while pip runs. That takes about a minute on a
+    Pi 4 or 5, and longer on a Pi Zero.
+  - pip is the one belonging to the Python that Ragnar runs, so the package
+    lands where Ragnar loads it from. If pip is missing, Ragnar installs
+    `python3-pip` with apt.
+  - pip starts with `--break-system-packages`, as the installer does. It drops
+    that flag for a pip too old to know it, and adds `--ignore-installed` when
+    an apt-installed dependency is in the way ("Cannot uninstall …, installed
+    by debian").
+  - When the install fails, the page keeps the reason on screen: pip's own
+    error lines, or "can't reach pypi.org" when Ragnar has no internet. The
+    full pip output is in `data/logs/meshtastic_install.log`.
+  - Ragnar loads meshtastic and paho-mqtt without a restart. If this process
+    still can't load the new copy (an older version of one of its dependencies
+    is already loaded), the page says it is installed and offers **↻ Restart
+    Ragnar**.
 - **MeshCore:** its companion tooling is still immature, so only the spectrum
   overlay covers it for now; node enumeration here is Meshtastic.
 
@@ -609,7 +626,8 @@ timestamp), **Mic-E**, messages/acks, objects, status and best-effort weather �
 | `POST /api/net/adsb/install` | One-click install of dump1090 (fixed package set) |
 | `…/rtl/record/{start,stop,status,list,get,delete}` | Session record & replay of the power sweep |
 | `GET  /api/net/mesh/status` · `/nodes` · `/messages` | Mesh Nodes: serial + MQTT link state + merged nodes/messages (src-tagged) |
-| `POST /api/net/mesh/start` · `/stop` · `/install` | Connect / disconnect the USB Meshtastic node; install meshtastic + paho-mqtt |
+| `POST /api/net/mesh/start` · `/stop` | Connect / disconnect the USB Meshtastic node |
+| `POST /api/net/mesh/install` · `GET` | Start installing meshtastic + paho-mqtt in the background · its progress: `running`, `stage`, `ok`, `error`, `warning`, `restart_needed` (also in `/status` as `install`) |
 | `POST /api/net/mesh/mqtt/connect` `{host?,port?,user?,password?,topic?}` · `/mqtt/disconnect` | Connect/disconnect the Meshtastic MQTT Internet feed (no node needed) |
 | `POST /api/net/mesh/send` `{text,to?,channel?,via?}` | Send a mesh text message via the node (LoRa) or MQTT (`via`=auto\|serial\|mqtt) |
 | `POST /api/net/mesh/traceroute` `{id,hop_limit?}` | Start a Meshtastic traceroute to a node (needs a USB node; runs async) |
