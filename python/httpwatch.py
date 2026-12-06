@@ -1016,9 +1016,10 @@ CVE_CATALOG.update({
                 "builds the back-end URL by concatenation, so path syntax in "
                 "the host portion redirects the request. The patch added "
                 "Uri.CheckHostName on the host portion - HTTP-086 is that "
-                "check, inverted. The chained CVE-2021-27065 post-auth file "
-                "write is not covered: it arrives through the redirected "
-                "request and its content is free-form.",
+                "check, inverted. The chained CVE-2021-26858/CVE-2021-27065 "
+                "write stage has no code of its own: when the redirected "
+                "request is the OAB virtual-directory reset, HTTP-086 "
+                "carries a proxylogon_stage annotation instead.",
     },
     "CVE-2021-34473": {
         "score": 9.8, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
@@ -1320,10 +1321,22 @@ DEFERRED_CVES: Dict[str, str] = {
         "is why one is in and the other is not."
     ),
     "CVE-2021-27065": (
-        "The ProxyLogon post-auth file write. It arrives through the "
-        "request HTTP-086 already flags, and its content is a free-form "
-        "file path and body, so matching it would add nothing but false "
-        "positives."
+        "The ProxyLogon post-auth file write (7.8, KEV 2021-11-03). No code "
+        "of its own: it arrives through the request HTTP-086 already flags "
+        "and the written path and body are free-form. Its one fixed-grammar "
+        "stage, the OAB virtual-directory reset through the SSRF, is the "
+        "proxylogon_stage annotation on HTTP-086."
+    ),
+    "CVE-2021-26858": (
+        "The other ProxyLogon post-auth file write (7.8, KEV 2021-11-03). "
+        "Same verdict as CVE-2021-27065: no code of its own, and the reset "
+        "stage the two share is the proxylogon_stage annotation on HTTP-086."
+    ),
+    "CVE-2021-26857": (
+        "ProxyLogon Unified Messaging deserialization (7.8, KEV 2021-11-03). "
+        "No fixed-grammar stage marker - the gadget payload is all there is, "
+        "and matching it would be the rejected signature engine. HTTP-086 "
+        "alone covers the SSRF that reaches it; no annotation."
     ),
     "CVE-2021-31207": (
         "The ProxyShell mailbox-export-to-webshell stage. Free-form "
@@ -4199,6 +4212,141 @@ def check_host_name(host: bytes) -> str:
     return "Dns"
 
 
+# ---------------------------------------------------------------------------
+# HTTP-086 annotation: ProxyLogon write stage (CVE-2021-26858 / CVE-2021-27065)
+# ---------------------------------------------------------------------------
+# Annotation only. It rides on an HTTP-086 finding that already fired and
+# tells the responder the redirected request is the webshell WRITE stage -
+# the OAB virtual-directory reset driven through the SSRF - rather than just
+# an SSRF attempt. It never fires alone, never gates, never changes severity.
+#
+# Ground truth is Microsoft's own detector, CSS-Exchange
+# Security/src/Test-ProxyLogon.ps1, Get-Cve27065, which flags HttpProxy ECP
+# log rows where
+#     AnchorMailbox -like 'ServerInfo~*/*Reset*VirtualDirectory#'
+# The ServerInfo~ anchor is derived from the X-BEResource routing value, so
+# the back-end path embedded in that cookie is the primary carrier. That
+# script ran here as a sandbox-only oracle (MIT, pwsh 7.5.4), never vendored.
+#
+# Measured, and the reason the trigger is a parsed field rather than the
+# oracle's whole-string pattern: the oracle anchors at the trailing '#', so
+# it matches only when the schema parameter is the last thing before the
+# fragment. With msExchEcpCanary after the schema it returns False. The
+# trigger below reads the schema VALUE and applies the oracle's own
+# wildcard to it, so every row the oracle flags on the ECP SetObject path
+# is annotated, and the canary-after-schema order is annotated as well.
+# That widening is safe only because the parent finding is required.
+PROXYLOGON_STAGE = "webshell_write"
+PROXYLOGON_STAGE_ATTRIBUTION = ("CVE-2021-26858/CVE-2021-27065 stage "
+                                "(OAB virtual-directory reset via SSRF)")
+PROXYLOGON_STAGE_PATH = b"/ecp/ddi/ddiservice.svc/setobject"
+PROXYLOGON_STAGE_SCHEMA = "*Reset*VirtualDirectory"
+
+
+def ps_like(text: str, pattern: str) -> bool:
+    """PowerShell -like: WildcardPattern, case-insensitive, whole string.
+
+    A port of the matcher rather than a translated regex: '*' is any run
+    (including none), '?' exactly one character, '[...]' a set or range,
+    and a backtick escapes the next character. Held against real pwsh
+    -like over an edge-case corpus in the conformance tier.
+    """
+    t, p = text.lower(), pattern.lower()
+    # Measured against pwsh 7.5.4: a trailing backtick is a literal
+    # backtick ('abc`' -like 'abc`' is True), except that a pattern made of
+    # one backtick and nothing else matches only the empty string.
+    if p == "`":
+        return t == ""
+    # tokenise the pattern
+    toks: List[Tuple[str, Any]] = []
+    i = 0
+    while i < len(p):
+        c = p[i]
+        if c == "`" and i + 1 < len(p):
+            toks.append(("lit", p[i + 1]))
+            i += 2
+        elif c == "*":
+            if not toks or toks[-1][0] != "star":
+                toks.append(("star", None))
+            i += 1
+        elif c == "?":
+            toks.append(("any", None))
+            i += 1
+        elif c == "[":
+            j = p.find("]", i + 1)
+            if j < 0:
+                return False        # pwsh rejects an unterminated set
+            body = p[i + 1:j]
+            items: List[Tuple[str, str]] = []
+            k = 0
+            while k < len(body):
+                if k + 2 < len(body) and body[k + 1] == "-":
+                    items.append((body[k], body[k + 2]))
+                    k += 3
+                else:
+                    items.append((body[k], body[k]))
+                    k += 1
+            toks.append(("set", items))
+            i = j + 1
+        else:
+            toks.append(("lit", c))
+            i += 1
+    # dynamic programme over (token, position): no backtracking blow-up
+    reach = {0}
+    for kind, arg in toks:
+        nxt = set()
+        if kind == "star":
+            lo = min(reach) if reach else len(t) + 1
+            nxt = set(range(lo, len(t) + 1))
+        else:
+            for pos in reach:
+                if pos >= len(t):
+                    continue
+                ch = t[pos]
+                if (kind == "any"
+                        or (kind == "lit" and ch == arg)
+                        or (kind == "set"
+                            and any(a <= ch <= b for a, b in arg))):
+                    nxt.add(pos + 1)
+        reach = nxt
+        if not reach:
+            return False
+    return len(t) in reach
+
+
+def proxylogon_stage_match(path_and_query: bytes) -> bool:
+    """True when a request target is the OAB virtual-directory reset.
+
+    The path must start with the ECP DDI SetObject endpoint, case-
+    insensitively, and a 'schema' query value must be -like
+    '*Reset*VirtualDirectory'. A fragment ends the target. No further
+    decoding: callers hand in the form the parent rule already judged.
+    """
+    target = path_and_query.split(b"#", 1)[0]
+    path, _, query = target.partition(b"?")
+    if not path.lower().startswith(PROXYLOGON_STAGE_PATH):
+        return False
+    for pair in query.split(b"&"):
+        name, eq, value = pair.partition(b"=")
+        if eq and name.lower() == b"schema" and ps_like(
+                value.decode("latin-1"), PROXYLOGON_STAGE_SCHEMA):
+            return True
+    return False
+
+
+def proxylogon_embedded_target(host: bytes) -> Optional[bytes]:
+    """The back-end path a ProxyLogon cookie host portion smuggles in.
+
+    The routing value has the shape '<junk>@host:port/path?query#'. Take
+    what follows the first '@' when there is one, then everything from the
+    first '/'. None when no path is embedded.
+    """
+    at = host.find(b"@")
+    rest = host[at + 1:] if at >= 0 else host
+    slash = rest.find(b"/")
+    return rest[slash:] if slash >= 0 else None
+
+
 def exchange_backend_verdict(cookie_name: bytes,
                              value: bytes) -> Optional[Dict[str, Any]]:
     """One back-end cookie value, judged as the patched Exchange would."""
@@ -4234,7 +4382,7 @@ def exchange_backend_verdict(cookie_name: bytes,
             if i >= 0:
                 target = host[i:].split(b"#")[0].split(b"?")[0]
                 break
-        return {
+        verdict = {
             "cookie": cookie_name.decode("ascii"),
             "evaluated_on": form_label,
             "host_check": "Unknown",
@@ -4245,6 +4393,13 @@ def exchange_backend_verdict(cookie_name: bytes,
             "value_length": len(value),
             "value_digest": redact(value),
         }
+        embedded = proxylogon_embedded_target(host)
+        if embedded is not None and proxylogon_stage_match(embedded):
+            verdict["proxylogon_stage"] = PROXYLOGON_STAGE
+            verdict["proxylogon_stage_attribution"] = \
+                PROXYLOGON_STAGE_ATTRIBUTION
+            verdict["proxylogon_stage_carrier"] = "embedded_backend"
+        return verdict
     return None
 
 
@@ -4293,6 +4448,16 @@ def check_exchange_proxylogon_fields(cookie_headers: Sequence[bytes],
                     "live credentials. This records an attempt - the patch "
                     "state is not on the wire.",
         })
+        if "proxylogon_stage" not in ev:
+            # Superset carrier: the outer request-target, raw and then
+            # percent-decoded once. Still only on a fired HTTP-086.
+            outer = target or b""
+            if any(proxylogon_stage_match(f)
+                   for f in (outer, pct_decode(outer))):
+                ev["proxylogon_stage"] = PROXYLOGON_STAGE
+                ev["proxylogon_stage_attribution"] = \
+                    PROXYLOGON_STAGE_ATTRIBUTION
+                ev["proxylogon_stage_carrier"] = "outer_target"
         if cfg.log_attack_payload:
             ev["payload"] = val.decode("latin-1", "replace")[:512]
         findings.append(make_finding("HTTP-086", ev, flow=flow_id))
@@ -13285,8 +13450,16 @@ class HttpWatch:
             if f.code not in ATTACK_CODES:
                 kept.append(f)
                 continue
+            # The ProxyLogon write-stage annotation takes its own latch
+            # slot. In the real chain the session-establishment HTTP-086
+            # (/ecp/proxyLogon.ecp) comes first from the same client to the
+            # same server, so a shared slot would swallow the very finding
+            # the annotation exists to surface - measured in the sealed lab.
+            # Annotated repeats are still rate-limited against each other.
+            stage = f.evidence.get("proxylogon_stage")
+            slot = f"{f.code}|{stage}" if stage else f.code
             allowed, suppressed = self.attack_dedup.allow(
-                (f"{f.code}|{fl.src}|{fl.dst}", fl.port), now)
+                (f"{slot}|{fl.src}|{fl.dst}", fl.port), now)
             if not allowed:
                 self.stats["attacks_suppressed"] += 1
                 continue

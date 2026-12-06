@@ -179,7 +179,13 @@ CONTEXT_CVES = {'CVE-2019-6111', 'CVE-2020-11897',
                 # RDP Watch names CVE-2005-1794 (Standard RDP Security MITM) as a
                 # posture reference on RDP-001/RDP-002 only — no CVE code is claimed,
                 # the module is posture/abuse with no detected CVEs.
-                'CVE-2005-1794'}
+                'CVE-2005-1794',
+                # HTTP Watch v19: the ProxyLogon chain steps after the CVE-2021-26855 SSRF
+                # stay in httpwatch's DEFERRED_CVES with no code of their own. The write
+                # stage (26858 / 27065) is an annotation on HTTP-086 that never changes
+                # its CVE list, and the adapter and card name them only to explain it;
+                # 26857 (UM deserialization) gets no annotation. Named, never detected.
+                'CVE-2021-26857', 'CVE-2021-26858', 'CVE-2021-27065'}
 # Deliberately wrong IDs inside a vendored module's own mutation-test fixtures
 # (ptpwatch v4's README bite list swaps CVE-2024-42861 for this). Never a detection.
 IGNORED_CVES = {'CVE-2024-99999',
@@ -262,6 +268,9 @@ NAMES = {
     'CVE-2024-38077': 'MadLicense', 'CVE-2026-54121': 'Certighost',
     'CVE-2025-29969': 'EventLogin', 'CVE-2026-41089': 'LongLogon',
     'CVE-2020-0601': 'CurveBall', 'CVE-2017-15361': 'ROCA',
+    'CVE-2021-26855': 'ProxyLogon SSRF', 'CVE-2021-26857': 'ProxyLogon UM deserialization',
+    'CVE-2021-26858': 'ProxyLogon post-auth file write',
+    'CVE-2021-27065': 'ProxyLogon post-auth file write (OAB reset)',
     'CVE-2015-8011': 'lldpd lldp_decode Management Address overflow',
     'CVE-2022-4338': 'Open vSwitch LLDP Auto Attach integer underflow',
     'CVE-2014-9222': 'Misfortune Cookie', 'CVE-2025-41426': 'Liebert RDU101 / IS-UNITY HTTP method overflow',

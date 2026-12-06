@@ -41,7 +41,21 @@ matrix to zoom (`/web/images/osi/`).
 
 <img src="ragnar_osi_visibility_matrix.jpg" alt="Ragnar module visibility matrix: OSI layer × vantage tier" width="1080" />
 
+### \*Shell family coverage
 
+The named remote-code-execution families Ragnar detects on the wire, sorted by CVSS. There are
+21 families with 32 CVEs between them, and 14 of the families are on CISA KEV.
+[HTTP Watch](#http-watch) raises an alarm for every row. [DHCP Guardian](#dhcp-guardian) also
+catches ShellShock in DHCP options, and [LDAP Watch](#ldap-watch) also catches Log4Shell in LDAP
+traffic.
+
+31 of the 32 CVEs are detected directly. The other one is ToolShell's CVE-2025-53770, the
+deserialization at the end of that chain, which leaves no trace of its own on the wire. HTTP Watch
+flags the CVE-2025-49706 / CVE-2025-53771 sign-out bypass that reaches it. For ProxyLogon, HTTP Watch
+also marks a CVE-2021-26855 finding as the web-shell write stage when it is one (see HTTP-086 under
+[HTTP Watch](#http-watch)). The status of each CVE is in the [CVE index](CVE.md).
+
+<img src="ragnar_shell_cve_coverage.jpg" alt="The *Shell family: named remote-code-execution flaws Ragnar detects on the wire, with CVE IDs, affected software, CVSS and CISA KEV status" width="1080" />
 
 ### Tool index
 
@@ -766,7 +780,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v18). **78 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v19). **78 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -836,6 +850,19 @@ name-matched field) or `posture`:
     The raw and percent-decoded values are both judged. A plain host name, FQDN or IP literal
     (bracketed or bare IPv6 included) stays silent, and so does a value Exchange itself rejects (two tildes, no version). The sibling
     `X-AnonResource-Backend` cookie gets the host check on its whole value.
+    **Write stage** (*v19*, an annotation, not a code): when the request sent through the SSRF is
+    the OAB virtual-directory reset (`/ecp/DDI/DDIService.svc/SetObject` with a `schema` value
+    PowerShell `-like '*Reset*VirtualDirectory'`), the finding carries `proxylogon_stage:
+    webshell_write`. That is the **web-shell write** of `CVE-2021-26858` / `CVE-2021-27065` (CISA
+    KEV), the step Microsoft's own `Test-ProxyLogon.ps1` (`Get-Cve27065`) looks for in Exchange's
+    logs. The path is read from the back end smuggled in the cookie, or from the request's own
+    target. It only ever rides on an HTTP-086 that already fired, and it changes neither severity nor
+    the CVE list, so the two write-stage CVEs stay context in the index. An administrator's own reset
+    in ECP carries a well-formed cookie and is not flagged. The real chain sends the unannotated
+    session request (`/ecp/proxyLogon.ecp`) first from the same client to the same server, so the
+    write stage keeps its own row (both in the engine's dedup and in Ragnar's fold). The card shows
+    it in red, with what to check on the Exchange server. `CVE-2021-26857` (UM deserialization) has
+    no fixed-grammar stage and gets no annotation.
   - `HTTP-087` — **ProxyShell / ProxyNotShell** (`CVE-2021-34473` / `CVE-2022-41040`, both CISA
     KEV): a request routed to the autodiscover handler whose explicit-logon strip (the `Email`
     parameter, duplicate keys comma-joined, case-folded) leaves it pointing at a different handler.
@@ -1139,13 +1166,14 @@ h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, with no attack request seen) · `anomaly` (warn posture) · `observed`
 (info only — h2c in use, TRACE, bare LF) · `clean` · `no-traffic`. The same finding on the same
-client → server pair is folded into one row with a count. HTTP Watch runs in the **Network Integrity**
+client → server pair is folded into one row with a count (a ProxyLogon write stage keeps its own row). HTTP Watch runs in the **Network Integrity**
 rotation, and its HIGH / CRITICAL findings stream to **Watchtower** (`/var/log/ragnar/http_watch.jsonl`).
 The engine also states its considered-and-rejected CVEs (`DEFERRED_CVES`) — no wire artifact, below
 the 6.5 bar, a local-API defect, host configuration rather than wire bytes (the PHP
 session-handler `CVE-2026-115560`; phpAfterShell `CVE-2026-126714` was here until v5 found its
 wire shape), a free-form OGNL location (Struts
-`CVE-2017-9791` / `CVE-2018-11776` / `CVE-2020-17530`), or another watcher's — so the CVE count never
+`CVE-2017-9791` / `CVE-2018-11776` / `CVE-2020-17530`), a chain step with no fixed grammar of its
+own (the post-SSRF ProxyLogon steps `CVE-2021-26857` / `-26858` / `-27065`), or another watcher's — so the CVE count never
 quietly overstates. Detector Self-Test runs the engine's full suite plus smuggling, redaction,
 WinRM-suppression, Range-boundary, Shellshock / S2-045 / Spring4Shell, ProxyLogon / ProxyShell /
 ToolShell, phpAfterShell / Log4Shell / Text4Shell, Struts / Rack / Axis / SOAP / N-central, ESC8
@@ -1175,7 +1203,12 @@ shape silent; IPv6), with pcap legs for the widget_php render over IPv6 behind a
 Basic-auth cases (a CR/LF with a cPanel cookie, on a cPanel port, and with no cPanel context; another
 control byte; clean and undecodable credentials silent; the credential and injected values never in
 the finding; IPv6; the cPanel default ports), with pcap legs for an injection to WHM's cleartext port
-2086 over IPv4 and one carrying a cPanel cookie over IPv6 behind a Hop-by-Hop header.
+2086 over IPv4 and one carrying a cPanel cookie over IPv6 behind a Hop-by-Hop header. v19 adds
+ProxyLogon write-stage cases (the reset annotated with its severity and CVE list unchanged; the
+session request, `Set…VirtualDirectory`, a schema without `Reset` and an `/owa/` path not
+annotated; an administrator's reset with a well-formed cookie silent; the outer-target carrier;
+IPv6; the chain's two findings on separate rows), with pcap legs for the whole chain over IPv4 and
+over IPv6 behind a Hop-by-Hop header.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1188,8 +1221,10 @@ the finding; IPv6; the cPanel default ports), with pcap legs for an injection to
   `builds_seen` and, per build, the daemon and the entitlements its `Solve` was granted (the builds
   HTTP-108 can judge; build ids are left out), `tool_markers_suppressed`, and
   `django_raster_body_truncated` / `django_raster_body_over_cap` (bodies past this module's 1 MiB
-  read, or past Django's own 2.5 MiB limit), and `drupal` — the installed Drupal sites recognised
-  (`site`, `server`, Drupal `major`)
+  read, or past Django's own 2.5 MiB limit), `drupal` — the installed Drupal sites recognised
+  (`site`, `server`, Drupal `major`) — and `proxylogon_write_stage` (HTTP-086 findings marked as the
+  ProxyLogon web-shell write stage; the engine reports a repeat on one client → server pair at most
+  once per 5 minutes)
 
 ### MAC Watch
 **Detection-only** MAC-spoofing + randomization monitor — it *never spoofs or

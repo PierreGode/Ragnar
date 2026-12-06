@@ -12761,6 +12761,9 @@ async function runHttpWatch() {
             const ds = (dr.sites || []).map(x => escapeHtml(x.site || '') + ' on ' + escapeHtml(x.server || '') + (x.major ? ' (Drupal ' + escapeHtml(String(x.major)) + ')' : '')).join(', ');
             html += `<p class="text-xs text-gray-500 mb-2 break-words">Drupal: ${dr.installed_sites} installed site(s) recognised from their own response headers — ${ds}${dr.installed_sites > (dr.sites || []).length ? ' …' : ''}. Requests to them are checked for Drupalgeddon, placeholder-key injection, the PATH_INFO PHP bypass and a reopened installer.</p>`;
         }
+        if (d.proxylogon_write_stage) {
+            html += `<p class="text-xs text-red-300 mb-2 break-words">Exchange: ${d.proxylogon_write_stage} ProxyLogon finding(s) are the web-shell write stage, an OAB virtual-directory reset sent through the SSRF (CVE-2021-26858 / CVE-2021-27065). If that Exchange server is unpatched, treat it as likely compromised: check its OAB virtual directory settings and look for new .aspx files.</p>`;
+        }
         if (d.tool_markers_suppressed) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">AI pentest tools: ${d.tool_markers_suppressed} more request(s) carrying a tool marker already reported were folded in (one finding per tool marker, source and destination per hour).</p>`;
         }
@@ -12789,13 +12792,15 @@ async function runHttpWatch() {
                 const sev = _HTTP_SEV_COLOR[f.severity] || 'text-gray-400';
                 const cves = (f.cves || []).join(', ');
                 const ev = _httpEvidence(f.evidence);
+                const plStage = (f.evidence && f.evidence.proxylogon_stage)
+                    ? '<div class="text-[11px] text-red-300 mt-0.5 break-words">Web-shell write stage: OAB virtual-directory reset through the SSRF (CVE-2021-26858 / CVE-2021-27065)</div>' : '';
                 html += `<tr class="border-t border-slate-800 align-top">
                     <td class="nd-card-head px-2 py-1 font-mono whitespace-nowrap ${sev}" data-label="Code">${escapeHtml(f.code)} <span class="text-gray-500">tier ${escapeHtml(f.tier || '')}</span>${f.count > 1 ? ` <span class="text-gray-500">×${f.count}</span>` : ''}</td>
                     <td class="px-2 py-1 whitespace-nowrap ${sev}" data-label="Severity">${escapeHtml(f.severity)} <span class="text-gray-500">${escapeHtml(f.confidence || '')}</span></td>
                     <td class="px-2 py-1 font-mono text-gray-400 whitespace-nowrap" data-label="Client → server">${escapeHtml(f.client || '')} → ${escapeHtml(f.server || '')}:${escapeHtml(String(f.port || ''))}</td>
                     <td class="px-2 py-1 text-gray-400 whitespace-nowrap" data-label="AF">${escapeHtml(f.af || '')}</td>
                     <td class="px-2 py-1 font-mono text-gray-400 whitespace-nowrap" data-label="CVE">${cves ? escapeHtml(cves) + (f.kev ? ' <span class="text-red-300">KEV</span>' : '') : '—'}</td>
-                    <td class="px-2 py-1 whitespace-normal" style="min-width:14rem" data-label="Finding">${escapeHtml(f.summary || f.name || '')}${ev ? `<div class="text-[11px] text-gray-400 mt-0.5 break-words">${ev}</div>` : ''}</td>
+                    <td class="px-2 py-1 whitespace-normal" style="min-width:14rem" data-label="Finding"><div style="min-width:0;flex:1 1 auto;text-align:left">${escapeHtml(f.summary || f.name || '')}${plStage}${ev ? `<div class="text-[11px] text-gray-400 mt-0.5 break-words">${ev}</div>` : ''}</div></td>
                 </tr>`;
             });
             html += '</tbody></table></div>';
