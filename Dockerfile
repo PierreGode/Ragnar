@@ -52,12 +52,15 @@ WORKDIR /opt/ragnar
 # Install Python deps first for layer caching. requirements.txt stays the single
 # source of truth: we strip only the Raspberry-Pi-only packages (GPIO / SPI /
 # UPS / LED-matrix / I2C), which cannot build or serve any purpose headless.
+# PyYAML is added here because it is kept out of requirements.txt (on a Pi, apt's
+# python3-yaml cannot be replaced by the updater's batch pip upgrade); RMM Watch
+# reads its data-file tool list with it.
 COPY requirements.txt /tmp/requirements.txt
 RUN grep -viE '^(RPi\.GPIO|spidev|python-prctl|pisugar|smbus2|luma\.)' \
         /tmp/requirements.txt > /tmp/requirements-docker.txt \
     && apt-get update \
     && apt-get install -y --no-install-recommends gcc libc6-dev \
-    && pip install --no-cache-dir -r /tmp/requirements-docker.txt \
+    && pip install --no-cache-dir -r /tmp/requirements-docker.txt PyYAML \
     && apt-get purge -y gcc libc6-dev \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*

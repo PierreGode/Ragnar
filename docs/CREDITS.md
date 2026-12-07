@@ -14,18 +14,18 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **451 CVEs detected from the wire**, out of **557** distinct CVE IDs named in Ragnar's
-  code. The other 106 are named but not detected: 97 as context, 6 as **active** checks in
+- **451 CVEs detected from the wire**, out of **558** distinct CVE IDs named in Ragnar's
+  code. The other 107 are named but not detected: 98 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
   group, and the generated **[CVE Index](CVE.md)** lists every ID with its detector and status.
 - **71 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
-  19 of them with known ransomware use. 19 more KEV CVEs are named as context.
+  19 of them with known ransomware use. 20 more KEV CVEs are named as context.
   [CISA KEV coverage](#cisa-kev-coverage) lists them by detector.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
   **CVE-2026-137330** (vBulletin2Shell, a settings value PHP unserializes into an object).
-- **Weighted to the current threat wave:** just over half of the named IDs (287 of 557) are
-  from 2023–2026: 57 from 2023, 72 from 2024, 60 from 2025 and 98 from 2026. Another 134 are
+- **Weighted to the current threat wave:** just over half of the named IDs (288 of 558) are
+  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 98 from 2026. Another 134 are
   from 2020–2022 (38 / 53 / 43).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
@@ -33,8 +33,8 @@ behind them is Solarflere's work.
   Aruba, APC, Liebert) and **Dell Guard** as a standalone daemon.
 - **62 self-test suites** check every detector offline; see the end of this page.
 
-_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 6 December 2026
-(after HTTP Watch v20; KEV catalog 2026.12.04). The index is regenerated with every detector
+_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 7 December 2026
+(after RMM Watch v2; KEV catalog 2026.12.07). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
@@ -59,7 +59,7 @@ list is in the [CVE Index › CISA KEV](CVE.md#cisa-kev).
 | LDAP Watch (2) | **Log4Shell** delivery CVE-2021-44228† / CVE-2021-45046† |
 | One each | TLS Watch: **Heartbleed** CVE-2014-0160 · Cert Watch: **CurveBall** CVE-2020-0601 · DNS Watch: **SIGRed** CVE-2020-1350 · FTP Watch: ProFTPD mod_copy CVE-2015-3306 · Telnet Watch: inetutils telnetd auth bypass CVE-2026-24061 · CDP Watch: **CDPwn** CVE-2020-3118 · BFD Watch: Cisco BFD DoS CVE-2018-0155 · APC Guard: **Ripple20** CVE-2020-11899 · Arista Guard: EOS tunnel decapsulation CVE-2026-7473 |
 
-The 19 KEV CVEs named as context only are all in HTTP Watch: the follow-on halves of chains
+Of the 20 KEV CVEs named as context only, 19 are in HTTP Watch: the follow-on halves of chains
 whose first half it detects (the ProxyLogon steps after its SSRF, CVE-2021-26857,
 CVE-2021-26858 and CVE-2021-27065; the Exchange chain CVE-2021-31207,
 CVE-2021-34523 and CVE-2022-41082, OWASSRF CVE-2022-41080, the ToolShell
@@ -72,7 +72,9 @@ Confluence OGNL bug CVE-2022-26134, kept as the contrast that defines the Struts
 three N-central CVEs with no published mechanism (CVE-2026-18556, CVE-2026-18577,
 CVE-2026-86218), and the vBulletin tab-panel bypass of the `widget_php` fix
 (CVE-2020-17496): a tabbed container with a PHP module child is also a legitimate
-site-builder setup, so the self-test asserts it stays silent.
+site-builder setup, so the self-test asserts it stays silent. The 20th is in RMM Watch:
+SimpleHelp's path traversal CVE-2024-57727†, named only to explain why SimpleHelp has no
+session rule (every published SimpleHelp signature is that exploit, not a session).
 
 ### Coverage by plane
 
@@ -471,8 +473,8 @@ enrollment pages (no CVE).
 
 #### Beyond the CVE corpus
 
-Not every module needs a CVE to earn its place. These detections name no CVE and add
-nothing to the counts above:
+Not every module needs a CVE to earn its place. These detections are not CVE detections
+and add nothing to the detected count above:
 
 - **OAM Watch** covers IEEE 802.3ah Link OAM, where no CVE clears the bar. It is still a
   one-frame link blackhole: a forged Loopback Control frame puts the peer into remote
@@ -509,10 +511,17 @@ nothing to the counts above:
   XSS probe token, and CyberStrikeAI's webshell-manager and C2 implant markers).
 - **HTTP Watch** also flags an exposed Docker daemon and host-escape container
   configurations, and a DOCTYPE in a SOAP request (the XXE shape, never dereferenced).
+- **RMM Watch** finds remote-access tools nobody sanctioned. A signed ScreenConnect,
+  NetSupport or RustDesk client pointed at an attacker's relay exploits no CVE, so it names
+  the tool, the internal host and the server it calls instead, for 21 tools (ScreenConnect,
+  NetSupport Manager, RustDesk, MeshCentral, TeamViewer, AnyDesk, LogMeIn / GoTo, Atera, Quick
+  Assist, NinjaOne, Datto RMM, Kaseya VSA, Splashtop and eight more). A session to a server the
+  tool's vendor does not run is a rogue destination; a vendor-cloud session is reported for
+  the operator to allowlist. Its one CVE mention, SimpleHelp's, is context.
 
 ### Named, not detected
 
-97 CVEs are named in detector code as context. The table adds up to 101 because four FRR
+98 CVEs are named in detector code as context. The table adds up to 102 because four FRR
 OSPF CVEs are named by both OSPF Watch and SR-MPLS Watch.
 
 | Detector | Context CVEs | Why they are named |
@@ -529,6 +538,7 @@ OSPF CVEs are named by both OSPF Watch and SR-MPLS Watch.
 | BFD Watch | 1 | CVE-2013-4796, named to record that it is not a BFD vulnerability, despite being cited as one. |
 | LDAP Watch | 1 | CVE-2025-26647, named only to record that it does not make `X509SKI` a weak mapping. |
 | RDP Watch | 1 | CVE-2005-1794 (Standard RDP Security MITM), a posture reference on RDP-001 / RDP-002. |
+| RMM Watch | 1 | CVE-2024-57727 (SimpleHelp path traversal, CISA KEV), named only to explain why SimpleHelp has no session rule: every published SimpleHelp signature is that exploit, not a session marker. |
 | Telnet Watch | 1 | CVE-2019-6111 (OpenSSH scp file overwrite), named as the twin of the netkit rcp CVE it detects. |
 
 The 3 card-text CVEs are named in a detector card's description as related context (NTP

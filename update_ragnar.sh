@@ -557,6 +557,24 @@ if [ ${#_recon_missing[@]} -gt 0 ]; then
     echo -e "  ${YELLOW}⚠${NC} Recon features unavailable: ${_recon_missing[*]}"
 fi
 
+# PyYAML: RMM Watch reads its 13 data-file tools (Quick Assist, NinjaOne, Datto RMM,
+# Kaseya VSA, Splashtop, ...) from python/rmm_vendors.yaml. Not in requirements.txt:
+# apt's python3-yaml has no pip RECORD, so the batch `pip --upgrade` above would fail
+# trying to replace it. Healed here on every update instead, apt first; a no-op when
+# yaml already imports.
+if ! python3 -c 'import yaml' 2>/dev/null; then
+    if ! dpkg -s python3-yaml >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-yaml >/dev/null 2>&1
+    fi
+    python3 -c 'import yaml' 2>/dev/null \
+        || pip3 install --break-system-packages PyYAML >/dev/null 2>&1
+    if python3 -c 'import yaml' 2>/dev/null; then
+        echo -e "  ${GREEN}✓${NC} Installed PyYAML (RMM Watch tool list)"
+    else
+        echo -e "  ${YELLOW}⚠${NC} PyYAML unavailable: RMM Watch's 13 data-file tools stay inactive (its card says so)"
+    fi
+fi
+
 echo -e "${BLUE}Step 5.4: Ensuring Traffic Analysis capture tools...${NC}"
 # Traffic Analysis is no longer gated behind server mode — it is a tcpdump pipe
 # and runs on any board, Pi Zero included. tcpdump is its one hard requirement

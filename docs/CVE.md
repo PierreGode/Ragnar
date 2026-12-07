@@ -10,12 +10,12 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **557** distinct CVE IDs
+- **558** distinct CVE IDs
 - **451** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
-- **97** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
+- **98** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- **71** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **19** of them with known ransomware use; 19 more KEV CVEs are named but not detected (catalog version 2026.12.04)
+- **71** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **19** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.07)
 - Range **CVE-1999-0113** → **CVE-2026-137330**
 
 | Year | CVEs |
@@ -41,7 +41,7 @@ detector works is in [nettools.md](nettools.md).
 | 2021 | 53 |
 | 2022 | 43 |
 | 2023 | 57 |
-| 2024 | 72 |
+| 2024 | 73 |
 | 2025 | 60 |
 | 2026 | 98 |
 
@@ -89,6 +89,7 @@ detector works is in [nettools.md](nettools.md).
 | RDP Watch | 1 | 0 | 0 |
 | Relay / Coercion Watch | 2 | 2 | 2 |
 | RIP Watch | 5 | 5 | 0 |
+| RMM Watch | 1 | 0 | 0 |
 | RPC / NetLogon Watch | 24 | 24 | 6 |
 | SMB / Kerberos Watch | 5 | 5 | 3 |
 | SMTP Watch | 4 | 4 | 3 |
@@ -102,7 +103,7 @@ detector works is in [nettools.md](nettools.md).
 
 ## CISA KEV
 
-Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.04). *Ransomware* marks known use in ransomware campaigns.
+Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.07). *Ransomware* marks known use in ransomware campaigns.
 
 | CVE | Name | Status | Ransomware | Detector(s) |
 |---|---|---|---|---|
@@ -170,6 +171,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2024-1708](https://nvd.nist.gov/vuln/detail/CVE-2024-1708) | ScreenConnect ZipSlip | context only | yes | HTTP Watch |
 | [CVE-2024-1709](https://nvd.nist.gov/vuln/detail/CVE-2024-1709) | ScreenConnect SetupWizard auth bypass | detected | yes | HTTP Watch |
 | [CVE-2024-20399](https://nvd.nist.gov/vuln/detail/CVE-2024-20399) |  | detected |  | Cisco Guard |
+| [CVE-2024-57727](https://nvd.nist.gov/vuln/detail/CVE-2024-57727) | SimpleHelp path traversal | context only | yes | RMM Watch |
 | [CVE-2025-3935](https://nvd.nist.gov/vuln/detail/CVE-2025-3935) | ScreenConnect ViewState deserialization | context only |  | HTTP Watch |
 | [CVE-2025-20352](https://nvd.nist.gov/vuln/detail/CVE-2025-20352) |  | detected |  | Cisco Guard |
 | [CVE-2025-33073](https://nvd.nist.gov/vuln/detail/CVE-2025-33073) | SMB reflective relay | detected |  | SMB / Kerberos Watch |
@@ -602,6 +604,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2024-49112](https://nvd.nist.gov/vuln/detail/CVE-2024-49112) | LDAPNightmare | detected |  | LDAP Watch | — |
 | [CVE-2024-49113](https://nvd.nist.gov/vuln/detail/CVE-2024-49113) | LDAPNightmare | detected |  | LDAP Watch | — |
 | [CVE-2024-53677](https://nvd.nist.gov/vuln/detail/CVE-2024-53677) |  | detected |  | HTTP Watch | — |
+| [CVE-2024-57727](https://nvd.nist.gov/vuln/detail/CVE-2024-57727) | SimpleHelp path traversal | context only | yes (ransomware) | RMM Watch | — |
 | [CVE-2025-0116](https://nvd.nist.gov/vuln/detail/CVE-2025-0116) |  | detected |  | LLDP Watch | — |
 | [CVE-2025-0936](https://nvd.nist.gov/vuln/detail/CVE-2025-0936) |  | detected |  | Arista Guard | — |
 | [CVE-2025-1259](https://nvd.nist.gov/vuln/detail/CVE-2025-1259) |  | detected |  | Arista Guard | — |

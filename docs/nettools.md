@@ -71,6 +71,7 @@ also marks a CVE-2021-26855 finding as the web-shell write stage when it is one 
 | [DNS Watch (passive)](#dns-watch) | Diagnostics · L7 | `GET /api/net/dns-watch` |
 | [SSDP / UPnP Watch](#ssdp--upnp-watch) | Diagnostics · L7 | `GET /api/net/ssdp-watch` |
 | [HTTP Watch](#http-watch) | Diagnostics · L7 | `GET /api/net/http-watch` |
+| [RMM Watch](#rmm-watch) | Diagnostics · L7 | `GET /api/net/rmm-watch`, `GET/POST /api/net/rmm-watch/allowlist` |
 | [NTP Watch](#ntp-watch) | Diagnostics · L7 | `GET /api/net/ntp-watch`, `POST /api/net/ntp-baseline` |
 | [SNMP Watch](#snmp-watch) | Diagnostics · L7 | `GET /api/net/snmp-watch`, `POST /api/net/snmp-baseline` |
 | [RADIUS Watch](#radius-watch) | Diagnostics · L7 | `GET /api/net/radius-watch` |
@@ -1280,6 +1281,109 @@ header.
   seen serving Automate agents in cleartext, with any version it stated), `code_fetch` (agent code
   downloads over plain HTTP) and `requests_folded` (agent requests folded into the 24-hour latch)
 
+### RMM Watch
+A **passive** detector for remote-access and RMM tools that nobody sanctioned —
+**detection-only, it never transmits, connects to a relay, resolves a name or probes**. A signed,
+legitimate remote-access client pointed at an attacker's server exploits no CVE, so no CVE rule can
+see it. That is how a lot of intrusions keep their foothold, from vishing a user into Quick Assist to a
+ScreenConnect or NetSupport install calling the attacker's own relay. RMM Watch names **which tool**
+is in use, **on which internal host**, and, where the wire shows it, **which server it is calling**.
+The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.0), with the names of its data-file
+tools in `python/rmm_vendors.yaml` beside it.
+
+**Where the session goes decides the class**, not which tool it is, because the same tool can reach
+its vendor's servers or somebody else's:
+
+- **Rogue destination (class A)** — the server is not run by the tool's vendor: a self-hosted relay,
+  an on-prem edition, or attacker infrastructure. The finding reads *"ScreenConnect session to
+  relay.example.net (198.51.100.20) on 192.168.1.50"*. Verdict **`rogue-rmm`**, which the
+  Network Integrity Monitor treats as critical.
+- **Vendor cloud (class B)** — the server is in the vendor's own infrastructure. The wire shows the
+  tool, while the account stays inside the encryption: *"TeamViewer in use on 192.168.1.50; session
+  owner not visible on the wire"*. Verdict **`rmm-in-use`**.
+
+Every tool has its own code, and a rule arms on a **grammar or a vendor name, never on a port alone**,
+because attackers move these tools onto 443 and 80:
+
+- **RMM-001 ScreenConnect** — the relay preamble on the first payload of any TCP connection, which
+  carries the relay's name in the clear. Also the `ScreenConnect.ClientSetup.exe` / `.msi` download,
+  with its launch query parsed: `h=` names the relay, and `e=Access` / `y=Guest` mark unattended guest
+  access. The `k=` key material is never read or logged. `instance-…-relay.screenconnect.com` is the
+  vendor cloud.
+- **RMM-002 NetSupport Manager** — a `NetSupport Manager/` User-Agent or a `NetSupport Gateway/` Server
+  header on any port. `CMD=POLL` and `CMD=ENCD` are read as parsed keys; the `DATA=` value is never
+  read or logged.
+- **RMM-003 RustDesk** — a client message that decodes **strictly** as a rendezvous message on
+  21115–21119, over UDP or TCP (with RustDesk's real two-bit-tagged framing), and the `/ws/id` /
+  `/ws/relay` WebSocket upgrade on any port. `rustdesk.com` is the vendor cloud.
+- **RMM-005 MeshCentral** — the agent WebSocket upgrade to `…/agent.ashx` or an agent download under
+  `/meshagents`.
+- **RMM-006 TeamViewer** — `teamviewer.com` names, and the server banner frame on TCP 5938, checked as
+  a structure (magic, then a length that must agree with the payload). Off port, the frame only
+  counts after a TeamViewer name lookup by the same host.
+- **RMM-007 AnyDesk**, **RMM-008 LogMeIn / GoTo Resolve** and **RMM-009 Atera** — vendor names, from
+  each vendor's own remote-access endpoints. Shared corporate, conferencing and third-party
+  infrastructure is left out.
+- **RMM-010 to RMM-022, the data-file tools** — **Quick Assist**, **NinjaOne**, **Datto RMM**,
+  **Kaseya VSA**, **Pulseway**, **Action1**, **N-able N-sight**, **PDQ Connect**, **Syncro**,
+  **Splashtop**, **Level**, **ITarian** and **RemotePC**, by name in DNS queries, DNS answers and the
+  TLS ClientHello's SNI. Each entry names only that vendor's own agent endpoints, from the vendor's
+  allowlisting documentation, and excludes the vendor's website and docs: browsing a vendor's site is
+  not running its agent. A Quick Assist hit may also be **Intune Remote Help**, which uses the same
+  name; the finding says so.
+
+RMM-004 SimpleHelp ships **dropped**: no session marker for it is published anywhere the module's
+author could find (every public SimpleHelp signature is an exploit, not a session).
+
+**Annotations** add context without changing the severity. Among them: `unattended_access`,
+`dyndns_server` (the server sits on a dynamic-DNS name), `bare_ip_server`, `cloud_trial_relay`,
+`cmd_encd_cleartext` (NetSupport's command channel over plain HTTP), `dns_only` versus
+`connection_seen`, and **`multi_rmm_host`**: one host running two different remote-access tools within
+24 hours. Attackers stage one tool to drop another (Quick Assist first, then ScreenConnect or
+NetSupport), so Ragnar keeps that per-host memory across its capture windows while the service runs.
+The engine's `first_seen_in_window` annotation is left off here: it needs continuous watching from
+the moment the sensor was plugged in, and Ragnar samples in windows.
+
+**Allowlist.** With an empty allowlist every remote-access session is reported, at high. That is the
+design: in a small office, any remote-access session the technician did not put there *is* the
+incident. When a row on the card is your own MSP's tool, press **Allow**. On a rogue-destination row
+that allows that **server** for that tool; on a vendor-cloud row it allows that tool **on that host**.
+The **Allowlist** button lists every entry, and **×** removes one. The allowlist is stored in
+`data/rmm_watch.json` in the engine's own format (tool key → `servers`, `hosts`, `instances`, or
+`true` for the tool everywhere) and is the only thing that silences a finding. Allowlisted sessions
+are counted on the card, not hidden silently.
+
+**What it reads.** One short passive capture (promiscuous, so a SPAN / mirror port shows every host;
+a normal switch port shows this box and broadcast traffic): TCP on any port, DNS, RustDesk's UDP
+rendezvous ports, and all IPv6, so IPv6 behind extension headers is captured too. It parses the first
+payload of each flow, DNS, the ClientHello, cleartext HTTP message heads and the TeamViewer frame; the engine reads the
+capture itself, so Scapy is not needed. **Dual-stack** with full parity: addresses are compared in
+RFC 5952 form, and IPv6 extension-header chains and first fragments are walked.
+
+**Limits.** A vendor-cloud finding proves which tool is in use, not whose session it is; the allowlist
+and the person on site settle that. A host using encrypted DNS with Encrypted ClientHello hides the
+vendor names (TeamViewer's 5938 frame still shows). Traffic inside a VPN or a Cloudflare tunnel is
+invisible. On-premises AnyDesk, Kaseya VSA, N-able N-central and Splashtop servers have no pinned wire
+marker for a rogue agent. The TeamViewer frame is read on TCP only.
+
+**Result fields.** `verdict` (`rogue-rmm` / `rmm-in-use` / `clean` / `no-traffic`), `reasons`,
+`findings` (rogue destinations first; each with `code`, `tool`, `session_class` A / B, `host`,
+`server_name`, `server_addr`, `port`, `marker`, `annotations`, `sessions`, `reads` and
+`allowlist_key`), `suppressed` / `suppressed_count` (allowlisted sessions), `packets`,
+`tools_watched` (21 when the data file loads), `vendor_data` (`loaded`, `codes`, `error`) and
+`allowlist`. **API:** `GET /api/net/rmm-watch` (query: `interface`, `seconds`);
+`GET /api/net/rmm-watch/allowlist`; `POST /api/net/rmm-watch/allowlist` with `{action: add|remove,
+key, field: servers|hosts|instances|all, value}`.
+
+**Needs PyYAML** for the data-file tools. The installer and both updaters install it (apt
+`python3-yaml` first, pip as the fallback), and the Docker image ships it. Without it the card says
+that the 13 data-file tools are not watched; the other eight still are.
+
+> **Watchtower feed.** RMM findings are appended as JSON-lines to `/var/log/ragnar/rmm_watch.jsonl`
+> (time-window deduplicated per code + host), so [Watchtower](#watchtower) folds them into the unified
+> alert pane and single Pushover path, and the observer joins the **Network Integrity Monitor**
+> rotation as an `RMM` chip.
+
 ### MAC Watch
 **Detection-only** MAC-spoofing + randomization monitor — it *never spoofs or
 randomizes anything itself*. Passive: it reads the kernel neighbour table
@@ -1443,7 +1547,7 @@ check, the [DHCP Guardian](#dhcp-guardian) rogue-server check, and the instant
 **rotates the whole passive-scanner suite** through the background poller —
 ARP frames · STP · DTP · CDP · LLDP · VTP · IGMP · IPv6 first-hop · NDP · FHRP · OSPF · EIGRP ·
 IS-IS · BGP · SMB · Relay/Coercion · NTP · ICMP · SNMP · Cert · TLS · LDAP · SSH · Telnet · LACP ·
-Link OAM · CFM · RPC · RDP · BFD · SR-MPLS · IPsec · DNS · FTP · SMTP · HTTP · Modbus ·
+Link OAM · CFM · RPC · RDP · BFD · SR-MPLS · IPsec · DNS · FTP · SMTP · HTTP · RMM · Modbus ·
 Cisco/Juniper/Arista/Comware Guards.
 The vendor switch/router guards (Cisco/Juniper/Arista/Comware) are **LAN-only** —
 the rotation runs them only when a genuine wired uplink is up (over that wired

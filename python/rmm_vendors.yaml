@@ -1,0 +1,242 @@
+# rmmwatch data file - the names behind RMM-010 to RMM-022.
+#
+# Every tool has its own finding code. The code, tool name and allowlist key are
+# fixed in the module's registry; this file supplies only the NAMES and where
+# they came from. A file that disagrees with the registry is refused at load.
+#
+# RULES
+#  - every armed entry carries its code and at least one source.
+#  - vendor-owned names only. Shared third-party infrastructure (PubNub, AWS,
+#    Azure, Twilio TURN, generic CDNs) is never armed.
+#  - names a vendor shares with a DIFFERENT product are never armed, and the
+#    entry says which ones were left out and why.
+#  - exact: the name must equal one of these.
+#    suffixes: whole-label suffix match (x.vendor.com matches, evil-vendor.com
+#    does not).
+#    exclude: exact names that never fire even under an armed suffix - the
+#    vendor's own website and documentation hosts, because browsing the site is
+#    not running the agent. Always per name, never blanket.
+#    annotate: context attached when that exact name matches. Never gates.
+#  - unpinned: true loads the entry but never arms it.
+#  - RMM-099 is retired and never reused. The next free code is RMM-023.
+
+tools:
+  # -------------------------------------------------------------- RMM-010
+  - code: RMM-010
+    name: Microsoft Quick Assist
+    exact:
+      - remoteassistance.support.services.microsoft.com
+      - relay.support.services.microsoft.com
+    annotate:
+      remoteassistance.support.services.microsoft.com: shared_with_remote_help
+    sources:
+      - https://learn.microsoft.com/windows/client-management/client-tools/quick-assist
+      - https://learn.microsoft.com/en-us/answers/questions/2186931/quick-assist-proxy-exception-urls-list
+    note: >
+      remoteassistance.* is on Microsoft's own Quick Assist page as the session
+      endpoint, and that page also says blocking it breaks Intune Remote Help -
+      so a hit on it may be Remote Help, and is annotated shared_with_remote_help.
+      relay.* is NOT on Microsoft's page, which names the "RDP Relay service"
+      without a host; it comes from community answers on Microsoft Q&A, none
+      carrying a Microsoft badge. Exact match only: *.support.services.microsoft.com,
+      the Skype/ACS names, *.events.data.microsoft.com, login and Edge/WebView2
+      names are shared Microsoft traffic and are never armed.
+
+  # -------------------------------------------------------------- RMM-011
+  - code: RMM-011
+    name: NinjaOne
+    suffixes: [ninjarmm.com, ninjarmm.net, ninjaone.com]
+    exclude: [ninjaone.com, www.ninjaone.com]
+    sources:
+      - https://www.cisco.com/c/en/us/support/docs/security/secure-access/226155-umbrella-proxy-blocks-ninja-application.html
+    note: >
+      Published research, not a vendor document: no NinjaOne-published
+      allowlist was found. Cisco TAC's note derives these names from packet
+      captures and HAR files of the NinjaOne remote app (ninjarmm.net,
+      ninjarmm.com, app.ninjarmm.com, ninjaone.com, agent-app.ninjaone.com).
+      The ninjaone.com apex and www are the marketing site and documentation,
+      so they are excluded; agent and console hosts under ninjaone.com still arm.
+
+  # -------------------------------------------------------------- RMM-012
+  - code: RMM-012
+    name: Datto RMM
+    suffixes: [centrastage.net, rmm.datto.com]
+    exclude: [rmm.datto.com]
+    sources:
+      - https://rmm.datto.com/help/en/Content/1INTRODUCTION/Requirements/AllowListRequirements.htm
+    note: >
+      The vendor's own recommended wildcards. NOT datto.com: Datto's backup
+      products live there (dlt-rly-tracker-*.datto.com), so arming it would
+      report RMM for a backup appliance. The bare rmm.datto.com hosts the help
+      documentation and is excluded. Panda Systems Management agents reach
+      agent-gateway.panda.rmm.datto.com and fire here - correctly, since that
+      product is Datto RMM underneath.
+
+  # -------------------------------------------------------------- RMM-013
+  - code: RMM-013
+    name: Kaseya VSA
+    suffixes: [vsax.net]
+    exact: [license.kaseya.net, vsaupdate.kaseya.net]
+    sources:
+      - https://help.vsa10.kaseya.com/help/Content/0-Home/setup/ip-addresses.htm
+      - https://help.vsa9.kaseya.com/help/Content/VSA/install/10292.htm
+    note: >
+      VSA 10: dispatcher*.vsax.net and rd-<region>-<n>.vsax.net. VSA 9: the
+      server contacts license.kaseya.net and vsaupdate.kaseya.net. NOT
+      kaseya.net or kaseya.com wholesale - shared across Kaseya products.
+      VSA 10's rd-<region>-<n> host pattern is the same shape as Pulseway's;
+      the isolation tier asserts a vsax.net rd host never fires RMM-014.
+      VSA 9 SaaS tenant hostnames and on-prem VSA (class A, TCP 5721) have no
+      pinned name or wire marker: stated gap, like AnyDesk on-prem.
+
+  # -------------------------------------------------------------- RMM-014
+  - code: RMM-014
+    name: Pulseway
+    suffixes: [pulseway.com]
+    exclude: [pulseway.com, www.pulseway.com]
+    sources:
+      - https://intercom.help/pulseway/en/articles/3436466-pulseway-ip-addresses-used-by-the-pulseway-agent
+      - https://www.cybertriage.com/blog/dfir-next-steps-suspicious-pulseway-use/
+    note: >
+      The vendor names instances as <instance>.pulseway.com; remote-desktop
+      hosts follow rd-<region>-<n>.pulseway.com (Cyber Triage). Both sit under
+      the one suffix. Apex and www are the marketing site.
+
+  # -------------------------------------------------------------- RMM-015
+  - code: RMM-015
+    name: Action1
+    suffixes: [action1.com]
+    exact:
+      - eu-cdn-action1-com.b-cdn.net
+      - eu-2-cdn-action1-com.b-cdn.net
+      - uk-cdn-action1-com.b-cdn.net
+      - au-cdn-action1-com.b-cdn.net
+    exclude: [action1.com, www.action1.com]
+    sources:
+      - https://www.action1.com/documentation/firewall-configuration/region-north-america/
+      - https://www.action1.com/documentation/firewall-configuration/region-europe/
+      - https://www.action1.com/documentation/tls-inspection/
+    note: >
+      Remote desktop consoles and relays (*.remote.app.action1.com,
+      remote.na-3.action1.com, remote.uk.action1.com) and CDNs. The b-cdn.net
+      hosts are vendor-named names on a shared CDN, so they are armed EXACTLY
+      and b-cdn.net never is. Documentation lives on www.action1.com, excluded.
+
+  # -------------------------------------------------------------- RMM-016
+  - code: RMM-016
+    name: N-able N-sight
+    suffixes: [remote.management, systemmonitor.us, systemmonitor.eu.com,
+               systemmonitor.co.uk, logicnow.us]
+    exact:
+      - upload1.system-monitor.com
+      - upload2.system-monitor.com
+      - upload3.system-monitor.com
+      - upload4.system-monitor.com
+      - upload1asia.system-monitor.com
+      - upload2asia.system-monitor.com
+      - upload3asia.system-monitor.com
+      - upload4asia.system-monitor.com
+      - checks-api.us.system-monitor.com
+      - checks-api.apac.system-monitor.com
+      - checks-api.emea.system-monitor.com
+      - rm-downloads.logicnow.com
+      - rm-downloads-us.logicnow.com
+      - rm-downloads-apac.logicnow.com
+    sources:
+      - https://documentation.n-able.com/remote-management/userguide/Content/agent_upload_urls.htm
+      - https://documentation.n-able.com/remote-management/userguide/Content/managed-antivirus/mav_urls.htm
+    note: >
+      system-monitor.com is SHARED with N-able N-central (its modern agent uses
+      cdn-notary.pub.prd.cdo.system-monitor.com), so only the N-sight hosts
+      under it are armed, exactly. n-able.com, *.mspa.n-able.com and
+      cdn-sw.net carry Take Control, which both N-sight and N-central use, so
+      none is armed. N-central on-prem (class A) has no wire marker: stated gap.
+
+  # -------------------------------------------------------------- RMM-017
+  - code: RMM-017
+    name: PDQ Connect
+    suffixes: [pdq.com]
+    exclude: [pdq.com, www.pdq.com]
+    sources:
+      - https://connect.pdq.com/hc/en-us/articles/9518992071707
+    note: >
+      app.pdq.com, portal.pdq.com, auth2.pdq.com. The package fetch uses a
+      Cloudflare R2 bucket, never armed.
+
+  # -------------------------------------------------------------- RMM-018
+  - code: RMM-018
+    name: Syncro
+    suffixes: [syncroapi.com, syncromsp.com, kabutoservices.com]
+    exact: [app.kabuto.io]
+    exclude: [syncromsp.com, www.syncromsp.com, docs.syncromsp.com]
+    sources:
+      - https://docs.syncromsp.com/agents-alerts-automations/syncro-exceptions-and-allowlists
+      - https://community.syncromsp.com/t/syncro-exceptions-and-allowlists/2004
+    note: >
+      app.kabuto.io added from the vendor's own allowlist post. kabuto.io is
+      armed exactly, not as a suffix.
+
+  # -------------------------------------------------------------- RMM-019
+  - code: RMM-019
+    name: Splashtop
+    suffixes: [splashtop.com]
+    exclude: [splashtop.com, www.splashtop.com, support-splashtopbusiness.splashtop.com]
+    sources:
+      - https://support-splashtopbusiness.splashtop.com/hc/en-us/articles/115001811966
+    note: >
+      The vendor pins *.api.splashtop.com; the suffix is kept at splashtop.com
+      because relay hosts are not documented and narrowing could miss them.
+      Splashtop On-Prem (self-hosted gateway) is invisible to this entry - a
+      class A leg would need its own wire marker.
+
+  # -------------------------------------------------------------- RMM-020
+  - code: RMM-020
+    name: Level
+    suffixes: [level.io]
+    exclude: [level.io, www.level.io, docs.level.io]
+    sources:
+      - https://docs.level.io/en/articles/9927393-troubleshooting-agent-issues
+    note: >
+      The vendor's connection checks name online.level.io and agents.level.io.
+      P2P runs over Twilio TURN (global.turn.twilio.com), shared and never armed.
+
+  # -------------------------------------------------------------- RMM-021
+  - code: RMM-021
+    name: ITarian
+    suffixes: [itsm-us1.comodo.com, cmdm.comodo.com, itsm-eu.xcitium.com]
+    sources:
+      - https://help.itarian.com/topic-459-1-1005-14776-Appendix-1b---Endpoint-Manager-Services---IP-Nos,-Host-Names-and-Port-Details---US-Customers.html
+      - https://help.itarian.com/topic-459-1-1005-14775-Appendix-1a---Endpoint-Manager-Services---IP-Nos,-Host-Names-and-Port-Details---EU-Customers.html
+    note: >
+      The Communication Client talks to <tenant>.itsm-us1.comodo.com (US) and
+      <tenant>.cmdm.comodo.com (EU), with *.itsm-eu.xcitium.com as the EU
+      migration target; remote control relays are rtdc-relay-N.cmdm.comodo.com.
+      NOT comodo.com wholesale: Comodo Client Security's own update, file
+      rating and telemetry hosts live there (download, fls.security, valkyrie)
+      and would report RMM for an antivirus install. The earlier entry armed
+      nothing at all - it listed itarian.com, which carries the website, not
+      the agent.
+
+  # -------------------------------------------------------------- RMM-022
+  - code: RMM-022
+    name: RemotePC
+    suffixes: [remotepc.com]
+    exclude: [remotepc.com, www.remotepc.com]
+    sources:
+      - https://www.remotedesktop.com/helpdesk/faq-firewall
+    note: >
+      The vendor gives the server address as *.remotepc.com.
+
+  # ------------------------------------------------- not armed: no code
+  - name: Zoho Assist
+    unpinned: true
+    note: >
+      The vendor's allowlist is the whole zoho.com estate, shared with mail,
+      CRM and dozens of other products. Needs an Assist-specific name; would
+      take the next free code.
+
+  - name: Remote Utilities
+    unpinned: true
+    note: >
+      The vendor documents ports, not agent names, and the product is also
+      self-hosted. Ports alone never arm a rule in this module.

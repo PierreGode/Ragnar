@@ -2,6 +2,23 @@
 
 ## Releases
 
+### 2026-12-07
+
+#### feat(net): RMM Watch v2 (new, L7) — remote-access tools nobody sanctioned, and the refreshed visibility matrix
+*branch `feature/rmm-watch-v2`*
+
+- **New RMM Watch** (engine 0.2.0, vendored as `python/rmmwatch.py` with its tool list `python/rmm_vendors.yaml`). A signed, legitimate remote-access tool pointed at an attacker's server exploits no CVE, so no CVE rule sees it. RMM Watch names the tool, the internal host running it and the server it calls.
+  - **21 tools, each on its own code** (RMM-001 to RMM-022; SimpleHelp ships dropped): ScreenConnect, NetSupport Manager, RustDesk, MeshCentral, TeamViewer, AnyDesk, LogMeIn / GoTo Resolve and Atera from their own wire markers or vendor names, and by vendor name in DNS and TLS SNI Quick Assist, NinjaOne, Datto RMM, Kaseya VSA, Pulseway, Action1, N-able N-sight, PDQ Connect, Syncro, Splashtop, Level, ITarian and RemotePC.
+  - **Where the session goes:** a server the tool's vendor does not run (self-hosted relay, attacker infrastructure) gives verdict `rogue-rmm`, critical in the Network Integrity Monitor; a vendor-cloud session gives `rmm-in-use`.
+  - **Allowlist:** with none, every session is reported. The card's **Allow** button allows that server (rogue destination) or that tool on that host (vendor cloud). Entries are stored in `data/rmm_watch.json`, listed on the card and removable. The allowlist is the only thing that silences a finding, and allowlisted sessions are still counted.
+  - Two tools on one host within 24 h (`multi_rmm_host`, the staging pattern) is tracked across capture windows. The engine's `first_seen_in_window` is left off, because it needs continuous watching.
+  - L7 card (rows stack on phones), `GET /api/net/rmm-watch`, `GET/POST /api/net/rmm-watch/allowlist`, the Network Integrity rotation (`RMM` chip), Watchtower (`rmm_watch.jsonl`) and a Detector Self-Test suite.
+  - **PyYAML** is needed for the 13 data-file tools. The installer, both updaters (CLI and in-app) and the Docker image install it, apt first. It is not in `requirements.txt`, because the updater's batch `pip --upgrade` cannot replace apt's `python3-yaml`. Without it, the card says the 13 tools are not watched.
+- **Visibility matrix** refreshed: RMM Watch at L7, Cert Watch now on the graphic at L6, and updated counts. The L7 and L6 bands are re-cut, L1–L5 are unchanged, and all 16 cache-busts are bumped.
+- **CVE index 557 / 451 → 558 / 451** (named / detected). SimpleHelp's path traversal CVE-2024-57727 (CISA KEV, ransomware) is named as context only, in the note on why SimpleHelp has no session rule. KEV: 71 detected, 20 named as context, checked against CISA's catalog 2026.12.07 (published today; its one new entry is not a CVE Ragnar names).
+- **Validation:** drop tiers self-test 98/98, conformance 446/446, dual-stack parity 651/651, data-codes 47/47, bite 108/108, README verifier 194/194, cross-check against tshark 8/8. RustDesk oracle against hbbs / hbbr built from source 31/31. Lab against the real hbbs, hbbr and MeshCentral 12/12, and the same lab over IPv6 12/12. Adapter suite of 34 scenarios with 13 mutations caught. 63 Detector Self-Test suites green. Live runs through Ragnar's own capture path against the real servers over IPv4 and IPv6, and on `wlan0` with a real TeamViewer lookup.
+- **Docs:** [nettools.md › RMM Watch](nettools.md#rmm-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-06
 
 #### fix(mesh): the Install meshtastic button installs it, or says why it can't

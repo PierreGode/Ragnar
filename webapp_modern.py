@@ -2189,6 +2189,7 @@ _NI_CRITICAL = {
     'segment-injection',                                               # sr-mpls (MPLS/SRH on a customer-facing port = label-injection / VRF-hopping primitive)
     'attack',                                                          # vendor guards: an exploitation primitive observed on the wire
     'plc-abuse',                                                       # modbus (off-baseline write / Force Listen Only / ModiPwn sequence)
+    'rogue-rmm',                                                       # rmm (a remote-access tool calling a server its vendor does not run)
 }
 
 
@@ -2303,6 +2304,11 @@ def _net_integrity_check_once():
         # Cleartext HTTP/1.x + h2c + gRPC: smuggling / desync, HTTP.sys CVE shapes,
         # credentials in the clear (redacted), h2 Rapid Reset / CONTINUATION abuse.
         ('http', 'HTTP', lambda: watch(nd.do_http_watch, interface=cap_iface)),
+        # Remote-access / RMM tools the operator did not put there (ScreenConnect,
+        # NetSupport, RustDesk, AnyDesk, TeamViewer, Quick Assist ...): rogue-rmm when
+        # one calls a server its vendor does not run. The card's allowlist silences
+        # the site's own tool.
+        ('rmm', 'RMM', lambda: watch(nd.do_rmm_watch, interface=cap_iface)),
         ('modbus', 'Modbus', lambda: watch(nd.do_modbus_watch, interface=cap_iface)),
     ]
 
