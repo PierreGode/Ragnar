@@ -1288,7 +1288,7 @@ legitimate remote-access client pointed at an attacker's server exploits no CVE,
 see it. That is how a lot of intrusions keep their foothold, from vishing a user into Quick Assist to a
 ScreenConnect or NetSupport install calling the attacker's own relay. RMM Watch names **which tool**
 is in use, **on which internal host**, and, where the wire shows it, **which server it is calling**.
-The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.0), with the names of its data-file
+The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.1), with the names of its data-file
 tools in `python/rmm_vendors.yaml` beside it.
 
 **Where the session goes decides the class**, not which tool it is, because the same tool can reach
@@ -1360,6 +1360,17 @@ payload of each flow, DNS, the ClientHello, cleartext HTTP message heads and the
 capture itself, so Scapy is not needed. **Dual-stack** with full parity: addresses are compared in
 RFC 5952 form, and IPv6 extension-header chains and first fragments are walked.
 
+**Counting and windows.** One finding per tool, host (and, for a rogue destination, server) per
+24-hour window. `sessions` counts **sightings**, not TCP sessions: a DNS message counts once however
+many times it carries the name, so one lookup seen both ways (query and answer) counts two. A tool
+seen again after its window has closed opens a **new** finding, and the closed one stays listed with
+`window: closed` and its own count; in Ragnar's short captures that shows up when a long capture
+file is replayed. Allowlisted sightings are kept as one entry per tool, host, server and reason, with
+a count. A frame that makes a parser raise is skipped and counted, and the capture carries on: one
+hostile packet cannot blind the sensor. The card says how many frames were skipped, and a healthy
+run skips none. Every engine table is bounded, so memory stops growing once traffic has filled
+them.
+
 **Limits.** A vendor-cloud finding proves which tool is in use, not whose session it is; the allowlist
 and the person on site settle that. A host using encrypted DNS with Encrypted ClientHello hides the
 vendor names (TeamViewer's 5938 frame still shows). Traffic inside a VPN or a Cloudflare tunnel is
@@ -1369,9 +1380,11 @@ marker for a rogue agent. The TeamViewer frame is read on TCP only.
 **Result fields.** `verdict` (`rogue-rmm` / `rmm-in-use` / `clean` / `no-traffic`), `reasons`,
 `findings` (rogue destinations first; each with `code`, `tool`, `session_class` A / B, `host`,
 `server_name`, `server_addr`, `port`, `marker`, `annotations`, `sessions`, `reads` and
-`allowlist_key`), `suppressed` / `suppressed_count` (allowlisted sessions), `packets`,
-`tools_watched` (21 when the data file loads), `vendor_data` (`loaded`, `codes`, `error`) and
-`allowlist`. **API:** `GET /api/net/rmm-watch` (query: `interface`, `seconds`);
+`allowlist_key`, and `window` open / closed), `suppressed` (one entry per tool, host, server and
+reason, each with a `count`), `suppressed_count` (allowlisted sightings) and `suppressed_entries`,
+`errors` (frames skipped, by engine code site) and `frames_skipped`, `state` (open findings, closed
+windows, flows tracked), `packets`, `tools_watched` (21 when the data file loads), `vendor_data`
+(`loaded`, `codes`, `error`) and `allowlist`. **API:** `GET /api/net/rmm-watch` (query: `interface`, `seconds`);
 `GET /api/net/rmm-watch/allowlist`; `POST /api/net/rmm-watch/allowlist` with `{action: add|remove,
 key, field: servers|hosts|instances|all, value}`.
 

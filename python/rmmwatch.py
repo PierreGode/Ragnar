@@ -22,6 +22,7 @@ family field. Addresses are canonicalised per RFC 5952.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -30,12 +31,13 @@ import struct
 import sys
 import time
 import ipaddress
-from collections import OrderedDict
+import traceback
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
 MODULE = "rmmwatch"
 MODULE_TITLE = "RMM Watch"
-VERSION = "0.2.0-dev"
+VERSION = "0.2.1-dev"
 
 # ---------------------------------------------------------------------------
 # WIRE FACTS
@@ -205,8 +207,21 @@ HIGH = "High"
 # ---------------------------------------------------------------------------
 
 
+CANON_CACHE = 4096
+
+
+@functools.lru_cache(maxsize=CANON_CACHE)
 def canon_addr(addr: str) -> str:
-    """RFC 5952 canonical form. Used for every ledger key and allowlist match."""
+    """RFC 5952 canonical form. Used for every ledger key and allowlist match.
+
+    Memoised: it is a pure function, called six times per frame on two
+    addresses, and the ipaddress reparse was two thirds of the per-frame cost
+    in a profile. Measured on 30,000 frames from 50 hosts, each frame to a
+    new destination: no cache 54k frames/s; 4,096 entries 142k frames/s in
+    0.8 MB; 65,536 entries only 106k frames/s in 12.6 MB. The small cache is
+    faster as well as leaner, because the hits that matter are the repeats
+    within one frame and the active internal hosts.
+    """
     try:
         return str(ipaddress.ip_address(addr.strip().strip("[]")))
     except ValueError:
@@ -248,6 +263,23 @@ def match_any_suffix(name: str, suffixes) -> str | None:
         if name_matches_suffix(name, s):
             return norm_name(s)
     return None
+
+
+def ascii_uint(text: str):
+    """A non-negative integer read from wire text, or None.
+
+    ASCII digits only. str.isdigit() also accepts Unicode digits - superscript
+    two, decoded from byte 0xB2 - which int() then refuses. That raised out of
+    the HTTP reader and ended live capture: one HTTP response with status
+    "\u00b200", or one GET for ScreenConnect.ClientSetup.exe?p=\u00b9, from
+    any host crossing the tap. Found by fuzzing.
+    """
+    if not text or len(text) > 10:
+        return None
+    for ch in text:
+        if ch < "0" or ch > "9":
+            return None
+    return int(text)
 
 
 def ldh_host(raw: bytes) -> str | None:
@@ -662,9 +694,10 @@ def parse_http(payload: bytes):
             return None
         msg.method, msg.target = first[0], first[1]
     else:
-        if len(first) < 2 or not first[1].isdigit():
+        code = ascii_uint(first[1]) if len(first) >= 2 else None
+        if code is None or len(first[1]) != 3:
             return None
-        msg.status = int(first[1])
+        msg.status = code
     for ln in lines[1:]:
         if ":" not in ln:
             continue
@@ -700,40 +733,96 @@ def split_query(target: str):
 
 LEDGER_TTL = 24 * 3600
 LEDGER_CAP = 16384
+ARCHIVE_CAP = 4096                    # closed 24 h windows kept for the report
+FLOW_CAP = 32768                      # flows tracked for first-payload detection
+SUPPRESSED_CAP = 1024                 # distinct suppressions kept, each with a count
 CONNECTION_SEEN_WINDOW = 300          # 5 minutes
 FIRST_SEEN_WINDOW = 600               # 10 minutes
 MULTI_RMM_WINDOW = 24 * 3600
 
 
-class RmmLedger:
-    """Insertion ordered, TTL'd, capped. Oldest evicted first."""
+def lru_put(d: OrderedDict, key, value, cap: int):
+    """Insert or refresh key at the young end; evict from the old end past cap."""
+    if key in d:
+        d.move_to_end(key)
+    d[key] = value
+    while len(d) > cap:
+        d.popitem(last=False)
 
-    def __init__(self, cap: int = LEDGER_CAP, ttl: int = LEDGER_TTL):
+
+class RmmLedger:
+    """The open findings, one 24 h window each - the module's one state table.
+
+    A window opens at a finding's first sighting. Sightings inside it add to
+    that finding's session count; the first sighting after it closes the
+    window and opens a NEW finding, which is streamed again in live mode. That
+    is the preflight's "one finding per (host, code[, server]) per 24 h".
+    Closed windows go to a bounded archive so a report still lists them.
+
+    Insertion order is window-start order, so expiry pops from the front and
+    a long live run never holds more than LEDGER_CAP open windows; past the
+    cap the oldest window is closed early, into the archive.
+
+    The first version kept findings forever and counted sessions in a separate
+    24 h TTL table: when that table expired, the finding was never re-raised
+    and its session count silently reset to 1. A multi-day soak found it.
+    """
+
+    def __init__(self, cap: int = LEDGER_CAP, ttl: int = LEDGER_TTL,
+                 archive_cap: int = ARCHIVE_CAP):
         self.cap = cap
         self.ttl = ttl
-        self._d: "OrderedDict[object, dict]" = OrderedDict()
+        self._d: "OrderedDict[object, object]" = OrderedDict()
+        self.archive = deque(maxlen=archive_cap)
+        self.closed_total = 0
 
-    def _expire(self, now: float):
-        dead = [k for k, v in self._d.items() if now - v["first"] > self.ttl]
-        for k in dead:
-            del self._d[k]
+    def _close(self, key):
+        f = self._d.pop(key)
+        f.window_closed = True
+        self.archive.append(f)
+        self.closed_total += 1
 
-    def get(self, key, now: float):
-        self._expire(now)
-        return self._d.get(key)
+    def sweep(self, now: float):
+        while self._d:
+            key = next(iter(self._d))
+            if now - self._d[key].first_seen > self.ttl:
+                self._close(key)
+            else:
+                break
 
-    def touch(self, key, now: float, **init):
-        self._expire(now)
-        rec = self._d.get(key)
-        if rec is None:
-            rec = {"first": now, "last": now, "count": 0, "annotations": set()}
-            rec.update(init)
-            self._d[key] = rec
-            while len(self._d) > self.cap:
-                self._d.popitem(last=False)
-        rec["last"] = now
-        rec["count"] += 1
-        return rec
+    def current(self, key, now: float):
+        """The open finding for key, or None. A window that has ended is closed
+        here even when out-of-order timestamps kept it from the front."""
+        self.sweep(now)
+        f = self._d.get(key)
+        if f is not None and now - f.first_seen > self.ttl:
+            self._close(key)
+            return None
+        return f
+
+    def open(self, key, f):
+        self._d[key] = f
+        while len(self._d) > self.cap:
+            self._close(next(iter(self._d)))
+
+    # a read-only mapping view of the OPEN findings
+    def get(self, key, default=None):
+        return self._d.get(key, default)
+
+    def values(self):
+        return self._d.values()
+
+    def items(self):
+        return self._d.items()
+
+    def keys(self):
+        return self._d.keys()
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __contains__(self, key):
+        return key in self._d
 
     def __len__(self):
         return len(self._d)
@@ -1145,6 +1234,7 @@ class Finding:
     sessions: int = 1
     first_seen: float = 0.0
     last_seen: float = 0.0
+    window_closed: bool = False
 
     def reads(self) -> str:
         if self.session_class == "A":
@@ -1167,6 +1257,7 @@ class Finding:
             "port": self.port, "marker": self.marker,
             "annotations": sorted(self.annotations), "sessions": self.sessions,
             "first_seen": round(self.first_seen, 3), "last_seen": round(self.last_seen, 3),
+            "window": "closed" if self.window_closed else "open",
             "reads": self.reads(),
         }
 
@@ -1191,15 +1282,21 @@ class RmmWatch:
                                   "error": ""}
         self.vendors = list(vendor_entries)
         self.rustdesk_offport = bool(rustdesk_offport)
-        self.ledger = RmmLedger()
         self.dns = DnsCache()
         self.start_time = start_time
         self.ddns = tuple(ddns_suffixes or ())
-        self.findings: "OrderedDict[tuple, Finding]" = OrderedDict()
-        self.suppressed = []
-        self.host_tools = {}        # host -> {code: last ts} for multi_rmm_host
-        self._flow_seen = {}        # addr -> last ts a flow was seen to it
-        self._flow_first = set()    # (proto, src, sport, dst, dport) seen already
+        self.findings = RmmLedger()                  # open 24 h windows
+        self.suppressed: "OrderedDict[tuple, dict]" = OrderedDict()
+        self.errors = {}                             # site -> frames skipped
+        # Every per-run table is bounded; a capture that runs for weeks must not
+        # grow without limit. The first version grew ~2 MB an hour on a modest
+        # office load and would have exhausted a Pi Zero 2W in days.
+        self.host_tools = OrderedDict()   # host -> {code: last ts}, LRU-capped
+        # Called once per NEW finding, the moment it is raised. Live capture
+        # uses it to stream; a dedup update on an open finding does not call it.
+        self.on_new_finding = None
+        self._flow_seen = OrderedDict()   # addr -> last ts, LRU-capped
+        self._flow_first = OrderedDict()  # flow 5-tuple -> True, LRU-capped
 
     # -- emission ----------------------------------------------------------
 
@@ -1216,7 +1313,10 @@ class RmmWatch:
             prior = self.host_tools.get(host, {})
             if code not in prior:
                 anns.add("first_seen_in_window")
-        prior = self.host_tools.setdefault(host, {})
+        prior = self.host_tools.get(host)
+        if prior is None:
+            prior = {}
+        lru_put(self.host_tools, host, prior, LEDGER_CAP)
         # LAST seen, not first: a tool seen at t0 and again at t0+23h is still
         # "within 24 h" of a second tool arriving at t0+25h. Keying on first
         # sighting dropped exactly that staging case.
@@ -1256,17 +1356,23 @@ class RmmWatch:
 
         why = self.allow.suppresses(code, session_class, host, server_name, server_addr)
         if why:
-            self.suppressed.append({"code": code, "tool": tool, "host": host,
-                                    "server": server_name or server_addr,
-                                    "reason": why, "marker": marker})
+            skey = (code, host, server_name or server_addr, why)
+            rec = self.suppressed.get(skey)
+            if rec is None:
+                rec = {"code": code, "tool": tool, "host": host,
+                       "server": server_name or server_addr, "reason": why,
+                       "marker": marker, "count": 0, "first_seen": round(now, 3),
+                       "last_seen": round(now, 3)}
+            lru_put(self.suppressed, skey, rec, SUPPRESSED_CAP)
+            rec["count"] += 1
+            rec["last_seen"] = round(now, 3)
             return None
 
         key = self._key_for(code, session_class, host, server_name, server_addr)
-        rec = self.ledger.touch(("finding",) + key, now)
-        existing = self.findings.get(key)
+        existing = self.findings.current(key, now)
         if existing is not None:
-            existing.sessions = rec["count"]
-            existing.last_seen = now
+            existing.sessions += 1
+            existing.last_seen = max(existing.last_seen, now)
             existing.annotations = sorted(set(existing.annotations) | anns)
             if marker and marker not in existing.marker:
                 existing.marker = existing.marker + "+" + marker
@@ -1279,7 +1385,9 @@ class RmmWatch:
                     server_name=server_name, server_addr=server_addr, port=port,
                     marker=marker, annotations=sorted(anns), sessions=1,
                     first_seen=now, last_seen=now)
-        self.findings[key] = f
+        self.findings.open(key, f)
+        if self.on_new_finding is not None:
+            self.on_new_finding(f)
         return f
 
     # -- vendor name legs (class B) ----------------------------------------
@@ -1343,10 +1451,30 @@ class RmmWatch:
             self.emit(ent.code, "B", host, "vendor name %s (%s)" % (name, source), now,
                       server_name=name, server_addr=addr, port=port, annotations=anns)
 
+    def _on_dns(self, payload, src, dst, dport, ts):
+        """One DNS message: each name is ONE sighting, however many times the
+        message repeats it. A response used to count its question and its
+        answer separately, so a single lookup read as three sessions."""
+        q, a = parse_dns(payload)
+        if dport == 53:
+            for name in dict.fromkeys(q):
+                self.on_name(name, src, ts, "dns_query")
+            return
+        first_addr, targets = {}, []
+        for name, addr in a:
+            if addr.startswith("cname:"):
+                targets.append(addr.split(":", 1)[1])
+            else:
+                self.dns.add(name, addr, ts)
+                first_addr.setdefault(name, addr)
+        names = list(q) + [n for n, ad in a if not ad.startswith("cname:")] + targets
+        for name in dict.fromkeys(names):
+            self.on_name(name, dst, ts, "dns_answer", addr=first_addr.get(name))
+
     def _note_flow(self, ts, dst, host, port):
         """Record a flow to an address, and upgrade dns_only where it applies."""
         a = canon_addr(dst)
-        self._flow_seen[a] = ts
+        lru_put(self._flow_seen, a, ts, LEDGER_CAP)
         names = self.dns.names_for_addr(a, ts, window=LEDGER_TTL)
         if not names:
             return
@@ -1400,8 +1528,9 @@ class RmmWatch:
                 break
         relay_port = 0
         for v in q.get("p", []):
-            if v.isdigit() and 0 < int(v) < 65536:
-                relay_port = int(v)
+            pv = ascii_uint(v)
+            if pv is not None and 0 < pv < 65536:
+                relay_port = pv
                 break
         if relay_port and relay_port != SC_RELAY_DEFAULT_PORT:
             anns.add("nonstandard_port")
@@ -1455,7 +1584,6 @@ class RmmWatch:
         armed = (dport in RD_DEFAULT_PORTS or sport in RD_DEFAULT_PORTS)
         if not armed and not self.rustdesk_offport:
             return
-        which = None
         if proto == "tcp":
             which = rd_decode_tcp_frame(payload)
             frame = "tcp framed rendezvous"
@@ -1464,24 +1592,33 @@ class RmmWatch:
             frame = "udp rendezvous"
         if which is None:
             return
-        if not armed:
-            # off-port decoding is opt in; mark it so it can never be mistaken
-            # for a default-port sighting
-            pass
+        # Roles come from which side holds the RustDesk port, never from the
+        # sender. KeyExchange is bidirectional: in the client's TCP mode the
+        # SERVER speaks first, from 21116, with a plaintext KeyExchange that
+        # decodes like any other. Crediting the sender made that one session
+        # two findings, one of them naming the RustDesk server as the internal
+        # host and the client as its server.
+        if dport in RD_DEFAULT_PORTS:
+            client, server, server_port = src, dst, dport
+        elif sport in RD_DEFAULT_PORTS:
+            client, server, server_port = dst, src, sport
+        else:
+            client, server, server_port = src, dst, dport     # off-port, opt in
         anns = {"oneof:" + which}
         if not armed:
             anns.add("offport_decode")
-        if dport not in RD_DEFAULT_PORTS:
+        if server_port not in RD_DEFAULT_PORTS:
             anns.add("nonstandard_port")
-        names = self.dns.names_for_addr(dst, ts, window=LEDGER_TTL)
+        names = self.dns.names_for_addr(server, ts, window=LEDGER_TTL)
         vendor_name = None
         for n in names:
             if name_matches_suffix(n, RD_VENDOR_SUFFIX):
                 vendor_name = n
                 break
         klass = "B" if vendor_name else "A"
-        self.emit("RMM-003", klass, src, frame, ts,
-                  server_name=vendor_name, server_addr=dst, port=dport, annotations=anns)
+        self.emit("RMM-003", klass, client, frame, ts,
+                  server_name=vendor_name, server_addr=server, port=server_port,
+                  annotations=anns)
 
     def rule_rustdesk_ws(self, ts, src, dst, dport, msg):
         if not msg.is_request:
@@ -1560,23 +1697,7 @@ class RmmWatch:
 
         if proto == "udp":
             if sport == 53 or dport == 53:
-                q, a = parse_dns(payload)
-                if dport == 53:
-                    for name in q:
-                        self.on_name(name, src, ts, "dns_query")
-                else:
-                    for name, addr in a:
-                        if not addr.startswith("cname:"):
-                            self.dns.add(name, addr, ts)
-                    for name in q:
-                        self.on_name(name, dst, ts, "dns_answer",
-                                     addr=next((ad for nm, ad in a
-                                                if nm == name and not ad.startswith("cname:")), None))
-                    for name, addr in a:
-                        if addr.startswith("cname:"):
-                            self.on_name(addr.split(":", 1)[1], dst, ts, "dns_answer")
-                        else:
-                            self.on_name(name, dst, ts, "dns_answer", addr=addr)
+                self._on_dns(payload, src, dst, dport, ts)
                 return
             self.rule_rustdesk_binary(ts, src, dst, sport, dport, payload, "udp")
             return
@@ -1586,15 +1707,7 @@ class RmmWatch:
             return
         if sport == 53 or dport == 53:
             if len(payload) > 2:
-                q, a = parse_dns(payload[2:])
-                if dport == 53:
-                    for name in q:
-                        self.on_name(name, src, ts, "dns_query")
-                else:
-                    for name, addr in a:
-                        if not addr.startswith("cname:"):
-                            self.dns.add(name, addr, ts)
-                            self.on_name(name, dst, ts, "dns_answer", addr=addr)
+                self._on_dns(payload[2:], src, dst, dport, ts)
             return
 
         if first_payload:
@@ -1621,10 +1734,17 @@ class RmmWatch:
             "module": MODULE, "title": MODULE_TITLE, "version": VERSION,
             "generated": round(time.time(), 3),
             "config": "allowlist present" if self.allow else "zero config (no allowlist)",
-            "findings": [f.to_dict() for f in self.findings.values()],
-            "suppressed": self.suppressed,
+            "findings": [f.to_dict() for f in
+                         list(self.findings.archive) + list(self.findings.values())],
+            "suppressed": list(self.suppressed.values()),
             "vendor_data": self.vendor_status,
-            "state": {"ledger_entries": len(self.ledger)},
+            "errors": dict(self.errors),
+            "state": {"open_findings": len(self.findings),
+                      "closed_windows": self.findings.closed_total,
+                      "closed_windows_dropped": self.findings.closed_total
+                      - len(self.findings.archive),
+                      "flows_tracked": len(self._flow_first),
+                      "suppressed_distinct": len(self.suppressed)},
         }
 
 
@@ -1754,10 +1874,36 @@ def feed_frame(det: RmmWatch, raw: bytes, ts: float):
     for proto, src, sport, dst, dport, payload in iter_packets(raw, ts):
         key = (proto, canon_addr(src), sport, canon_addr(dst), dport)
         first = False
-        if payload and key not in det._flow_first:
-            det._flow_first.add(key)
-            first = True
+        if payload:
+            ff = det._flow_first
+            if key in ff:
+                ff.move_to_end(key)
+            else:
+                first = True
+                lru_put(ff, key, True, FLOW_CAP)
         det.observe(ts, proto, src, sport, dst, dport, payload, first_payload=first)
+
+
+def safe_feed(det: RmmWatch, raw: bytes, ts: float):
+    """feed_frame for real captures: one bad frame is skipped, never fatal.
+
+    A parser bug on one frame used to end live capture. The fix for each bug
+    goes in the parser; this guard is the backstop. It is NOT used by the test
+    tiers, which call feed_frame directly so a regression still fails them.
+    Each failing code site is reported once on stderr and counted in the
+    report's errors block.
+    """
+    try:
+        feed_frame(det, raw, ts)
+    except Exception as exc:
+        tb = traceback.extract_tb(exc.__traceback__)
+        site = ("%s in %s:%d" % (type(exc).__name__, tb[-1].name, tb[-1].lineno)
+                if tb else type(exc).__name__)
+        n = det.errors.get(site, 0) + 1
+        det.errors[site] = n
+        if n == 1:
+            sys.stderr.write("%s: frame skipped after %s: %s (reported once per site)\n"
+                             % (MODULE, site, str(exc)[:120]))
 
 
 PCAP_MAGICS = {
@@ -1844,7 +1990,7 @@ def run_pcap(det: RmmWatch, path: str):
         raw = _to_ethernet(linktype, data)
         if raw is None:
             continue
-        feed_frame(det, raw, ts)
+        safe_feed(det, raw, ts)
         n += 1
     return n
 
@@ -1855,11 +2001,30 @@ def run_live(det: RmmWatch, iface: str, count: int = 0, timeout: int | None = No
 
     def cb(pkt):
         stats["n"] += 1
-        feed_frame(det, bytes(pkt), float(getattr(pkt, "time", time.time())))
+        safe_feed(det, bytes(pkt), float(getattr(pkt, "time", time.time())))
 
-    # store=0: nothing is retained, and nothing is ever transmitted
-    sniff(iface=iface, prn=cb, store=0, count=count or 0, timeout=timeout)
+    # A service manager stops this with SIGTERM, not Ctrl-C. Turn it into the
+    # same clean stop so the final summary is still written on the way out.
+    import signal
+
+    def _term(_sig, _frm):
+        raise KeyboardInterrupt
+    old = signal.signal(signal.SIGTERM, _term)
+    try:
+        # store=0: nothing is retained, and nothing is ever transmitted
+        sniff(iface=iface, prn=cb, store=0, count=count or 0, timeout=timeout)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        signal.signal(signal.SIGTERM, old)
     return stats["n"]
+
+
+def format_finding_line(f: "Finding") -> str:
+    d = f.to_dict()
+    return ("[%s] %s  class %s  %s\n        marker=%s port=%s annotations=%s"
+            % (d["severity"], d["code"], d["session_class"], d["reads"], d["marker"],
+               d["port"], ",".join(d["annotations"]) or "-"))
 
 
 def build_detector(args):
@@ -2304,19 +2469,33 @@ def tier_self_test(quiet=False):
     t.eq("query h", qd["h"], ["evil.net"])
     t.check("query key not substring matched", "h" not in split_query("/x?hh=1")[1])
 
-    # ---- ledger
-    led = RmmLedger(cap=3, ttl=10)
+    # ---- ledger: open 24 h windows, a bounded archive behind them
+    def _f(ts):
+        return Finding(code="RMM-001", tool="ScreenConnect", session_class="A",
+                       host=V4["client"], first_seen=ts, last_seen=ts)
+    led = RmmLedger(cap=3, ttl=10, archive_cap=100)
     for i in range(5):
-        led.touch(("k", i), 1000.0)
-    t.eq("ledger cap", len(led), 3)
+        led.open(("k", i), _f(1000.0 + i))
+    t.eq("ledger cap on open windows", len(led), 3)
+    t.eq("capped-out windows go to the archive, not away", len(led.archive), 2)
+    t.check("the OLDEST windows were the ones closed early",
+            [f.first_seen for f in led.archive] == [1000.0, 1001.0])
     led2 = RmmLedger(cap=10, ttl=10)
-    led2.touch(("old",), 1000.0)
-    t.check("ledger ttl expires", led2.get(("old",), 1011.0) is None)
-    led3 = RmmLedger()
-    r1 = led3.touch(("x",), 1000.0)
-    r2 = led3.touch(("x",), 1001.0)
-    t.eq("ledger counts sessions", r2["count"], 2)
-    t.check("ledger same record", r1 is r2)
+    led2.open(("old",), _f(1000.0))
+    t.check("a window still open inside its TTL", led2.current(("old",), 1010.0) is not None)
+    t.check("a window past its TTL is closed on access", led2.current(("old",), 1011.0) is None)
+    t.check("and is marked closed in the archive", led2.archive[0].window_closed)
+    led3 = RmmLedger(cap=10, ttl=10)
+    led3.open(("b",), _f(1005.0))
+    led3.open(("a",), _f(1000.0))          # out of order: a younger window sits in front
+    t.check("an out-of-order window still closes on access", led3.current(("a",), 1011.0) is None)
+    led4 = RmmLedger(cap=10, ttl=10, archive_cap=2)
+    for i in range(5):
+        led4.open(("w", i), _f(1000.0))
+    led4.sweep(2000.0)
+    t.eq("the sweep closes every expired window", len(led4), 0)
+    t.eq("the archive keeps only its cap", len(led4.archive), 2)
+    t.eq("but counts every window it closed", led4.closed_total, 5)
 
     # ---- allowlist
     al = Allowlist({"ScreenConnect": {"servers": ["sc.example.net"]}})
@@ -2355,6 +2534,71 @@ def tier_self_test(quiet=False):
     t.check("v6 routing ext header walked", ge and ge[0][5] == b"hello")
     fru = mk_frame(V4["client"], V4["resolver"], 5353, 53, mk_dns_query("x.atera.com"), proto="udp")
     t.eq("udp parses", list(iter_packets(fru, 0))[0][0], "udp")
+
+    # ---- strict ASCII integers (the fuzzer's crash)
+    t.eq("ascii_uint reads ASCII digits", ascii_uint("8041"), 8041)
+    t.check("ascii_uint refuses superscript two", ascii_uint("\u00b200") is None)
+    t.check("ascii_uint refuses superscript one", ascii_uint("\u00b9") is None)
+    t.check("ascii_uint refuses Arabic-Indic digits", ascii_uint("\u0663") is None)
+    t.check("ascii_uint refuses empty and signed", ascii_uint("") is None and ascii_uint("-1") is None)
+    t.check("an HTTP status of \u00b200 is not HTTP, and does not raise",
+            parse_http(b"HTTP/1.1 \xb200 OK\r\nServer: x\r\n\r\n") is None)
+    det = _det()
+    feed_frame(det, mk_frame(V4["client"], V4["server"], 44200, 80,
+                             b"GET /Bin/ScreenConnect.ClientSetup.exe?h=evil.example.net&p=\xb9"
+                             b" HTTP/1.1\r\nHost: x.example.net\r\n\r\n"), 1700000100.0)
+    f = list(det.findings.values())
+    t.check("an installer URL with p=\u00b9 still fires, without a port", f and f[0].port == 80)
+
+    # ---- the guard: one bad frame is skipped and counted, never fatal
+    det = _det()
+    saved_obs = RmmWatch.observe
+
+    def boom(self, *a, **k):
+        raise ValueError("forced")
+    RmmWatch.observe = boom
+    try:
+        safe_feed(det, mk_frame(V4["client"], V4["server"], 44210, 443, b"x"), 1700000100.0)
+        safe_feed(det, mk_frame(V4["client"], V4["server"], 44211, 443, b"x"), 1700000100.1)
+    finally:
+        RmmWatch.observe = saved_obs
+    t.eq("safe_feed counts the failing site", sum(det.errors.values()), 2)
+    t.eq("as one site", len(det.errors), 1)
+    safe_feed(det, mk_frame(V4["client"], V4["server"], 44212, 443,
+                            mk_sc_preamble("relay.example.net")), 1700000100.2)
+    t.eq("and the next frame is still processed", _codes(det), ["RMM-001"])
+    t.eq("the report carries the error count",
+         sum(det.report()["errors"].values()), 2)
+
+    # ---- one name is one sighting per DNS message
+    det = _feed(_det(), [mk_frame(V4["client"], V4["resolver"], 44220, 53,
+                                  mk_dns_query("boot-01.net.anydesk.com"), proto="udp"),
+                         mk_frame(V4["resolver"], V4["client"], 53, 44220,
+                                  mk_dns_response("boot-01.net.anydesk.com", "198.51.100.9"),
+                                  proto="udp")])
+    t.eq("a lookup seen both ways is two sightings, not three",
+         list(det.findings.values())[0].sessions, 2)
+
+    # ---- RustDesk roles come from the port, not the sender
+    kx = rd_encode_tcp_frame(mk_pb_rendezvous(25, mk_pb_string_field(1, "S" * 64)))
+    det = _feed(_det(), [mk_frame(V4["server"], V4["client"], RD_RENDEZVOUS_PORT, 51100, kx)])
+    f = list(det.findings.values())[0]
+    t.eq("server-first KeyExchange is credited to the client", f.host, V4["client"])
+    t.eq("and names the RustDesk server as the server", f.server_addr, V4["server"])
+    t.eq("on the server's port", f.port, RD_RENDEZVOUS_PORT)
+
+    # ---- streaming hook used by live capture
+    seen = []
+    det = _det()
+    det.on_new_finding = seen.append
+    _feed(det, [mk_frame(V4["client"], V4["server"], 44100 + i, 443,
+                         mk_sc_preamble("relay.example.net")) for i in range(3)])
+    t.eq("stream hook fires once for a new finding, not per session", len(seen), 1)
+    _feed(det, [mk_frame(V4["client"], V4["server"], 44110, 443,
+                         mk_client_hello("boot-01.net.anydesk.com"))])
+    t.eq("stream hook fires again for a different finding", len(seen), 2)
+    t.check("streamed line names the code and the host",
+            "RMM-007" in format_finding_line(seen[1]) and V4["client"] in format_finding_line(seen[1]))
 
     # ---- pcap reader and link-layer normalisation
     import tempfile
@@ -2560,6 +2804,17 @@ def scenarios(fam):
                 [dnsa("rs-ny.rustdesk.com"),
                  mk_frame(c, s, 40022, RD_RENDEZVOUS_PORT, mk_punch_hole_request(), proto="udp")],
                 {"RMM-003": ("B", {"oneof:punch_hole_request"})}))
+    # the client's TCP mode (proxy, WebSocket or UDP disabled): the server opens
+    # with a plaintext KeyExchange from 21116, the client answers with one,
+    # then the stream is encrypted (rustdesk src/common.rs key_exchange)
+    _kp = _port()
+    out.append(("rd_tcp_mode_key_exchange_server_first",
+                [mk_frame(s, c, RD_RENDEZVOUS_PORT, _kp, rd_encode_tcp_frame(
+                    mk_pb_rendezvous(25, mk_pb_string_field(1, "S" * 64)))),
+                 mk_frame(c, s, _kp, RD_RENDEZVOUS_PORT, rd_encode_tcp_frame(
+                     mk_pb_rendezvous(25, mk_pb_string_field(1, "A" * 32)
+                                      + mk_pb_string_field(1, "B" * 48))))],
+                {"RMM-003": ("A", {"oneof:key_exchange"})}))
     out.append(("rd_websocket_id_path",
                 [http("/ws/id", {"Host": "rd.example.net", "Upgrade": "websocket",
                                  "Connection": "Upgrade"})],
@@ -2965,6 +3220,237 @@ def tier_data_codes(quiet=False):
 
 
 # ---------------------------------------------------------------------------
+# Tier: soak - a long live run, compressed. Every per-run table stays at its
+# cap, the heap stops growing, and the 24 h window behaves as specified. The
+# pcap-replay tiers could never see any of this: their captures are short.
+# ---------------------------------------------------------------------------
+
+
+def _churn(det, n, t0, base=0):
+    """n brand-new TCP flows to n destinations, as an office generates them."""
+    for i in range(base, base + n):
+        dst = "203.%d.%d.%d" % ((i >> 16) & 0xFF, (i >> 8) & 0xFF, i & 0xFF)
+        feed_frame(det, mk_frame("192.0.2.%d" % (10 + i % 50), dst, 1024 + i % 60000, 443,
+                                 b"\x17\x03\x03\x00\x02ab"), t0 + i * 0.01)
+
+
+def tier_soak(quiet=False):
+    import tracemalloc
+    t = Tier("soak")
+    t0 = 1700000000.0
+    A = V4
+
+    # ---- the flow tables stop at their caps, and the heap stops growing
+    # Compare two passes AFTER warm-up. The heap steps up once while the full
+    # tables churn for the first time - the flow table's internal hash table
+    # settling at its steady size, with no new objects - and is flat after.
+    # Measured over five passes: 14.0, 15.8, 15.9, 15.8, 15.9 MB. The first
+    # version of this check compared passes one and two and caught the step.
+    det = _det()
+    n = FLOW_CAP + 8000
+    tracemalloc.start()
+    _churn(det, n, t0)
+    _churn(det, n, t0 + 3600, base=n)
+    heap_warm = tracemalloc.get_traced_memory()[0]
+    _churn(det, n, t0 + 7200, base=2 * n)
+    heap_next = tracemalloc.get_traced_memory()[0]
+    tracemalloc.stop()
+    t.eq("first-payload flow table holds exactly FLOW_CAP", len(det._flow_first), FLOW_CAP)
+    t.check("flow-seen table stays within LEDGER_CAP", len(det._flow_seen) <= LEDGER_CAP)
+    t.check("the heap is flat once the tables are full and churning "
+            "(%.1f MB then %.1f MB)" % (heap_warm / 1e6, heap_next / 1e6),
+            heap_next <= heap_warm * 1.02)
+
+    # ---- an active flow is not evicted by churn around it
+    det = _det()
+    hot = mk_frame(A["client"], A["server"], 45000, 443, mk_sc_preamble("evil.example.net"))
+    feed_frame(det, hot, t0)
+    for k in range(6):
+        _churn(det, FLOW_CAP // 4, t0 + k, base=k * (FLOW_CAP // 4))
+        feed_frame(det, mk_frame(A["client"], A["server"], 45000, 443, b"\x00" * 20), t0 + k)
+    key = ("tcp", A["client"], 45000, A["server"], 443)
+    t.check("a flow still carrying traffic survives the churn", key in det._flow_first)
+    t.eq("so its first payload was read once, as one session",
+         [f.sessions for f in det.findings.values() if f.code == "RMM-001"], [1])
+
+    # ---- the 24 h window: inside it a session count, after it a new finding
+    det = _det()
+    streamed = []
+    det.on_new_finding = streamed.append
+
+    def preamble(port, ts):
+        feed_frame(det, mk_frame(A["client"], A["server"], port, 443,
+                                 mk_sc_preamble("evil.example.net")), ts)
+    preamble(45100, t0)
+    preamble(45101, t0 + 3600)               # same window
+    preamble(45102, t0 + 30 * 3600)          # 30 h later: a new window
+    t.eq("a re-sighting after 24 h is streamed as a new finding", len(streamed), 2)
+    t.eq("the first window is archived", len(det.findings.archive), 1)
+    t.eq("with both of its sessions - the count no longer resets",
+         det.findings.archive[0].sessions, 2)
+    t.check("marked closed", det.findings.archive[0].window_closed)
+    t.eq("the new window opens at one session", list(det.findings.values())[0].sessions, 1)
+    rep = det.report()
+    t.eq("the report lists both windows", [f["window"] for f in rep["findings"]],
+         ["closed", "open"])
+
+    # ---- windows nobody re-sights are closed, so a live run holds only live ones
+    det = _det()
+    for i in range(50):
+        feed_frame(det, mk_frame("192.0.2.%d" % (100 + i), A["server"], 45200 + i, 443,
+                                 mk_client_hello("app.ninjarmm.com")), t0)
+    feed_frame(det, mk_frame(A["client"], A["server"], 45300, 443,
+                             mk_client_hello("app.ninjarmm.com")), t0 + 25 * 3600)
+    t.eq("stale windows are swept on the next sighting", len(det.findings), 1)
+    t.eq("into the archive", det.findings.closed_total, 50)
+
+    # ---- suppressions: one entry per distinct suppression, counted
+    det = _det(allowlist=Allowlist({"teamviewer": {"hosts": [A["client"]]}}))
+    q = mk_frame(A["client"], A["resolver"], 45400, 53, mk_dns_query("master1.teamviewer.com"),
+                 proto="udp")
+    for k in range(72 * 360):                # every 10 s for three days
+        feed_frame(det, q, t0 + k * 10)
+    sup = det.report()["suppressed"]
+    t.eq("three days of an allowlisted lookup is ONE suppression entry", len(sup), 1)
+    t.eq("carrying its count", sup[0]["count"], 72 * 360)
+    det = _det(allowlist=Allowlist({"teamviewer": None}))
+    for i in range(SUPPRESSED_CAP + 300):
+        feed_frame(det, mk_frame("10.%d.%d.%d" % (i >> 16, (i >> 8) & 255, i & 255),
+                                 A["resolver"], 45500, 53, mk_dns_query("master1.teamviewer.com"),
+                                 proto="udp"), t0 + i)
+    t.eq("distinct suppressions stop at SUPPRESSED_CAP", len(det.suppressed), SUPPRESSED_CAP)
+
+    # ---- the per-host tool table is bounded too
+    g = globals()
+    saved = g["LEDGER_CAP"]
+    g["LEDGER_CAP"] = 64
+    try:
+        det = _det()
+        for i in range(200):
+            feed_frame(det, mk_frame("10.1.%d.%d" % (i >> 8, i & 255), A["server"], 45600, 443,
+                                     mk_client_hello("app.ninjarmm.com")), t0 + i)
+        bounded = len(det.host_tools)
+    finally:
+        g["LEDGER_CAP"] = saved
+    t.eq("the per-host tool table stops at its cap", bounded, 64)
+
+    return t.done(quiet)
+
+
+# ---------------------------------------------------------------------------
+# Tier: fuzz - malformed frames must never raise. In live capture an exception
+# in the per-frame path ends capture; safe_feed is the backstop, but this tier
+# drives the UNGUARDED feed_frame so a new parser bug fails the build.
+# ---------------------------------------------------------------------------
+
+FUZZ_VECTORS = [
+    # the two crashes the first fuzz run found
+    ("HTTP status \u00b200", lambda A: mk_frame(A["server"], A["client"], 80, 46600,
+                                                  b"HTTP/1.1 \xb200 OK\r\nServer: x\r\n\r\n")),
+    ("installer p=\u00b9", lambda A: mk_frame(A["client"], A["server"], 46601, 80,
+                                               b"GET /Bin/ScreenConnect.ClientSetup.exe?h=a.b&p=\xb9"
+                                               b" HTTP/1.1\r\nHost: x\r\n\r\n")),
+    # DNS compression pointing at itself, and a two-pointer loop
+    ("DNS pointer to itself", lambda A: mk_frame(A["resolver"], A["client"], 53, 46602,
+                                                 struct.pack("!HHHHHH", 1, 0x8180, 1, 1, 0, 0)
+                                                 + b"\xc0\x0c" + b"\x00\x01\x00\x01", proto="udp")),
+    ("DNS pointer loop", lambda A: mk_frame(A["resolver"], A["client"], 53, 46603,
+                                            struct.pack("!HHHHHH", 1, 0x8180, 1, 0, 0, 0)
+                                            + b"\xc0\x0e\xc0\x0c\x00\x01\x00\x01", proto="udp")),
+    # IPv6: a chain of 20 routing headers, a header claiming a huge length
+    ("IPv6 20-deep header chain", lambda A: mk_v6_with_chain(A["client"] if ":" in A["client"]
+                                                             else V6["client"], V6["server"],
+                                                             46604, 443, b"x", chain=(43,) * 20)),
+    ("IPv6 header length past the frame",
+     lambda A: (lambda f: f[:54] + bytes([6, 255]) + f[56:])(
+         mk_v6_with_chain(V6["client"], V6["server"], 46605, 443, b"x", chain=(0,)))),
+    # IPv4 IHL of 15 on a short frame, TCP data offset 15 on a short segment
+    ("IPv4 IHL 15", lambda A: (lambda f: f[:14] + bytes([0x4F]) + f[15:])(
+        mk_frame(V4["client"], V4["server"], 46606, 443, b"x"))),
+    ("TCP data offset 15", lambda A: (lambda f: f[:46] + bytes([0xF0]) + f[47:])(
+        mk_frame(V4["client"], V4["server"], 46607, 443, b"x"))),
+    ("UDP length 0", lambda A: (lambda f: f[:38] + b"\x00\x00" + f[40:])(
+        mk_frame(V4["client"], V4["resolver"], 46608, 53, mk_dns_query("a.b"), proto="udp"))),
+    # TLS ClientHello with every length field maxed
+    ("ClientHello lengths maxed", lambda A: mk_frame(A["client"], A["server"], 46609, 443,
+                                                     b"\x16\x03\x01\xff\xff\x01\xff\xff\xff"
+                                                     + b"\x03\x03" + b"\xff" * 60)),
+    # RustDesk: a varint that never ends, a frame header claiming 4 GB
+    ("RustDesk endless varint", lambda A: mk_frame(A["client"], A["server"], 46610, 21116,
+                                                   b"\x32" + b"\xff" * 30, proto="udp")),
+    ("RustDesk 4-byte header, huge length", lambda A: mk_frame(A["client"], A["server"], 46611,
+                                                               21116, b"\xff\xff\xff\xff\x00")),
+    # TeamViewer and ScreenConnect headers with nothing behind them
+    ("TeamViewer header only", lambda A: mk_frame(A["server"], A["client"], 5938, 46612,
+                                                  b"\x17\x24\x0a")),
+    ("ScreenConnect magic only", lambda A: mk_frame(A["client"], A["server"], 46613, 443,
+                                                    SC_PREAMBLE_MAGIC + b"\x00" * 21 + b"\xfd")),
+    # three stacked VLAN tags (more than the two the parser skips)
+    ("three VLAN tags", lambda A: mk_frame(V4["client"], V4["server"], 46614, 443, b"x", vlans=3)),
+]
+
+
+def _mutate(rng, b: bytes) -> bytes:
+    b = bytearray(b)
+    op = rng.randrange(7)
+    if op == 0 and b:
+        for _ in range(rng.randint(1, 8)):
+            i = rng.randrange(len(b))
+            b[i] ^= 1 << rng.randrange(8)
+    elif op == 1 and b:
+        b = b[:rng.randrange(len(b))]
+    elif op == 2:
+        i = rng.randrange(len(b) + 1)
+        b[i:i] = bytes(rng.randrange(256) for _ in range(rng.randint(1, 40)))
+    elif op == 3 and len(b) > 14:
+        i = rng.randrange(12, min(len(b), 80))
+        b[i:i + 2] = rng.choice([b"\xff\xff", b"\x00\x00", b"\x80\x00", b"\x7f\xff"])
+    elif op == 4 and len(b) > 60:
+        i = rng.randrange(40, len(b) - 2)
+        b[i:i + 2] = struct.pack("!H", 0xC000 | rng.randrange(0x3FFF))
+    elif op == 5:
+        b = bytearray(rng.randrange(256) for _ in range(rng.randint(0, 300)))
+    elif b:
+        i = rng.randrange(len(b))
+        j = rng.randrange(i, len(b) + 1)
+        b[j:j] = b[i:j]
+    return bytes(b)
+
+
+def tier_fuzz(quiet=False, iterations=20000, seed=20261207):
+    import random
+    t = Tier("fuzz")
+    for fam, A in (("v4", V4), ("v6", V6)):
+        for label, build in FUZZ_VECTORS:
+            try:
+                feed_frame(_det(), build(A), 1700000000.0)
+                t.check("%s/%s does not raise" % (fam, label), True)
+            except Exception as exc:
+                t.check("%s/%s does not raise (%s: %s)" % (fam, label, type(exc).__name__, exc),
+                        False)
+    rng = random.Random(seed)
+    seeds = []
+    for fam in ("v4", "v6"):
+        for _l, frames, _e in scenarios(fam):
+            seeds.extend(frames)
+    seeds.extend(build(V4) for _l, build in FUZZ_VECTORS)
+    det = _det()
+    raised = {}
+    for n in range(iterations):
+        raw = _mutate(rng, rng.choice(seeds))
+        if rng.random() < 0.3:
+            raw = _mutate(rng, raw)
+        try:
+            feed_frame(det, raw, 1700000000.0 + n * 0.001)
+        except Exception as exc:
+            tb = traceback.extract_tb(exc.__traceback__)[-1]
+            raised.setdefault("%s at %s:%d" % (type(exc).__name__, tb.name, tb.lineno), raw.hex())
+            det = _det()
+    t.eq("%d seeded mutations raise nothing" % iterations, sorted(raised), [])
+    return t.done(quiet)
+
+
+# ---------------------------------------------------------------------------
 # Tier: bite - break each marker in turn and prove the matching fixture dies.
 # A rule that still fires with its own marker corrupted was not reading it.
 # ---------------------------------------------------------------------------
@@ -3146,6 +3632,80 @@ def tier_bite(quiet=False):
                                   proto="udp")])
     blob = json.dumps(det.report())
     t.check("RustDesk key bytes never reach the report", "SECRETPUBKEY" not in blob)
+
+    # RustDesk roles: credit the sender instead of the port holder, and the
+    # server-first KeyExchange of the client's TCP mode becomes a second,
+    # backwards finding naming the RustDesk server as the internal host
+    kx_srv = rd_encode_tcp_frame(mk_pb_rendezvous(25, mk_pb_string_field(1, "S" * 64)))
+    kx_cli = rd_encode_tcp_frame(mk_pb_rendezvous(25, mk_pb_string_field(1, "A" * 32)
+                                                  + mk_pb_string_field(1, "B" * 48)))
+    kx_frames = [mk_frame(A["server"], A["client"], RD_RENDEZVOUS_PORT, 49000, kx_srv),
+                 mk_frame(A["client"], A["server"], 49000, RD_RENDEZVOUS_PORT, kx_cli)]
+    saved_rd = RmmWatch.rule_rustdesk_binary
+
+    def sender_credited(self, ts, src, dst, sport, dport, payload, proto):
+        which = rd_decode_tcp_frame(payload) if proto == "tcp" else rd_parse_rendezvous(payload)
+        if which is not None and (dport in RD_DEFAULT_PORTS or sport in RD_DEFAULT_PORTS):
+            self.emit("RMM-003", "A", src, "tcp framed rendezvous", ts, server_addr=dst,
+                      port=dport, annotations={"oneof:" + which})
+    RmmWatch.rule_rustdesk_binary = sender_credited
+    try:
+        hosts = sorted(f.host for f in _feed(_det(), kx_frames).findings.values())
+    finally:
+        RmmWatch.rule_rustdesk_binary = saved_rd
+    t.check("bite sender-credited RustDesk: the server appears as an internal host",
+            A["server"] in hosts)
+    hosts = sorted(f.host for f in _feed(_det(), kx_frames).findings.values())
+    t.eq("bite sender-credited RustDesk: restored to the client only", hosts, [A["client"]])
+
+    # ================================================= sanity-check fixes
+    # (h) ascii_uint swapped back for str.isdigit: the fuzz vector raises again
+    def isdigit_uint(text):
+        return int(text) if text and text.isdigit() else None
+    saved_ai = g["ascii_uint"]
+    g["ascii_uint"] = isdigit_uint
+    try:
+        try:
+            feed_frame(_det(), FUZZ_VECTORS[0][1](A), 1700000000.0)
+            raised = False
+        except ValueError:
+            raised = True
+    finally:
+        g["ascii_uint"] = saved_ai
+    t.check("bite isdigit parsing: the \u00b200 status crashes the parser again", raised)
+    feed_frame(_det(), FUZZ_VECTORS[0][1](A), 1700000000.0)
+    t.check("bite isdigit parsing: restored", True)
+
+    # (i) windows that never close: the 24 h re-sighting is not streamed
+    saved_cur = RmmLedger.current
+    RmmLedger.current = lambda self, key, now: self._d.get(key)
+    try:
+        det = _det()
+        streamed = []
+        det.on_new_finding = streamed.append
+        for port, dt in ((46700, 0), (46701, 30 * 3600)):
+            feed_frame(det, mk_frame(A["client"], A["server"], port, 443,
+                                     mk_sc_preamble("evil.example.net")), 1700000000.0 + dt)
+        never_closing = len(streamed)
+    finally:
+        RmmLedger.current = saved_cur
+    t.eq("bite windows never close: the 30 h re-sighting goes unreported", never_closing, 1)
+
+    # (j) the flow cap removed: the first-payload table grows without limit
+    saved_fc = g["FLOW_CAP"]
+    try:
+        g["FLOW_CAP"] = 200
+        det = _det()
+        _churn(det, 500, 1700000000.0)
+        capped = len(det._flow_first)
+        g["FLOW_CAP"] = 10 ** 9
+        det = _det()
+        _churn(det, 500, 1700000000.0)
+        uncapped = len(det._flow_first)
+    finally:
+        g["FLOW_CAP"] = saved_fc
+    t.eq("bite flow cap: with the cap the table stops at it", capped, 200)
+    t.eq("bite flow cap: without it every flow stays forever", uncapped, 500)
 
     # ================================================= RMM-010..022 bites
     g = globals()
@@ -3348,6 +3908,27 @@ def tier_readme(path="README.md", quiet=False):
     for label, ok in claims.items():
         t.check("README states %s" % label, ok)
 
+    # the state table: each cap read back from its constant, in its own row
+    rows = [ln for ln in text.splitlines() if ln.startswith("|")]
+    for row_label, value in (("open finding windows", LEDGER_CAP),
+                             ("closed windows (archive)", ARCHIVE_CAP),
+                             ("first-payload flow table", FLOW_CAP),
+                             ("suppressed sightings", SUPPRESSED_CAP),
+                             ("address canonicaliser cache", CANON_CACHE)):
+        hit = [ln for ln in rows if row_label in ln]
+        t.check("README's state table gives %s as %s" % (row_label, "{:,}".format(value)),
+                len(hit) == 1 and "{:,}".format(value) in hit[0].split("|")[2])
+    for tier in ("self-test", "conformance", "v6-parity", "data-codes", "soak", "fuzz",
+                 "bite", "xcheck", "rd-oracle", "lab", "corpus", "readme-verifier"):
+        t.check("README's tier table has a row for %s" % tier,
+                any(ln.startswith("| %s |" % tier) for ln in rows))
+    t.check("README names both window states",
+            '"window": "open"' in text and '"window": "closed"' in text)
+    t.check("README documents the errors block of the per-frame guard",
+            "`errors`" in text and "per-frame guard" in text)
+    t.check("README says sessions count sightings", "sightings" in text)
+    t.check("README states the pcapng limit", "pcapng" in text and "editcap" in text)
+
     t.check("README answers the dual-stack question",
             "dual stack" in text.lower() or "dual-stack" in text.lower())
     t.check("README records the first-fragment policy",
@@ -3388,10 +3969,13 @@ def main(argv=None):
     ap.add_argument("--v6-parity", action="store_true")
     ap.add_argument("--bite", action="store_true")
     ap.add_argument("--data-codes", action="store_true")
+    ap.add_argument("--soak", action="store_true")
+    ap.add_argument("--fuzz", action="store_true")
     ap.add_argument("--verify-readme", action="store_true")
     ap.add_argument("--readme", default="README.md")
     ap.add_argument("--all-tiers", action="store_true",
-                    help="self-test, conformance, v6 parity, bite and the README verifier")
+                    help="self-test, conformance, v6 parity, data codes, soak, fuzz, bite "
+                         "and the README verifier")
     ap.add_argument("--list-codes", action="store_true")
     ap.add_argument("--gates", action="store_true", help="print the build gate notes")
     args = ap.parse_args(argv)
@@ -3416,7 +4000,7 @@ def main(argv=None):
 
     tiers = []
     if args.all_tiers:
-        tiers = ["self", "conf", "v6", "data", "bite", "readme"]
+        tiers = ["self", "conf", "v6", "data", "soak", "fuzz", "bite", "readme"]
     else:
         if args.self_test:
             tiers.append("self")
@@ -3426,6 +4010,10 @@ def main(argv=None):
             tiers.append("v6")
         if args.data_codes:
             tiers.append("data")
+        if args.soak:
+            tiers.append("soak")
+        if args.fuzz:
+            tiers.append("fuzz")
         if args.bite:
             tiers.append("bite")
         if args.verify_readme:
@@ -3441,6 +4029,10 @@ def main(argv=None):
                 ok &= tier_v6_parity()
             elif name == "data":
                 ok &= tier_data_codes()
+            elif name == "soak":
+                ok &= tier_soak()
+            elif name == "fuzz":
+                ok &= tier_fuzz()
             elif name == "bite":
                 ok &= tier_bite()
             elif name == "readme":
@@ -3454,6 +4046,22 @@ def main(argv=None):
     if args.pcap:
         n = run_pcap(det, args.pcap)
     else:
+        # Live capture streams. Each new finding is written and flushed the
+        # moment it is raised - as one JSON line with --json - and the full
+        # report follows when capture stops. Before this, live mode printed
+        # nothing until capture ended, which with no --timeout is never.
+        def _stream(f):
+            if args.json:
+                sys.stdout.write(json.dumps({"event": "finding", **f.to_dict()},
+                                            sort_keys=True) + "\n")
+            else:
+                sys.stdout.write(format_finding_line(f) + "\n")
+            sys.stdout.flush()
+        det.on_new_finding = _stream
+        sys.stderr.write("%s %s: capturing on %s (passive, nothing is transmitted); "
+                         "findings stream as they are raised\n"
+                         % (MODULE_TITLE, VERSION, args.iface))
+        sys.stderr.flush()
         n = run_live(det, args.iface, count=args.count, timeout=args.timeout)
 
     rep = det.report()

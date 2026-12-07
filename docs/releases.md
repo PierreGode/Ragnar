@@ -4,6 +4,36 @@
 
 ### 2026-12-07
 
+#### feat(net): RMM Watch v3 — hardened engine (crash-proof capture, bounded memory, 24 h windows) and the adapter fix it needed
+*branch `feature/rmm-watch-v3`*
+
+- **RMM Watch v3** (engine 0.2.0 → 0.2.1, re-vendored; the tool list is unchanged). No new tools: this is a hardening release from a soak, a fuzz pass and a run over real traffic.
+  - One crafted frame (a Unicode digit in an HTTP status line or an installer's `p=`) could stop the engine. Numbers now parse ASCII-only, and a per-frame guard skips and counts any frame that still raises.
+  - Every table is bounded, so memory stays flat once they fill.
+  - A tool seen again after 24 h opens a new finding, and the closed window stays listed.
+  - Allowlisted sightings are one entry with a count, and one DNS message counts as one sighting.
+  - RustDesk roles come from which side holds the RustDesk port, not from the sender.
+- **Integration fix: the cross-window host map.**
+  - v3 keeps its per-host tool history as an LRU `OrderedDict` and refreshes it with `move_to_end`. Ragnar seeded it with its own plain dict.
+  - So, from the second capture window on, a sighting on any host the map already knew raised inside the engine. The new per-frame guard then skipped the frame, and the finding silently never appeared.
+  - Reproduced by running the v2 adapter against v3. The adapter now hands the engine a copy in its own shape and reads the result back.
+- **Result and card:**
+  - `suppressed_count` counts allowlisted sightings, with `suppressed_entries` alongside.
+  - `errors` and `frames_skipped` carry the frames the guard skipped, and the card shows a line when there are any.
+  - `state` carries the engine's table state.
+  - Findings carry `window` (open / closed); closed windows are listed after open ones and marked on the card.
+- The Detector Self-Test now also runs v3's fuzz tier on the device (2,000 mutations plus its named hostile frames). Soak and bite stay in the drop harness.
+- CVE index unchanged (558 / 451); KEV catalog 2026.12.07.
+- **Validation:**
+  - **Drop tiers:** self-test 122/122, conformance 450/450, dual-stack parity 657/657, data-codes 47/47, soak 17/17, fuzz 31/31, bite 115/115, README verifier 215/215, cross-check against tshark 8/8.
+  - **Corpus:** Wireshark's 2,084 test captures (192,275 frames) gave 0 crash sites and 0 findings.
+  - **Real servers:** the RustDesk oracle passes 31/31 and the real-server lab 12/12, and the lab over IPv6 12/12, against hbbs / hbbr built from source and MeshCentral. With client and server on separate addresses, v3 credits the client over both families.
+  - **Ragnar:** the adapter suite went from 34 to 39 scenarios, with 17 mutations caught, including the v2-style seeding. All 63 Detector Self-Test suites pass.
+  - **Live:**
+    - Through Ragnar's capture path in the lab, the old crash frame sent over TCP is now a finding, and nothing is skipped.
+    - Two consecutive capture windows on `wlan0`: the second window's finding carries `multi_rmm_host`, and nothing is skipped.
+- **Docs:** [nettools.md › RMM Watch](nettools.md#rmm-watch)
+
 #### feat(net): RMM Watch v2 (new, L7) — remote-access tools nobody sanctioned, and the refreshed visibility matrix
 *branch `feature/rmm-watch-v2`*
 

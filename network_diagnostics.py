@@ -16,6 +16,7 @@ appropriate sudoers entries.
 """
 
 import bisect
+import collections
 import json
 import re
 import secrets
@@ -18931,8 +18932,13 @@ def _rmm_reasons(findings, result):
         out.append('%d more remote-access sessions on the card' % (len(findings) - 8))
     n = result.get('suppressed_count') or 0
     if n:
-        out.append('%d session%s matched the allowlist and %s not reported'
+        out.append('%d sighting%s matched the allowlist and %s not reported'
                    % (n, '' if n == 1 else 's', 'was' if n == 1 else 'were'))
+    sk = result.get('frames_skipped') or 0
+    if sk:
+        out.append('%d frame%s could not be parsed and %s skipped (%s); capture carried on'
+                   % (sk, '' if sk == 1 else 's', 'was' if sk == 1 else 'were',
+                      '; '.join(sorted(result.get('errors') or {})[:3])))
     vd = result.get('vendor_data') or {}
     if not vd.get('loaded'):
         out.append('The 13 data-file tools (Quick Assist, NinjaOne, Datto RMM, Kaseya VSA, '
@@ -18945,10 +18951,11 @@ def _rmm_result(rw, rep, packets, allow_data):
     """Engine report -> Ragnar result: class A first, the verdict, reasons for Net
     Integrity, the allowlist for the card and the data-file status."""
     fl = sorted(rep.get('findings') or [],
-                key=lambda f: (f.get('session_class') != 'A', f.get('code') or '',
-                               f.get('host') or ''))
+                key=lambda f: (f.get('session_class') != 'A', f.get('window') == 'closed',
+                               f.get('code') or '', f.get('host') or ''))
     vs = rep.get('vendor_data') or {}
     sup = rep.get('suppressed') or []
+    errs = {str(k)[:120]: int(v) for k, v in (rep.get('errors') or {}).items()}
     builtin = [c for c in rw.FINDING_CODES
                if c not in rw.DATA_CODES and c not in rw.DISABLED_CODES]
     data_codes = list(vs.get('codes') or []) if vs.get('loaded') else []
@@ -18956,10 +18963,16 @@ def _rmm_result(rw, rep, packets, allow_data):
     result = {
         'success': True, 'engine_version': rw.VERSION, 'packets': int(packets),
         'findings': fl[:_RMM_MAX_FINDINGS], 'finding_count': len(fl),
+        # the engine keeps one entry per (code, host, server, reason) with a count
         'suppressed': [{'code': s.get('code'), 'tool': s.get('tool'), 'host': s.get('host'),
-                        'server': s.get('server'), 'reason': s.get('reason')}
+                        'server': s.get('server'), 'reason': s.get('reason'),
+                        'count': int(s.get('count') or 1)}
                        for s in sup[:50]],
-        'suppressed_count': len(sup),
+        'suppressed_count': sum(int(s.get('count') or 1) for s in sup),
+        'suppressed_entries': len(sup),
+        # frames the engine's per-frame guard skipped, by code site; empty when healthy
+        'errors': errs, 'frames_skipped': sum(errs.values()),
+        'state': dict(rep.get('state') or {}),
         'vendor_data': {'loaded': bool(vs.get('loaded')), 'codes': len(data_codes),
                         'error': str(vs.get('error') or '')[:200]},
         'tools_watched': len(builtin) + len(data_codes),
@@ -18979,16 +18992,22 @@ def _rmm_analyze(path, allow_data=None, host_tools=None):
     rw = _rmm_import()
     det = rw.RmmWatch(allowlist=rw.Allowlist(allow_data or {}))
     if host_tools is not None:
-        det.host_tools = host_tools
+        # The engine keeps this table itself (v3: an LRU OrderedDict it refreshes with
+        # move_to_end), so it gets a copy in its own shape and the adapter reads the
+        # result back. Handing it the adapter's plain dict made every later sighting
+        # of a host it already knew raise inside the engine, which its per-frame guard
+        # then skipped: the finding silently never appeared.
+        det.host_tools = collections.OrderedDict(
+            (h, dict(c)) for h, c in host_tools.items())
     n = rw.run_pcap(det, path)
     if host_tools is not None:
         cutoff = time.time() - rw.MULTI_RMM_WINDOW
-        for h in list(host_tools):
-            codes = {c: ts for c, ts in (host_tools.get(h) or {}).items() if ts >= cutoff}
+        seen = list(det.host_tools.items())
+        host_tools.clear()
+        for h, codes in seen:
+            codes = {c: ts for c, ts in (codes or {}).items() if ts >= cutoff}
             if codes:
                 host_tools[h] = codes
-            else:
-                host_tools.pop(h, None)
         if len(host_tools) > _RMM_HOST_CAP:
             keep = sorted(host_tools, key=lambda h: max(host_tools[h].values()),
                           reverse=True)[:_RMM_HOST_CAP]
@@ -19091,10 +19110,15 @@ def _rmm_selftest():
        shipped.get('loaded') and len(shipped.get('codes') or []) == 13
        and str(shipped.get('path', '')).endswith(os.path.join('python', 'rmm_vendors.yaml')),
        error=shipped.get('error') or None)
+    # v3's fuzz tier runs here at 2,000 seeded mutations plus its named hostile frames
+    # (the two Unicode-digit crashes, DNS pointer loops, deep IPv6 chains ...); its full
+    # 20,000 and the soak tier stay in the drop harness with bite, for the small boards.
     for name, fn in (('engine_self_test', rw.tier_self_test),
                      ('engine_conformance', rw.tier_conformance),
                      ('engine_v6_parity', rw.tier_v6_parity),
-                     ('engine_data_codes', rw.tier_data_codes)):
+                     ('engine_data_codes', rw.tier_data_codes),
+                     ('engine_fuzz', lambda quiet: rw.tier_fuzz(quiet=quiet,
+                                                                 iterations=2000))):
         try:
             # the data-codes tier loads a missing file on purpose; keep its warning
             # out of the service log
@@ -19221,10 +19245,13 @@ def _rmm_selftest():
             host_tools=ht, start_ts=t0)
         r2 = run([preamble(V4, 42021)], host_tools=ht, start_ts=t0 + 60)
         r3 = run([preamble(V4, 42022)])
+        r4 = run([dnsq(V4, 'router7.teamviewer.com', 42025)], host_tools=ht, start_ts=t0 + 90)
         ck('multi_rmm_host_across_windows',
-           'multi_rmm_host' in r2['findings'][0]['annotations']
-           and 'multi_rmm_host' not in r3['findings'][0]['annotations']
-           and set(ht.get(V4['client'], {})) == {'RMM-001', 'RMM-010'})
+           r2['findings'] and 'multi_rmm_host' in r2['findings'][0]['annotations']
+           and r3['findings'] and 'multi_rmm_host' not in r3['findings'][0]['annotations']
+           and r4['findings'] and 'multi_rmm_host' in r4['findings'][0]['annotations']
+           and r2['frames_skipped'] == 0 and r4['frames_skipped'] == 0
+           and set(ht.get(V4['client'], {})) == {'RMM-001', 'RMM-006', 'RMM-010'})
         old = {'192.0.2.200': {'RMM-006': time.time() - 2 * 86400}}
         run([benign], host_tools=old)
         ck('host_map_pruned_to_24h', old == {})
@@ -19250,6 +19277,47 @@ def _rmm_selftest():
         ck('do_rmm_watch_reads_allowlist_file',
            rs.get('success') and rs.get('findings') == [] and rs.get('suppressed_count') == 1
            and rs.get('allowlist') == {'screenconnect': {'servers': ['relay.example.net']}})
+
+        # an allowlisted tool is one suppressed entry carrying its sighting count
+        r = run([dnsq(V4, 'router7.teamviewer.com', 42030 + i) for i in range(3)],
+                allow={'teamviewer': {'hosts': [V4['client']]}})
+        ck('allowlist_sightings_counted_once',
+           r['findings'] == [] and r['suppressed_entries'] == 1 and r['suppressed_count'] == 3
+           and r['suppressed'][0]['count'] == 3
+           and any(x.startswith('3 sightings matched the allowlist') for x in r['reasons']))
+
+        # a tool seen again after its 24 h window is a new finding; the closed window
+        # stays listed, after the open one
+        def pcap_ts(frames_ts):
+            seq[0] += 1
+            p = os.path.join(tmpdir, 'w%d.pcap' % seq[0])
+            with open(p, 'wb') as fh:
+                fh.write(struct.pack('<IHHiIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
+                for raw, ts in frames_ts:
+                    fh.write(struct.pack('<IIII', int(ts), 0, len(raw), len(raw)) + raw)
+            return p
+        rw2 = _rmm_analyze(pcap_ts([(dnsq(V4, 'router7.teamviewer.com', 42040), 1700000000),
+                                    (dnsq(V4, 'router7.teamviewer.com', 42041),
+                                     1700000000 + 25 * 3600)]), {}, None)
+        ck('window_reopens_after_24h',
+           [(f['code'], f['window'], f['sessions']) for f in rw2['findings']]
+           == [('RMM-006', 'open', 1), ('RMM-006', 'closed', 1)]
+           and rw2['state'].get('closed_windows') == 1)
+
+        # the frame that used to stop the engine (installer p=<superscript one>) is a
+        # finding through Ragnar's replay, and nothing is skipped
+        vec = dict(rw.FUZZ_VECTORS)
+        rv = do_rmm_watch(pcap=pcap([vec['installer p=\u00b9'](V4),
+                                     vec['HTTP status \u00b200'](V4)]), allowlist={})
+        ck('unicode_digit_frames_parse',
+           rv.get('success') and codes(rv) == ['RMM-001'] and rv['frames_skipped'] == 0
+           and rv['errors'] == {})
+        fe = _rmm_result(rw, {'findings': [], 'suppressed': [],
+                              'errors': {'ValueError in parse_x:12': 4},
+                              'vendor_data': shipped}, 9, {})
+        ck('skipped_frames_reported',
+           fe['frames_skipped'] == 4 and fe['errors'] == {'ValueError in parse_x:12': 4}
+           and any('4 frames could not be parsed' in x for x in fe['reasons']))
 
         # data file missing -> said plainly, built-in tools still counted
         fake = {'findings': [], 'suppressed': [],
