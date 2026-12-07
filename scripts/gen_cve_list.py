@@ -92,6 +92,7 @@ FILE_OWNERS = {
     'python/ssdpwatch_selftest.py': 'SSDP/UPnP Watch',
     'python/httpwatch.py': 'HTTP Watch',
     'python/httpwatch_selftest.py': 'HTTP Watch',
+    'python/rmmwatch.py': 'RMM Watch',
     'actions/ble_pentest.py': 'BLE Pentest (active)',
 }
 FILE_PREFIX_OWNERS = {'python/dns_doctor_passive/': 'DNS Watch',
@@ -267,6 +268,10 @@ FILE_CONTEXT_CVES = {
                                      'CVE-2026-9089', 'CVE-2026-6066',
                                      'CVE-2026-0695', 'CVE-2026-0696',
                                      'CVE-2025-7204'},
+    # RMM Watch: SimpleHelp's path traversal is named only in gate G3's note, as the
+    # reason no SimpleHelp session marker exists (every published signature is that
+    # exploit, not a session). RMM Watch detects remote-access tools, not CVEs.
+    'python/rmmwatch.py': {'CVE-2024-57727'},
 }
 # Per-CVE owner overrides where a shared helper names another vendor's CVE.
 CVE_OWNER_OVERRIDE = {'CVE-2021-0254': 'Juniper Guard'}
@@ -286,6 +291,7 @@ NAMES = {
     'CVE-2021-26858': 'ProxyLogon post-auth file write',
     'CVE-2021-27065': 'ProxyLogon post-auth file write (OAB reset)',
     'CVE-2024-1709': 'ScreenConnect SetupWizard auth bypass',
+    'CVE-2024-57727': 'SimpleHelp path traversal',
     'CVE-2024-1708': 'ScreenConnect ZipSlip',
     'CVE-2025-3935': 'ScreenConnect ViewState deserialization',
     'CVE-2026-84869': 'ScreenConnect client (relay)',

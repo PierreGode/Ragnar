@@ -123,6 +123,22 @@ if ! python3 -c 'import openai' 2>/dev/null; then
     pip3 install $PIP_ARGS --ignore-installed "openai>=2.0.0,<3" || fail "could not install openai (AI features show a clear message until it is)"
 fi
 
+# --- PyYAML self-heal (RMM Watch tool list) ---------------------------------
+# RMM Watch reads its 13 data-file tools (Quick Assist, NinjaOne, Datto RMM, ...)
+# from python/rmm_vendors.yaml. It is not in requirements.txt (apt's python3-yaml has
+# no pip RECORD, so the batch upgrade above could not replace it), so ensure it on
+# every web update, apt first. The CLI updater does the same in Step 5.3. Cheap
+# no-op when yaml already imports.
+if ! python3 -c 'import yaml' 2>/dev/null; then
+    step "PyYAML (RMM Watch tool list)"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-yaml >/dev/null 2>&1 || true
+    if ! python3 -c 'import yaml' 2>/dev/null; then
+        PIP_ARGS="--break-system-packages"
+        pip3 install --help 2>/dev/null | grep -q -- '--break-system-packages' || PIP_ARGS=""
+        pip3 install $PIP_ARGS PyYAML || fail "could not install PyYAML (RMM Watch shows its 13 data-file tools as inactive until it is)"
+    fi
+fi
+
 # --- flask-socketio self-heal (web terminal) --------------------------------
 # The Debian/Kali apt package (python3-flask-socketio) is 5.6.0, which crashes
 # the /terminal Socket.IO namespace on Flask 3.1+ ("property 'session' ... has

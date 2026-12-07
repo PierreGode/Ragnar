@@ -191,6 +191,12 @@ DEFAULT_SOURCES = {
     # CONTINUATION / HPACK abuse and gRPC header violations. HIGH/CRITICAL only.
     'http_watch':    {'label': 'HTTP Watch (smuggling / HTTP.sys / cleartext creds / h2c-gRPC)',
                       'paths': ['/var/log/ragnar/http_watch.jsonl']},
+    # RMM Watch (do_rmm_watch): remote-access tools nobody sanctioned - a tool calling
+    # a server its vendor does not run (ScreenConnect relay, NetSupport gateway,
+    # self-hosted RustDesk / MeshCentral) or a vendor-cloud session (TeamViewer,
+    # AnyDesk, Quick Assist, NinjaOne ...). The card's allowlist is the only filter.
+    'rmm_watch':     {'label': 'RMM Watch (rogue remote-access tools)',
+                      'paths': ['/var/log/ragnar/rmm_watch.jsonl']},
     # Modbus/TCP posture: off-baseline writes, FC8 Force Listen Only / restart, UMAS
     # + the ModiPwn sequence (CVE-2021-22779) and malformed MBAP/PDU framing — the
     # libmodbus trigger (CVE-2019-14462/14463, CVE-2024-10918) — do_modbus_watch.

@@ -18705,6 +18705,627 @@ def _http_selftest():
 
 
 # --------------------------------------------------------------------------
+# RMM Watch: passive rogue / unsanctioned remote-access (RMM) tool detector
+# --------------------------------------------------------------------------
+# A signed, legitimate remote-access client pointed at an attacker's server exploits no
+# CVE, so no CVE rule sees it. The vendored engine (python/rmmwatch.py, with its tool
+# list python/rmm_vendors.yaml loaded from beside it) names the tool, the internal host
+# running it and, where the wire shows it, the server it calls. One rule per tool,
+# RMM-001..RMM-022 (RMM-004 SimpleHelp ships dropped, RMM-099 is retired), and each
+# finding is classed by WHERE the session goes:
+#   * class A - rogue destination: the server is not run by the tool's vendor
+#     (self-hosted relay, on-prem edition, attacker infrastructure) -> 'rogue-rmm';
+#   * class B - vendor cloud: the tool is visible, the account is inside the
+#     encryption -> 'rmm-in-use'.
+# Arming is by grammar or vendor name, never by port alone: the ScreenConnect relay
+# preamble on any TCP first payload and its installer download, NetSupport's
+# User-Agent / Server header, the strict RustDesk rendezvous protobuf on 21115-21119
+# and its /ws/id | /ws/relay WebSocket on any port, MeshCentral's agent.ashx upgrade
+# and agent download, the TeamViewer frame on TCP 5938, and vendor names in DNS
+# queries / answers and TLS SNI for the cloud tools. Zero-config by design: with no
+# allowlist every session is reported at High. Ragnar keeps the allowlist in
+# data/rmm_watch.json in the engine's own shape (tool key -> servers / instances /
+# hosts, or true for the tool everywhere), edited from the card's Allow buttons; it is
+# the only thing that suppresses a finding.
+# Ragnar captures in windows, so two engine annotations are adapted: multi_rmm_host
+# keeps a per-host {code: last seen} map across live captures in this process (a
+# second tool arriving within 24 h of the first is marked even when the two land in
+# different windows), and first_seen_in_window is left off - it needs continuous
+# watching from deployment start, and here "first seen after 10 min" would mostly mean
+# the rotation had not come round yet. Promiscuous (no -p) so a SPAN / mirror port
+# works; snaplen 4096 holds the relay preamble, a ClientHello and an HTTP request head.
+# The engine reads the pcap itself (no Scapy). Findings stream to Watchtower
+# (rmm_watch.jsonl).
+_RMM_MAX_PACKETS = 20000
+_RMM_SNAPLEN = 4096
+_RMM_MAX_FINDINGS = 200
+# TCP on any port (preamble, SNI, HTTP, TeamViewer 5938, RustDesk TCP), DNS over UDP,
+# RustDesk's UDP rendezvous ports, and a bare ip6 term so IPv6 behind extension
+# headers is captured too (libpcap's tcp / udp terms miss it; the engine walks the
+# chain itself). UDP 5938 is left out: the engine reads the TeamViewer frame on TCP only.
+_RMM_BPF = 'tcp or udp port 53 or udp portrange 21115-21119 or ip6'
+_RMM_STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               'data', 'rmm_watch.json')
+_RMM_HOST_CAP = 1024
+_RMM_ALLOW_CAP = 64
+_RMM_ALLOW_FIELDS = ('servers', 'hosts', 'instances', 'all')
+_RMM_NAME_RE = re.compile(r'^(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?'
+                          r'(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$')
+_RMM_ANN_NOTE = {
+    'unattended_access': 'unattended-access installer',
+    'guest_process_type': 'guest session type',
+    'installer_relay_param': 'relay named in the installer link',
+    'dyndns_server': 'server on a dynamic-DNS name',
+    'bare_ip_server': 'server is a bare IP address',
+    'multi_rmm_host': 'another remote-access tool on this host within 24 h',
+    'cmd_encd_cleartext': 'NetSupport command channel over plain HTTP',
+    'cloud_trial_relay': 'vendor-cloud instance relay',
+    'shared_with_remote_help': 'the same name serves Intune Remote Help',
+    'dns_only': 'name looked up, no connection seen yet',
+}
+_rmm_lock = threading.Lock()
+_rmm_host_tools = {}       # canonical host -> {code: last ts}; live captures only
+
+
+def _rmm_import():
+    """Import the vendored rmmwatch engine (python/ on sys.path). Stdlib at import;
+    PyYAML is needed only for the data-file tool list (RMM-010..RMM-022)."""
+    if _HTTP_PY_DIR not in sys.path:
+        sys.path.insert(0, _HTTP_PY_DIR)
+    import rmmwatch
+    return rmmwatch
+
+
+def _rmm_state_load(path=None):
+    try:
+        with open(path or _RMM_STATE_PATH) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _rmm_state_save(d, path=None):
+    path = path or _RMM_STATE_PATH
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(d, f, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _rmm_allowlist_data(path=None):
+    al = _rmm_state_load(path).get('allowlist')
+    return al if isinstance(al, dict) else {}
+
+
+def _rmm_tools(rw):
+    """Every tool the allowlist can name, keyed as the engine keys it (the dropped
+    RMM-004 and the retired RMM-099 are left out)."""
+    out = {}
+    for code in sorted(rw.FINDING_CODES):
+        if code in rw.DISABLED_CODES or code in rw.RETIRED_CODES:
+            continue
+        key = rw.CODE_META[code]['key']
+        out[key] = {'key': key, 'tool': rw.FINDING_CODES[code][1], 'code': code,
+                    'classes': list(rw.FINDING_CODES[code][2])}
+    return out
+
+
+def _rmm_clean_value(rw, field, value):
+    """Normalise one allowlist value the way the engine matches it: an IP literal in
+    RFC 5952 form, a name lower-cased with any trailing dot dropped. hosts take an
+    address only (class B is keyed by the internal host's address); servers take a
+    name or an address; instances take a name."""
+    v = str(value or '').strip().strip('[]').lower().rstrip('.')
+    if not v or len(v) > 253:
+        return None
+    if rw.is_ip_literal(v):
+        return rw.canon_addr(v) if field in ('servers', 'hosts') else None
+    if field == 'hosts':
+        return None
+    return rw.norm_name(v) if _RMM_NAME_RE.match(v) else None
+
+
+def do_rmm_allowlist(action='get', key=None, field=None, value=None, state_path=None):
+    """Read or edit RMM Watch's allowlist (data/rmm_watch.json). action add | remove,
+    with a tool key (screenconnect, teamviewer, ninjaone, ...) and a field: servers (a
+    class A server name or address), hosts (a class B internal address), instances (a
+    vendor-cloud tenant name) or all (the tool everywhere). An allowlist entry is the
+    only thing that suppresses a finding. Removing a tool's last value drops the tool:
+    the engine reads an empty entry as "everywhere", so one is never left behind."""
+    rw = _rmm_import()
+    tools = _rmm_tools(rw)
+    names = {k: t['tool'] for k, t in tools.items()}
+    with _rmm_lock:
+        st = _rmm_state_load(state_path)
+        al = st.get('allowlist') if isinstance(st.get('allowlist'), dict) else {}
+        if action in ('add', 'remove'):
+            k = rw.norm_key(key or '')
+            if k not in tools:
+                return {'success': False, 'error': 'unknown tool key'}
+            if field not in _RMM_ALLOW_FIELDS:
+                return {'success': False, 'error': 'field must be servers, hosts, instances or all'}
+            spec = al.get(k)
+            if action == 'add':
+                if field == 'all':
+                    al[k] = True
+                else:
+                    v = _rmm_clean_value(rw, field, value)
+                    if v is None:
+                        return {'success': False,
+                                'error': ('hosts takes an IP address' if field == 'hosts'
+                                          else 'not a valid host name or address')}
+                    if spec is not True:
+                        spec = dict(spec) if isinstance(spec, dict) else {}
+                        lst = [x for x in (spec.get(field) or []) if isinstance(x, str)]
+                        if v not in lst:
+                            if len(lst) >= _RMM_ALLOW_CAP:
+                                return {'success': False,
+                                        'error': 'at most %d values per tool' % _RMM_ALLOW_CAP}
+                            lst.append(v)
+                        spec[field] = lst
+                        al[k] = spec
+            else:
+                if field == 'all' or spec is True:
+                    al.pop(k, None)
+                elif isinstance(spec, dict):
+                    v = _rmm_clean_value(rw, field, value) or str(value or '').strip().lower()
+                    spec = {f: [x for x in (spec.get(f) or []) if x != v or f != field]
+                            for f in ('servers', 'hosts', 'instances')}
+                    spec = {f: lst for f, lst in spec.items() if lst}
+                    if spec:
+                        al[k] = spec
+                    else:
+                        al.pop(k, None)
+            st['allowlist'] = al
+            if not _rmm_state_save(st, state_path):
+                return {'success': False, 'error': 'could not write data/rmm_watch.json'}
+    return {'success': True, 'allowlist': al, 'tool_names': names}
+
+
+def _rmm_capture(iface, seconds):
+    """One passive tcpdump window into a temp pcap. Promiscuous, so a SPAN / mirror
+    port works; snaplen 4096, bounded by a packet cap. Returns (path, error); the
+    caller deletes the file."""
+    if not _have('tcpdump'):
+        return None, 'tcpdump is not installed. Click Install to add it.'
+    fd, path = tempfile.mkstemp(suffix='.pcap', prefix='rmmwatch_')
+    os.close(fd)
+    res = _run(['timeout', str(seconds), 'tcpdump', '-i', iface, '-nn',
+                '-s', str(_RMM_SNAPLEN), '-c', str(_RMM_MAX_PACKETS), '-U', '-w', path,
+                _RMM_BPF], timeout=seconds + 8)
+    if (os.path.getsize(path) <= 24 and res.get('err') and any(
+            k in res['err'].lower() for k in ('permission', "couldn't",
+                                              'no such device', 'syntax error'))):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None, res['err'].strip()[:200]
+    return path, None
+
+
+def _rmm_verdict(findings, packets):
+    """rogue-rmm (any class A: a remote-access tool calling a server its vendor does
+    not run) > rmm-in-use (class B only: a vendor-cloud tool in use) > clean (traffic,
+    nothing to report) > no-traffic."""
+    if any(f.get('session_class') == 'A' for f in findings):
+        return 'rogue-rmm'
+    if findings:
+        return 'rmm-in-use'
+    return 'clean' if packets else 'no-traffic'
+
+
+def _rmm_reasons(findings, result):
+    out = []
+    for f in findings[:8]:
+        notes = [_RMM_ANN_NOTE[a] for a in (f.get('annotations') or []) if a in _RMM_ANN_NOTE]
+        out.append('%s (%s%s)' % (f.get('reads') or f.get('tool'), f.get('code'),
+                                  ('; ' + ', '.join(notes)) if notes else ''))
+    if len(findings) > 8:
+        out.append('%d more remote-access sessions on the card' % (len(findings) - 8))
+    n = result.get('suppressed_count') or 0
+    if n:
+        out.append('%d session%s matched the allowlist and %s not reported'
+                   % (n, '' if n == 1 else 's', 'was' if n == 1 else 'were'))
+    vd = result.get('vendor_data') or {}
+    if not vd.get('loaded'):
+        out.append('The 13 data-file tools (Quick Assist, NinjaOne, Datto RMM, Kaseya VSA, '
+                   'Splashtop and others) are not watched: %s'
+                   % (vd.get('error') or 'their list did not load'))
+    return out
+
+
+def _rmm_result(rw, rep, packets, allow_data):
+    """Engine report -> Ragnar result: class A first, the verdict, reasons for Net
+    Integrity, the allowlist for the card and the data-file status."""
+    fl = sorted(rep.get('findings') or [],
+                key=lambda f: (f.get('session_class') != 'A', f.get('code') or '',
+                               f.get('host') or ''))
+    vs = rep.get('vendor_data') or {}
+    sup = rep.get('suppressed') or []
+    builtin = [c for c in rw.FINDING_CODES
+               if c not in rw.DATA_CODES and c not in rw.DISABLED_CODES]
+    data_codes = list(vs.get('codes') or []) if vs.get('loaded') else []
+    tools = _rmm_tools(rw)
+    result = {
+        'success': True, 'engine_version': rw.VERSION, 'packets': int(packets),
+        'findings': fl[:_RMM_MAX_FINDINGS], 'finding_count': len(fl),
+        'suppressed': [{'code': s.get('code'), 'tool': s.get('tool'), 'host': s.get('host'),
+                        'server': s.get('server'), 'reason': s.get('reason')}
+                       for s in sup[:50]],
+        'suppressed_count': len(sup),
+        'vendor_data': {'loaded': bool(vs.get('loaded')), 'codes': len(data_codes),
+                        'error': str(vs.get('error') or '')[:200]},
+        'tools_watched': len(builtin) + len(data_codes),
+        'allowlist': allow_data or {},
+        'tool_names': {k: t['tool'] for k, t in tools.items()},
+    }
+    result['verdict'] = _rmm_verdict(fl, packets)
+    result['reasons'] = _rmm_reasons(fl, result)
+    return result
+
+
+def _rmm_analyze(path, allow_data=None, host_tools=None):
+    """Feed one pcap through a fresh engine. host_tools is the cross-window
+    {host: {code: last ts}} map a live capture seeds and updates (pruned to 24 h and
+    _RMM_HOST_CAP hosts); a replayed pcap passes None and keeps its own, because its
+    timestamps are the file's, not now."""
+    rw = _rmm_import()
+    det = rw.RmmWatch(allowlist=rw.Allowlist(allow_data or {}))
+    if host_tools is not None:
+        det.host_tools = host_tools
+    n = rw.run_pcap(det, path)
+    if host_tools is not None:
+        cutoff = time.time() - rw.MULTI_RMM_WINDOW
+        for h in list(host_tools):
+            codes = {c: ts for c, ts in (host_tools.get(h) or {}).items() if ts >= cutoff}
+            if codes:
+                host_tools[h] = codes
+            else:
+                host_tools.pop(h, None)
+        if len(host_tools) > _RMM_HOST_CAP:
+            keep = sorted(host_tools, key=lambda h: max(host_tools[h].values()),
+                          reverse=True)[:_RMM_HOST_CAP]
+            for h in set(host_tools) - set(keep):
+                host_tools.pop(h, None)
+    return _rmm_result(rw, det.report(), n, allow_data)
+
+
+def _rmm_normalize(f):
+    """RMM Watch finding -> the guard finding shape _guard_emit_jsonl expects."""
+    a = f.get('session_class') == 'A'
+    return {'code': f.get('code'), 'name': '%s session' % (f.get('tool') or f.get('code')),
+            'severity': 'HIGH', 'klass': 'ROGUE DESTINATION' if a else 'VENDOR CLOUD',
+            'src': f.get('host'), 'cves': [],
+            'detail': {'server': f.get('server_name') or f.get('server_addr'),
+                       'server_addr': f.get('server_addr'), 'port': f.get('port'),
+                       'marker': f.get('marker'), 'annotations': f.get('annotations'),
+                       'sessions': f.get('sessions'), 'text': f.get('reads')}}
+
+
+def do_rmm_watch(interface=None, seconds=20, pcap=None, quick=False, allowlist=None):
+    """Passive remote-access / RMM tool detector (detection-only, never transmits).
+    Names ScreenConnect, NetSupport Manager, RustDesk, MeshCentral, TeamViewer, AnyDesk,
+    LogMeIn / GoTo Resolve, Atera and thirteen data-file tools (Quick Assist, NinjaOne,
+    Datto RMM, Kaseya VSA, Pulseway, Action1, N-able N-sight, PDQ Connect, Syncro,
+    Splashtop, Level, ITarian, RemotePC), the internal host running each and, where the
+    wire shows it, the server it calls. Verdict rogue-rmm when a tool calls a server its
+    vendor does not run (class A), rmm-in-use for vendor-cloud sessions (class B). The
+    allowlist (do_rmm_allowlist) is the only thing that suppresses a finding; the
+    allowlist argument overrides it for one call (None reads data/rmm_watch.json).
+    Dual-stack. Findings feed Watchtower unless quick or replaying a pcap."""
+    live = pcap is None
+    path, cleanup = pcap, False
+    if live:
+        iface = interface if _valid_iface(interface or '') else _capture_iface()
+        if not iface:
+            return {'success': False, 'error': 'no interface to capture on'}
+        if iface not in _list_iface_names(include_virtual=True):
+            return {'success': False, 'error': 'unknown interface: %s' % iface}
+        seconds = _clamp_int(seconds, 20, 5, 60)
+        path, err = _rmm_capture(iface, seconds)
+        if err:
+            return {'success': False, 'interface': iface, 'error': err,
+                    'missing_tool': 'tcpdump' if 'not installed' in err else None}
+        cleanup = True
+    else:
+        iface = interface or 'pcap'
+    try:
+        allow = _rmm_allowlist_data() if allowlist is None else allowlist
+        if live:
+            with _rmm_lock:
+                result = _rmm_analyze(path, allow, _rmm_host_tools)
+        else:
+            result = _rmm_analyze(path, allow)
+    except Exception as e:
+        return {'success': False, 'interface': iface,
+                'error': 'rmm analysis failed: %s: %s' % (type(e).__name__, e)}
+    finally:
+        if cleanup:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    result['interface'] = iface
+    result['seconds'] = seconds
+    if live and not quick and result['findings']:
+        _guard_emit_jsonl('rmm_watch', {'interface': iface,
+                                        'findings': [_rmm_normalize(f)
+                                                     for f in result['findings']]})
+    return result
+
+
+def _rmm_selftest():
+    """Self-test RMM Watch: the vendored engine's self-test, conformance, dual-stack
+    parity and data-codes tiers (its bite tier mutates module globals, so it runs in
+    the drop harness, never inside the live service), then the adapter: verdicts,
+    class A first, the data file loading from python/, the allowlist (suppression,
+    edits, input checks, and an emptied entry never widening to "everywhere"),
+    multi_rmm_host across capture windows, Watchtower shape, and pcap end-to-end
+    replays over IPv4 and over IPv6 behind extension headers with planted secrets
+    that must never reach the result."""
+    import contextlib
+    import io
+    scenarios = []
+
+    def ck(name, cond, **extra):
+        row = {'name': name, 'pass': bool(cond)}
+        row.update(extra)
+        scenarios.append(row)
+        return bool(cond)
+
+    try:
+        rw = _rmm_import()
+    except Exception as e:
+        return {'success': False,
+                'scenarios': [{'name': 'engine_import', 'pass': False, 'error': str(e)}]}
+
+    shipped = rw.RmmWatch().vendor_status
+    ck('vendor_list_loads_from_python_dir',
+       shipped.get('loaded') and len(shipped.get('codes') or []) == 13
+       and str(shipped.get('path', '')).endswith(os.path.join('python', 'rmm_vendors.yaml')),
+       error=shipped.get('error') or None)
+    for name, fn in (('engine_self_test', rw.tier_self_test),
+                     ('engine_conformance', rw.tier_conformance),
+                     ('engine_v6_parity', rw.tier_v6_parity),
+                     ('engine_data_codes', rw.tier_data_codes)):
+        try:
+            # the data-codes tier loads a missing file on purpose; keep its warning
+            # out of the service log
+            with contextlib.redirect_stderr(io.StringIO()):
+                ok = fn(quiet=True)
+            ck(name, ok)
+        except Exception as e:
+            ck(name, False, error='%s: %s' % (type(e).__name__, e))
+
+    V4, V6 = rw.V4, rw.V6
+    tmpdir = tempfile.mkdtemp(prefix='rmm_selftest_')
+    seq = [0]
+
+    def pcap(frames, start_ts=1700000100.0):
+        seq[0] += 1
+        p = os.path.join(tmpdir, 'f%d.pcap' % seq[0])
+        rw.write_pcap(p, frames, start_ts=start_ts)
+        return p
+
+    def run(frames, allow=None, host_tools=None, start_ts=1700000100.0):
+        return _rmm_analyze(pcap(frames, start_ts), allow, host_tools)
+
+    def dnsq(A, name, sport):
+        return rw.mk_frame(A['client'], A['resolver'], sport, 53, rw.mk_dns_query(name),
+                           proto='udp')
+
+    def preamble(A, sport, host='relay.example.net', v6chain=False):
+        pay = rw.mk_sc_preamble(host)
+        if v6chain:
+            return rw.mk_v6_with_chain(A['client'], A['server'], sport, 443, pay,
+                                       chain=(0, 43))
+        return rw.mk_frame(A['client'], A['server'], sport, 443, pay)
+
+    def codes(r):
+        return sorted({f['code'] for f in r['findings']})
+
+    try:
+        r = run([preamble(V4, 42001)])
+        f0 = (r['findings'] or [{}])[0]
+        ck('class_a_rogue_rmm_verdict',
+           r['verdict'] == 'rogue-rmm' and f0.get('code') == 'RMM-001'
+           and f0.get('session_class') == 'A' and f0.get('host') == V4['client']
+           and f0.get('server_name') == 'relay.example.net'
+           and f0.get('server_addr') == V4['server'])
+        r6 = run([preamble(V6, 42002, v6chain=True)])
+        g0 = (r6['findings'] or [{}])[0]
+        ck('class_a_rogue_rmm_verdict_ipv6_ext_headers',
+           r6['verdict'] == 'rogue-rmm' and g0.get('code') == 'RMM-001'
+           and g0.get('host') == V6['client'] and g0.get('server_addr') == V6['server']
+           and g0.get('server_name') == 'relay.example.net')
+        r = run([dnsq(V4, 'router7.teamviewer.com', 42003)])
+        ck('class_b_rmm_in_use_verdict',
+           r['verdict'] == 'rmm-in-use' and codes(r) == ['RMM-006']
+           and r['findings'][0]['session_class'] == 'B')
+        r = run([dnsq(V6, 'eu-api.ninjarmm.com', 42004)])
+        ck('data_file_tool_on_its_own_code',
+           codes(r) == ['RMM-011'] and r['verdict'] == 'rmm-in-use'
+           and r['findings'][0]['tool'] == 'NinjaOne')
+        r = run([dnsq(V4, 'www.ninjaone.com', 42005)])
+        ck('vendor_website_excluded', r['findings'] == [] and r['verdict'] == 'clean')
+        benign = rw.mk_frame(V4['client'], V4['server'], 42006, 80,
+                             rw.mk_http('GET', '/index.html', {'Host': 'www.example.org'}))
+        rc = run([benign])
+        empty = run([])
+        ck('clean_and_no_traffic',
+           rc['verdict'] == 'clean' and rc['packets'] == 1
+           and empty['verdict'] == 'no-traffic' and empty['packets'] == 0)
+        r = run([dnsq(V4, 'router7.teamviewer.com', 42007), preamble(V4, 42008)])
+        ck('class_a_sorts_first',
+           [f['session_class'] for f in r['findings']] == ['A', 'B']
+           and r['verdict'] == 'rogue-rmm')
+        ck('tools_watched_counts_data_file', r['tools_watched'] == 21
+           and r['vendor_data']['loaded'] and r['vendor_data']['codes'] == 13)
+
+        # allowlist: suppression
+        r = run([preamble(V4, 42010)], allow={'screenconnect': {'servers': ['relay.example.net']}})
+        ck('allowlist_server_suppresses_class_a',
+           r['findings'] == [] and r['suppressed_count'] == 1 and r['verdict'] == 'clean'
+           and any('allowlist' in x for x in r['reasons']))
+        r = run([dnsq(V4, 'router7.teamviewer.com', 42011)],
+                allow={'teamviewer': {'hosts': ['192.0.2.99']}})
+        ck('allowlist_host_is_per_host', codes(r) == ['RMM-006'])
+        r = run([dnsq(V4, 'router7.teamviewer.com', 42012)],
+                allow={'TeamViewer': {'hosts': [V4['client']]}})
+        ck('allowlist_host_suppresses_class_b', r['findings'] == [] and r['suppressed_count'] == 1)
+
+        # allowlist: edits through do_rmm_allowlist on a scratch state file
+        sp = os.path.join(tmpdir, 'state.json')
+        a1 = do_rmm_allowlist('add', 'ScreenConnect', 'servers', '2001:DB8:FFFF:0::20', state_path=sp)
+        a2 = do_rmm_allowlist('add', 'screenconnect', 'servers', 'Relay.Example.Net.', state_path=sp)
+        a3 = do_rmm_allowlist('add', 'teamviewer', 'hosts', V6['client'], state_path=sp)
+        got = do_rmm_allowlist('get', state_path=sp)['allowlist']
+        ck('allowlist_add_normalises',
+           a1['success'] and a2['success'] and a3['success']
+           and got.get('screenconnect') == {'servers': ['2001:db8:ffff::20', 'relay.example.net']}
+           and got.get('teamviewer') == {'hosts': [V6['client']]})
+        r = run([preamble(V6, 42013, host='other.example.org')], allow=_rmm_allowlist_data(sp))
+        ck('allowlist_v6_server_address_canonical', r['findings'] == [] and r['suppressed_count'] == 1)
+        do_rmm_allowlist('remove', 'screenconnect', 'servers', 'relay.example.net', state_path=sp)
+        do_rmm_allowlist('remove', 'screenconnect', 'servers', '2001:db8:ffff::20', state_path=sp)
+        got = do_rmm_allowlist('get', state_path=sp)['allowlist']
+        r = run([preamble(V4, 42014)], allow=got)
+        ck('allowlist_emptied_entry_never_widens',
+           'screenconnect' not in got and codes(r) == ['RMM-001'])
+        do_rmm_allowlist('add', 'anydesk', 'all', None, state_path=sp)
+        r = run([dnsq(V4, 'relay-9.net.anydesk.com', 42015)], allow=_rmm_allowlist_data(sp))
+        removed = do_rmm_allowlist('remove', 'anydesk', 'all', None, state_path=sp)
+        ck('allowlist_all_then_remove',
+           r['findings'] == [] and 'anydesk' not in removed['allowlist'])
+        bad = [do_rmm_allowlist('add', 'notatool', 'servers', 'x.example', state_path=sp),
+               do_rmm_allowlist('add', 'teamviewer', 'everything', 'x', state_path=sp),
+               do_rmm_allowlist('add', 'screenconnect', 'servers', 'a b.example', state_path=sp),
+               do_rmm_allowlist('add', 'screenconnect', 'servers', 'x;reboot', state_path=sp),
+               do_rmm_allowlist('add', 'teamviewer', 'hosts', 'pc1.lan', state_path=sp),
+               do_rmm_allowlist('add', 'screenconnect', 'servers', 'a' * 300, state_path=sp),
+               do_rmm_allowlist('add', 'simplehelp', 'all', None, state_path=sp)]
+        ck('allowlist_rejects_bad_input', not any(b['success'] for b in bad)
+           and do_rmm_allowlist('get', state_path=sp)['allowlist'] == {'teamviewer': {'hosts': [V6['client']]}})
+
+        # multi_rmm_host across two live windows; a replay keeps its own map
+        ht = {}
+        t0 = time.time() - 120
+        run([dnsq(V4, 'remoteassistance.support.services.microsoft.com', 42020)],
+            host_tools=ht, start_ts=t0)
+        r2 = run([preamble(V4, 42021)], host_tools=ht, start_ts=t0 + 60)
+        r3 = run([preamble(V4, 42022)])
+        ck('multi_rmm_host_across_windows',
+           'multi_rmm_host' in r2['findings'][0]['annotations']
+           and 'multi_rmm_host' not in r3['findings'][0]['annotations']
+           and set(ht.get(V4['client'], {})) == {'RMM-001', 'RMM-010'})
+        old = {'192.0.2.200': {'RMM-006': time.time() - 2 * 86400}}
+        run([benign], host_tools=old)
+        ck('host_map_pruned_to_24h', old == {})
+        # current timestamps, so a leak into the live map would survive its 24 h prune
+        before = json.dumps(_rmm_host_tools, sort_keys=True)
+        rr = do_rmm_watch(pcap=pcap([preamble(V4, 42023)], start_ts=time.time()),
+                          allowlist={})
+        ck('replay_leaves_live_map_alone',
+           rr.get('success') and json.dumps(_rmm_host_tools, sort_keys=True) == before
+           and rr.get('interface') == 'pcap')
+        # do_rmm_watch reads data/rmm_watch.json when no allowlist is passed. Pointed at
+        # a scratch file for one replay; the entry names a reserved example.net relay,
+        # so a live capture running at the same moment loses nothing.
+        global _RMM_STATE_PATH
+        real_path = _RMM_STATE_PATH
+        sp2 = os.path.join(tmpdir, 'state2.json')
+        _rmm_state_save({'allowlist': {'screenconnect': {'servers': ['relay.example.net']}}}, sp2)
+        try:
+            _RMM_STATE_PATH = sp2
+            rs = do_rmm_watch(pcap=pcap([preamble(V4, 42024)]))
+        finally:
+            _RMM_STATE_PATH = real_path
+        ck('do_rmm_watch_reads_allowlist_file',
+           rs.get('success') and rs.get('findings') == [] and rs.get('suppressed_count') == 1
+           and rs.get('allowlist') == {'screenconnect': {'servers': ['relay.example.net']}})
+
+        # data file missing -> said plainly, built-in tools still counted
+        fake = {'findings': [], 'suppressed': [],
+                'vendor_data': {'loaded': False, 'codes': [], 'error': 'pyyaml is not installed'}}
+        rv = _rmm_result(rw, fake, 5, {})
+        ck('vendor_data_missing_reported',
+           rv['vendor_data'] == {'loaded': False, 'codes': 0, 'error': 'pyyaml is not installed'}
+           and rv['tools_watched'] == 8
+           and any('pyyaml is not installed' in x for x in rv['reasons']))
+
+        # Watchtower shape
+        na = _rmm_normalize({'code': 'RMM-001', 'tool': 'ScreenConnect', 'session_class': 'A',
+                             'host': '192.0.2.10', 'server_name': 'relay.example.net',
+                             'server_addr': '198.51.100.20', 'port': 443, 'reads': 'x'})
+        nb = _rmm_normalize({'code': 'RMM-006', 'tool': 'TeamViewer', 'session_class': 'B',
+                             'host': '192.0.2.10'})
+        ck('watchtower_normalize',
+           na['severity'] == 'HIGH' and na['klass'] == 'ROGUE DESTINATION'
+           and na['src'] == '192.0.2.10' and na['detail']['server'] == 'relay.example.net'
+           and nb['klass'] == 'VENDOR CLOUD' and na['name'] == 'ScreenConnect session')
+        ck('bpf_covers_engine_legs',
+           all(t in _RMM_BPF for t in ('tcp', 'udp port 53', 'portrange 21115-21119', 'ip6'))
+           and '5938' not in _RMM_BPF)
+
+        # pcap end-to-end: many tools in one capture, planted secrets never surface
+        for fam, A, chain in (('ipv4', V4, False), ('ipv6', V6, True)):
+            c, s = A['client'], A['server']
+
+            def fr(sport, dport, pay, proto='tcp', src=c, dst=s):
+                if chain and proto == 'tcp':
+                    return rw.mk_v6_with_chain(src, dst, sport, dport, pay, chain=(0, 43))
+                return rw.mk_frame(src, dst, sport, dport, pay, proto=proto)
+            frames = [
+                fr(43001, 80, rw.mk_http(
+                    'GET', '/Bin/ScreenConnect.ClientSetup.exe?e=Access&y=Guest'
+                           '&h=relay.evil.example&p=443&k=KEYCANARY77', {'Host': 'sc.evil.example'})),
+                fr(43002, 443, rw.mk_http(
+                    'POST', '/fakeurl.htm', {'Host': 'gw.evil.example',
+                                             'User-Agent': 'NetSupport Manager/1.3'},
+                    body=b'CMD=POLL&DATA=DATACANARY88')),
+                fr(43003, 21116, rw.rd_encode_tcp_frame(rw.mk_punch_hole_request())),
+                fr(43004, 8080, rw.mk_http('GET', '/agent.ashx',
+                                           {'Host': 'mesh.evil.example', 'Upgrade': 'websocket',
+                                            'Connection': 'Upgrade'})),
+                fr(5938, 43005, rw.mk_tv_frame('command'), src=s, dst=c),
+                dnsq(A, 'relay-3.net.anydesk.com', 43006),
+                dnsq(A, 'remoteassistance.support.services.microsoft.com', 43007),
+            ]
+            rr = do_rmm_watch(pcap=pcap(frames), allowlist={})
+            blob = json.dumps(rr)
+            sc = [f for f in rr.get('findings', []) if f['code'] == 'RMM-001']
+            ck('pcap_mixed_tools_%s' % fam,
+               rr.get('success') and rr.get('verdict') == 'rogue-rmm'
+               and codes(rr) == ['RMM-001', 'RMM-002', 'RMM-003', 'RMM-005', 'RMM-006',
+                                 'RMM-007', 'RMM-010']
+               and sc and sc[0]['server_name'] == 'relay.evil.example'
+               and 'unattended_access' in sc[0]['annotations']
+               and all(f['host'] == c for f in rr['findings']),
+               got=codes(rr))
+            ck('pcap_secrets_never_logged_%s' % fam,
+               'KEYCANARY77' not in blob and 'DATACANARY88' not in blob)
+            ck('pcap_reasons_for_net_integrity_%s' % fam,
+               any('unattended-access installer' in x for x in rr.get('reasons', []))
+               and any('relay.evil.example' in x for x in rr.get('reasons', [])))
+    except Exception as e:
+        scenarios.append({'name': 'adapter', 'pass': False,
+                          'error': '%s: %s' % (type(e).__name__, e)})
+    finally:
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    return {'success': all(s['pass'] for s in scenarios), 'scenarios': scenarios,
+            'e2e': {'ran': True, 'reason': 'pcap replay through do_rmm_watch (own reader, no Scapy)'}}
+
+
+# --------------------------------------------------------------------------
 # STP/BPDU Watch: passive spanning-tree security scanner (detection-only)
 # --------------------------------------------------------------------------
 # Spanning Tree (802.1D STP / 802.1w RSTP / 802.1s MSTP, and Cisco PVST+/Rapid-PVST+)
@@ -33191,7 +33812,7 @@ def do_routing_selftest():
               'snmp': _snmp_selftest(), 'cert': _cert_selftest(),
               'stp': _stp_selftest(), 'mrp': _mrp_selftest(), 'isis': _isis_selftest(),
               'pim': _pim_selftest(), 'ssdp': _ssdp_selftest(),
-              'http': _http_selftest(),
+              'http': _http_selftest(), 'rmm': _rmm_selftest(),
               'radius': _radiuswatch_selftest(),
               'rip': _rip_selftest(),
               'smb': _smb_selftest(), 'relay': _relay_selftest(),
@@ -35416,6 +36037,30 @@ def register_network_diagnostics(app, logger=None):
              f"ports={raw_ports or 'default'}")
         return jsonify(do_http_watch(interface=iface, seconds=secs,
                                      ports=raw_ports or None))
+
+    @app.route('/api/net/rmm-watch', methods=['GET'])
+    def net_rmm_watch():
+        iface = (request.args.get('interface') or '').strip() or None
+        if iface is not None and not _valid_iface(iface):
+            return _bad('Invalid interface')
+        secs = _clamp_int(request.args.get('seconds'), 20, 5, 60)
+        _log(f"net/rmm-watch iface={iface or 'default-route'} secs={secs}")
+        return jsonify(do_rmm_watch(interface=iface, seconds=secs))
+
+    @app.route('/api/net/rmm-watch/allowlist', methods=['GET', 'POST'])
+    def net_rmm_allowlist():
+        if request.method == 'GET':
+            return jsonify(do_rmm_allowlist('get'))
+        data = request.get_json(silent=True) or {}
+        action = data.get('action')
+        if action not in ('add', 'remove'):
+            return _bad('action must be add or remove')
+        key = str(data.get('key') or '')[:40]
+        field = str(data.get('field') or '')[:12]
+        value = data.get('value')
+        value = str(value)[:260] if value is not None else None
+        _log(f"net/rmm-watch/allowlist {action} {key} {field}")
+        return jsonify(do_rmm_allowlist(action, key, field, value))
 
     @app.route('/api/net/isis-baseline', methods=['GET', 'POST'])
     def net_isis_baseline():

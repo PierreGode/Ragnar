@@ -478,6 +478,7 @@ package_candidates() {
         python3-sqlalchemy) echo "python3-sqlalchemy python-sqlalchemy sqlalchemy" ;;
         python3-pandas) echo "python3-pandas python-pandas pandas" ;;
         python3-numpy) echo "python3-numpy python-numpy numpy" ;;
+        python3-yaml) echo "python3-yaml python3-pyyaml python-yaml PyYAML" ;;
         network-manager) echo "network-manager NetworkManager networkmanager" ;;
         iproute2) echo "iproute2 iproute" ;;
         iputils-ping) echo "iputils-ping iputils" ;;
@@ -876,6 +877,21 @@ install_dependencies() {
         log "WARNING" "The rest of Ragnar is unaffected; retry later with: sudo pip3 install --break-system-packages <name>"
     else
         log "SUCCESS" "Recon engine dependencies installed"
+    fi
+
+    # PyYAML: RMM Watch reads its 13 data-file tools (Quick Assist, NinjaOne, Datto
+    # RMM, Kaseya VSA, Splashtop, ...) from python/rmm_vendors.yaml. Kept out of
+    # requirements.txt on purpose: apt's python3-yaml has no pip RECORD, so the
+    # updater's batch `pip --upgrade -r requirements.txt` would fail trying to replace
+    # it. apt first, pip as the fallback; an importable module is left alone.
+    if python3 -c "import yaml" 2>/dev/null; then
+        log "INFO" "PyYAML already available"
+    elif install_package python3-yaml 2>/dev/null && python3 -c "import yaml" 2>/dev/null; then
+        log "SUCCESS" "Installed PyYAML (apt)"
+    elif pip3 install --break-system-packages PyYAML >/dev/null 2>&1 && python3 -c "import yaml" 2>/dev/null; then
+        log "SUCCESS" "Installed PyYAML (pip)"
+    else
+        log "WARNING" "PyYAML unavailable: RMM Watch's 13 data-file tools stay inactive (its card says so)"
     fi
 
     # Recon engine wordlist for content discovery

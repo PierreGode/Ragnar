@@ -8104,7 +8104,7 @@ const _NETINT_STYLE = {
 // else non-clean — a suspicious finding (amber). Mirrors the server's _ni_rank so the
 // chips colour every scanner's verdicts without enumerating them all.
 const _NETINT_CLEAN = new Set(['clean', 'unknown', 'ok', 'none', 'hardened', 'learned', 'n/a', 'no-traffic', 'disabled', 'not-applicable', 'randomization', 'fhrp', 'observed', 'learning']);
-const _NETINT_CRITICAL = new Set(['hijacked', 'spoofed', 'rogue', 'starvation', 'compromised', 'root-hijack', 'bpdu-flood', 'vlan-hop', 'hijack', 'injection', 'rogue-router', 'poisoning', 'spoof-conflict', 'smbv1-active', 'responder-challenge', 'krb-recon', 'eternalblue-probe', 'krb-rc4md4', 'smbghost-exploit', 'smb-reflection', 'coercion-attempt', 'relay-suspected', 'rogue-speaker', 'rogue-redirect', 'rogue-ra', 'rogue-irdp', 'cdpwn', 'autokey-exploit', 'crash-exploit', 'auth-bypass', 'lag-hijack', 'zerologon', 'dcsync', 'credential-exposure', 'failover-manipulation', 'segment-injection', 'modcopy-exploited', 'payload-queued', 'plc-abuse', 'exploit', 'attack', 'adcs-abuse', 'credential-dump']);
+const _NETINT_CRITICAL = new Set(['hijacked', 'spoofed', 'rogue', 'starvation', 'compromised', 'root-hijack', 'bpdu-flood', 'vlan-hop', 'hijack', 'injection', 'rogue-router', 'poisoning', 'spoof-conflict', 'smbv1-active', 'responder-challenge', 'krb-recon', 'eternalblue-probe', 'krb-rc4md4', 'smbghost-exploit', 'smb-reflection', 'coercion-attempt', 'relay-suspected', 'rogue-speaker', 'rogue-redirect', 'rogue-ra', 'rogue-irdp', 'cdpwn', 'autokey-exploit', 'crash-exploit', 'auth-bypass', 'lag-hijack', 'zerologon', 'dcsync', 'credential-exposure', 'failover-manipulation', 'segment-injection', 'modcopy-exploited', 'payload-queued', 'plc-abuse', 'exploit', 'attack', 'adcs-abuse', 'credential-dump', 'rogue-rmm']);
 function _netintRank(verdict) {
     const v = verdict || 'unknown';
     if (_NETINT_CLEAN.has(v)) return 0;
@@ -12831,6 +12831,159 @@ async function runHttpWatch() {
     }
 }
 
+// ---- RMM Watch (remote-access tools nobody sanctioned) ----------------------
+const _RMM_VERDICT_STYLE = {
+    'no-traffic': ['bg-slate-800 border-slate-700 text-slate-300', '— No traffic captured during this window'],
+    clean:        ['bg-green-950/40 border-green-900 text-green-400', '✓ No unsanctioned remote-access tool seen in this window'],
+    'rmm-in-use': ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ A remote-access tool is in use through its vendor\'s cloud — confirm it is one you put there, then Allow it'],
+    'rogue-rmm':  ['bg-red-950/60 border-red-800 text-red-300', '🛑 A remote-access tool is calling a server its vendor does not run — a self-hosted or attacker relay'],
+    unknown:      ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
+};
+const _RMM_ANN_LABEL = {
+    unattended_access: 'unattended access', guest_process_type: 'guest session', installer_download: 'installer download',
+    installer_relay_param: 'relay named in installer link', dyndns_server: 'dynamic-DNS server', bare_ip_server: 'bare-IP server',
+    multi_rmm_host: 'another RMM tool on this host within 24 h', cmd_poll: 'NetSupport poll', cmd_encd: 'NetSupport command channel',
+    cmd_encd_cleartext: 'NetSupport commands over plain HTTP', cloud_trial_relay: 'vendor-cloud instance relay',
+    shared_with_remote_help: 'same name as Intune Remote Help', dns_only: 'looked up, no connection seen yet',
+    connection_seen: 'connection seen', nonstandard_port: 'non-default port', ws_transport: 'WebSocket transport',
+    agent_ws_upgrade: 'agent WebSocket', agent_download: 'agent download', vendor_bin_path: 'vendor /Bin/ path',
+    preamble_333: '333-byte relay preamble', cleartext_http: 'plain HTTP', fakeurl_path: 'fakeurl.htm path',
+    vendor_geo_beacon: 'vendor geolocation beacon', nmap_variant_frame: 'nmap-variant frame', offport_decode: 'off-port decode',
+};
+function _rmmAnn(list) {
+    return (list || []).map(a => {
+        if (a.startsWith('oneof:')) return 'RustDesk ' + a.slice(6).replace(/_/g, ' ');
+        if (a.startsWith('magic:')) return a.slice(6) + ' frame';
+        if (a.startsWith('path:')) return a.slice(5);
+        return _RMM_ANN_LABEL[a] || a.replace(/_/g, ' ');
+    });
+}
+function _rmmRenderAllow(al, names) {
+    const box = document.getElementById('rmm-allow');
+    if (!box) return;
+    box.classList.remove('hidden');
+    const keys = Object.keys(al || {}).sort();
+    if (!keys.length) {
+        box.innerHTML = '<p class="text-xs text-gray-500">Allowlist is empty: every remote-access session is reported.</p>';
+        return;
+    }
+    const chip = (key, field, value, text) => `<span class="inline-flex items-center gap-1 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 mr-1 mb-1 font-mono text-[11px] break-all">${escapeHtml(text)}<button data-key="${escapeAttr(key)}" data-field="${escapeAttr(field)}" data-value="${escapeAttr(value == null ? '' : value)}" onclick="rmmAllowRemove(this)" title="Remove from the allowlist" class="text-gray-400 hover:text-red-300 px-1">×</button></span>`;
+    let html = '<p class="text-xs text-gray-400 mb-1">Allowlist — these are not reported:</p><ul class="text-xs space-y-1">';
+    keys.forEach(k => {
+        const spec = al[k];
+        const tool = (names && names[k]) || k;
+        let body = '';
+        if (spec === true || spec === null) {
+            body = chip(k, 'all', '', 'everywhere');
+        } else {
+            [['servers', 'server'], ['hosts', 'host'], ['instances', 'instance']].forEach(([f, lbl]) => {
+                (spec[f] || []).forEach(v => { body += chip(k, f, v, lbl + ' ' + v); });
+            });
+        }
+        html += `<li><span class="text-gray-300">${escapeHtml(tool)}</span> ${body}</li>`;
+    });
+    box.innerHTML = html + '</ul>';
+}
+async function loadRmmAllowlist(btn) {
+    _ndBusy(btn, true, 'Loading…');
+    try {
+        const r = await fetchAPI('/api/net/rmm-watch/allowlist');
+        _rmmRenderAllow(r.allowlist, r.tool_names);
+    } catch (e) {
+        const box = document.getElementById('rmm-allow');
+        if (box) { box.classList.remove('hidden'); box.innerHTML = '<p class="text-xs text-red-400">Failed: ' + escapeHtml(e.message) + '</p>'; }
+    } finally {
+        _ndBusy(btn, false);
+    }
+}
+async function _rmmAllowPost(btn, action) {
+    const body = { action: action, key: btn.dataset.key, field: btn.dataset.field, value: btn.dataset.value || null };
+    btn.disabled = true;
+    try {
+        const r = await postAPI('/api/net/rmm-watch/allowlist', body);
+        if (!r || r.success === false) {
+            btn.disabled = false;
+            btn.title = (r && r.error) || 'failed';
+            btn.classList.add('text-red-300');
+            return;
+        }
+        if (action === 'add') { btn.textContent = 'Allowed'; btn.classList.add('opacity-60'); }
+        _rmmRenderAllow(r.allowlist, r.tool_names);
+    } catch (e) {
+        btn.disabled = false;
+        btn.title = e.message;
+    }
+}
+function rmmAllow(btn) { return _rmmAllowPost(btn, 'add'); }
+function rmmAllowRemove(btn) { return _rmmAllowPost(btn, 'remove'); }
+async function runRmmWatch() {
+    const out = document.getElementById('rmm-results');
+    if (!out) return;
+    const btn = (typeof event !== 'undefined' && event && event.target) ? event.target : null;
+    const ifaceSel = document.getElementById('rmm-iface');
+    const iface = ifaceSel && ifaceSel.value ? ifaceSel.value : '';
+    const secsEl = document.getElementById('rmm-secs');
+    const secs = secsEl && secsEl.value ? secsEl.value : '20';
+    _ndBusy(btn, true, 'Listening…');
+    out.classList.remove('hidden');
+    out.innerHTML = '<p class="text-sm text-gray-400">Passively watching DNS, TLS names, first payloads and cleartext HTTP for remote-access tools…</p>';
+    try {
+        _fillIfaceSel('rmm-iface');
+        const qs = '?seconds=' + encodeURIComponent(secs) + (iface ? '&interface=' + encodeURIComponent(iface) : '');
+        const d = await fetchAPI('/api/net/rmm-watch' + qs);
+        if (!d || d.success === false) {
+            const msg = (d && d.error) || 'failed';
+            const extra = (d && d.missing_tool === 'tcpdump')
+                ? ' <button onclick="installNetTool(\'tcpdump\', this, runRmmWatch)" class="ml-2 underline text-cyan-400">Install tcpdump</button>' : '';
+            out.innerHTML = '<p class="text-sm text-red-400">Error: ' + escapeHtml(msg) + extra + '</p>';
+            return;
+        }
+        const [cls, label] = _RMM_VERDICT_STYLE[d.verdict] || _RMM_VERDICT_STYLE.unknown;
+        let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
+        html += `<p class="text-xs text-gray-500 mb-2 break-words">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · packets: ${d.packets || 0} · tools watched: ${d.tools_watched || 0} · sessions reported: ${d.finding_count || 0}${d.suppressed_count ? ' · allowlisted: ' + d.suppressed_count : ''}</p>`;
+        const vd = d.vendor_data || {};
+        if (!vd.loaded) {
+            html += `<p class="text-xs text-amber-300 mb-2 break-words">Quick Assist, NinjaOne, Datto RMM, Kaseya VSA, Splashtop and eight more tools are not watched: ${escapeHtml(vd.error || 'their list did not load')}. Run the Ragnar updater; it installs PyYAML.</p>`;
+        }
+        if ((d.findings || []).length) {
+            html += '<div class="overflow-x-auto"><table class="nd-card-table min-w-full text-xs text-gray-300"><thead>' +
+                '<tr class="text-left text-gray-500"><th class="px-2 py-1">Tool</th><th class="px-2 py-1">Where it goes</th><th class="px-2 py-1">Host</th><th class="px-2 py-1">Server</th><th class="px-2 py-1">Seen</th><th class="px-2 py-1"></th></tr>' +
+                '</thead><tbody>';
+            d.findings.forEach(f => {
+                const rogue = f.session_class === 'A';
+                const where = rogue ? '<span class="text-red-300">rogue destination</span>' : '<span class="text-amber-300">vendor cloud</span>';
+                let server = f.server_name || f.server_addr || '—';
+                if (f.server_name && f.server_addr && f.server_name !== f.server_addr) server = `${f.server_name} (${f.server_addr})`;
+                const port = f.port ? ':' + f.port : '';
+                const anns = _rmmAnn(f.annotations).join(' · ');
+                const allowVal = rogue ? (f.server_name || f.server_addr) : f.host;
+                const allowField = rogue ? 'servers' : 'hosts';
+                const allowTitle = rogue ? `Stop reporting ${f.tool} sessions to ${allowVal}` : `Stop reporting ${f.tool} on ${allowVal}`;
+                const allowBtn = (f.allowlist_key && allowVal)
+                    ? `<button data-key="${escapeAttr(f.allowlist_key)}" data-field="${allowField}" data-value="${escapeAttr(allowVal)}" onclick="rmmAllow(this)" title="${escapeAttr(allowTitle)}" class="bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded text-xs whitespace-nowrap">Allow</button>` : '';
+                html += `<tr class="border-t border-slate-800 align-top">
+                    <td class="nd-card-head px-2 py-1 whitespace-nowrap ${rogue ? 'text-red-300' : 'text-amber-300'}" data-label="Tool">${escapeHtml(f.tool || '')} <span class="font-mono text-gray-500">${escapeHtml(f.code || '')}</span>${f.sessions > 1 ? ` <span class="text-gray-500">×${f.sessions}</span>` : ''}</td>
+                    <td class="px-2 py-1 whitespace-nowrap" data-label="Where it goes">${where}</td>
+                    <td class="px-2 py-1 font-mono text-gray-400 whitespace-nowrap" data-label="Host">${escapeHtml(f.host || '')}</td>
+                    <td class="px-2 py-1 font-mono text-gray-400 break-words" style="min-width:12rem" data-label="Server">${escapeHtml(server + port)}</td>
+                    <td class="px-2 py-1 whitespace-normal text-gray-400" style="min-width:12rem" data-label="Seen"><div style="min-width:0;flex:1 1 auto;text-align:left">${escapeHtml(f.marker || '')}${anns ? `<div class="text-[11px] text-gray-500 mt-0.5 break-words">${escapeHtml(anns)}</div>` : ''}</div></td>
+                    <td class="px-2 py-1" data-label="Allow">${allowBtn}</td>
+                </tr>`;
+            });
+            html += '</tbody></table></div>';
+            if (d.finding_count > d.findings.length) {
+                html += `<p class="text-xs text-gray-500 mt-1">Showing ${d.findings.length} of ${d.finding_count} sessions (rogue destinations first).</p>`;
+            }
+        }
+        out.innerHTML = html;
+        _rmmRenderAllow(d.allowlist, d.tool_names);
+    } catch (e) {
+        out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
+    } finally {
+        _ndBusy(btn, false);
+    }
+}
+
 // ---- FHRP Watch (passive HSRP/VRRP/GLBP/CARP hijack scanner) ----------------
 const _FHRP_VERDICT_STYLE = {
     clean:              ['bg-green-950/40 border-green-900 text-green-400', '✓ FHRP groups/speakers/GLBP forwarders match the trusted baseline'],
@@ -13260,7 +13413,7 @@ async function runRoutingSelftest() {
             : 'Scapy: <span class="text-amber-300">not installed</span> — end-to-end leg skipped';
         if (instBtn) instBtn.classList.toggle('hidden', !!d.scapy_available);
 
-        const names = { igmp: 'IGMP Watch', ipv6: 'IPv6 First-Hop Watch', ndp: 'NDP Watch (IPv6 neighbor spoofing)', raguard: 'IPv6 RA Guard', ntp: 'NTP Watch', icmp: 'ICMP Watch', snmp: 'SNMP Watch', cert: 'Cert Watch', tls: 'TLS Watch (passive JA4/QUIC)', stp: 'STP/BPDU Watch (spanning tree)', smb: 'SMB Watch (SMBv1 + poisoning + Kerberos downgrade)', relay: 'Relay/Coercion Watch (NTLM relay)', ldap: 'LDAP Watch (Active Directory / JNDI delivery)', ssh: 'SSH Watch (regreSSHion / Terrapin)', telnet: 'Telnet Watch (CVE-2026-24061 / 32746)', ftp: 'FTP Watch (ProFTPD mod_copy / quoted verb)', smtp: 'SMTP Watch (Exim expansion / SNI / AUTH b64)', http: 'HTTP Watch (smuggling / HTTP.sys / cleartext creds / attack-shaped requests / Exchange + SharePoint / Log4Shell + Text4Shell / Struts / SOAP / Brotli / h2c-gRPC)', ble: 'BLE Watch (Bluetooth LE clone/spoof/MITM)', dtp: 'DTP Watch (VLAN hopping)', cdp: 'CDP Watch (Cisco Discovery leak/flood)', lldp: 'LLDP Watch (802.1AB malformed TLV / CVE screening)', oam: 'OAM Watch (802.3ah Link OAM loopback / flag forgery)', cfm: 'CFM Watch (802.1ag / Y.1731 service OAM)', vtp: 'VTP Watch (VTP bomb / VLAN-DB wipe)', eigrp: 'EIGRP Watch (Cisco IGP)', isis: 'IS-IS Watch (IGP)', fhrp: 'FHRP Watch (HSRP/VRRP/GLBP/CARP)', ospf: 'OSPF Scanner', bgp: 'BGP Path Watch',
+        const names = { igmp: 'IGMP Watch', ipv6: 'IPv6 First-Hop Watch', ndp: 'NDP Watch (IPv6 neighbor spoofing)', raguard: 'IPv6 RA Guard', ntp: 'NTP Watch', icmp: 'ICMP Watch', snmp: 'SNMP Watch', cert: 'Cert Watch', tls: 'TLS Watch (passive JA4/QUIC)', stp: 'STP/BPDU Watch (spanning tree)', smb: 'SMB Watch (SMBv1 + poisoning + Kerberos downgrade)', relay: 'Relay/Coercion Watch (NTLM relay)', ldap: 'LDAP Watch (Active Directory / JNDI delivery)', ssh: 'SSH Watch (regreSSHion / Terrapin)', telnet: 'Telnet Watch (CVE-2026-24061 / 32746)', ftp: 'FTP Watch (ProFTPD mod_copy / quoted verb)', smtp: 'SMTP Watch (Exim expansion / SNI / AUTH b64)', http: 'HTTP Watch (smuggling / HTTP.sys / cleartext creds / attack-shaped requests / Exchange + SharePoint / Log4Shell + Text4Shell / Struts / SOAP / Brotli / h2c-gRPC)', rmm: 'RMM Watch (rogue remote-access tools: ScreenConnect / NetSupport / RustDesk / AnyDesk / TeamViewer / Quick Assist …)', ble: 'BLE Watch (Bluetooth LE clone/spoof/MITM)', dtp: 'DTP Watch (VLAN hopping)', cdp: 'CDP Watch (Cisco Discovery leak/flood)', lldp: 'LLDP Watch (802.1AB malformed TLV / CVE screening)', oam: 'OAM Watch (802.3ah Link OAM loopback / flag forgery)', cfm: 'CFM Watch (802.1ag / Y.1731 service OAM)', vtp: 'VTP Watch (VTP bomb / VLAN-DB wipe)', eigrp: 'EIGRP Watch (Cisco IGP)', isis: 'IS-IS Watch (IGP)', fhrp: 'FHRP Watch (HSRP/VRRP/GLBP/CARP)', ospf: 'OSPF Scanner', bgp: 'BGP Path Watch',
                         arp: 'ARP Poisoning (incl. HSRP/VRRP virtual-MAC awareness)', dns: 'DNS Doctor (poison parser / anchors / ASN)',
                         mac: 'MAC Watch (spoof / vendor-OUI / randomization / HSRP-VRRP virtual-MAC)', dhcp: 'DHCP Guardian (rogue server / starvation / TunnelVision / DynoRoot / Shellshock)',
                         lacp: 'LACP Watch (802.1AX LAG-hijack / flapping)', rpc: 'RPC/NetLogon Watch (Zerologon / DCSync / WinRM)',
@@ -13277,7 +13430,7 @@ async function runRoutingSelftest() {
             '<table class="min-w-full text-xs text-gray-300 whitespace-nowrap"><thead>' +
             '<tr class="text-left text-gray-500"><th class="px-2 py-1">Scanner</th><th class="px-2 py-1">Scenarios</th><th class="px-2 py-1">End-to-end</th><th class="px-2 py-1">Result</th></tr>' +
             '</thead><tbody>';
-        const order = ['igmp', 'ipv6', 'ndp', 'raguard', 'ntp', 'icmp', 'snmp', 'cert', 'tls', 'ssh', 'telnet', 'stp', 'smb', 'relay', 'ldap', 'dtp', 'cdp', 'lldp', 'vtp', 'eigrp', 'isis', 'fhrp', 'ospf', 'arp', 'mac', 'dhcp', 'dns', 'bgp', 'lacp', 'oam', 'cfm', 'rpc', 'bfd', 'ptp', 'srmpls', 'ipsec', 'dns_passive', 'ftp', 'smtp', 'http', 'modbus', 'cisco_guard', 'juniper_guard', 'arista_guard', 'comware_guard', 'mikrotik_guard', 'aruba_guard', 'apc_guard', 'liebert_guard', 'dell_guard', 'bgp_speaker', 'path_asymmetry'];
+        const order = ['igmp', 'ipv6', 'ndp', 'raguard', 'ntp', 'icmp', 'snmp', 'cert', 'tls', 'ssh', 'telnet', 'stp', 'smb', 'relay', 'ldap', 'dtp', 'cdp', 'lldp', 'vtp', 'eigrp', 'isis', 'fhrp', 'ospf', 'arp', 'mac', 'dhcp', 'dns', 'bgp', 'lacp', 'oam', 'cfm', 'rpc', 'bfd', 'ptp', 'srmpls', 'ipsec', 'dns_passive', 'ftp', 'smtp', 'http', 'rmm', 'modbus', 'cisco_guard', 'juniper_guard', 'arista_guard', 'comware_guard', 'mikrotik_guard', 'aruba_guard', 'apc_guard', 'liebert_guard', 'dell_guard', 'bgp_speaker', 'path_asymmetry'];
         // Append any suite the backend returned that isn't in the preferred order,
         // so a newly-wired detector can never again be counted toward pass/fail yet
         // stay invisible in the table.
