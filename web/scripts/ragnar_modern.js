@@ -12940,10 +12940,13 @@ async function runRmmWatch() {
         }
         const [cls, label] = _RMM_VERDICT_STYLE[d.verdict] || _RMM_VERDICT_STYLE.unknown;
         let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
-        html += `<p class="text-xs text-gray-500 mb-2 break-words">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · packets: ${d.packets || 0} · tools watched: ${d.tools_watched || 0} · sessions reported: ${d.finding_count || 0}${d.suppressed_count ? ' · allowlisted: ' + d.suppressed_count : ''}</p>`;
+        html += `<p class="text-xs text-gray-500 mb-2 break-words">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · packets: ${d.packets || 0} · tools watched: ${d.tools_watched || 0} · sessions reported: ${d.finding_count || 0}${d.suppressed_count ? ' · allowlisted sightings: ' + d.suppressed_count : ''}</p>`;
         const vd = d.vendor_data || {};
         if (!vd.loaded) {
             html += `<p class="text-xs text-amber-300 mb-2 break-words">Quick Assist, NinjaOne, Datto RMM, Kaseya VSA, Splashtop and eight more tools are not watched: ${escapeHtml(vd.error || 'their list did not load')}. Run the Ragnar updater; it installs PyYAML.</p>`;
+        }
+        if (d.frames_skipped) {
+            html += `<p class="text-xs text-amber-300 mb-2 break-words">${d.frames_skipped} frame${d.frames_skipped === 1 ? '' : 's'} could not be parsed and ${d.frames_skipped === 1 ? 'was' : 'were'} skipped; the capture carried on (${escapeHtml(Object.keys(d.errors || {}).slice(0, 3).join('; '))}).</p>`;
         }
         if ((d.findings || []).length) {
             html += '<div class="overflow-x-auto"><table class="nd-card-table min-w-full text-xs text-gray-300"><thead>' +
@@ -12955,7 +12958,7 @@ async function runRmmWatch() {
                 let server = f.server_name || f.server_addr || '—';
                 if (f.server_name && f.server_addr && f.server_name !== f.server_addr) server = `${f.server_name} (${f.server_addr})`;
                 const port = f.port ? ':' + f.port : '';
-                const anns = _rmmAnn(f.annotations).join(' · ');
+                const anns = (f.window === 'closed' ? ['earlier 24 h window'] : []).concat(_rmmAnn(f.annotations)).join(' · ');
                 const allowVal = rogue ? (f.server_name || f.server_addr) : f.host;
                 const allowField = rogue ? 'servers' : 'hosts';
                 const allowTitle = rogue ? `Stop reporting ${f.tool} sessions to ${allowVal}` : `Stop reporting ${f.tool} on ${allowVal}`;
