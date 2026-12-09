@@ -2,6 +2,33 @@
 
 ## Releases
 
+### 2026-12-09
+
+#### feat(net): RMM Watch v5 — Nezha (RMM-023), validated against the real agent
+*branch `feature/rmm-watch-v5`*
+
+- **RMM Watch v5** (engine 0.2.1 → 0.2.3, re-vendored; the tool list file is unchanged). 22 tools now.
+  - **RMM-023 Nezha:** an open-source server monitoring agent with a web terminal, file manager and command execution, deployed by attackers as a backdoor pointed at their own dashboard. Its install command is cleartext by default, so the agent speaks gRPC over HTTP/2 without TLS. The engine follows the HTTP/2 connection from its preface on any port, decodes its headers (HPACK), and fires on `/proto.NezhaService/<method>`. A web-terminal or file session (`IOStream`) and the agent's secret on the wire are marked; the secret's value is never kept.
+  - The engine also reads pcapng captures itself now.
+- **Validated against the real agent.** The module author could not run Nezha (their gate G9). Here, the agent was built from source and run against a stand-in dashboard generated from Nezha's own `nezha.proto`, over a virtual Ethernet link, IPv4 and IPv6, on 8008 and off port.
+  - RMM-023 fired every time, with the web terminal and the secret marked.
+  - The engine decoded all 18 header lists (207 fields) exactly as tshark did.
+  - The secret never reached a result.
+- **Ragnar:**
+  - The card, Net Integrity reasons and the allowlist cover Nezha (key `nezha`).
+  - IPv6 server addresses on the card are now bracketed, so the port no longer reads as part of the address.
+  - Docs say when Ragnar sees Nezha. The engine follows a connection only from its start, so an agent is seen when it connects (install, restart, reconnect), not mid-connection.
+  - Measured with the real agent: Ragnar's 4096-byte capture keeps the finding after a large terminal burst on a sensor whose card merges segments (GRO), but misses the requests that follow the burst (5 of 7 seen).
+- CVE index unchanged (558 / 451); KEV catalog 2026.12.08, whose new entry is not a CVE Ragnar names.
+- **Validation:**
+  - **Drop tiers:** self-test 166/166, conformance 479/479, dual-stack parity 698/698, data-codes 47/47, soak 17/17, fuzz 40/40, bite 124/124, README verifier 228/228, cross-check against tshark 9/9.
+  - **Nezha oracle 15/15** against python-hyper `hpack` / `h2` and tshark.
+  - **Corpus:** 2,083 Wireshark captures (191,898 frames), with 0 crash sites and 0 findings.
+  - **Real servers:** RustDesk oracle 31/31 and the real-server lab 12/12, plus IPv6 12/12.
+  - **Ragnar:** the adapter suite went from 39 to 41 scenarios, with 18 mutations caught. All 63 Detector Self-Test suites pass.
+  - **Live** on `wlan0` after a restart.
+- **Docs:** [nettools.md › RMM Watch](nettools.md#rmm-watch), [CREDITS.md](CREDITS.md)
+
 ### 2026-12-07
 
 #### feat(net): RMM Watch v3 — hardened engine (crash-proof capture, bounded memory, 24 h windows) and the adapter fix it needed

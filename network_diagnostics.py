@@ -18712,7 +18712,7 @@ def _http_selftest():
 # CVE, so no CVE rule sees it. The vendored engine (python/rmmwatch.py, with its tool
 # list python/rmm_vendors.yaml loaded from beside it) names the tool, the internal host
 # running it and, where the wire shows it, the server it calls. One rule per tool,
-# RMM-001..RMM-022 (RMM-004 SimpleHelp ships dropped, RMM-099 is retired), and each
+# RMM-001..RMM-023 (RMM-004 SimpleHelp ships dropped, RMM-099 is retired), and each
 # finding is classed by WHERE the session goes:
 #   * class A - rogue destination: the server is not run by the tool's vendor
 #     (self-hosted relay, on-prem edition, attacker infrastructure) -> 'rogue-rmm';
@@ -18722,7 +18722,9 @@ def _http_selftest():
 # preamble on any TCP first payload and its installer download, NetSupport's
 # User-Agent / Server header, the strict RustDesk rendezvous protobuf on 21115-21119
 # and its /ws/id | /ws/relay WebSocket on any port, MeshCentral's agent.ashx upgrade
-# and agent download, the TeamViewer frame on TCP 5938, and vendor names in DNS
+# and agent download, the TeamViewer frame on TCP 5938, Nezha's cleartext gRPC over
+# h2c (v5: the engine follows an HTTP/2 connection from its preface and decodes HPACK,
+# so it sees an agent that CONNECTS during a capture window), and vendor names in DNS
 # queries / answers and TLS SNI for the cloud tools. Zero-config by design: with no
 # allowlist every session is reported at High. Ragnar keeps the allowlist in
 # data/rmm_watch.json in the engine's own shape (tool key -> servers / instances /
@@ -18763,6 +18765,8 @@ _RMM_ANN_NOTE = {
     'cloud_trial_relay': 'vendor-cloud instance relay',
     'shared_with_remote_help': 'the same name serves Intune Remote Help',
     'dns_only': 'name looked up, no connection seen yet',
+    'interactive_session': 'web terminal or file session opened',
+    'agent_secret_in_clear': 'agent secret sent in the clear (the value is never kept)',
 }
 _rmm_lock = threading.Lock()
 _rmm_host_tools = {}       # canonical host -> {code: last ts}; live captures only
@@ -19031,7 +19035,7 @@ def _rmm_normalize(f):
 def do_rmm_watch(interface=None, seconds=20, pcap=None, quick=False, allowlist=None):
     """Passive remote-access / RMM tool detector (detection-only, never transmits).
     Names ScreenConnect, NetSupport Manager, RustDesk, MeshCentral, TeamViewer, AnyDesk,
-    LogMeIn / GoTo Resolve, Atera and thirteen data-file tools (Quick Assist, NinjaOne,
+    LogMeIn / GoTo Resolve, Atera, Nezha (cleartext gRPC agent) and thirteen data-file tools (Quick Assist, NinjaOne,
     Datto RMM, Kaseya VSA, Pulseway, Action1, N-able N-sight, PDQ Connect, Syncro,
     Splashtop, Level, ITarian, RemotePC), the internal host running each and, where the
     wire shows it, the server it calls. Verdict rogue-rmm when a tool calls a server its
@@ -19190,7 +19194,7 @@ def _rmm_selftest():
         ck('class_a_sorts_first',
            [f['session_class'] for f in r['findings']] == ['A', 'B']
            and r['verdict'] == 'rogue-rmm')
-        ck('tools_watched_counts_data_file', r['tools_watched'] == 21
+        ck('tools_watched_counts_data_file', r['tools_watched'] == 22
            and r['vendor_data']['loaded'] and r['vendor_data']['codes'] == 13)
 
         # allowlist: suppression
@@ -19325,7 +19329,7 @@ def _rmm_selftest():
         rv = _rmm_result(rw, fake, 5, {})
         ck('vendor_data_missing_reported',
            rv['vendor_data'] == {'loaded': False, 'codes': 0, 'error': 'pyyaml is not installed'}
-           and rv['tools_watched'] == 8
+           and rv['tools_watched'] == 9
            and any('pyyaml is not installed' in x for x in rv['reasons']))
 
         # Watchtower shape
@@ -19365,6 +19369,11 @@ def _rmm_selftest():
                 fr(5938, 43005, rw.mk_tv_frame('command'), src=s, dst=c),
                 dnsq(A, 'relay-3.net.anydesk.com', 43006),
                 dnsq(A, 'remoteassistance.support.services.microsoft.com', 43007),
+                # Nezha agent: cleartext gRPC over h2c, a web-terminal stream and its
+                # secret in the clear (planted; must never reach the result)
+                fr(43008, 8008, rw.mk_nezha_client(
+                    methods=('ReportSystemInfo2', 'RequestTask', 'IOStream'),
+                    authority='nz.evil.example:8008', secret='NZCANARY99')),
             ]
             rr = do_rmm_watch(pcap=pcap(frames), allowlist={})
             blob = json.dumps(rr)
@@ -19372,16 +19381,24 @@ def _rmm_selftest():
             ck('pcap_mixed_tools_%s' % fam,
                rr.get('success') and rr.get('verdict') == 'rogue-rmm'
                and codes(rr) == ['RMM-001', 'RMM-002', 'RMM-003', 'RMM-005', 'RMM-006',
-                                 'RMM-007', 'RMM-010']
+                                 'RMM-007', 'RMM-010', 'RMM-023']
                and sc and sc[0]['server_name'] == 'relay.evil.example'
                and 'unattended_access' in sc[0]['annotations']
                and all(f['host'] == c for f in rr['findings']),
                got=codes(rr))
+            nz = [f for f in rr.get('findings', []) if f['code'] == 'RMM-023']
+            ck('pcap_nezha_session_%s' % fam,
+               nz and nz[0]['server_name'] == 'nz.evil.example' and nz[0]['port'] == 8008
+               and {'interactive_session', 'agent_secret_in_clear', 'cleartext_grpc',
+                    'method:IOStream'} <= set(nz[0]['annotations'])
+               and rr['frames_skipped'] == 0)
             ck('pcap_secrets_never_logged_%s' % fam,
-               'KEYCANARY77' not in blob and 'DATACANARY88' not in blob)
+               'KEYCANARY77' not in blob and 'DATACANARY88' not in blob
+               and 'NZCANARY99' not in blob)
             ck('pcap_reasons_for_net_integrity_%s' % fam,
                any('unattended-access installer' in x for x in rr.get('reasons', []))
-               and any('relay.evil.example' in x for x in rr.get('reasons', [])))
+               and any('relay.evil.example' in x for x in rr.get('reasons', []))
+               and any('web terminal or file session opened' in x for x in rr.get('reasons', [])))
     except Exception as e:
         scenarios.append({'name': 'adapter', 'pass': False,
                           'error': '%s: %s' % (type(e).__name__, e)})

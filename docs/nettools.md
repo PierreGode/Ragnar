@@ -1288,7 +1288,7 @@ legitimate remote-access client pointed at an attacker's server exploits no CVE,
 see it. That is how a lot of intrusions keep their foothold, from vishing a user into Quick Assist to a
 ScreenConnect or NetSupport install calling the attacker's own relay. RMM Watch names **which tool**
 is in use, **on which internal host**, and, where the wire shows it, **which server it is calling**.
-The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.1), with the names of its data-file
+The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.3), with the names of its data-file
 tools in `python/rmm_vendors.yaml` beside it.
 
 **Where the session goes decides the class**, not which tool it is, because the same tool can reach
@@ -1331,6 +1331,15 @@ because attackers move these tools onto 443 and 80:
   allowlisting documentation, and excludes the vendor's website and docs: browsing a vendor's site is
   not running its agent. A Quick Assist hit may also be **Intune Remote Help**, which uses the same
   name; the finding says so.
+- **RMM-023 Nezha** — an open-source server monitoring agent with a web terminal, file manager and
+  command execution, running as root, that attackers have deployed as a backdoor pointed at their
+  own dashboard. The install command a dashboard hands out is **cleartext by default**, so the agent
+  speaks gRPC over HTTP/2 without TLS (h2c). The engine follows an HTTP/2 connection from its preface
+  on any port, decodes the agent's headers (HPACK, per connection) and fires on a POST to
+  `/proto.NezhaService/<method>` with a gRPC content type. The dashboard's address, and its name from
+  `:authority`, identify the server. `IOStream` is the web terminal and file sessions
+  (`interactive_session`), and the agent sends its secret on every call (`agent_secret_in_clear`;
+  the value is never kept). A dashboard with TLS turned on is not covered.
 
 RMM-004 SimpleHelp ships **dropped**: no session marker for it is published anywhere the module's
 author could find (every public SimpleHelp signature is an exploit, not a session).
@@ -1377,20 +1386,31 @@ vendor names (TeamViewer's 5938 frame still shows). Traffic inside a VPN or a Cl
 invisible. On-premises AnyDesk, Kaseya VSA, N-able N-central and Splashtop servers have no pinned wire
 marker for a rogue agent. The TeamViewer frame is read on TCP only.
 
+**Nezha and Ragnar's capture windows.** HPACK state cannot be picked up mid-connection, so Nezha is
+seen only on connections that **start** inside a capture window. A Nezha agent keeps one long-lived
+connection open, so Ragnar sees it when it connects: at install, at a restart, or when it reconnects
+after its dashboard or the link went away. Ragnar keeps the first 4096 bytes of each packet. On a
+sensor whose network card merges segments (GRO), a large transfer on that connection is cut short,
+and the engine stops following the connection after it. The finding is raised on the connection's
+first request, which is small and early, so it still fires; requests after the large transfer are
+not counted. Measured with the real agent: after a 400,000-line terminal burst, 5 of the 7 requests
+were seen, and the finding with its web-terminal mark fired. That keeps the capture small, which
+matters on boards whose `/tmp` is RAM: the RMM capture takes TCP on every port.
+
 **Result fields.** `verdict` (`rogue-rmm` / `rmm-in-use` / `clean` / `no-traffic`), `reasons`,
 `findings` (rogue destinations first; each with `code`, `tool`, `session_class` A / B, `host`,
 `server_name`, `server_addr`, `port`, `marker`, `annotations`, `sessions`, `reads` and
 `allowlist_key`, and `window` open / closed), `suppressed` (one entry per tool, host, server and
 reason, each with a `count`), `suppressed_count` (allowlisted sightings) and `suppressed_entries`,
 `errors` (frames skipped, by engine code site) and `frames_skipped`, `state` (open findings, closed
-windows, flows tracked), `packets`, `tools_watched` (21 when the data file loads), `vendor_data`
+windows, flows tracked), `packets`, `tools_watched` (22 when the data file loads), `vendor_data`
 (`loaded`, `codes`, `error`) and `allowlist`. **API:** `GET /api/net/rmm-watch` (query: `interface`, `seconds`);
 `GET /api/net/rmm-watch/allowlist`; `POST /api/net/rmm-watch/allowlist` with `{action: add|remove,
 key, field: servers|hosts|instances|all, value}`.
 
 **Needs PyYAML** for the data-file tools. The installer and both updaters install it (apt
 `python3-yaml` first, pip as the fallback), and the Docker image ships it. Without it the card says
-that the 13 data-file tools are not watched; the other eight still are.
+that the 13 data-file tools are not watched; the other nine still are.
 
 > **Watchtower feed.** RMM findings are appended as JSON-lines to `/var/log/ragnar/rmm_watch.jsonl`
 > (time-window deduplicated per code + host), so [Watchtower](#watchtower) folds them into the unified

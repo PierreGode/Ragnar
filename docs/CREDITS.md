@@ -33,8 +33,8 @@ behind them is Solarflere's work.
   Aruba, APC, Liebert) and **Dell Guard** as a standalone daemon.
 - **62 self-test suites** check every detector offline; see the end of this page.
 
-_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 7 December 2026
-(after RMM Watch v2; KEV catalog 2026.12.07). The index is regenerated with every detector
+_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 9 December 2026
+(after RMM Watch v5; KEV catalog 2026.12.08). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
@@ -513,9 +513,9 @@ and add nothing to the detected count above:
   configurations, and a DOCTYPE in a SOAP request (the XXE shape, never dereferenced).
 - **RMM Watch** finds remote-access tools nobody sanctioned. A signed ScreenConnect,
   NetSupport or RustDesk client pointed at an attacker's relay exploits no CVE, so it names
-  the tool, the internal host and the server it calls instead, for 21 tools (ScreenConnect,
-  NetSupport Manager, RustDesk, MeshCentral, TeamViewer, AnyDesk, LogMeIn / GoTo, Atera, Quick
-  Assist, NinjaOne, Datto RMM, Kaseya VSA, Splashtop and eight more). A session to a server the
+  the tool, the internal host and the server it calls instead, for 22 tools (ScreenConnect,
+  NetSupport Manager, RustDesk, MeshCentral, TeamViewer, Nezha, AnyDesk, LogMeIn / GoTo, Atera,
+  Quick Assist, NinjaOne, Datto RMM, Kaseya VSA, Splashtop and eight more). A session to a server the
   tool's vendor does not run is a rogue destination; a vendor-cloud session is reported for
   the operator to allowlist. Its one CVE mention, SimpleHelp's, is context.
 
