@@ -15,7 +15,7 @@ detector works is in [nettools.md](nettools.md).
 - **98** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- **71** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **19** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.07)
+- **71** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **19** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.08)
 - Range **CVE-1999-0113** → **CVE-2026-137330**
 
 | Year | CVEs |
@@ -103,7 +103,7 @@ detector works is in [nettools.md](nettools.md).
 
 ## CISA KEV
 
-Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.07). *Ransomware* marks known use in ransomware campaigns.
+Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.08). *Ransomware* marks known use in ransomware campaigns.
 
 | CVE | Name | Status | Ransomware | Detector(s) |
 |---|---|---|---|---|

@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 
 MODULE = "rmmwatch"
 MODULE_TITLE = "RMM Watch"
-VERSION = "0.2.1-dev"
+VERSION = "0.2.3-dev"
 
 # ---------------------------------------------------------------------------
 # WIRE FACTS
@@ -1078,6 +1078,495 @@ def load_vendor_file(path: str = DEFAULT_VENDOR_FILE):
     return [], status
 
 
+# -- Nezha (RMM-023) --------------------------------------------------------
+# Source, read from the projects' own code (nezhahq/agent, nezhahq/nezha,
+# nezhahq/admin-frontend, Dec 2026). Gate G9: the wire shape below is from
+# source; the real agent and dashboard were not run in this build.
+#  - proto/nezha.proto: package "proto", service "NezhaService", so every call
+#    is a gRPC request for /proto.NezhaService/<method>.
+#  - agent model/auth.go: per-RPC credentials sent as metadata on every call,
+#    under both spellings: client-secret, client-uuid, client_secret, client_uuid.
+#  - agent cmd/agent/connection_config.go: tls=false dials with insecure
+#    credentials, i.e. cleartext HTTP/2 with prior knowledge (h2c).
+#  - admin-frontend install-commands.tsx writes NZ_TLS=${tls || false}, and the
+#    dashboard's own tls setting is a Go bool defaulting to false: the
+#    install command a dashboard hands out is cleartext unless its operator
+#    turned TLS on. Dashboard model/config.go: listen_port defaults to 8008.
+# With TLS on, the name is the operator's own and Go's ClientHello is any Go
+# program's: nothing to match. The agent's IP lookups go to generic
+# cdn-cgi/trace endpoints with a Chrome fingerprint: nothing to match either.
+NZ_SERVICE_PREFIX = "/proto.NezhaService/"
+NZ_METHODS = ("ReportSystemState", "ReportSystemInfo", "RequestTask", "IOStream",
+              "ReportGeoIP", "ReportSystemInfo2")
+NZ_INTERACTIVE = ("IOStream",)        # the web terminal and file sessions
+NZ_SECRET_HEADERS = ("client-secret", "client_secret")
+NZ_DEFAULT_PORT = 8008
+
+H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+H2_FLOW_CAP = 1024          # h2c connections followed at once, LRU
+H2_BLOCK_CAP = 16384        # one header block, CONTINUATIONs included
+H2_PENDING_CAP = 65536      # bytes held for an incomplete frame header or block
+HPACK_TABLE_CAP = 65536     # largest dynamic table size update accepted
+
+# RFC 7541 Appendix B: the HPACK Huffman code, as (code, bit length) for
+# symbols 0..255 and EOS (256). Pinned in the self-test against the RFC's own
+# Appendix C examples, which do not come from the library this was read from.
+HPACK_HUFFMAN = (
+    (0x1ff8, 13), (0x7fffd8, 23), (0xfffffe2, 28), (0xfffffe3, 28), (0xfffffe4, 28),
+    (0xfffffe5, 28), (0xfffffe6, 28), (0xfffffe7, 28), (0xfffffe8, 28), (0xffffea, 24),
+    (0x3ffffffc, 30), (0xfffffe9, 28), (0xfffffea, 28), (0x3ffffffd, 30), (0xfffffeb, 28),
+    (0xfffffec, 28), (0xfffffed, 28), (0xfffffee, 28), (0xfffffef, 28), (0xffffff0, 28),
+    (0xffffff1, 28), (0xffffff2, 28), (0x3ffffffe, 30), (0xffffff3, 28), (0xffffff4, 28),
+    (0xffffff5, 28), (0xffffff6, 28), (0xffffff7, 28), (0xffffff8, 28), (0xffffff9, 28),
+    (0xffffffa, 28), (0xffffffb, 28), (0x14, 6), (0x3f8, 10), (0x3f9, 10),
+    (0xffa, 12), (0x1ff9, 13), (0x15, 6), (0xf8, 8), (0x7fa, 11),
+    (0x3fa, 10), (0x3fb, 10), (0xf9, 8), (0x7fb, 11), (0xfa, 8),
+    (0x16, 6), (0x17, 6), (0x18, 6), (0x0, 5), (0x1, 5),
+    (0x2, 5), (0x19, 6), (0x1a, 6), (0x1b, 6), (0x1c, 6),
+    (0x1d, 6), (0x1e, 6), (0x1f, 6), (0x5c, 7), (0xfb, 8),
+    (0x7ffc, 15), (0x20, 6), (0xffb, 12), (0x3fc, 10), (0x1ffa, 13),
+    (0x21, 6), (0x5d, 7), (0x5e, 7), (0x5f, 7), (0x60, 7),
+    (0x61, 7), (0x62, 7), (0x63, 7), (0x64, 7), (0x65, 7),
+    (0x66, 7), (0x67, 7), (0x68, 7), (0x69, 7), (0x6a, 7),
+    (0x6b, 7), (0x6c, 7), (0x6d, 7), (0x6e, 7), (0x6f, 7),
+    (0x70, 7), (0x71, 7), (0x72, 7), (0xfc, 8), (0x73, 7),
+    (0xfd, 8), (0x1ffb, 13), (0x7fff0, 19), (0x1ffc, 13), (0x3ffc, 14),
+    (0x22, 6), (0x7ffd, 15), (0x3, 5), (0x23, 6), (0x4, 5),
+    (0x24, 6), (0x5, 5), (0x25, 6), (0x26, 6), (0x27, 6),
+    (0x6, 5), (0x74, 7), (0x75, 7), (0x28, 6), (0x29, 6),
+    (0x2a, 6), (0x7, 5), (0x2b, 6), (0x76, 7), (0x2c, 6),
+    (0x8, 5), (0x9, 5), (0x2d, 6), (0x77, 7), (0x78, 7),
+    (0x79, 7), (0x7a, 7), (0x7b, 7), (0x7ffe, 15), (0x7fc, 11),
+    (0x3ffd, 14), (0x1ffd, 13), (0xffffffc, 28), (0xfffe6, 20), (0x3fffd2, 22),
+    (0xfffe7, 20), (0xfffe8, 20), (0x3fffd3, 22), (0x3fffd4, 22), (0x3fffd5, 22),
+    (0x7fffd9, 23), (0x3fffd6, 22), (0x7fffda, 23), (0x7fffdb, 23), (0x7fffdc, 23),
+    (0x7fffdd, 23), (0x7fffde, 23), (0xffffeb, 24), (0x7fffdf, 23), (0xffffec, 24),
+    (0xffffed, 24), (0x3fffd7, 22), (0x7fffe0, 23), (0xffffee, 24), (0x7fffe1, 23),
+    (0x7fffe2, 23), (0x7fffe3, 23), (0x7fffe4, 23), (0x1fffdc, 21), (0x3fffd8, 22),
+    (0x7fffe5, 23), (0x3fffd9, 22), (0x7fffe6, 23), (0x7fffe7, 23), (0xffffef, 24),
+    (0x3fffda, 22), (0x1fffdd, 21), (0xfffe9, 20), (0x3fffdb, 22), (0x3fffdc, 22),
+    (0x7fffe8, 23), (0x7fffe9, 23), (0x1fffde, 21), (0x7fffea, 23), (0x3fffdd, 22),
+    (0x3fffde, 22), (0xfffff0, 24), (0x1fffdf, 21), (0x3fffdf, 22), (0x7fffeb, 23),
+    (0x7fffec, 23), (0x1fffe0, 21), (0x1fffe1, 21), (0x3fffe0, 22), (0x1fffe2, 21),
+    (0x7fffed, 23), (0x3fffe1, 22), (0x7fffee, 23), (0x7fffef, 23), (0xfffea, 20),
+    (0x3fffe2, 22), (0x3fffe3, 22), (0x3fffe4, 22), (0x7ffff0, 23), (0x3fffe5, 22),
+    (0x3fffe6, 22), (0x7ffff1, 23), (0x3ffffe0, 26), (0x3ffffe1, 26), (0xfffeb, 20),
+    (0x7fff1, 19), (0x3fffe7, 22), (0x7ffff2, 23), (0x3fffe8, 22), (0x1ffffec, 25),
+    (0x3ffffe2, 26), (0x3ffffe3, 26), (0x3ffffe4, 26), (0x7ffffde, 27), (0x7ffffdf, 27),
+    (0x3ffffe5, 26), (0xfffff1, 24), (0x1ffffed, 25), (0x7fff2, 19), (0x1fffe3, 21),
+    (0x3ffffe6, 26), (0x7ffffe0, 27), (0x7ffffe1, 27), (0x3ffffe7, 26), (0x7ffffe2, 27),
+    (0xfffff2, 24), (0x1fffe4, 21), (0x1fffe5, 21), (0x3ffffe8, 26), (0x3ffffe9, 26),
+    (0xffffffd, 28), (0x7ffffe3, 27), (0x7ffffe4, 27), (0x7ffffe5, 27), (0xfffec, 20),
+    (0xfffff3, 24), (0xfffed, 20), (0x1fffe6, 21), (0x3fffe9, 22), (0x1fffe7, 21),
+    (0x1fffe8, 21), (0x7ffff3, 23), (0x3fffea, 22), (0x3fffeb, 22), (0x1ffffee, 25),
+    (0x1ffffef, 25), (0xfffff4, 24), (0xfffff5, 24), (0x3ffffea, 26), (0x7ffff4, 23),
+    (0x3ffffeb, 26), (0x7ffffe6, 27), (0x3ffffec, 26), (0x3ffffed, 26), (0x7ffffe7, 27),
+    (0x7ffffe8, 27), (0x7ffffe9, 27), (0x7ffffea, 27), (0x7ffffeb, 27), (0xffffffe, 28),
+    (0x7ffffec, 27), (0x7ffffed, 27), (0x7ffffee, 27), (0x7ffffef, 27), (0x7fffff0, 27),
+    (0x3ffffee, 26), (0x3fffffff, 30),
+)
+
+# RFC 7541 Appendix A: the static table, index 1..61.
+HPACK_STATIC = (
+    (b':authority', b''),
+    (b':method', b'GET'),
+    (b':method', b'POST'),
+    (b':path', b'/'),
+    (b':path', b'/index.html'),
+    (b':scheme', b'http'),
+    (b':scheme', b'https'),
+    (b':status', b'200'),
+    (b':status', b'204'),
+    (b':status', b'206'),
+    (b':status', b'304'),
+    (b':status', b'400'),
+    (b':status', b'404'),
+    (b':status', b'500'),
+    (b'accept-charset', b''),
+    (b'accept-encoding', b'gzip, deflate'),
+    (b'accept-language', b''),
+    (b'accept-ranges', b''),
+    (b'accept', b''),
+    (b'access-control-allow-origin', b''),
+    (b'age', b''),
+    (b'allow', b''),
+    (b'authorization', b''),
+    (b'cache-control', b''),
+    (b'content-disposition', b''),
+    (b'content-encoding', b''),
+    (b'content-language', b''),
+    (b'content-length', b''),
+    (b'content-location', b''),
+    (b'content-range', b''),
+    (b'content-type', b''),
+    (b'cookie', b''),
+    (b'date', b''),
+    (b'etag', b''),
+    (b'expect', b''),
+    (b'expires', b''),
+    (b'from', b''),
+    (b'host', b''),
+    (b'if-match', b''),
+    (b'if-modified-since', b''),
+    (b'if-none-match', b''),
+    (b'if-range', b''),
+    (b'if-unmodified-since', b''),
+    (b'last-modified', b''),
+    (b'link', b''),
+    (b'location', b''),
+    (b'max-forwards', b''),
+    (b'proxy-authenticate', b''),
+    (b'proxy-authorization', b''),
+    (b'range', b''),
+    (b'referer', b''),
+    (b'refresh', b''),
+    (b'retry-after', b''),
+    (b'server', b''),
+    (b'set-cookie', b''),
+    (b'strict-transport-security', b''),
+    (b'transfer-encoding', b''),
+    (b'user-agent', b''),
+    (b'vary', b''),
+    (b'via', b''),
+    (b'www-authenticate', b''),
+)
+
+_HUFF_DECODE = {(length, code): sym for sym, (code, length) in enumerate(HPACK_HUFFMAN)}
+
+
+def hpack_huffman_decode(data: bytes) -> bytes:
+    """RFC 7541 5.2. EOS inside the string, padding longer than 7 bits, or
+    padding that is not all ones are decoding errors (raise ValueError)."""
+    out = bytearray()
+    code = length = 0
+    for byte in data:
+        for shift in range(7, -1, -1):
+            code = (code << 1) | ((byte >> shift) & 1)
+            length += 1
+            sym = _HUFF_DECODE.get((length, code))
+            if sym is not None:
+                if sym == 256:
+                    raise ValueError("hpack: EOS in a Huffman string")
+                out.append(sym)
+                code = length = 0
+            elif length > 30:
+                raise ValueError("hpack: no Huffman code")
+    if length > 7 or code != (1 << length) - 1:
+        raise ValueError("hpack: bad Huffman padding")
+    return bytes(out)
+
+
+def hpack_huffman_encode(data: bytes) -> bytes:
+    acc = nbits = 0
+    out = bytearray()
+    for b in data:
+        code, length = HPACK_HUFFMAN[b]
+        acc = (acc << length) | code
+        nbits += length
+        while nbits >= 8:
+            nbits -= 8
+            out.append((acc >> nbits) & 0xFF)
+        acc &= (1 << nbits) - 1
+    if nbits:
+        out.append(((acc << (8 - nbits)) | ((1 << (8 - nbits)) - 1)) & 0xFF)
+    return bytes(out)
+
+
+def _hpack_int(data: bytes, pos: int, prefix: int):
+    if pos >= len(data):
+        raise ValueError("hpack: truncated integer")
+    mask = (1 << prefix) - 1
+    value = data[pos] & mask
+    pos += 1
+    if value < mask:
+        return value, pos
+    shift = 0
+    while True:
+        if pos >= len(data):
+            raise ValueError("hpack: truncated integer")
+        b = data[pos]
+        pos += 1
+        value += (b & 0x7F) << shift
+        shift += 7
+        if value > (1 << 28):
+            raise ValueError("hpack: integer overflow")
+        if not b & 0x80:
+            return value, pos
+
+
+def _hpack_string(data: bytes, pos: int):
+    if pos >= len(data):
+        raise ValueError("hpack: truncated string")
+    huff = data[pos] & 0x80
+    n, pos = _hpack_int(data, pos, 7)
+    if pos + n > len(data):
+        raise ValueError("hpack: string past the block")
+    raw = data[pos:pos + n]
+    return (hpack_huffman_decode(raw) if huff else bytes(raw)), pos + n
+
+
+class HpackDecoder:
+    """RFC 7541 decoder for one direction of one connection.
+
+    Holds the dynamic table, so blocks must be fed in order. Any error raises
+    ValueError and the caller stops following the connection: from that point
+    the table can no longer be trusted."""
+
+    def __init__(self, max_size=4096):
+        self.table = deque()           # newest first: (name, value)
+        self.size = 0
+        self.max_size = max_size
+
+    def _evict(self):
+        while self.size > self.max_size and self.table:
+            n, v = self.table.pop()
+            self.size -= len(n) + len(v) + 32
+
+    def _add(self, name, value):
+        self.table.appendleft((name, value))
+        self.size += len(name) + len(value) + 32
+        self._evict()
+
+    def _get(self, index):
+        if index == 0:
+            raise ValueError("hpack: index 0")
+        if index <= len(HPACK_STATIC):
+            return HPACK_STATIC[index - 1]
+        i = index - len(HPACK_STATIC) - 1
+        if i >= len(self.table):
+            raise ValueError("hpack: index %d past the table" % index)
+        return self.table[i]
+
+    def decode(self, block: bytes):
+        headers = []
+        pos = 0
+        while pos < len(block):
+            b = block[pos]
+            if b & 0x80:                                   # indexed field
+                idx, pos = _hpack_int(block, pos, 7)
+                headers.append(self._get(idx))
+                continue
+            if b & 0xE0 == 0x20:                           # table size update
+                size, pos = _hpack_int(block, pos, 5)
+                if headers:
+                    raise ValueError("hpack: size update after a field")
+                if size > HPACK_TABLE_CAP:
+                    raise ValueError("hpack: table size %d" % size)
+                self.max_size = size
+                self._evict()
+                continue
+            if b & 0xC0 == 0x40:                           # incremental indexing
+                idx, pos = _hpack_int(block, pos, 6)
+                add = True
+            else:                                          # without / never indexed
+                idx, pos = _hpack_int(block, pos, 4)
+                add = False
+            if idx:
+                name = self._get(idx)[0]
+            else:
+                name, pos = _hpack_string(block, pos)
+            value, pos = _hpack_string(block, pos)
+            headers.append((name, value))
+            if add:
+                self._add(name, value)
+        return headers
+
+
+class HpackEncoder:
+    """Fixture encoder only: every representation, so the decoder meets each."""
+
+    def __init__(self, max_size=4096):
+        self.table = deque()
+        self.size = 0
+        self.max_size = max_size
+
+    def _add(self, name, value):
+        # the same RFC 7541 4.4 accounting a decoder keeps, or the two tables
+        # drift apart once the first entry would be evicted
+        self.table.appendleft((name, value))
+        self.size += len(name) + len(value) + 32
+        while self.size > self.max_size and self.table:
+            n, v = self.table.pop()
+            self.size -= len(n) + len(v) + 32
+
+    @staticmethod
+    def _int(value, prefix, first):
+        mask = (1 << prefix) - 1
+        if value < mask:
+            return bytes([first | value])
+        out = bytearray([first | mask])
+        value -= mask
+        while value >= 0x80:
+            out.append((value & 0x7F) | 0x80)
+            value >>= 7
+        out.append(value)
+        return bytes(out)
+
+    def _str(self, s, huff):
+        if huff:
+            enc = hpack_huffman_encode(s)
+            return self._int(len(enc), 7, 0x80) + enc
+        return self._int(len(s), 7, 0) + s
+
+    def _find(self, name, value):
+        full = nameonly = None
+        entries = list(HPACK_STATIC) + list(self.table)
+        for i, (n, v) in enumerate(entries, 1):
+            if n == name:
+                if v == value:
+                    return i, i
+                if nameonly is None:
+                    nameonly = i
+        return full, nameonly
+
+    def encode(self, headers, huff=True, mode="index", size_update=None):
+        """mode: index (incremental), plain (without indexing), never."""
+        out = bytearray()
+        if size_update is not None:
+            out += self._int(size_update, 5, 0x20)
+            self.max_size = size_update
+            while self.size > self.max_size and self.table:
+                n, v = self.table.pop()
+                self.size -= len(n) + len(v) + 32
+        for name, value in headers:
+            name, value = _b(name), _b(value)
+            full, nameonly = self._find(name, value)
+            if full:
+                out += self._int(full, 7, 0x80)
+                continue
+            if mode == "index":
+                out += self._int(nameonly or 0, 6, 0x40)
+            else:
+                out += self._int(nameonly or 0, 4, 0x10 if mode == "never" else 0x00)
+            if not nameonly:
+                out += self._str(name, huff)
+            out += self._str(value, huff)
+            if mode == "index":
+                self._add(name, value)
+        return bytes(out)
+
+
+def _b(x):
+    return x if isinstance(x, bytes) else str(x).encode("latin-1")
+
+
+class H2ClientStream:
+    """Follows the client-to-server bytes of one h2c connection after the preface.
+
+    Frame headers are parsed; HEADERS and CONTINUATION payloads are kept to
+    assemble one header block; every other frame's payload is skipped as it
+    arrives, never buffered, so a connection streaming megabytes of DATA costs
+    nothing. Returns each completed, decoded header list. Any error marks the
+    connection broken and it is followed no further."""
+
+    def __init__(self, preface_left=b""):
+        self.preface_left = preface_left   # rest of a preface split across segments
+        self.pending = b""
+        self.skip = 0
+        self.block = None          # (stream id, bytes) while CONTINUATIONs are owed
+        self.hpack = HpackDecoder()
+        self.broken = False
+
+    def feed(self, data: bytes):
+        out = []
+        if self.broken:
+            return out
+        try:
+            self._feed(data, out)
+        except ValueError:
+            self.broken = True
+        return out
+
+    def _feed(self, data, out):
+        if self.preface_left:
+            n = min(len(self.preface_left), len(data))
+            if data[:n] != self.preface_left[:n]:
+                raise ValueError("h2: preface")
+            self.preface_left = self.preface_left[n:]
+            data = data[n:]
+        if self.skip:
+            n = min(self.skip, len(data))
+            self.skip -= n
+            data = data[n:]
+        buf = self.pending + data
+        pos = 0
+        while len(buf) - pos >= 9:
+            length = int.from_bytes(buf[pos:pos + 3], "big")
+            ftype, flags = buf[pos + 3], buf[pos + 4]
+            sid = int.from_bytes(buf[pos + 5:pos + 9], "big") & 0x7FFFFFFF
+            if self.block is not None and ftype != 9:
+                raise ValueError("h2: frame inside a header block")
+            if ftype not in (1, 9):
+                avail = len(buf) - pos - 9
+                if avail >= length:
+                    pos += 9 + length
+                    continue
+                self.skip = length - avail
+                pos = len(buf)
+                break
+            if length > H2_BLOCK_CAP:
+                raise ValueError("h2: header frame of %d bytes" % length)
+            if len(buf) - pos - 9 < length:
+                break
+            payload = buf[pos + 9:pos + 9 + length]
+            pos += 9 + length
+            if ftype == 1:
+                if sid == 0:
+                    raise ValueError("h2: HEADERS on stream 0")
+                start, end = 0, len(payload)
+                if flags & 0x08:                    # PADDED
+                    if not payload:
+                        raise ValueError("h2: padding")
+                    start, end = 1, len(payload) - payload[0]
+                if flags & 0x20:                    # PRIORITY
+                    start += 5
+                if start > end:
+                    raise ValueError("h2: padding past the frame")
+                self.block = (sid, payload[start:end])
+            else:
+                if self.block is None or self.block[0] != sid:
+                    raise ValueError("h2: stray CONTINUATION")
+                self.block = (sid, self.block[1] + payload)
+                if len(self.block[1]) > H2_BLOCK_CAP:
+                    raise ValueError("h2: header block too large")
+            if flags & 0x04:                        # END_HEADERS
+                out.append(self.hpack.decode(self.block[1]))
+                self.block = None
+        self.pending = buf[pos:]
+        if len(self.pending) > H2_PENDING_CAP:
+            raise ValueError("h2: pending bytes")
+
+
+def h2_frame(ftype, flags, sid, payload=b""):
+    return len(payload).to_bytes(3, "big") + bytes([ftype, flags]) + \
+        (sid & 0x7FFFFFFF).to_bytes(4, "big") + payload
+
+
+def mk_nezha_client(methods=("ReportSystemState",), authority="nz.example.net:8008",
+                    secret="s3cr3t-fixture", uuid="0b5e7c7a-0000-4000-8000-000000000001",
+                    huff=True, mode="index", grpc=True):
+    """Client bytes of a gRPC-over-h2c Nezha agent connection: preface, SETTINGS,
+    then one HEADERS per call on streams 1, 3, 5... and a short DATA frame each."""
+    enc = HpackEncoder()
+    out = bytearray(H2_PREFACE)
+    out += h2_frame(4, 0, 0, b"\x00\x02\x00\x00\x00\x00\x00\x04\x00\x40\x00\x00")
+    sid = 1
+    for m in methods:
+        hdrs = [(":method", "POST"), (":scheme", "http"),
+                (":path", m if m.startswith("/") else NZ_SERVICE_PREFIX + m),
+                (":authority", authority)]
+        if grpc:
+            hdrs += [("content-type", "application/grpc"), ("user-agent", "grpc-go/1.79.0"),
+                     ("te", "trailers")]
+        if secret:
+            hdrs += [("client-secret", secret), ("client-uuid", uuid),
+                     ("client_secret", secret), ("client_uuid", uuid)]
+        out += h2_frame(1, 0x04, sid, enc.encode(hdrs, huff=huff, mode=mode))
+        out += h2_frame(0, 0, sid, b"\x00\x00\x00\x00\x02\x08\x01")
+        sid += 2
+    return bytes(out)
+
+
 # ---------------------------------------------------------------------------
 # Finding registry
 # ---------------------------------------------------------------------------
@@ -1107,6 +1596,8 @@ FINDING_CODES = {
     "RMM-020": ("level_session", "Level", ("B",)),
     "RMM-021": ("itarian_session", "ITarian", ("B",)),
     "RMM-022": ("remotepc_session", "RemotePC", ("B",)),
+    # Not a data-file tool: a structural rule on cleartext gRPC (h2c). Gate G9.
+    "RMM-023": ("nezha_session", "Nezha", ("A",)),
 }
 
 # RMM-099 (listed_rmm_session) carried every data-file tool on one shared code.
@@ -1119,7 +1610,7 @@ RETIRED_CODES = {
     "RMM-099": "listed_rmm_session - one shared code for every data-file tool; "
                "retired when each tool got its own code. Reserved, never reused.",
 }
-NEXT_FREE_CODE = "RMM-023"
+NEXT_FREE_CODE = "RMM-024"
 
 DATA_CODES = frozenset("RMM-%03d" % n for n in range(10, 23))
 
@@ -1147,6 +1638,7 @@ CODE_META = {
     "RMM-020": {"key": "level", "vendor": "Level"},
     "RMM-021": {"key": "itarian", "vendor": "ITarian"},
     "RMM-022": {"key": "remotepc", "vendor": "IDrive"},
+    "RMM-023": {"key": "nezha", "vendor": "nezhahq (open source)"},
 }
 
 # RMM-004 ships disabled. Gate G3 could not be established in this sandbox and
@@ -1216,6 +1708,17 @@ GATE_NOTES = {
           "data file and had never armed, so G8 was applied to them too, from their "
           "vendors' documents. ITarian's old entry named itarian.com, which carries the "
           "website, not the agent.",
+    "G9": "RMM-023 Nezha wire shape: FROM SOURCE, NOT CAPTURED. The service path, the "
+          "credential header names and the cleartext default are read from the "
+          "projects' own code (nezha.proto, agent model/auth.go and "
+          "connection_config.go, admin-frontend install-commands.tsx). The official "
+          "release binaries were downloaded, but running them in the sealed lab was "
+          "refused by this build environment's permission check, so no capture of a "
+          "real agent exists. Which HPACK representations Go's encoder picks is "
+          "therefore not measured; the decoder handles every RFC 7541 representation, "
+          "each tested, and is checked against python-hyper's hpack and h2 and tshark's "
+          "HTTP/2 dissector. Reopener: one capture of a real agent's first connection "
+          "and an IOStream session.",
 }
 
 
@@ -1297,6 +1800,7 @@ class RmmWatch:
         self.on_new_finding = None
         self._flow_seen = OrderedDict()   # addr -> last ts, LRU-capped
         self._flow_first = OrderedDict()  # flow 5-tuple -> True, LRU-capped
+        self._h2 = OrderedDict()          # h2c client flow -> H2ClientStream, LRU-capped
 
     # -- emission ----------------------------------------------------------
 
@@ -1657,6 +2161,37 @@ class RmmWatch:
                   server_name=host_hdr if host_hdr and not is_ip_literal(host_hdr) else "",
                   server_addr=dst, port=dport, annotations=anns)
 
+    def rule_nezha(self, ts, src, dst, dport, headers):
+        h = {}
+        for name, value in headers:
+            h.setdefault(name.decode("latin-1").lower(), value.decode("latin-1"))
+        path = h.get(":path", "")
+        if not path.startswith(NZ_SERVICE_PREFIX):
+            return
+        # gRPC is always POST with an application/grpc content type; requiring
+        # both keeps a stray h2c request for the path from firing
+        if h.get(":method") != "POST" or \
+                not h.get("content-type", "").lower().startswith("application/grpc"):
+            return
+        method = path[len(NZ_SERVICE_PREFIX):]
+        anns = {"cleartext_grpc"}
+        anns.add("method:" + method if method in NZ_METHODS else "method_unlisted")
+        if method in NZ_INTERACTIVE:
+            anns.add("interactive_session")
+        if any(h.get(k) for k in NZ_SECRET_HEADERS):
+            anns.add("agent_secret_in_clear")      # presence only; never the value
+        if dport != NZ_DEFAULT_PORT:
+            anns.add("nonstandard_port")
+        auth = h.get(":authority", "")
+        if auth.startswith("["):
+            name = auth[1:auth.find("]")] if "]" in auth else ""
+        else:
+            name = auth.rsplit(":", 1)[0] if auth.count(":") == 1 else auth
+        name = norm_name(name) if name else ""
+        self.emit("RMM-023", "A", src, "h2c gRPC NezhaService", ts,
+                  server_name=name if name and not is_ip_literal(name) else "",
+                  server_addr=dst, port=dport, annotations=anns)
+
     def rule_teamviewer_magic(self, ts, src, dst, sport, dport, payload):
         kind = tv_frame_kind(payload)
         if kind is None:
@@ -1708,6 +2243,25 @@ class RmmWatch:
         if sport == 53 or dport == 53:
             if len(payload) > 2:
                 self._on_dns(payload[2:], src, dst, dport, ts)
+            return
+
+        h2key = (src, sport, dst, dport)
+        h2 = self._h2.get(h2key)
+        if h2 is None and first_payload and (
+                payload.startswith(H2_PREFACE)
+                or (len(payload) >= 4 and H2_PREFACE.startswith(payload))):
+            got = min(len(payload), len(H2_PREFACE))
+            h2 = H2ClientStream(preface_left=H2_PREFACE[got:])
+            lru_put(self._h2, h2key, h2, H2_FLOW_CAP)
+            payload = payload[got:]
+        elif h2 is not None:
+            self._h2.move_to_end(h2key)
+        if h2 is not None:
+            # an h2c connection carries nothing the other rules read
+            for headers in h2.feed(payload):
+                self.rule_nezha(ts, src, dst, dport, headers)
+            if h2.broken:
+                self._h2.pop(h2key, None)
             return
 
         if first_payload:
@@ -1916,8 +2470,106 @@ DLT_LINUX_SLL = 113
 DLT_LINUX_SLL2 = 276
 
 
+PCAPNG_SHB = b"\x0a\x0d\x0d\x0a"
+DECODED_LINKTYPES = (DLT_EN10MB, DLT_RAW, DLT_LINUX_SLL, DLT_LINUX_SLL2)
+
+
+def _read_pcapng(fh, path: str):
+    """pcapng reader: what Wireshark, dumpcap and Windows pktmon write.
+
+    Each packet keeps its own interface's link type, so a file with several
+    interfaces is read rather than refused; packets on a link type the module
+    does not decode are dropped by _to_ethernet like any other. Byte order is
+    per section, timestamp resolution and offset per interface (if_tsresol,
+    if_tsoffset). Enhanced, simple and obsolete packet blocks carry packets;
+    every other block (statistics, name resolution, secrets, process info,
+    systemd journal, custom) is skipped by its length. A length that cannot be
+    a block raises ValueError; a file cut off mid-block ends the read, as the
+    classic reader does.
+    """
+    def bad(why):
+        return ValueError("%s: malformed pcapng: %s" % (path, why))
+    endian = None
+    ifaces = []                      # (linktype, units per second, offset s, snaplen)
+    any_decoded = seen_iface = False
+    while True:
+        head = fh.read(8)
+        if len(head) < 8:
+            break
+        if head[:4] == PCAPNG_SHB:
+            bom = fh.read(4)
+            if len(bom) < 4:
+                break
+            if bom == b"\x4d\x3c\x2b\x1a":
+                endian = "<"
+            elif bom == b"\x1a\x2b\x3c\x4d":
+                endian = ">"
+            else:
+                raise bad("section header byte-order magic")
+            btype, blen = struct.unpack(endian + "II", head)
+            body = bom + fh.read(blen - 12) if blen >= 12 else b""
+            ifaces = []                  # interface ids restart in every section
+        else:
+            if endian is None:
+                raise bad("no section header first")
+            btype, blen = struct.unpack(endian + "II", head)
+            body = fh.read(blen - 8) if blen >= 12 else b""
+        if blen < 12 or blen % 4 or blen > 0x40000000:
+            raise bad("block length %d" % blen)
+        if len(body) < blen - 8:
+            break                        # cut off mid-block
+        body = body[:-4]                 # trailing copy of the block length
+        if btype == 1:                   # interface description
+            if len(body) < 8:
+                raise bad("short interface block")
+            lt, _r, snap = struct.unpack(endian + "HHI", body[:8])
+            per_s, off = 10 ** 6, 0
+            pos = 8
+            while pos + 4 <= len(body):
+                code, olen = struct.unpack(endian + "HH", body[pos:pos + 4])
+                if code == 0:
+                    break
+                if pos + 4 + olen > len(body):
+                    raise bad("interface option past its block")
+                val = body[pos + 4:pos + 4 + olen]
+                if code == 9 and olen >= 1:
+                    r = val[0]
+                    per_s = (2 ** (r & 0x7F)) if r & 0x80 else 10 ** r
+                elif code == 14 and olen >= 8:
+                    off = struct.unpack(endian + "q", val[:8])[0]
+                pos += 4 + olen + (-olen % 4)
+            if per_s <= 0 or per_s > 10 ** 18:
+                raise bad("if_tsresol")
+            ifaces.append((lt, per_s, off, snap))
+            any_decoded = any_decoded or lt in DECODED_LINKTYPES
+            seen_iface = True
+        elif btype in (6, 2):            # enhanced / obsolete packet
+            if len(body) < 20:
+                raise bad("short packet block")
+            if btype == 6:
+                ifid, hi, lo, cap, _wl = struct.unpack(endian + "IIIII", body[:20])
+            else:
+                ifid, _drops, hi, lo, cap, _wl = struct.unpack(endian + "HHIIII", body[:20])
+            if ifid >= len(ifaces):
+                raise bad("packet on undeclared interface %d" % ifid)
+            if cap > len(body) - 20:
+                raise bad("captured length past the block")
+            lt, per_s, off, _snap = ifaces[ifid]
+            yield lt, off + ((hi << 32) | lo) / float(per_s), body[20:20 + cap]
+        elif btype == 3:                 # simple packet: interface 0, no timestamp
+            if not ifaces or len(body) < 4:
+                raise bad("simple packet without interface 0")
+            wl = struct.unpack(endian + "I", body[:4])[0]
+            lt, _p, _o, snap = ifaces[0]
+            cap = min(wl, len(body) - 4, snap or wl)
+            yield lt, 0.0, body[4:4 + cap]
+    if seen_iface and not any_decoded:
+        raise ValueError("%s: no interface uses a link type this module decodes "
+                         "(Ethernet, raw IP, Linux SLL)" % path)
+
+
 def read_pcap_frames(path: str):
-    """Classic-pcap reader, so a capture file needs no capture library.
+    """Capture-file reader (classic pcap and pcapng), so no capture library is needed.
 
     scapy's reader was falling back to raw packets on a tcpdump capture of lo
     in this environment, which silently discards the link layer. Reading the
@@ -1939,9 +2591,10 @@ def read_pcap_frames(path: str):
             endian = ">"
             res = PCAP_MAGICS[magic_be][1]
             swapped = False
-        elif hdr[:4] == b"\x0a\x0d\x0d\x0a":
-            raise ValueError("%s: pcapng is not read natively; convert it with "
-                             "'editcap -F pcap in.pcapng out.pcap'" % path)
+        elif hdr[:4] == PCAPNG_SHB:
+            fh.seek(0)
+            yield from _read_pcapng(fh, path)
+            return
         else:
             raise ValueError("%s: not a pcap file" % path)
         if swapped:
@@ -2063,7 +2716,8 @@ def _ip_checksum(data: bytes) -> int:
     return (~s) & 0xFFFF
 
 
-def mk_frame(src, dst, sport, dport, payload, proto="tcp", vlans=0, flags=0x18):
+def mk_frame(src, dst, sport, dport, payload, proto="tcp", vlans=0, flags=0x18,
+             seq=1000, ack=2000):
     """Build one Ethernet frame. Works for IPv4 and IPv6 from the address form."""
     v6 = ":" in src
     eth = b"\x02\x00\x00\x00\x00\x01" + b"\x02\x00\x00\x00\x00\x02"
@@ -2073,7 +2727,7 @@ def mk_frame(src, dst, sport, dport, payload, proto="tcp", vlans=0, flags=0x18):
     etype = 0x86DD if v6 else 0x0800
 
     if proto == "tcp":
-        th = struct.pack("!HHIIBBHHH", sport, dport, 1000, 2000, 0x50, flags, 8192, 0, 0)
+        th = struct.pack("!HHIIBBHHH", sport, dport, seq, ack, 0x50, flags, 8192, 0, 0)
     else:
         th = struct.pack("!HHHH", sport, dport, 8 + len(payload), 0)
     l4 = th + payload
@@ -2338,6 +2992,226 @@ def _by_code(det, code):
 # ---------------------------------------------------------------------------
 # Tier 1: self-test
 # ---------------------------------------------------------------------------
+
+
+def _png_block(e, btype, body):
+    body += b"\x00" * (-len(body) % 4)
+    n = len(body) + 12
+    return struct.pack(e + "II", btype, n) + body + struct.pack(e + "I", n)
+
+
+def _png_opt(e, code, val):
+    return struct.pack(e + "HH", code, len(val)) + val + b"\x00" * (-len(val) % 4)
+
+
+def mk_pcapng(sections):
+    """Write a pcapng from [(endian, [(linktype, tsresol_byte|None, tsoffset|None)],
+    [block]...)] where a block is ("epb", ifid, ticks, data), ("spb", data),
+    ("pb", ifid, ticks, data) or ("raw", btype, body). Test fixture only."""
+    out = b""
+    for e, ifaces, blocks in sections:
+        out += _png_block(e, 0x0A0D0D0A, struct.pack(e + "IHHq", 0x1A2B3C4D, 1, 0, -1))
+        for lt, res, off in ifaces:
+            opts = b""
+            if res is not None:
+                opts += _png_opt(e, 9, bytes([res]))
+            if off is not None:
+                opts += _png_opt(e, 14, struct.pack(e + "q", off))
+            if opts:
+                opts += _png_opt(e, 0, b"")
+            out += _png_block(e, 1, struct.pack(e + "HHI", lt, 0, 65535) + opts)
+        for b in blocks:
+            if b[0] == "epb":
+                _k, ifid, ticks, data = b
+                out += _png_block(e, 6, struct.pack(e + "IIIII", ifid, ticks >> 32,
+                                                    ticks & 0xFFFFFFFF, len(data), len(data)) + data)
+            elif b[0] == "pb":
+                _k, ifid, ticks, data = b
+                out += _png_block(e, 2, struct.pack(e + "HHIIII", ifid, 0, ticks >> 32,
+                                                    ticks & 0xFFFFFFFF, len(data), len(data)) + data)
+            elif b[0] == "spb":
+                out += _png_block(e, 3, struct.pack(e + "I", len(b[1])) + b[1])
+            else:
+                out += _png_block(e, b[1], b[2])
+    return out
+
+
+def _pcapng_selftests(t):
+    import tempfile
+    def frames_of(blob):
+        with tempfile.NamedTemporaryFile(suffix=".pcapng", delete=False) as fh:
+            fh.write(blob)
+            name = fh.name
+        try:
+            return list(read_pcap_frames(name))
+        finally:
+            os.unlink(name)
+
+    def refuses(label, blob, needle):
+        try:
+            frames_of(blob)
+            t.check(label, False)
+        except ValueError as exc:
+            t.check(label, needle in str(exc))
+
+    f4 = mk_frame("192.0.2.10", "198.51.100.7", 40000, 443, b"\x17\x03\x03\x00\x02ab")
+    f6 = mk_frame("2001:db8::10", "2001:db8:1::7", 40001, 443, b"\x17\x03\x03\x00\x02cd")
+    blob = mk_pcapng([
+        ("<", [(DLT_EN10MB, 9, None), (147, None, None)],
+         [("raw", 0x00000BAD, b"custom"), ("raw", 0x80000001, b"\x00" * 12),
+          ("epb", 0, 1_700_000_000_123_456_789, f4), ("epb", 1, 5, b"undecodable"),
+          ("raw", 5, b"\x00" * 12)]),
+        (">", [(DLT_EN10MB, 0x80 | 20, 1_000)],
+         [("epb", 0, 3 << 20, f6), ("pb", 0, 1 << 20, f4), ("spb", f6)]),
+    ])
+    fr = frames_of(blob)
+    t.eq("pcapng: every packet read across two sections of opposite byte order",
+         [lt for lt, _t, _d in fr], [DLT_EN10MB, 147, DLT_EN10MB, DLT_EN10MB, DLT_EN10MB])
+    t.eq("pcapng: the packet bytes come through untouched",
+         [d for _l, _t, d in fr], [f4, b"undecodable", f6, f4, f6])
+    t.check("pcapng: nanosecond if_tsresol", abs(fr[0][1] - 1_700_000_000.123456789) < 1e-6)
+    t.check("pcapng: power-of-two if_tsresol plus if_tsoffset", abs(fr[2][1] - 1003.0) < 1e-9
+            and abs(fr[3][1] - 1001.0) < 1e-9)
+    t.check("pcapng: an undecodable interface is left for _to_ethernet to drop",
+            _to_ethernet(fr[1][0], fr[1][2]) is None)
+    fams = {":" in p[1] for _l, _t, d in fr if _to_ethernet(_l, d) for p in iter_packets(d, 0)}
+    t.eq("pcapng: both address families decode", fams, {False, True})
+
+    det = _det()
+    with tempfile.NamedTemporaryFile(suffix=".pcapng", delete=False) as fh:
+        fh.write(mk_pcapng([("<", [(DLT_EN10MB, None, None)],
+                             [("epb", 0, 1_000_000 * (1_700_000_000 + i), f)
+                              for i, f in enumerate([
+                                 mk_frame("192.0.2.20", "203.0.113.9", 50000, 8041,
+                                          mk_sc_preamble("relay.example.net")),
+                                 mk_frame("2001:db8::20", "2001:db8:5::9", 50001, 8041,
+                                          mk_sc_preamble("relay.example.net"))])])]))
+        name = fh.name
+    run_pcap(det, name)
+    os.unlink(name)
+    t.eq("pcapng: a ScreenConnect session in a pcapng raises its finding on both families",
+         sorted({f.host for f in det.findings.values() if f.code == "RMM-001"}),
+         ["192.0.2.20", "2001:db8::20"])
+
+    shb = mk_pcapng([("<", [(DLT_EN10MB, None, None)], [])])
+    refuses("pcapng: bad byte-order magic is refused",
+            b"\x0a\x0d\x0d\x0a" + b"\x00" * 32, "pcapng")
+    refuses("pcapng: a zero block length is refused, not looped on",
+            shb + struct.pack("<II", 6, 0), "block length")
+    refuses("pcapng: an unaligned block length is refused",
+            shb + struct.pack("<II", 6, 13) + b"\x00" * 8, "block length")
+    refuses("pcapng: a captured length past its block is refused",
+            shb + _png_block("<", 6, struct.pack("<IIIII", 0, 0, 0, 999, 999) + b"x" * 8),
+            "past the block")
+    refuses("pcapng: a packet on an undeclared interface is refused",
+            shb + _png_block("<", 6, struct.pack("<IIIII", 4, 0, 0, 1, 1) + b"x"),
+            "undeclared interface")
+    refuses("pcapng: an interface option running past its block is refused",
+            mk_pcapng([("<", [], [])]) + _png_block("<", 1, struct.pack("<HHI", 1, 0, 0)
+                                                    + struct.pack("<HH", 14, 64) + b"\x00" * 4),
+            "option past")
+    refuses("pcapng: a file with no decodable interface says so",
+            mk_pcapng([("<", [(147, None, None)], [("epb", 0, 1, b"x")])]), "no interface")
+    whole = mk_pcapng([("<", [(DLT_EN10MB, None, None)], [("epb", 0, 1, f4), ("epb", 0, 2, f4)])])
+    t.eq("pcapng: a file cut off mid-block ends the read cleanly",
+         len(frames_of(whole[:-10])), 1)
+
+
+def _nezha_selftests(t):
+    # RFC 7541 Appendix C: the RFC's own bytes and decoded lists, one connection each
+    rfc = {
+        "C.3 literals": ("828684410f7777772e6578616d706c652e636f6d",
+                         "828684be58086e6f2d6361636865",
+                         "828785bf400a637573746f6d2d6b65790c637573746f6d2d76616c7565"),
+        "C.4 Huffman": ("828684418cf1e3c2e5f23a6ba0ab90f4ff",
+                        "828684be5886a8eb10649cbf",
+                        "828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf"),
+    }
+    want = ([(b":method", b"GET"), (b":scheme", b"http"), (b":path", b"/"),
+             (b":authority", b"www.example.com")],
+            [(b":method", b"GET"), (b":scheme", b"http"), (b":path", b"/"),
+             (b":authority", b"www.example.com"), (b"cache-control", b"no-cache")],
+            [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/index.html"),
+             (b":authority", b"www.example.com"), (b"custom-key", b"custom-value")])
+    for label, blocks in rfc.items():
+        d = HpackDecoder()
+        t.eq("hpack: RFC 7541 %s decode to the RFC's lists, dynamic table included" % label,
+             [d.decode(bytes.fromhex(b)) for b in blocks], list(want))
+    t.eq("hpack: Huffman encoder gives RFC 7541 C.4.1's bytes",
+         hpack_huffman_encode(b"www.example.com").hex(), "f1e3c2e5f23a6ba0ab90f4ff")
+    t.eq("hpack: every byte value round-trips through the Huffman code",
+         hpack_huffman_decode(hpack_huffman_encode(bytes(range(256)))), bytes(range(256)))
+
+    def refused(label, block):
+        try:
+            HpackDecoder().decode(block)
+            t.check("hpack refuses %s" % label, False)
+        except ValueError:
+            t.check("hpack refuses %s" % label, True)
+    refused("index 0", b"\x80")
+    refused("an index past the table", b"\xbe")
+    refused("EOS inside a Huffman string", b"\x00\x84\xff\xff\xff\xff\x01a")
+    refused("padding of a whole byte", b"\x00\x81\xff\x81\xff")
+    refused("padding that is not all ones", b"\x00\x81\x00\x01a")
+    refused("an integer overflow", b"\xff\xff\xff\xff\xff\xff\x7f")
+    refused("a table size over the cap", HpackEncoder._int(HPACK_TABLE_CAP + 1, 5, 0x20))
+    refused("a size update after a field", b"\x82\x20")
+    refused("a string past the block", b"\x00\x05ab")
+    for mode in ("index", "plain", "never"):
+        for huff in (True, False):
+            enc, dec = HpackEncoder(), HpackDecoder()
+            hdrs = [(b":path", NZ_SERVICE_PREFIX.encode() + b"IOStream"),
+                    (b"client-secret", b"x" * 40), (b"x-long", b"y" * 300)]
+            ok = all(dec.decode(enc.encode(hdrs, huff=huff, mode=mode)) == hdrs
+                     for _ in range(3))
+            t.check("hpack: fixture encoder round-trips (%s, huffman %s)" % (mode, huff), ok)
+    d = HpackDecoder()
+    d.decode(HpackEncoder().encode([("a", "b" * 100)], size_update=4096))
+    d.decode(b"\x20")
+    t.eq("hpack: a size update to 0 empties the dynamic table", (len(d.table), d.size), (0, 0))
+
+    # the h2c client stream
+    st = H2ClientStream()
+    big = h2_frame(0, 0, 1, b"\x00" * (1 << 20))
+    got = []
+    for i in range(0, len(big), 1400):
+        got += st.feed(big[i:i + 1400])
+        if len(st.pending) > 16:
+            break
+    t.check("h2: a 1 MB DATA frame is skipped, never buffered", len(st.pending) <= 16
+            and not st.broken and not got)
+    blk = HpackEncoder().encode([(":path", NZ_SERVICE_PREFIX + "IOStream")])
+    st = H2ClientStream()
+    got = st.feed(h2_frame(1, 0x08 | 0x20, 3, bytes([4]) + b"\x00" * 5 + blk[:3] + b"pppp")
+                  + h2_frame(9, 0x04, 3, blk[3:]))
+    t.eq("h2: PADDED and PRIORITY HEADERS plus a CONTINUATION make one block",
+         got, [[(b":path", (NZ_SERVICE_PREFIX + "IOStream").encode())]])
+    for label, data in (("a CONTINUATION with no HEADERS", h2_frame(9, 0x04, 1, blk)),
+                        ("a frame inside a header block",
+                         h2_frame(1, 0, 1, blk) + h2_frame(0, 0, 1, b"x")),
+                        ("HEADERS on stream 0", h2_frame(1, 0x04, 0, blk)),
+                        ("a header frame over the cap",
+                         h2_frame(1, 0x04, 1, b"\x00" * (H2_BLOCK_CAP + 1)))):
+        st = H2ClientStream()
+        st.feed(data)
+        t.check("h2: %s stops the connection being followed" % label, st.broken)
+    st = H2ClientStream(preface_left=H2_PREFACE[10:])
+    st.feed(b"not the preface!")
+    t.check("h2: a split preface that does not continue is dropped", st.broken)
+
+    # the rule, end to end
+    det = _det()
+    blob = mk_nezha_client(("ReportSystemState", "IOStream"), secret="SEKRIT-do-not-log")
+    _feed(det, [mk_frame(V4["client"], V4["server"], 43000, NZ_DEFAULT_PORT, blob)])
+    rep = json.dumps(det.report())
+    t.check("nezha: the agent secret is reported present and never logged",
+            "agent_secret_in_clear" in rep and "SEKRIT" not in rep)
+    t.eq("nezha: sessions count the calls", [f.sessions for f in det.findings.values()], [2])
+    det = _det()
+    for i in range(H2_FLOW_CAP + 50):
+        feed_frame(det, mk_frame(V4["client"], V4["server"], 1024 + i, NZ_DEFAULT_PORT,
+                                 H2_PREFACE), 1.7e9)
+    t.eq("h2: followed connections stop at H2_FLOW_CAP", len(det._h2), H2_FLOW_CAP)
 
 
 def tier_self_test(quiet=False):
@@ -2623,15 +3497,8 @@ def tier_self_test(quiet=False):
     t.eq("linux SLL normalised to ethernet",
          list(iter_packets(_to_ethernet(DLT_LINUX_SLL, sll), 0))[0][5],
          list(iter_packets(eth, 0))[0][5])
-    with tempfile.NamedTemporaryFile(suffix=".pcapng", delete=False) as fh:
-        fh.write(b"\x0a\x0d\x0d\x0a" + b"\x00" * 32)
-        png = fh.name
-    try:
-        list(read_pcap_frames(png))
-        t.check("pcapng is reported, not guessed at", False)
-    except ValueError as exc:
-        t.check("pcapng is reported, not guessed at", "pcapng" in str(exc))
-    os.unlink(png)
+    _pcapng_selftests(t)
+    _nezha_selftests(t)
 
     return t.done(quiet)
 
@@ -2892,6 +3759,38 @@ def scenarios(fam):
         out.append(("recode_%s" % name.replace(".", "_"), [sni(name)],
                     {code: ("B", {"connection_seen"})}))
 
+    # --- RMM-023 Nezha: cleartext gRPC (h2c) to the dashboard
+    def nz(port, blob, cuts=()):
+        sp = _port()
+        parts, last = [], 0
+        for cut in list(cuts) + [len(blob)]:
+            parts.append(blob[last:cut])
+            last = cut
+        return [mk_frame(c, s, sp, port, part) for part in parts if part]
+    out.append(("nz_agent_report_state",
+                nz(NZ_DEFAULT_PORT, mk_nezha_client()),
+                {"RMM-023": ("A", {"cleartext_grpc", "method:ReportSystemState",
+                                   "agent_secret_in_clear"})}))
+    out.append(("nz_iostream_is_interactive",
+                nz(NZ_DEFAULT_PORT, mk_nezha_client(("ReportSystemState", "RequestTask",
+                                                     "IOStream"))),
+                {"RMM-023": ("A", {"method:IOStream", "interactive_session",
+                                   "method:RequestTask"})}))
+    out.append(("nz_raw_literals_never_indexed_other_port",
+                nz(443, mk_nezha_client(("ReportSystemInfo2",), huff=False, mode="never")),
+                {"RMM-023": ("A", {"method:ReportSystemInfo2", "nonstandard_port"})}))
+    out.append(("nz_without_indexing_split_mid_frame",
+                nz(NZ_DEFAULT_PORT, mk_nezha_client(("ReportSystemInfo", "ReportGeoIP"),
+                                                    mode="plain"), cuts=(10, 31, 60)),
+                {"RMM-023": ("A", {"method:ReportSystemInfo", "method:ReportGeoIP"})}))
+    out.append(("nz_ip_literal_authority",
+                nz(NZ_DEFAULT_PORT, mk_nezha_client(
+                    authority=("[%s]:8008" % s) if ":" in s else ("%s:8008" % s))),
+                {"RMM-023": ("A", {"cleartext_grpc"})}))
+    out.append(("nz_unlisted_method_still_the_service",
+                nz(NZ_DEFAULT_PORT, mk_nezha_client(("ReportSomethingNew",), secret="")),
+                {"RMM-023": ("A", {"method_unlisted"})}))
+
     return out
 
 
@@ -2957,6 +3856,24 @@ NEGATIVES = [
                                              mk_dns_query(name), proto="udp")])(_n, 46000 + 2 * _i))
     for _i, _n in enumerate(DATA_NEGATIVE_NAMES)
 ] + [
+    ("nz_other_grpc_service_on_8008",
+     lambda A: [mk_frame(A["client"], A["server"], 41020, NZ_DEFAULT_PORT,
+                         mk_nezha_client(("/helloworld.Greeter/SayHello",)))]),
+    ("nz_path_without_grpc",
+     lambda A: [mk_frame(A["client"], A["server"], 41021, NZ_DEFAULT_PORT,
+                         mk_nezha_client(grpc=False))]),
+    ("nz_mid_connection_without_preface",
+     lambda A: [mk_frame(A["client"], A["server"], 41022, NZ_DEFAULT_PORT,
+                         mk_nezha_client()[len(H2_PREFACE):])]),
+    ("nz_ordinary_h2c_web_request",
+     lambda A: [mk_frame(A["client"], A["server"], 41023, 80,
+                         H2_PREFACE + h2_frame(4, 0, 0) + h2_frame(1, 0x05, 1,
+                         HpackEncoder().encode([(":method", "GET"), (":scheme", "http"),
+                                                (":path", "/"), (":authority", "www.example.net")])))]),
+    ("nz_path_over_http1",
+     lambda A: [mk_frame(A["client"], A["server"], 41024, NZ_DEFAULT_PORT,
+                         mk_http("POST", NZ_SERVICE_PREFIX + "ReportSystemState",
+                                 {"Host": "nz.example.net", "Content-Type": "application/grpc"}))]),
     ("simplehelp_path_does_not_fire",
      lambda A: [mk_frame(A["client"], A["server"], 41016, 80,
                          mk_http("GET", "/tools/..%2F..%2Fserverconfig.xml",
@@ -3092,7 +4009,7 @@ def tier_data_codes(quiet=False):
     t.eq("the shipped file arms all thirteen", sorted(e.code for e in ents), sorted(DATA_CODES))
     t.check("RMM-099 is not a live code", "RMM-099" not in FINDING_CODES)
     t.check("RMM-099 is recorded as retired", "RMM-099" in RETIRED_CODES)
-    t.eq("next free code", NEXT_FREE_CODE, "RMM-023")
+    t.eq("next free code", NEXT_FREE_CODE, "RMM-024")
     t.check("every code has an allowlist key and a vendor",
             all(CODE_META.get(c, {}).get("key") and CODE_META[c].get("vendor")
                 for c in FINDING_CODES))
@@ -3387,6 +4304,18 @@ FUZZ_VECTORS = [
                                                     SC_PREAMBLE_MAGIC + b"\x00" * 21 + b"\xfd")),
     # three stacked VLAN tags (more than the two the parser skips)
     ("three VLAN tags", lambda A: mk_frame(V4["client"], V4["server"], 46614, 443, b"x", vlans=3)),
+    # h2c: a maximum-length frame header, an HPACK integer that never ends,
+    # a CONTINUATION flood, Huffman padding of a whole byte
+    ("h2 frame of 16 MB", lambda A: mk_frame(A["client"], A["server"], 46615, 8008,
+                                             H2_PREFACE + b"\xff\xff\xff\x01\x04\x00\x00\x00\x01")),
+    ("hpack endless integer", lambda A: mk_frame(A["client"], A["server"], 46616, 8008,
+                                                 H2_PREFACE + h2_frame(1, 0x04, 1, b"\xff" * 40))),
+    ("h2 CONTINUATION flood", lambda A: mk_frame(A["client"], A["server"], 46617, 8008,
+                                                 H2_PREFACE + h2_frame(1, 0, 1, b"\x82")
+                                                 + h2_frame(9, 0, 1, b"\x82" * 1000) * 20)),
+    ("hpack Huffman padding byte", lambda A: mk_frame(A["client"], A["server"], 46618, 8008,
+                                                      H2_PREFACE + h2_frame(1, 0x04, 1,
+                                                                            b"\x00\x81\xff\x81\xff"))),
 ]
 
 
@@ -3447,6 +4376,28 @@ def tier_fuzz(quiet=False, iterations=20000, seed=20261207):
             raised.setdefault("%s at %s:%d" % (type(exc).__name__, tb.name, tb.lineno), raw.hex())
             det = _det()
     t.eq("%d seeded mutations raise nothing" % iterations, sorted(raised), [])
+    # the pcapng reader on mutated files: read or refuse with ValueError, nothing else
+    import io
+    f4 = mk_frame("192.0.2.10", "198.51.100.7", 40000, 443, b"\x17\x03\x03\x00\x02ab")
+    f6 = mk_frame("2001:db8::10", "2001:db8:1::7", 40001, 443, b"\x17\x03\x03\x00\x02cd")
+    seed = mk_pcapng([("<", [(DLT_EN10MB, 9, 5)], [("epb", 0, 1, f4), ("raw", 0xBAD, b"c"),
+                                                   ("spb", f6)]),
+                      (">", [(DLT_LINUX_SLL, 0x85, None), (147, None, None)],
+                       [("pb", 0, 7, f6), ("epb", 1, 2, b"u")])])
+    other = []
+    for _n in range(iterations // 4):
+        blob = seed
+        for _k in range(rng.randint(1, 4)):
+            blob = bytes(_mutate(rng, blob))
+        try:
+            for _f in _read_pcapng(io.BytesIO(blob), "fuzz"):
+                pass
+        except ValueError:
+            pass
+        except Exception as exc:
+            other.append("%s: %s" % (type(exc).__name__, exc))
+    t.check("%d mutated pcapng files are read or refused with ValueError only%s"
+            % (iterations // 4, "" if not other else " - " + other[0]), not other)
     return t.done(quiet)
 
 
@@ -3707,6 +4658,72 @@ def tier_bite(quiet=False):
     t.eq("bite flow cap: with the cap the table stops at it", capped, 200)
     t.eq("bite flow cap: without it every flow stays forever", uncapped, 500)
 
+    # ================================================= RMM-023 Nezha bites
+    def nz_frames(**kw):
+        return [mk_frame(A["client"], A["server"], 46800, NZ_DEFAULT_PORT, mk_nezha_client(**kw))]
+
+    def nz_anns(frames):
+        det = _feed(_det(), frames)
+        f = [f for f in det.findings.values() if f.code == "RMM-023"]
+        return set(f[0].annotations) if f else None
+
+    # (k) the service path
+    frozen = nz_frames()                      # fixtures first, then the bite
+    saved = g["NZ_SERVICE_PREFIX"]
+    g["NZ_SERVICE_PREFIX"] = "/proto.SomethingElse/"
+    try:
+        bitten = nz_anns(frozen)
+    finally:
+        g["NZ_SERVICE_PREFIX"] = saved
+    t.check("bite nezha service path: RMM-023 goes silent", bitten is None)
+    t.check("bite nezha service path: restored", nz_anns(nz_frames()) is not None)
+
+    # (l) the gRPC gate taken out of the rule's own source
+    import inspect
+    import textwrap
+    src = textwrap.dedent(inspect.getsource(RmmWatch.rule_nezha))
+    import re
+    gate_re = re.compile(r'\n    if h\.get\(":method"\) != "POST".*?\n        return\n', re.S)
+    t.check("bite nezha gRPC gate: the gate is found in the rule's source",
+            len(gate_re.findall(src)) == 1)
+    ns = {}
+    exec(compile(gate_re.sub("\n", src, count=1), "<bite>", "exec"), g, ns)
+    saved_rule = RmmWatch.rule_nezha
+    RmmWatch.rule_nezha = ns["rule_nezha"]
+    try:
+        loud = nz_anns(nz_frames(grpc=False)) is not None
+    finally:
+        RmmWatch.rule_nezha = saved_rule
+    t.check("bite nezha gRPC gate: without it the non-gRPC negative fires", loud)
+    t.check("bite nezha gRPC gate: restored, the negative is silent",
+            nz_anns(nz_frames(grpc=False)) is None)
+
+    # (m) a decoder that never fills its dynamic table loses every later call
+    calls = ("ReportSystemState", "RequestTask", "IOStream")
+    saved_add = HpackDecoder._add
+    HpackDecoder._add = lambda self, name, value: None
+    try:
+        bitten = nz_anns(nz_frames(methods=calls))
+    finally:
+        HpackDecoder._add = saved_add
+    t.check("bite hpack dynamic table: the IOStream call is lost",
+            not bitten or "interactive_session" not in bitten)
+    t.check("bite hpack dynamic table: restored, IOStream is seen",
+            "interactive_session" in (nz_anns(nz_frames(methods=calls)) or set()))
+
+    # (n) two Huffman symbols swapped
+    saved_tab = dict(_HUFF_DECODE)
+    k_slash, k_p = (HPACK_HUFFMAN[ord("/")][1], HPACK_HUFFMAN[ord("/")][0]), \
+        (HPACK_HUFFMAN[ord("p")][1], HPACK_HUFFMAN[ord("p")][0])
+    _HUFF_DECODE[k_slash], _HUFF_DECODE[k_p] = ord("p"), ord("/")
+    try:
+        bitten = nz_anns(nz_frames())
+    finally:
+        _HUFF_DECODE.clear()
+        _HUFF_DECODE.update(saved_tab)
+    t.check("bite Huffman table: a swapped code stops the match", bitten is None)
+    t.check("bite Huffman table: restored", nz_anns(nz_frames()) is not None)
+
     # ================================================= RMM-010..022 bites
     g = globals()
     ents = shipped_vendors()
@@ -3918,8 +4935,18 @@ def tier_readme(path="README.md", quiet=False):
         hit = [ln for ln in rows if row_label in ln]
         t.check("README's state table gives %s as %s" % (row_label, "{:,}".format(value)),
                 len(hit) == 1 and "{:,}".format(value) in hit[0].split("|")[2])
+    hit = [ln for ln in rows if "followed h2c connections" in ln]
+    t.check("README's state table gives the h2c cap as %s" % "{:,}".format(H2_FLOW_CAP),
+            len(hit) == 1 and "{:,}".format(H2_FLOW_CAP) in hit[0].split("|")[2])
+    t.check("README names RMM-023's service path", "`%s<method>`" % NZ_SERVICE_PREFIX in text)
+    t.check("README names RMM-023's default port", "default %d" % NZ_DEFAULT_PORT in text)
+    t.check("README has a gate row for G9", any(ln.startswith("| **G9** |") for ln in rows))
+    t.check("README carries RMM-023's annotations",
+            all("`%s`" % a in text for a in ("cleartext_grpc", "interactive_session",
+                                              "agent_secret_in_clear", "method_unlisted")))
     for tier in ("self-test", "conformance", "v6-parity", "data-codes", "soak", "fuzz",
-                 "bite", "xcheck", "rd-oracle", "lab", "corpus", "readme-verifier"):
+                 "bite", "xcheck", "rd-oracle", "lab", "nezha-oracle", "corpus",
+                 "readme-verifier"):
         t.check("README's tier table has a row for %s" % tier,
                 any(ln.startswith("| %s |" % tier) for ln in rows))
     t.check("README names both window states",
@@ -3927,7 +4954,8 @@ def tier_readme(path="README.md", quiet=False):
     t.check("README documents the errors block of the per-frame guard",
             "`errors`" in text and "per-frame guard" in text)
     t.check("README says sessions count sightings", "sightings" in text)
-    t.check("README states the pcapng limit", "pcapng" in text and "editcap" in text)
+    t.check("README says pcapng is read natively", "## Reading pcapng" in text
+            and "PCAPNG_SHB" in globals() and "if_tsresol" in text)
 
     t.check("README answers the dual-stack question",
             "dual stack" in text.lower() or "dual-stack" in text.lower())

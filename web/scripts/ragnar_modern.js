@@ -12849,12 +12849,15 @@ const _RMM_ANN_LABEL = {
     agent_ws_upgrade: 'agent WebSocket', agent_download: 'agent download', vendor_bin_path: 'vendor /Bin/ path',
     preamble_333: '333-byte relay preamble', cleartext_http: 'plain HTTP', fakeurl_path: 'fakeurl.htm path',
     vendor_geo_beacon: 'vendor geolocation beacon', nmap_variant_frame: 'nmap-variant frame', offport_decode: 'off-port decode',
+    cleartext_grpc: 'cleartext gRPC (h2c)', interactive_session: 'web terminal or file session',
+    agent_secret_in_clear: 'agent secret sent in the clear', method_unlisted: 'unlisted Nezha method',
 };
 function _rmmAnn(list) {
     return (list || []).map(a => {
         if (a.startsWith('oneof:')) return 'RustDesk ' + a.slice(6).replace(/_/g, ' ');
         if (a.startsWith('magic:')) return a.slice(6) + ' frame';
         if (a.startsWith('path:')) return a.slice(5);
+        if (a.startsWith('method:')) return 'gRPC ' + a.slice(7);
         return _RMM_ANN_LABEL[a] || a.replace(/_/g, ' ');
     });
 }
@@ -12955,7 +12958,9 @@ async function runRmmWatch() {
             d.findings.forEach(f => {
                 const rogue = f.session_class === 'A';
                 const where = rogue ? '<span class="text-red-300">rogue destination</span>' : '<span class="text-amber-300">vendor cloud</span>';
-                let server = f.server_name || f.server_addr || '—';
+                // an IPv6 address alone is bracketed, so the port cannot read as part of it
+                const v6 = (a) => (a && a.includes(':')) ? `[${a}]` : a;
+                let server = f.server_name || v6(f.server_addr) || '—';
                 if (f.server_name && f.server_addr && f.server_name !== f.server_addr) server = `${f.server_name} (${f.server_addr})`;
                 const port = f.port ? ':' + f.port : '';
                 const anns = (f.window === 'closed' ? ['earlier 24 h window'] : []).concat(_rmmAnn(f.annotations)).join(' · ');
@@ -13416,7 +13421,7 @@ async function runRoutingSelftest() {
             : 'Scapy: <span class="text-amber-300">not installed</span> — end-to-end leg skipped';
         if (instBtn) instBtn.classList.toggle('hidden', !!d.scapy_available);
 
-        const names = { igmp: 'IGMP Watch', ipv6: 'IPv6 First-Hop Watch', ndp: 'NDP Watch (IPv6 neighbor spoofing)', raguard: 'IPv6 RA Guard', ntp: 'NTP Watch', icmp: 'ICMP Watch', snmp: 'SNMP Watch', cert: 'Cert Watch', tls: 'TLS Watch (passive JA4/QUIC)', stp: 'STP/BPDU Watch (spanning tree)', smb: 'SMB Watch (SMBv1 + poisoning + Kerberos downgrade)', relay: 'Relay/Coercion Watch (NTLM relay)', ldap: 'LDAP Watch (Active Directory / JNDI delivery)', ssh: 'SSH Watch (regreSSHion / Terrapin)', telnet: 'Telnet Watch (CVE-2026-24061 / 32746)', ftp: 'FTP Watch (ProFTPD mod_copy / quoted verb)', smtp: 'SMTP Watch (Exim expansion / SNI / AUTH b64)', http: 'HTTP Watch (smuggling / HTTP.sys / cleartext creds / attack-shaped requests / Exchange + SharePoint / Log4Shell + Text4Shell / Struts / SOAP / Brotli / h2c-gRPC)', rmm: 'RMM Watch (rogue remote-access tools: ScreenConnect / NetSupport / RustDesk / AnyDesk / TeamViewer / Quick Assist …)', ble: 'BLE Watch (Bluetooth LE clone/spoof/MITM)', dtp: 'DTP Watch (VLAN hopping)', cdp: 'CDP Watch (Cisco Discovery leak/flood)', lldp: 'LLDP Watch (802.1AB malformed TLV / CVE screening)', oam: 'OAM Watch (802.3ah Link OAM loopback / flag forgery)', cfm: 'CFM Watch (802.1ag / Y.1731 service OAM)', vtp: 'VTP Watch (VTP bomb / VLAN-DB wipe)', eigrp: 'EIGRP Watch (Cisco IGP)', isis: 'IS-IS Watch (IGP)', fhrp: 'FHRP Watch (HSRP/VRRP/GLBP/CARP)', ospf: 'OSPF Scanner', bgp: 'BGP Path Watch',
+        const names = { igmp: 'IGMP Watch', ipv6: 'IPv6 First-Hop Watch', ndp: 'NDP Watch (IPv6 neighbor spoofing)', raguard: 'IPv6 RA Guard', ntp: 'NTP Watch', icmp: 'ICMP Watch', snmp: 'SNMP Watch', cert: 'Cert Watch', tls: 'TLS Watch (passive JA4/QUIC)', stp: 'STP/BPDU Watch (spanning tree)', smb: 'SMB Watch (SMBv1 + poisoning + Kerberos downgrade)', relay: 'Relay/Coercion Watch (NTLM relay)', ldap: 'LDAP Watch (Active Directory / JNDI delivery)', ssh: 'SSH Watch (regreSSHion / Terrapin)', telnet: 'Telnet Watch (CVE-2026-24061 / 32746)', ftp: 'FTP Watch (ProFTPD mod_copy / quoted verb)', smtp: 'SMTP Watch (Exim expansion / SNI / AUTH b64)', http: 'HTTP Watch (smuggling / HTTP.sys / cleartext creds / attack-shaped requests / Exchange + SharePoint / Log4Shell + Text4Shell / Struts / SOAP / Brotli / h2c-gRPC)', rmm: 'RMM Watch (rogue remote-access tools: ScreenConnect / NetSupport / RustDesk / AnyDesk / TeamViewer / Nezha / Quick Assist …)', ble: 'BLE Watch (Bluetooth LE clone/spoof/MITM)', dtp: 'DTP Watch (VLAN hopping)', cdp: 'CDP Watch (Cisco Discovery leak/flood)', lldp: 'LLDP Watch (802.1AB malformed TLV / CVE screening)', oam: 'OAM Watch (802.3ah Link OAM loopback / flag forgery)', cfm: 'CFM Watch (802.1ag / Y.1731 service OAM)', vtp: 'VTP Watch (VTP bomb / VLAN-DB wipe)', eigrp: 'EIGRP Watch (Cisco IGP)', isis: 'IS-IS Watch (IGP)', fhrp: 'FHRP Watch (HSRP/VRRP/GLBP/CARP)', ospf: 'OSPF Scanner', bgp: 'BGP Path Watch',
                         arp: 'ARP Poisoning (incl. HSRP/VRRP virtual-MAC awareness)', dns: 'DNS Doctor (poison parser / anchors / ASN)',
                         mac: 'MAC Watch (spoof / vendor-OUI / randomization / HSRP-VRRP virtual-MAC)', dhcp: 'DHCP Guardian (rogue server / starvation / TunnelVision / DynoRoot / Shellshock)',
                         lacp: 'LACP Watch (802.1AX LAG-hijack / flapping)', rpc: 'RPC/NetLogon Watch (Zerologon / DCSync / WinRM)',
