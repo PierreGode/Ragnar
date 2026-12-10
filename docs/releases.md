@@ -14,6 +14,17 @@
 - **New test** `tests/test_display_picker_names.py`: both pages list the same screens, with the same names, in the same order, and the field is called Display Type. Putting back the old "ST7735S TFT" or "EPD Type" makes it fail.
 - **Docs:** [nettools.md › Field-test pad](nettools.md#field-test-pad-144-lcd-hat--joystick), [INSTALL.md](INSTALL.md), [hardware-gen2.md](hardware-gen2.md), [DISPLAY_CONTROLS.md](DISPLAY_CONTROLS.md), [knowledgebase.md](knowledgebase.md), [M5StackCardputerZero.md](M5StackCardputerZero.md), [ups-hat.md](ups-hat.md), [hg-hat.md](hg-hat.md), [ragnar-os.md](ragnar-os.md), [README (root)](../README.md)
 
+#### fix(network): Clear button for the Discovered Hosts list
+*branch `fix/clear-discovered-hosts`*
+
+- **Network → Hosts → Discovered Hosts** has a **Clear** button beside the host count. Moving from one client site to the next on the same network (wired Ethernet is filed under one shared `LAN` network) kept the previous site's hosts and IPs in the table; Clear empties it after a confirm prompt.
+  - Deletes every row of the viewed network's hosts table, with each host's scan history.
+  - On the network Ragnar is attached to, it also empties the ARP cache and resets the live presence monitor, so the next ARP sweep (about a minute) brings back only the hosts on the current network.
+  - Every open browser refreshes its table. Credentials, loot and scan reports are kept; the Assets sub-tab reads the same table, so it refills with the next scan and keeps its tags and event history.
+- New endpoint `POST /api/network/hosts/clear` (honours `?network=<slug>` like `/api/network/stable`), `DatabaseManager.clear_all_hosts()`, `HostPresenceMonitor.forget_all()`. Tooltip translated (de/es/fr).
+- **Validation:** 7 new tests (`tests/test_clear_discovered_hosts.py`: DB clear + scan-history cascade, presence reset, the endpoint end to end through Flask's test client against `/api/network/stable`, GET clears nothing, DB failure leaves the caches alone). Both mutations (skip the ARP-cache reset; skip the DELETE) are caught. Rendered in Chromium at 1280 px and 390 px: the button sits beside the count, wraps under the title on a phone, and the click empties the table.
+- **Docs:** [scanning-and-attacks.md › Clearing the Discovered Hosts list](scanning-and-attacks.md#clearing-the-discovered-hosts-list), [README (root)](../README.md)
+
 #### feat(net): HTTP Watch v21 — IIS tier: NemesIIS and IIS2Bleed
 *branch `feature/http-watch-v21`*
 
