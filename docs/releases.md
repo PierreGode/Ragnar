@@ -2,6 +2,27 @@
 
 ## Releases
 
+### 2026-12-10
+
+#### feat(net): HTTP Watch v21 — IIS tier: NemesIIS and IIS2Bleed
+*branch `feature/http-watch-v21`*
+
+- **HTTP Watch v21** (engine re-vendored, 80 → 82 codes, both in tier B).
+  - **HTTP-023 NemesIIS** (`CVE-2026-142748`, CVSS 9.8, now on CISA KEV): an ASP.NET runtime-compilation flaw in .NET Framework 3.5 and 4.6.2–4.8.1. It fires on a request target holding a cookieless session token and a path segment of three or more dots: high as the traversal probe, critical with a non-ASCII VB quote or line break as well (the compile breakout). Never on one of those alone. The token grammar and the breakout characters are ported from `System.Web`'s and Roslyn's own source. The decoded target is logged to 256 bytes only.
+  - **HTTP-024 IIS2Bleed** (`CVE-2026-145705`, CVSS 7.5, critical): a server's range response that ends before it starts, in its `Content-Range` header or in any part of a multi-range answer. That is the HTTP.sys memory leak itself, not an attempt, and the leaked memory can hold the site's `machineKey`. It names the CVE over cleartext HTTP/2 (h2c); the same broken range over HTTP/1.1 is reported with no CVE. Only part headers are read; the leaked bytes are never kept.
+- **Ragnar:**
+  - Findings that differ in their CVE list now get their own row, so an h2c IIS2Bleed leak and an HTTP/1.1 broken range from the same server are never merged under one attribution. The NemesIIS probe and breakout keep separate rows too.
+  - CISA added NemesIIS to KEV in catalog 2026.12.09, a day after the engine's catalog was checked. A finding now counts as KEV when either the engine or Ragnar's own KEV snapshot (`scripts/cisa_kev.json`) says so. This also corrects Shellshock's CVE-2014-6278, which the engine marks not KEV but CISA lists.
+  - The card adds an IIS summary (`iis` in the result) and a line per finding saying which stage or transport it is.
+  - The card now brackets IPv6 server addresses (`[::1]:8888`), and shows a request target's non-ASCII characters as code points (`[U+2028]`), so attacker-chosen invisible or direction-changing characters can't hide.
+- CVE index 558 / 451 → **560 / 453**; KEV-detected 71 → 72 (catalog 2026.12.09). Docs: CREDITS self-test count corrected to 63 suites.
+- **Validation:**
+  - **Drop tiers:** self-test 4255/4255, conformance 1225/1225, dual-stack parity 976/976, cross-check 1692/1692 (21 oracles skipped, their toolchains are not on this box), README verifier 1085/1089 (the misses are the README's own self-test and conformance counts, which this freeze outgrew, and its cross-check leg, which needs root for the oracles and ran without). The drop's bite (443 mutations, about 2 hours here) was still running when this was opened, with 94 of 94 caught so far; its final result comes with the next release, or as a patch release if anything escapes.
+  - **The two pinned IIS sources** match upstream byte for byte (Roslyn `232cbff`, referencesource `ec9fa9a`). The cross-check's System.Uri test needs Mono, which is not here, so it was run against .NET 8's System.Uri instead: 7/7.
+  - **Ragnar:** the adapter suite went from 182 to 197 scenarios, and 12 of 12 mutations (5 in Ragnar's code, 7 in the engine) were caught by the scenario aimed at each. Detector Self-Test: all 63 suites pass (DNS Doctor's `asn_set drops unknown` needed a re-run; that is the known open `dig` timeout bug). pytest: 2,173 passed. The two failures that main also has are unchanged, and `test_pi_camera`'s MJPEG test is flaky under load (1 failure in 5 runs while the bite loaded the CPU; nothing camera-related changed).
+  - **Live:** real `tcpdump` on loopback with real `curl` as the client against a stand-in server (h2c and HTTP/1.1, IPv4 and IPv6), analysed through Ragnar's own capture and route. All six expected findings, NemesIIS flagged KEV, and the leaked bytes absent from the result. The route on `wlan0` after a restart.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CREDITS.md](CREDITS.md), [CVE.md](CVE.md)
+
 ### 2026-12-09
 
 #### feat(net): RMM Watch v5 — Nezha (RMM-023), validated against the real agent

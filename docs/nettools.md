@@ -781,7 +781,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v20). **80 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v21). **82 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -808,6 +808,46 @@ name-matched field) or `posture`:
   malformation was never published and `EnableTrailerSupport` is invisible from a tap). An attempt
   against a patched server is still reported: the attempt is the event. RPC Watch co-detects the
   Accept-Encoding shape on WinRM.
+- **Tier B — IIS: NemesIIS and IIS2Bleed** (*v21*; `HTTP-023` in ASP.NET above the driver,
+  `HTTP-024` in HTTP.sys itself).
+  - `HTTP-023` — **NemesIIS** (`CVE-2026-142748`, CVSS 9.8, CWE-94; CISA KEV since catalog
+    2026.12.09, a day after the engine's catalog was checked, so Ragnar also reads KEV status from
+    its own snapshot `scripts/cisa_kev.json`): an ASP.NET
+    runtime-compilation flaw in .NET Framework 3.5 and 4.6.2–4.8.1 (ASP.NET Core and .NET 5+ are not
+    affected; fixed 8 December 2026). A stock IIS site with the default handlers is enough. The rule
+    reads three ingredients from the request target — path and query together, percent-decoded
+    **once** as UTF-8, `%uNNNN` accepted, `\` folded to `/`, dot segments deliberately **not**
+    resolved (resolving them would delete the very token it keys on) — and needs two of them: (B) a
+    valid **cookieless session token** segment (`/(S(…))/`, a loop-for-loop port of `System.Web`'s
+    `CookielessHelper.IsValidHeader`) and (C) a segment of **three or more dots** and nothing else is
+    the traversal stage (**high**); (A) a **non-ASCII VB quote or line break** as well (U+201C,
+    U+201D, U+FF02, U+0085, U+2028, U+2029 — the sets Roslyn's `CharacterInfo.vb` defines) is the
+    **compile breakout** (**critical**). Never on one alone: curly quotes are pasted search text, real
+    cookieless sites send the token all day, and a dots-only segment alone is scanner noise. A
+    doubly-encoded `%252E%252E%252E` stays literal, and the fullwidth dot U+FF0E is not a dot. The
+    traversal probe and the breakout get separate dedup slots in the engine and separate rows in
+    Ragnar, so the probe that comes first never hides the breakout. Annotations, none of which gate:
+    the breakout code points, the token's identifier letters and `dynamic_compile_target` (`.aspx`,
+    `.asmx`, `.ashx`, `.asax`). The decoded target is logged to **256 bytes and no further** — past
+    the traversal it is the injected VB source.
+  - `HTTP-024` — **IIS2Bleed** (`CVE-2026-145705`, CVSS 7.5, CWE-125; not on KEV; critical, because
+    researchers chain the leaked `machineKey` to code execution): a `206` whose byte range **ends
+    before it starts**, in its `Content-Range` header or in the part headers of a
+    `multipart/byteranges` answer. RFC 9110 forbids it outright, so this is not an attempt — it is
+    the server sending memory from past the file. It is the only rule that reads a response body, and
+    it reads nothing but part headers: a bounded streaming scanner (at most one partial delimiter or
+    1 KiB of one part's headers between frames, 64 parts per response) that never keeps or logs a body
+    byte, created only for a `206` of type `multipart/byteranges`. It names the CVE over **h2c**
+    (HTTP.sys cleartext HTTP/2, which must be switched on; HTTP/3 and HTTP/2 over TLS are out of view
+    without an offload tap). The same broken range over **HTTP/1.1** — not this CVE's path — is
+    reported under the same code with **no CVE**, and Ragnar keeps that row apart from an h2c row for
+    the same server, so the attribution is never merged. On HTTP/1.1 the response is read as one
+    message, so a broken part more than about 64 KiB into a response that arrives in many segments is
+    missed; h2c is scanned frame by frame and has no such limit. An unsatisfied range (`bytes
+    */5000` with `416`), a non-bytes unit or an unparseable value is left alone. Annotations, none of
+    which gate: `part_past_eof`, `request_ranges` (the h2c request asked for two or more ranges) and
+    `shortname_probe_recent` (the same client asked for an 8.3 short name such as `WEB~1.CON` in the
+    previous 10 minutes — on its own that is scanner noise and never a finding).
 - **Tier C — posture** (`HTTP-040..047`): HTTP Basic, form passwords, credential cookies, the
   **FS S3150-8T2F** username / password / `GSESSIONID` cookie (`CVE-2025-25613` — firmware version
   is not on the wire, so it says *verify this device*), userinfo / query-string credentials, TRACE,
@@ -1205,13 +1245,14 @@ standard ports.
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
 AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, cPanel session injection or a
 control byte in a Basic credential, reopened Drupal installer, ScreenConnect SetupWizard bypass,
-Brotli or h2c / gRPC finding) ·
+NemesIIS request, a range response leaking memory (IIS2Bleed), Brotli or h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, or ConnectWise Automate agents talking to their server over HTTP, with no
 attack request seen) · `anomaly` (warn posture) · `observed`
 (info only — h2c in use, TRACE, bare LF) · `clean` · `no-traffic`. The same finding on the same
-client → server pair is folded into one row with a count; a different severity, a ProxyLogon write
-stage and an Automate code download each keep their own row. HTTP Watch runs in the **Network Integrity**
+client → server pair is folded into one row with a count; a different severity, a different CVE
+list (IIS2Bleed over h2c versus HTTP/1.1), a ProxyLogon write stage and an Automate code download each
+keep their own row. HTTP Watch runs in the **Network Integrity**
 rotation, and its HIGH / CRITICAL findings stream to **Watchtower** (`/var/log/ragnar/http_watch.jsonl`).
 The engine also states its considered-and-rejected CVEs (`DEFERRED_CVES`) — no wire artifact, below
 the 6.5 bar, a local-API defect, host configuration rather than wire bytes (the PHP
@@ -1261,7 +1302,15 @@ and POST on separate rows; an Automate check-in latched per pair, its code downl
 row, endpoint labels and near-misses; the same-server link; the ScreenConnect default port), with
 pcap legs for an Automate check-in, version and PE download followed by a SetupWizard GET and POST on
 8040 against the same server over IPv4, and a check-in and MSI download over IPv6 behind a Hop-by-Hop
-header.
+header. v21 adds IIS cases (the NemesIIS traversal high and breakout critical with the decoded target
+cut at 256 bytes; curly quotes alone, no token, a real cookieless request, fullwidth dots, `..` and a
+doubly-encoded dot run silent; IPv6; probe and breakout on separate rows; IIS2Bleed over h2c in a
+multi-range answer whose part headers straddle DATA frames, naming its CVE with the leaked bytes never
+in the finding; HTTP/1.1 with no CVE; a correct range, a one-byte range, a `416` and a `200` silent;
+IPv6; the h2c and HTTP/1.1 findings for one server on separate rows; the short-name note that never
+fires alone), with pcap legs for the NemesIIS probe and breakout over IPv4 and the breakout over IPv6
+behind a Hop-by-Hop header, and IIS2Bleed over h2c split across three TCP segments plus HTTP/1.1 from
+the same server over IPv4, and over h2c on IPv6 behind a Hop-by-Hop header.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1279,7 +1328,9 @@ header.
   ProxyLogon web-shell write stage; the engine reports a repeat on one client → server pair at most
   once per 5 minutes) and `connectwise` — `automate_server_count` and `automate_servers` (each server
   seen serving Automate agents in cleartext, with any version it stated), `code_fetch` (agent code
-  downloads over plain HTTP) and `requests_folded` (agent requests folded into the 24-hour latch)
+  downloads over plain HTTP) and `requests_folded` (agent requests folded into the 24-hour latch),
+  and `iis` — `compile_breakout` / `traversal` (NemesIIS findings by stage), `range_leak` (IIS2Bleed
+  over h2c) and `range_defect_http1` (the same broken range over HTTP/1.1, no CVE)
 
 ### RMM Watch
 A **passive** detector for remote-access and RMM tools that nobody sanctioned —

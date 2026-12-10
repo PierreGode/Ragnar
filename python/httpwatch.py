@@ -109,6 +109,16 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
         _f("HTTP-022", "cve_2022_21907_request_trailers", "B", WARN, POSTURE,
            "Chunked request carrying trailer fields toward an http.sys host",
            ["CVE-2022-21907"]),
+        _f("HTTP-023", "nemesiis_cookieless_compile_breakout", "B",
+           CRITICAL, EXACT,
+           "ASP.NET cookieless token followed by a dots-only segment - the "
+           "NemesIIS runtime-compilation breakout (High without a VB "
+           "breakout character)",
+           ["CVE-2026-142748"]),
+        _f("HTTP-024", "httpsys_multirange_overread", "B", CRITICAL, EXACT,
+           "Byte-range response whose last-pos precedes its first-pos - the "
+           "IIS2Bleed HTTP.sys out-of-bounds read on the wire",
+           ["CVE-2026-145705"]),
         # ---- Tier C: posture ---------------------------------------------
         _f("HTTP-040", "basic_auth_cleartext", "C", HIGH, EXACT,
            "HTTP Basic credentials sent over cleartext HTTP"),
@@ -619,6 +629,44 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "and 7.1.4/7.1.5 with it). No CVSS vector was published. "
                 "HTTP-122 reports the attempt, which is all the wire shows - "
                 "winning the race is not visible.",
+    },
+    "CVE-2026-142748": {
+        "score": 9.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": False,
+        "cwe": "CWE-94",
+        "note": "NemesIIS. ASP.NET classic runtime-compilation code "
+                "injection on .NET Framework 3.5 and 4.6.2-4.8.1; ASP.NET "
+                "Core and .NET 5+ are NOT affected. A stock IIS site with "
+                "the default ASP.NET handlers is enough - no application "
+                "code is needed. Fixed 2026-12-08. Metadata confirmed "
+                "against NVD on 2026-12-09 (published 2026-12-08T18:23:30, "
+                "vulnStatus 'Awaiting Analysis', CVSS from "
+                "secure@microsoft.com as Primary). MSRC's record at rev 1 "
+                "says 'Exploitation More Likely' with publiclyDisclosed=No "
+                "and exploited=No, which PREDATES the public PoC and the "
+                "in-the-wild reports and has not been revised - so the "
+                "record understates it and is not the ground for anything "
+                "here. Not in CISA's KEV catalog as of catalogVersion "
+                "2026.12.08 (direct read, 2026-12-09). HTTP-023 keys on the "
+                "three structural ingredients, never on injected source.",
+    },
+    "CVE-2026-145705": {
+        "score": 7.5,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "kev": False,
+        "cwe": "CWE-125",
+        "note": "IIS2Bleed. An HTTP.sys out-of-bounds read in multi-range "
+                "replies over HTTP/2 and HTTP/3; HTTP/1.1 is unaffected. "
+                "Researchers chain the leaked machineKey to RCE, which is "
+                "why HTTP-024 is Critical although the CVE scores 7.5: the "
+                "finding is the leak itself on the wire, not an attempt. "
+                "Fixed 2026-12-08. Metadata confirmed against NVD on "
+                "2026-12-09 (published 2026-12-08T18:24:07, CWE-125, "
+                "secure@microsoft.com Primary). Not in CISA's KEV catalog "
+                "as of catalogVersion 2026.12.08 (direct read, 2026-12-09). "
+                "Visible leg is h2c only: HTTP/3 is QUIC and always out, "
+                "and h2 over TLS needs an offload vantage.",
     },
     "CVE-2024-1709": {
         "score": 10.0,
@@ -2326,13 +2374,23 @@ class Finding:
 def make_finding(code: str, evidence: Optional[Dict[str, Any]] = None,
                  severity: Optional[str] = None,
                  confidence: Optional[str] = None,
-                 flow: Optional[str] = None) -> Finding:
+                 flow: Optional[str] = None,
+                 cves: Optional[Sequence[str]] = None) -> Finding:
+    """Build a finding from the registry, overriding only what is passed.
+
+    `cves` exists for one honest case: a rule whose structural invariant
+    also holds on a protocol the CVE does not cover. HTTP-024 is that
+    case - the same malformed Content-Range on HTTP/1.1 is a real defect
+    worth reporting, but HTTP/1.1 is not CVE-2026-145705's path, so the
+    finding goes out with no CVE attribution rather than a wrong one.
+    Passing an empty sequence means exactly that: no attribution.
+    """
     d = FINDING_REGISTRY[code]
     return Finding(code=d.code, name=d.name, tier=d.tier,
                    severity=severity or d.severity,
                    confidence=confidence or d.confidence,
                    summary=d.summary, evidence=evidence or {},
-                   cves=d.cves, flow=flow)
+                   cves=d.cves if cves is None else tuple(cves), flow=flow)
 
 
 # ---------------------------------------------------------------------------
@@ -2389,6 +2447,12 @@ PHP_DEDUP_WINDOW = 300.0             # one HTTP-048 per server:port per 5 min
 # internet-facing tap sees scanners hammer them continuously; one alert per
 # probe would bury everything else. The count of what was suppressed rides
 # on the next finding after the window rolls.
+# Codes whose severity is decided by the request itself, and which
+# therefore take one attack-dedup slot per severity: a critical finding
+# must never be rate-limited away by an earlier high one for the same code
+# from the same client. Both members were found by the sealed lab.
+SEVERITY_SPLIT_CODES = frozenset({"HTTP-023", "HTTP-129"})
+
 ATTACK_DEDUP_WINDOW = 300.0
 ATTACK_CODES = frozenset({
     "HTTP-080", "HTTP-081", "HTTP-082", "HTTP-083",
@@ -2404,6 +2468,11 @@ ATTACK_CODES = frozenset({
     # (client, server) latch with a request count, because agents check in
     # constantly and the attack_dedup window is far shorter.
     "HTTP-129",
+    # Y1: a crafted request target, so attack-class and rate-limited like
+    # one. HTTP-024 is deliberately NOT here: it reports a server's own
+    # malformed response - the leak itself, not an attempt - and one
+    # response per stream is already bounded.
+    "HTTP-023",
 })
 
 # Codes whose claim is about the server, not the request. Rate-limited per
@@ -4206,6 +4275,483 @@ def canonical_uri_path(value: bytes) -> Optional[bytes]:
     if not v.startswith(b"/"):
         v = b"/" + v
     return remove_dot_segments(pct_decode(v))
+
+
+# ---------------------------------------------------------------------------
+# IIS / HTTP.sys tier additions (HTTP-023 / HTTP-024)
+# ---------------------------------------------------------------------------
+# Preflight Y, built the day the write-ups landed. Both CVEs were published
+# 2026-12-08 and neither is in CISA's KEV catalog (direct read of
+# catalogVersion 2026.12.08, 1815 entries, on 2026-12-09).
+#
+# HTTP-023 NemesIIS (CVE-2026-142748, 9.8, CWE-94) is ASP.NET classic
+# runtime-compilation code injection reached through the request target on a
+# stock IIS site. Nothing but the target carries it.
+#
+# HTTP-024 IIS2Bleed (CVE-2026-145705, 7.5, CWE-125) is an HTTP.sys
+# out-of-bounds read in multi-range replies. It is the only rule in this
+# module that reads a RESPONSE body, and it reads nothing but part headers.
+
+# --- (A) VB breakout characters -------------------------------------------
+# Ported from dotnet/roslyn, src/Compilers/VisualBasic/Portable/Scanner/
+# CharacterInfo.vb @232cbff: IsDoubleQuote and IsNewLine. The constants are
+# the oracle's own (s_fullwidth = 0xFF00 - 0x0020, so FULLWIDTH_QUOTATION_
+# MARK is U+FF02), and the xcheck tier asserts these sets still equal the
+# oracle's at that pinned commit.
+#
+# Only the NON-ASCII members are used. ASCII quote, CR and LF never reach
+# the compile step - they are stopped before it and are already HTTP.sys and
+# control-byte territory, covered by the Tier A and B rules.
+#
+# Scoped limit, stated once: .NET Framework's ASP.NET compiles with the
+# Framework's own vbc, not Roslyn. Roslyn mirrors legacy VB lexing (its own
+# comment cites VS 170991) and Framework vbc cannot run in this sandbox, so
+# the set is the ORACLE'S, and the rule is a superset by design.
+VB_DOUBLE_QUOTE_NONASCII = frozenset("“”＂")
+VB_NEWLINE_NONASCII = frozenset("\u0085  ")
+VB_BREAKOUT_NONASCII = VB_DOUBLE_QUOTE_NONASCII | VB_NEWLINE_NONASCII
+
+# Roslyn's full predicates, ASCII included, for the conformance tier only.
+VB_DOUBLE_QUOTE_ALL = VB_DOUBLE_QUOTE_NONASCII | frozenset('"')
+VB_NEWLINE_ALL = VB_NEWLINE_NONASCII | frozenset("\r\n")
+
+NEMESIIS_COMPILE_SUFFIXES = (b".aspx", b".asmx", b".ashx", b".asax")
+_IIS_UNICODE_ESCAPE = re.compile(rb"%u([0-9A-Fa-f]{4})")
+# (C) three or more dots and nothing else. Two dots is an ordinary parent
+# reference and must not count; the fullwidth dot U+FF0E is not a dot here.
+_MULTIDOT_RE = re.compile(rb"^\.{3,}$")
+# Delimiters for (C). A dots-only run is a breakout wherever it sits, and
+# the write-up has HTTP.sys seeing the traversal inside the QUERY portion,
+# so the query's own separators delimit segments too.
+_IIS_SEGMENT_DELIMS = rb"[/?&=;]"
+
+
+def vb_is_double_quote(ch: str) -> bool:
+    """Roslyn CharacterInfo.IsDoubleQuote, ported."""
+    return ch in VB_DOUBLE_QUOTE_ALL
+
+
+def vb_is_new_line(ch: str) -> bool:
+    """Roslyn CharacterInfo.IsNewLine, ported."""
+    return ch in VB_NEWLINE_ALL
+
+
+def cookieless_is_valid_header(inner: bytes) -> bool:
+    """A port of System.Web CookielessHelper.IsValidHeader.
+
+    From microsoft/referencesource, System.Web/Security/CookielessHelper.cs
+    @ec9fa9a, called by RemoveCookielessValuesFromPath as
+    IsValidHeader(path, startPos + 2, endPos) where the path holds
+    '/(' + inner + ')/'. `inner` here is exactly that validated region.
+
+    Ported structurally rather than as a regex, loop for loop: minimum
+    length 3 ("X()"), then each iteration consumes one "A(XXXX)" group - a
+    capital letter, a '(', then a scan to the closing ')' that no '/' may
+    appear in - and every character must be consumed.
+
+    Scoped limit, stated once: the token strip in the attack path is the
+    native aspnet_filter ISAPI filter, which is closed and cannot be read.
+    The managed helper is the published grammar, and the rule accepts it as
+    a superset.
+    """
+    start, end = 0, len(inner)
+    if end - start < 3:
+        return False
+    while start <= end - 3:
+        c = inner[start]
+        if c < 0x41 or c > 0x5A:          # 'A'..'Z', capital letter
+            return False
+        if inner[start + 1] != 0x28:      # '('
+            return False
+        start += 2
+        found = False
+        while start < end:
+            if inner[start] == 0x29:      # ')'
+                start += 1
+                found = True
+                break
+            if inner[start] == 0x2F:      # '/', never inside the token
+                return False
+            start += 1
+        if not found:
+            return False
+    return start >= end
+
+
+def cookieless_token_groups(inner: bytes) -> List[str]:
+    """The identifier letters of a valid token, for the annotation."""
+    out: List[str] = []
+    i = 0
+    while i < len(inner) - 1:
+        if 0x41 <= inner[i] <= 0x5A and inner[i + 1] == 0x28:
+            out.append(chr(inner[i]))
+            j = inner.find(b")", i + 2)
+            if j < 0:
+                break
+            i = j + 1
+        else:
+            break
+    return out
+
+
+def iis_unicode_decode(value: bytes) -> bytes:
+    """Resolve IIS %uNNNN escapes to UTF-8.
+
+    A superset: HTTP.sys rejects this form by default, but older and
+    legacy-configured sites accept it, and accepting it here can only
+    catch an attempt that would otherwise have been missed.
+    """
+    if b"%u" not in value and b"%U" not in value:
+        return value
+
+    def sub(m: "re.Match") -> bytes:
+        cp = int(m.group(1), 16)
+        try:
+            return chr(cp).encode("utf-8")
+        except (ValueError, UnicodeEncodeError):
+            return m.group(0)
+
+    return _IIS_UNICODE_ESCAPE.sub(sub, value)
+
+
+def iis_decode_target(target: Optional[bytes]) -> Optional[Dict[str, Any]]:
+    """Decode a request target the way IIS would, as a superset.
+
+    The WHOLE target, path and query together: the published analysis has
+    HTTP.sys seeing the traversal inside the query portion, so stopping at
+    '?' would miss it. Percent-decoding runs ONCE, as UTF-8, so a
+    doubly-encoded escape stays literal. '\\' folds to '/' for splitting.
+    """
+    if target is None:
+        return None
+    raw = target.strip(b" \t")
+    if not raw:
+        return None
+    v = raw.split(b"#", 1)[0]
+    decoded = pct_decode(iis_unicode_decode(v))
+    folded = decoded.replace(b"\\", b"/")
+    path_part = folded.split(b"?", 1)[0]
+    return {
+        "decoded": decoded,
+        "folded": folded,
+        "path_segments": [sg for sg in path_part.split(b"/") if sg],
+        "all_segments": [sg for sg in re.split(_IIS_SEGMENT_DELIMS, folded)
+                         if sg],
+        "text": decoded.decode("utf-8", "replace"),
+    }
+
+
+def iis_cookieless_segment(dec: Dict[str, Any]) -> Optional[bytes]:
+    """(B) the first path segment that is a valid cookieless token."""
+    for seg in dec["path_segments"]:
+        if (len(seg) >= 2 and seg[0] == 0x28 and seg[-1] == 0x29
+                and cookieless_is_valid_header(seg[1:-1])):
+            return seg
+    return None
+
+
+def iis_multidot_segment(dec: Dict[str, Any]) -> Optional[bytes]:
+    """(C) the first segment that is three or more dots and nothing else."""
+    for seg in dec["all_segments"]:
+        if _MULTIDOT_RE.match(seg):
+            return seg
+    return None
+
+
+def iis_breakout_chars(dec: Dict[str, Any]) -> List[str]:
+    """(A) the non-ASCII VB breakout code points present, as U+ labels."""
+    seen = {ch for ch in dec["text"] if ch in VB_BREAKOUT_NONASCII}
+    return [f"U+{ord(ch):04X}" for ch in sorted(seen)]
+
+
+def check_nemesiis(msg: ParsedMessage,
+                   peer: Optional[Tuple[str, str, int]] = None,
+                   flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-023 (Y1): the NemesIIS cookieless compile breakout.
+
+    Three ingredients, and never fewer than two of them:
+      (B) a valid cookieless session token segment,
+      (C) a dots-only segment of three or more dots,
+      (A) a non-ASCII VB breakout character.
+
+    Critical on all three; High on (B) AND (C) with no (A) - the traversal
+    stage after a cookieless token, which no legitimate client sends.
+
+    Never on one alone, and that is the whole zero-FP argument: curly
+    quotes in a query string are ordinary pasted search text, real
+    cookieless-session applications send (B) all day, and a dots-only
+    segment on its own is generic scanner noise that belongs elsewhere.
+    """
+    if msg.kind != "request":
+        return []
+    dec = iis_decode_target(msg.target)
+    if dec is None:
+        return []
+    token = iis_cookieless_segment(dec)
+    if token is None:
+        return []
+    dots = iis_multidot_segment(dec)
+    if dots is None:
+        return []
+    breakout = iis_breakout_chars(dec)
+    ev: Dict[str, Any] = {
+        "stage": "compile_breakout" if breakout else "traversal",
+        "cookieless_token": token.decode("latin-1")[:64],
+        "token_groups": cookieless_token_groups(token[1:-1]),
+        "multidot_segment": dots.decode("latin-1")[:16],
+        # Capped at 256 bytes on purpose: past the traversal this carries
+        # the injected VB source, which is never logged in full.
+        "decoded_target": dec["decoded"].decode("latin-1")[:256],
+    }
+    if breakout:
+        ev["breakout_codepoints"] = breakout
+    low = dec["path_segments"][-1].lower() if dec["path_segments"] else b""
+    if low.endswith(NEMESIIS_COMPILE_SUFFIXES):
+        # Annotation only, and it must never become a gate: MSRC says
+        # third-party applications and frameworks that use the runtime
+        # compilation pipeline are affected too, so the extension list
+        # cannot be exhaustive.
+        ev["dynamic_compile_target"] = low.rsplit(b".", 1)[-1].decode("ascii")
+    if peer:
+        ev["client"], ev["server"], ev["server_port"] = peer
+    return [make_finding("HTTP-023", ev,
+                         severity=CRITICAL if breakout else HIGH,
+                         flow=flow_id)]
+
+
+# --- HTTP-024 IIS2Bleed: the response-side range invariant ----------------
+# RFC 9110  14.4 is unambiguous: in a byte-range-resp the last-pos must be
+# greater than or equal to the first-pos. A correct server cannot emit the
+# reverse, so this is not an attempt signature - it is the leak itself, the
+# wire indicator the researchers published.
+#
+# Visibility, stated once: HTTP/3 is QUIC and always out of view. HTTP/2
+# over TLS needs an offload vantage. The leg this module can actually see is
+# h2c, which requires HTTP.sys cleartext HTTP/2 to be switched on. Narrow by
+# design, and the rule says so rather than implying broad coverage.
+MULTIPART_BYTERANGES = b"multipart/byteranges"
+RANGE_PART_HEADER_CAP = 1024          # bytes of headers parsed per part
+RANGE_MAX_PARTS = 64                  # parts tracked per response
+SHORTNAME_WINDOW = 600.0              # 10 minutes, per the preflight
+# 8.3 short name: a base, a tilde, a digit run, optionally a 1-3 char
+# extension. Short-name 404s on their own are scanner noise - the
+# researchers say so - which is why this can only ever annotate.
+_SHORTNAME_RE = re.compile(rb"^[^/.]{1,6}~[0-9]{1,6}(\.[A-Za-z0-9]{1,3})?$")
+
+
+def parse_content_range(value: bytes) -> Optional[Dict[str, Any]]:
+    """Parse a Content-Range field value per RFC 9110 14.4.
+
+    Returns None when the field is not a bytes range or cannot be parsed:
+    a rule that fires on a malformed header it did not understand would be
+    guessing. An unsatisfied-range ('bytes */1234', sent with 416) parses
+    with no first/last and must never fire - that form is correct.
+    """
+    v = value.strip()
+    if not v:
+        return None
+    parts = v.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != b"bytes":
+        return None
+    spec = parts[1].strip()
+    if b"/" not in spec:
+        return None
+    rng, _, complete = spec.rpartition(b"/")
+    rng, complete = rng.strip(), complete.strip()
+    out: Dict[str, Any] = {"raw": v.decode("latin-1")[:128]}
+    if complete == b"*":
+        out["complete_length"] = None
+    else:
+        if not complete.isdigit():
+            return None
+        out["complete_length"] = int(complete)
+    if rng == b"*":
+        out["unsatisfied"] = True
+        return out
+    first, sep, last = rng.partition(b"-")
+    if not sep or not first.isdigit() or not last.isdigit():
+        return None
+    out["unsatisfied"] = False
+    out["first_pos"] = int(first)
+    out["last_pos"] = int(last)
+    return out
+
+
+def content_range_findings(value: bytes, where: str, ctx: Dict[str, Any],
+                           flow_id: Optional[str] = None,
+                           attribute_cve: bool = True) -> List[Finding]:
+    """Fire HTTP-024 when a byte-range-resp inverts its own bounds.
+
+    `attribute_cve` is False on the HTTP/1.1 leg: the invariant is still
+    broken and still worth reporting, but HTTP/1.1 is not
+    CVE-2026-145705's path, so the finding carries no CVE rather than a
+    wrong one.
+    """
+    cr = parse_content_range(value)
+    if cr is None or cr.get("unsatisfied"):
+        return []
+    first, last = cr.get("first_pos"), cr.get("last_pos")
+    if first is None or last is None or last >= first:
+        return []
+    ev: Dict[str, Any] = dict(ctx)
+    ev.update({
+        "where": where,
+        "content_range": cr["raw"],
+        "first_pos": first,
+        "last_pos": last,
+        "complete_length": cr["complete_length"],
+        "inverted_by": first - last,
+    })
+    if not attribute_cve:
+        ev["cve_attribution"] = (
+            "none: the same invariant on HTTP/1.1, which is not the CVE's "
+            "path")
+    # Annotation, never a gate: a part reaching past the stated end of the
+    # representation is the over-read's other tell.
+    if (cr["complete_length"] is not None
+            and last >= cr["complete_length"]):
+        ev["part_past_eof"] = True
+    return [make_finding("HTTP-024", ev, flow=flow_id,
+                         cves=None if attribute_cve else ())]
+
+
+def multipart_byteranges_boundary(ctype: bytes) -> Optional[bytes]:
+    """The boundary of a multipart/byteranges content type, or None."""
+    low = ctype.lower()
+    if MULTIPART_BYTERANGES not in low:
+        return None
+    for piece in ctype.split(b";")[1:]:
+        name, _, val = piece.partition(b"=")
+        if name.strip().lower() != b"boundary":
+            continue
+        val = val.strip()
+        if val.startswith(b'"') and val.endswith(b'"') and len(val) >= 2:
+            val = val[1:-1]
+        return val or None
+    return None
+
+
+def range_request_count(value: bytes) -> int:
+    """How many ranges a Range request header asks for."""
+    _, _, spec = value.partition(b"=")
+    return len([p for p in spec.split(b",") if p.strip()])
+
+
+def path_has_shortname(path: bytes) -> bool:
+    """Does any path segment look like an 8.3 short name (BASE~1)?"""
+    for seg in path.split(b"?", 1)[0].replace(b"\\", b"/").split(b"/"):
+        if seg and _SHORTNAME_RE.match(seg):
+            return True
+    return False
+
+
+class ShortNameWatch:
+    """Per-client note that a short-name path was requested recently.
+
+    Annotation state only, with a 10-minute window and a hard cap. It can
+    add context to an HTTP-024 finding and can never produce one: the
+    researchers are explicit that short-name probing on its own is scanner
+    noise.
+    """
+
+    def __init__(self, window: float = SHORTNAME_WINDOW,
+                 cap: int = 4096) -> None:
+        self.window = window
+        self.cap = cap
+        self.clients: "OrderedDict[str, float]" = OrderedDict()
+
+    @staticmethod
+    def key(client: str) -> str:
+        try:
+            return ipaddress.ip_address(client).compressed
+        except ValueError:
+            return client.lower()
+
+    def mark(self, client: str, now: float) -> None:
+        k = self.key(client)
+        self.clients[k] = now
+        self.clients.move_to_end(k)
+        while len(self.clients) > self.cap:
+            self.clients.popitem(last=False)
+
+    def seen(self, client: str, now: float) -> bool:
+        at = self.clients.get(self.key(client))
+        return at is not None and 0.0 <= now - at <= self.window
+
+
+class RangePartScanner:
+    """A bounded streaming scanner for multipart/byteranges part headers.
+
+    Constant memory and it never buffers or logs a body byte. It carries
+    at most one partial delimiter, or at most RANGE_PART_HEADER_CAP bytes
+    of one part's headers, between DATA frames - which is what lets it work
+    across frame boundaries without reassembling the response.
+
+    Leaked bytes are the whole point of the CVE, so nothing between the
+    part headers is ever kept: only the declared ranges and sizes.
+    """
+
+    SCAN, HDRS = 0, 1
+
+    def __init__(self, boundary: bytes, flow_id: Optional[str] = None,
+                 ctx: Optional[Dict[str, Any]] = None,
+                 attribute_cve: bool = True) -> None:
+        self.delim = b"--" + boundary
+        self.flow_id = flow_id
+        self.ctx = ctx or {}
+        self.attribute_cve = attribute_cve
+        self.mode = self.SCAN
+        self.buf = b""
+        self.parts = 0
+        self.done = False
+
+    def feed(self, payload: bytes) -> List[Finding]:
+        if self.done or not payload:
+            return []
+        out: List[Finding] = []
+        data = self.buf + payload
+        self.buf = b""
+        i = 0
+        while True:
+            if self.mode == self.SCAN:
+                k = data.find(self.delim, i)
+                if k < 0:
+                    keep = len(self.delim) - 1
+                    self.buf = data[-keep:] if keep > 0 else b""
+                    return out
+                i = k + len(self.delim)
+                self.mode = self.HDRS
+            else:
+                k = data.find(b"\r\n\r\n", i)
+                if k < 0:
+                    if len(data) - i > RANGE_PART_HEADER_CAP:
+                        # Headers longer than the cap: stop reading this
+                        # part rather than growing. Scanning resumes at the
+                        # next delimiter, so one odd part cannot blind the
+                        # rest of the response.
+                        self.mode = self.SCAN
+                        self.buf = b""
+                        return out
+                    self.buf = data[i:]
+                    return out
+                out.extend(self._part(data[i:k]))
+                i = k + 4
+                self.mode = self.SCAN
+                if self.parts >= RANGE_MAX_PARTS:
+                    self.done = True
+                    return out
+
+    def _part(self, headers: bytes) -> List[Finding]:
+        self.parts += 1
+        for line in headers.split(b"\r\n"):
+            name, sep, value = line.partition(b":")
+            if sep and name.strip().lower() == b"content-range":
+                ctx = dict(self.ctx)
+                ctx["part_index"] = self.parts
+                return content_range_findings(
+                    value, "multipart_part", ctx, flow_id=self.flow_id,
+                    attribute_cve=self.attribute_cve)
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -12489,6 +13035,7 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           cpanel_armory: Optional["CpanelArmory"] = None,
                           connectwise_armory: Optional["ConnectWiseArmory"] = None,
                           automate_dedup: Optional["LeakDedup"] = None,
+                          shortname_watch: Optional["ShortNameWatch"] = None,
                           ) -> List[Finding]:
     """Run every Tier A/B/C rule over one parsed message."""
     findings: List[Finding] = []
@@ -12496,6 +13043,33 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
     # /LabTech/ traffic, CW-A1 on a code-bearing /LabTech/ response. Every
     # one tolerates peer/armory/dedup being None (the synthetic call sites);
     # without a peer there is no dedup, which only the live analyzer needs.
+    # HTTP-023: the request target is the only carrier.
+    findings.extend(check_nemesiis(msg, peer=peer, flow_id=None))
+    # HTTP-024 on HTTP/1.1. The CVE's path is HTTP/2 and HTTP/3, so the
+    # same broken invariant here fires the same code with NO CVE
+    # attribution: it is a real defect, just not this CVE.
+    if msg.kind == "request" and shortname_watch is not None and peer:
+        if msg.target and path_has_shortname(msg.target):
+            shortname_watch.mark(peer[0], now)
+    if msg.kind == "response" and msg.status == 206:
+        _y2_ctx: Dict[str, Any] = {"transport": "http1"}
+        if peer:
+            _y2_ctx["client"], _y2_ctx["server"] = peer[0], peer[1]
+        if (peer and shortname_watch is not None
+                and shortname_watch.seen(peer[0], now)):
+            _y2_ctx["shortname_probe_recent"] = True
+        _y2_b = multipart_byteranges_boundary(msg.get(b"content-type") or b"")
+        if _y2_b is not None:
+            body = raw[msg.body_offset:] if msg.body_offset else b""
+            findings.extend(RangePartScanner(
+                _y2_b, flow_id=None, ctx=_y2_ctx,
+                attribute_cve=False).feed(body))
+        else:
+            _y2_cr = msg.get(b"content-range") or b""
+            if _y2_cr:
+                findings.extend(content_range_findings(
+                    _y2_cr, "response_header", _y2_ctx, flow_id=None,
+                    attribute_cve=False))
     findings.extend(check_screenconnect_wizard(
         msg, peer=peer, armory=connectwise_armory, now=now,
         body=raw[msg.body_offset:] if msg.body_offset else b"",
@@ -13300,6 +13874,12 @@ class H2Stream:
     build_id: Optional[bytes] = None
     grpc_buf: Optional[bytearray] = None
     grpc_saturated: bool = False
+    # HTTP-024 (IIS2Bleed). range_count comes from the request on this
+    # stream; the scanner exists only for a 206 multipart/byteranges reply,
+    # so every other stream costs one attribute lookup per DATA frame.
+    range_count: int = 0
+    status: Optional[bytes] = None
+    range_scanner: Optional["RangePartScanner"] = None
 
 
 class H2ConnectionState:
@@ -13312,7 +13892,8 @@ class H2ConnectionState:
                  server_key: str = "",
                  peer: Optional[Tuple[str, str, int]] = None,
                  connectwise_armory: Optional["ConnectWiseArmory"] = None,
-                 automate_dedup: Optional["LeakDedup"] = None):
+                 automate_dedup: Optional["LeakDedup"] = None,
+                 shortname_watch: Optional["ShortNameWatch"] = None):
         self.flow_id = flow_id
         # Carried for the ConnectWise tier: h2c IS a cleartext leg, so CW2
         # applies there, and without the peer its 24 h per-pair dedup could
@@ -13322,6 +13903,8 @@ class H2ConnectionState:
         self.peer = peer
         self.connectwise_armory = connectwise_armory
         self.automate_dedup = automate_dedup
+        self.shortname_watch = shortname_watch
+        self._now = 0.0
         self.synced = synced
         if php_cfg is not None:
             cfg = replace(cfg, php=php_cfg)
@@ -13374,6 +13957,7 @@ class H2ConnectionState:
     def feed(self, frames: Sequence[H2Frame], from_client: bool,
              now: Optional[float] = None) -> List[Finding]:
         now = time.time() if now is None else now
+        self._now = now
         findings: List[Finding] = []
         pending_block: Optional[Dict[str, Any]] = None
 
@@ -13424,6 +14008,13 @@ class H2ConnectionState:
             # --- HTTP-108: gRPC DATA sink for the BuildKit methods ---
             if fr.ftype == FRAME_DATA and from_client:
                 findings.extend(self._grpc_data(fr))
+
+            # --- HTTP-024: multipart/byteranges part headers ---
+            if fr.ftype == FRAME_DATA and not from_client:
+                _y2_s = self.streams.get(fr.stream_id)
+                if _y2_s is not None and _y2_s.range_scanner is not None:
+                    findings.extend(
+                        _y2_s.range_scanner.feed(strip_data_padding(fr)))
 
             # --- stream bookkeeping for HTTP-061 ---
             if fr.ftype == FRAME_HEADERS and from_client:
@@ -13615,6 +14206,42 @@ class H2ConnectionState:
         # gap. HTTP-086/087/088 are here because they read no body either -
         # over-approximation on a leg Exchange and SharePoint cannot
         # actually serve, since IIS supports HTTP/2 only over TLS.
+        if not from_client:
+            # --- HTTP-024 (IIS2Bleed) response headers ---
+            # The only response-body rule in this module, and it starts
+            # here: a scanner is created only for a 206 whose content type
+            # is multipart/byteranges. A 200 whose body merely contains the
+            # words "Content-Range" never gets one.
+            _y2_st = self.streams.get(block["stream"])
+            _status = hmap.get(b":status", b"")
+            if _y2_st is not None:
+                _y2_st.status = _status
+            if _status == b"206":
+                _y2_ctx: Dict[str, Any] = {"transport": "h2c",
+                                           "stream": block["stream"]}
+                if _y2_st is not None and _y2_st.range_count >= 2:
+                    _y2_ctx["request_ranges"] = _y2_st.range_count
+                if (self.peer and self.shortname_watch is not None
+                        and self.shortname_watch.seen(self.peer[0],
+                                                      self._now)):
+                    _y2_ctx["shortname_probe_recent"] = True
+                if self.peer:
+                    _y2_ctx["client"] = self.peer[0]
+                    _y2_ctx["server"] = self.peer[1]
+                _y2_b = multipart_byteranges_boundary(ctype)
+                if _y2_b is not None:
+                    if _y2_st is None:
+                        _y2_st = self.streams.setdefault(
+                            block["stream"],
+                            H2Stream(block["stream"], self._now))
+                    _y2_st.range_scanner = RangePartScanner(
+                        _y2_b, flow_id=self.flow_id, ctx=_y2_ctx)
+                else:
+                    _y2_cr = hmap.get(b"content-range", b"")
+                    if _y2_cr:
+                        findings.extend(content_range_findings(
+                            _y2_cr, "response_header", _y2_ctx,
+                            flow_id=self.flow_id))
         if from_client:
             findings.extend(check_shellshock_fields(
                 headers, obs_fold=False, cfg=self.cfg, flow_id=self.flow_id))
@@ -13651,6 +14278,20 @@ class H2ConnectionState:
             findings.extend(check_automate_cleartext(
                 _cw_msg, peer=self.peer, armory=self.connectwise_armory,
                 dedup=self.automate_dedup, now=0.0, flow_id=self.flow_id))
+            # HTTP-023 over h2c: the carrier is :path, exactly as on
+            # HTTP/1.x, so the rule is the same call.
+            findings.extend(check_nemesiis(
+                _cw_msg, peer=self.peer, flow_id=self.flow_id))
+            # HTTP-024 request side: how many ranges this stream asked for,
+            # and the short-name note. Both annotate only.
+            _y2_st = self.streams.setdefault(
+                block["stream"], H2Stream(block["stream"], self._now))
+            _rng = hmap.get(b"range", b"")
+            if _rng:
+                _y2_st.range_count = range_request_count(_rng)
+            if (self.peer and self.shortname_watch is not None
+                    and path and path_has_shortname(path)):
+                self.shortname_watch.mark(self.peer[0], self._now)
             findings.extend(check_tool_markers(
                 list(headers), path, flow_id=self.flow_id))
             findings.extend(check_django_raster_fields(
@@ -14026,6 +14667,9 @@ class HttpWatch:
         # ConnectWise tier. The armory outlives flows because ScreenConnect
         # (8040) and the Automate agents (80) are seen on different
         # connections to the same server, which is what CW-A2 ties together.
+        # HTTP-024 annotation state: which clients asked for a short-name
+        # path recently. Annotation only; it can never make a finding.
+        self.shortname_watch = ShortNameWatch()
         self.connectwise_armory = ConnectWiseArmory()
         self.automate_dedup = LeakDedup(AUTOMATE_DEDUP_WINDOW)
         self.attack_dedup = LeakDedup(ATTACK_DEDUP_WINDOW)
@@ -14099,7 +14743,8 @@ class HttpWatch:
                     server_key=docker_server_key(fl.dst, fl.port),
                     peer=(fl.src, fl.dst, fl.port),
                     connectwise_armory=self.connectwise_armory,
-                    automate_dedup=self.automate_dedup)
+                    automate_dedup=self.automate_dedup,
+                    shortname_watch=self.shortname_watch)
                 del d.buf[:len(H2_PREFACE)]
 
         if fl.protocol == "h2c":
@@ -14166,16 +14811,19 @@ class HttpWatch:
             # Annotated repeats are still rate-limited against each other.
             stage = f.evidence.get("proxylogon_stage")
             slot = f"{f.code}|{stage}" if stage else f.code
-            # HTTP-129 splits by severity for the same reason, and the
-            # sealed lab is what caught it: a ScreenConnect attacker sends
-            # GET /SetupWizard.aspx/ (high, the wizard opens) and then
-            # POSTs to it (critical, the administrator is created) from one
-            # client to one server. A shared slot let the high finding
-            # swallow the critical one, so the operator saw the attempt and
-            # not the step that landed. Narrow on purpose: this splits the
-            # ONE code whose severity depends on the request, rather than
-            # changing how every attack-class rule is rate-limited.
-            if f.code == "HTTP-129":
+            # A code whose severity depends on the request splits by
+            # severity too, and the sealed lab is what caught it. A
+            # ScreenConnect attacker sends GET /SetupWizard.aspx/ (high,
+            # the wizard opens) and then POSTs to it (critical, the
+            # administrator is created) from one client to one server; a
+            # NemesIIS attacker probes the traversal (high) and then sends
+            # the breakout (critical). Either way a shared slot let the
+            # high finding swallow the critical one, so the operator saw
+            # the attempt and not the step that landed. Narrow on purpose:
+            # only the codes whose severity varies per request are split,
+            # rather than changing how every attack-class rule is
+            # rate-limited.
+            if f.code in SEVERITY_SPLIT_CODES:
                 slot = f"{slot}|{f.severity}"
             allowed, suppressed = self.attack_dedup.allow(
                 (f"{slot}|{fl.src}|{fl.dst}", fl.port), now)
@@ -14369,7 +15017,8 @@ class HttpWatch:
                         server_key=docker_server_key(fl.dst, fl.port),
                         peer=(fl.src, fl.dst, fl.port),
                         connectwise_armory=self.connectwise_armory,
-                        automate_dedup=self.automate_dedup)
+                        automate_dedup=self.automate_dedup,
+                        shortname_watch=self.shortname_watch)
                     # The preface is NOT stripped here. It usually has
                     # not arrived yet - the client sends it after this 101 -
                     # so _feed_h2 owns it for both orderings.
@@ -14418,7 +15067,8 @@ class HttpWatch:
                         peer=(fl.src, fl.dst, fl.port),
                         cpanel_armory=self.cpanel_armory,
                         connectwise_armory=self.connectwise_armory,
-                        automate_dedup=self.automate_dedup))
+                        automate_dedup=self.automate_dedup,
+                        shortname_watch=self.shortname_watch))
                 break
 
             if not d.head_analysed:
@@ -14437,7 +15087,8 @@ class HttpWatch:
                     peer=(fl.src, fl.dst, fl.port),
                     cpanel_armory=self.cpanel_armory,
                     connectwise_armory=self.connectwise_armory,
-                    automate_dedup=self.automate_dedup)
+                    automate_dedup=self.automate_dedup,
+                    shortname_watch=self.shortname_watch)
                 findings.extend(msg_findings)
                 findings.extend(
                     self._drupal_pathinfo_escalate(fl, msg, msg_findings))

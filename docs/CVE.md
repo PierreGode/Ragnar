@@ -10,13 +10,13 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **558** distinct CVE IDs
-- **451** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **560** distinct CVE IDs
+- **453** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **98** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- **71** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **19** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.08)
-- Range **CVE-1999-0113** → **CVE-2026-137330**
+- **72** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **19** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.09)
+- Range **CVE-1999-0113** → **CVE-2026-145705**
 
 | Year | CVEs |
 |---|---|
@@ -43,7 +43,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 57 |
 | 2024 | 73 |
 | 2025 | 60 |
-| 2026 | 98 |
+| 2026 | 100 |
 
 ## By detector
 
@@ -69,7 +69,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 | 41 | 1 |
 | EIGRP Watch | 3 | 3 | 0 |
 | FTP Watch | 3 | 3 | 1 |
-| HTTP Watch | 109 | 66 | 33 |
+| HTTP Watch | 111 | 68 | 34 |
 | ICMP Watch | 3 | 3 | 0 |
 | IGMP / MLD Watch | 3 | 3 | 0 |
 | IPsec / IKE Watch | 5 | 5 | 0 |
@@ -103,7 +103,7 @@ detector works is in [nettools.md](nettools.md).
 
 ## CISA KEV
 
-Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.08). *Ransomware* marks known use in ransomware campaigns.
+Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.09). *Ransomware* marks known use in ransomware campaigns.
 
 | CVE | Name | Status | Ransomware | Detector(s) |
 |---|---|---|---|---|
@@ -198,6 +198,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-119977](https://nvd.nist.gov/vuln/detail/CVE-2026-119977) | WordPress upgrade staging race | detected |  | HTTP Watch |
 | [CVE-2026-132165](https://nvd.nist.gov/vuln/detail/CVE-2026-132165) | Drupal Fail2Install installer reopen | detected |  | HTTP Watch |
 | [CVE-2026-136716](https://nvd.nist.gov/vuln/detail/CVE-2026-136716) | Drupal installer reopen (SA-CORE-2026-019) | detected |  | HTTP Watch |
+| [CVE-2026-142748](https://nvd.nist.gov/vuln/detail/CVE-2026-142748) | NemesIIS ASP.NET cookieless compile breakout | detected |  | HTTP Watch |
 
 ## All CVEs
 
@@ -763,3 +764,5 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-132825](https://nvd.nist.gov/vuln/detail/CVE-2026-132825) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-136716](https://nvd.nist.gov/vuln/detail/CVE-2026-136716) | Drupal installer reopen (SA-CORE-2026-019) | detected | yes | HTTP Watch | — |
 | [CVE-2026-137330](https://nvd.nist.gov/vuln/detail/CVE-2026-137330) | vBulletin2Shell (settings-object unserialize) | detected |  | HTTP Watch | — |
+| [CVE-2026-142748](https://nvd.nist.gov/vuln/detail/CVE-2026-142748) | NemesIIS ASP.NET cookieless compile breakout | detected | yes | HTTP Watch | — |
+| [CVE-2026-145705](https://nvd.nist.gov/vuln/detail/CVE-2026-145705) | IIS2Bleed HTTP.sys range over-read | detected |  | HTTP Watch | — |

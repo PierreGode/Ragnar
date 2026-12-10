@@ -16873,6 +16873,25 @@ _HTTP_EXPOSURE_CODES = frozenset(('HTTP-103', 'HTTP-130'))
 # first swallows the one that matters.
 _HTTP_ROW_MARKS = ('proxylogon_stage', 'cleartext_code_fetch')
 _HTTP_BROTLI = None        # cached (probe-or-None, status dict): arm once per process
+_HTTP_KEV = None           # cached CISA KEV CVE IDs from scripts/cisa_kev.json
+
+
+def _http_kev_set():
+    """CISA KEV CVE IDs from the snapshot the CVE index is built from
+    (scripts/cisa_kev.json), read once. The engine records each CVE's KEV status as of
+    the day its catalog was checked, and CISA can add one later: NemesIIS
+    (CVE-2026-142748) joined in catalog 2026.12.09, the day after the engine's v21
+    catalog was checked. So a finding counts as KEV when either source says so. An
+    empty set if the file is missing (the engine's flag still applies)."""
+    global _HTTP_KEV
+    if _HTTP_KEV is None:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   'scripts', 'cisa_kev.json')) as fh:
+                _HTTP_KEV = frozenset(str(c) for c in (json.load(fh).get('cves') or ()))
+        except Exception:
+            _HTTP_KEV = frozenset()
+    return _HTTP_KEV
 
 
 def _http_brotli():
@@ -17004,19 +17023,24 @@ def _http_server_label(key):
 
 
 def _http_row_key(f, src, dst, port):
-    """The row a finding folds into: code, severity, client, server, port - plus the
-    annotations in _HTTP_ROW_MARKS. The first finding of a row keeps its evidence and
-    severity, so anything the engine reports separately has to stay separate here:
+    """The row a finding folds into: code, severity, CVE list, client, server, port -
+    plus the annotations in _HTTP_ROW_MARKS. The first finding of a row keeps its
+    evidence, severity and CVEs, so anything the engine reports separately has to stay
+    separate here:
       * v19: in the real ProxyLogon chain the unannotated session HTTP-086
         (/ecp/proxyLogon.ecp) comes first, then the write stage;
       * v20: a ScreenConnect attacker GETs /SetupWizard.aspx/ (HTTP-129 high) and
         then POSTs to it (critical, the administrator is created), and an Automate
-        agent checks in (HTTP-130) before it fetches code in cleartext.
+        agent checks in (HTTP-130) before it fetches code in cleartext;
+      * v21: a NemesIIS attacker probes the traversal (HTTP-023 high) before the
+        compile breakout (critical), and HTTP-024 names CVE-2026-145705 only over
+        h2c - the same inverted Content-Range over HTTP/1.1 carries no CVE, so one
+        server answering both ways must not show one row with the wrong attribution.
     Folding on the code alone would show the first, routine one with a count and
     drop the material one."""
     ev = getattr(f, 'evidence', None) or {}
-    return (f.code, f.severity, tuple(ev.get(k) for k in _HTTP_ROW_MARKS),
-            src, dst, port)
+    return (f.code, f.severity, tuple(getattr(f, 'cves', None) or ()),
+            tuple(ev.get(k) for k in _HTTP_ROW_MARKS), src, dst, port)
 
 
 def _http_analyze(packets, ports):
@@ -17025,8 +17049,8 @@ def _http_analyze(packets, ports):
     (dual-stack, extension headers included); feed() classifies each flow by its
     first bytes and returns findings. The same finding on the same client -> server
     pair is folded into one row with a count (_http_row_key; a ProxyLogon write stage,
-    a ScreenConnect wizard POST and an Automate code fetch keep their own rows). No
-    persistence — pure/testable."""
+    a ScreenConnect wizard POST, an Automate code fetch, a NemesIIS compile breakout and
+    an h2c IIS2Bleed leak keep their own rows). No persistence — pure/testable."""
     hw = _http_import()
     probe, brotli = _http_brotli()
     watch = hw.HttpWatch(tcp_ports=ports, cfg=hw.WatchConfig(brotli=probe))
@@ -17070,7 +17094,8 @@ def _http_analyze(packets, ports):
             agg[key] = {'code': f.code, 'name': f.name, 'tier': f.tier,
                         'severity': f.severity, 'confidence': f.confidence,
                         'summary': f.summary, 'cves': list(f.cves),
-                        'kev': any(bool(v.get('kev')) for v in detail.values()),
+                        'kev': (any(bool(v.get('kev')) for v in detail.values())
+                                or bool(set(f.cves) & _http_kev_set())),
                         'evidence': evidence, 'client': d['src'], 'server': d['dst'],
                         'port': d['port'], 'service': service, 'af': d['family'],
                         'count': 1}
@@ -17089,6 +17114,19 @@ def _http_analyze(packets, ports):
 
     def _note(f):
         ev = f.get('evidence') or {}
+        if f.get('code') == 'HTTP-023':
+            return (' — the compile breakout: a VB quote or line-break character after '
+                    'the cookieless token and the dots-only segment'
+                    if ev.get('stage') == 'compile_breakout' else
+                    ' — the traversal stage: a cookieless token and a dots-only segment, '
+                    'no breakout character yet')
+        if f.get('code') == 'HTTP-024':
+            if not f.get('cves'):
+                return (' — over HTTP/1.1, which is not this CVE\'s path: the server '
+                        'sent a broken range, no CVE is named')
+            return (' — the server sent memory past the file (h2c)'
+                    + ('; this client asked for an 8.3 short name in the last 10 minutes'
+                       if ev.get('shortname_probe_recent') else ''))
         if _stage(f):
             return (' — webshell write stage: OAB virtual-directory reset through the '
                     'SSRF (CVE-2021-26858 / CVE-2021-27065)')
@@ -17173,6 +17211,17 @@ def _http_analyze(packets, ports):
                    'automate_servers': cw_auto[:20],
                    'code_fetch': sum(f['count'] for f in findings if _code_fetch(f)),
                    'requests_folded': int(st.get('automate_cleartext_suppressed', 0))}
+    # v21 IIS tier. NemesIIS (HTTP-023) is high for the traversal probe and critical
+    # for the compile breakout; IIS2Bleed (HTTP-024) is a server's own response with a
+    # byte range that ends before it starts - the memory leak itself, not an attempt.
+    # It names CVE-2026-145705 only over h2c (HTTP.sys's HTTP/2); the same broken range
+    # over HTTP/1.1 is a real defect with no CVE. Counts are over all folded rows.
+    def _iis(code, pred):
+        return sum(f['count'] for f in findings if f['code'] == code and pred(f))
+    iis = {'compile_breakout': _iis('HTTP-023', lambda f: f['severity'] == 'critical'),
+           'traversal': _iis('HTTP-023', lambda f: f['severity'] != 'critical'),
+           'range_leak': _iis('HTTP-024', lambda f: bool(f['cves'])),
+           'range_defect_http1': _iis('HTTP-024', lambda f: not f['cves'])}
     bk_grants = getattr(getattr(watch, 'buildkit_armory', None), 'grants', None) or {}
     buildkit = {'builds_seen': len(bk_grants),
                 'builds': [{'server': _http_server_label(k[0]),
@@ -17199,7 +17248,7 @@ def _http_analyze(packets, ports):
             'php_scalar_record_shape': int(st.get('php_scalar_record_shape', 0)),
             'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
             'docker': docker, 'buildkit': buildkit, 'drupal': drupal,
-            'connectwise': connectwise,
+            'connectwise': connectwise, 'iis': iis,
             # v19: HTTP-086 findings marked as the ProxyLogon webshell write stage (the OAB
             # virtual-directory reset sent through the SSRF), over all rows. The engine
             # reports a repeat on one client -> server pair at most once per 5 minutes.
@@ -17276,7 +17325,10 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     (CVE-2026-41940) and any control byte in a decoded Basic credential, the v20
     ConnectWise tier (ScreenConnect SetupWizard PathInfo bypass CVE-2024-1709 on the
     default port 8040 or any other, Automate agent traffic in cleartext CVE-2025-11492
-    and its code downloads; see result['connectwise']), Brotli
+    and its code downloads; see result['connectwise']), the v21 IIS tier (the
+    NemesIIS cookieless-token compile breakout CVE-2026-142748, and IIS2Bleed
+    CVE-2026-145705: a byte-range response that ends before it starts, the HTTP.sys
+    memory leak itself, attributed over h2c only; see result['iis']), Brotli
     block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
@@ -17338,7 +17390,10 @@ def _http_selftest():
     v18 cPanel / Basic-auth control-byte rules (with the cPanel default ports), the
     v19 ProxyLogon write-stage annotation (kept on its own row) and the v20 ConnectWise
     tier (ScreenConnect GET / POST on their own rows over the default port 8040,
-    Automate cleartext as an exposure, its code download on its own row), each
+    Automate cleartext as an exposure, its code download on its own row) and the v21
+    IIS tier (NemesIIS traversal and compile breakout on their own rows; IIS2Bleed over
+    h2c naming its CVE and over HTTP/1.1 naming none, on their own rows; the leaked
+    bytes never kept), each
     with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
@@ -18346,6 +18401,149 @@ def _http_selftest():
     ck('screenconnect_default_port_included',
        8040 in _http_ports() and _http_ports('80,8080') == (80, 8080))
 
+    # v21 IIS tier. HTTP-023 NemesIIS (CVE-2026-142748): a cookieless session-token
+    # segment plus a dots-only segment of three or more dots in one request target is
+    # the traversal stage (high); a non-ASCII VB quote or line break as well is the
+    # compile breakout (critical). Never on any one ingredient alone.
+    _nm_tok = b'/(S(aaaaaaaaaaaaaaaaaaaaaaaa))'
+
+    def nm(target, w=None, fid='nm', src='10.0.0.9', dst='10.0.0.7', now=1.0):
+        w = w or hw.HttpWatch()
+        return [f for f in w.feed(fid, src, dst, 80, b'GET ' + target
+                                  + b' HTTP/1.1\r\nHost: iis\r\n\r\n', True, now=now)
+                if f.code == 'HTTP-023']
+    _nm_hi = nm(_nm_tok + b'/x/.../placeholder.aspx')
+    _nm_cr = nm(_nm_tok + b'/x/.../%E2%80%A8' + b'Q' * 400 + b'.aspx')
+    ck('http023_traversal_high_breakout_critical',
+       [(f.severity, f.evidence.get('stage')) for f in _nm_hi] == [('high', 'traversal')]
+       and [(f.severity, f.evidence.get('stage')) for f in _nm_cr]
+       == [('critical', 'compile_breakout')]
+       and _nm_cr[0].evidence.get('breakout_codepoints') == ['U+2028']
+       and _nm_cr[0].evidence.get('dynamic_compile_target') == 'aspx'
+       and tuple(_nm_cr[0].cves) == ('CVE-2026-142748',)
+       # the decoded target is cut at 256 bytes: past the traversal it is VB source
+       and len(_nm_cr[0].evidence.get('decoded_target', '')) <= 256
+       and 'Q' * 300 not in json.dumps(_nm_cr[0].to_dict(), default=str))
+    ck('http023_one_ingredient_silent',
+       not nm(b'/search?q=%E2%80%9Chello%E2%80%9D')          # curly quotes: pasted text
+       and not nm(b'/x/.../%E2%80%A8p')                      # no cookieless token
+       and not nm(_nm_tok + b'/default.aspx')                # a real cookieless session
+       and not nm(b'/(S(aaaa))/x/%EF%BC%8E%EF%BC%8E%EF%BC%8E/p')   # fullwidth dots
+       and not nm(b'/(S(aaaa))/x/../y')                      # an ordinary dot segment
+       and not nm(b'/(S(aaaa))/x/%252E%252E%252E/p'))        # decoded once, not twice
+    # CISA added NemesIIS to KEV in catalog 2026.12.09, after the engine's catalog
+    # (which still says not-KEV) was frozen; the snapshot Ragnar ships says so.
+    ck('http023_kev_from_snapshot',
+       'CVE-2026-142748' in _http_kev_set()
+       and 'CVE-2026-145705' not in _http_kev_set()
+       and 'CVE-2015-1635' in _http_kev_set())
+    ck('http023_ipv6_parity',
+       [f.severity for f in nm(_nm_tok + b'/x/.../%EF%BC%82p', src='fd00::9',
+                               dst='fd00::7')] == ['critical'])
+    _nm_w = hw.HttpWatch()
+    _nm_a = nm(_nm_tok + b'/x/.../p.aspx', _nm_w, 'n1', now=1.0)
+    _nm_b = nm(_nm_tok + b'/x/.../%E2%80%A8p.aspx', _nm_w, 'n2', now=2.0)
+    ck('http023_probe_then_breakout_own_rows',
+       [f.severity for f in _nm_a] == ['high'] and [f.severity for f in _nm_b] == ['critical']
+       and _http_row_key(_nm_a[0], 'c', 's', 80) != _http_row_key(_nm_b[0], 'c', 's', 80))
+
+    # HTTP-024 IIS2Bleed (CVE-2026-145705): a 206 whose Content-Range ends before it
+    # starts, in the header or in a multipart/byteranges part - the leak itself. It names
+    # the CVE over h2c (HTTP.sys's HTTP/2, the CVE's path); the same broken range over
+    # HTTP/1.1 is reported with no CVE. The leaked body bytes are never kept.
+    _ib_b = b'ragnarRangeB0und'
+    _ib_mp = b'multipart/byteranges; boundary=' + _ib_b
+
+    def ib_part(rng, body=b'x' * 16):
+        return (b'--' + _ib_b + b'\r\nContent-Type: text/plain\r\nContent-Range: ' + rng
+                + b'\r\n\r\n' + body + b'\r\n')
+    _ib_body = (ib_part(b'bytes 0-99/5000', b'a' * 100)
+                + ib_part(b'bytes 5000-4990/5000', b'ragnarLeakCanary' * 4)
+                + b'--' + _ib_b + b'--\r\n')
+
+    def ib_h1resp(cr=None, ctype=None, body=b'', status=b'206 Partial Content'):
+        h = b'HTTP/1.1 ' + status + b'\r\n'
+        if cr:
+            h += b'Content-Range: ' + cr + b'\r\n'
+        if ctype:
+            h += b'Content-Type: ' + ctype + b'\r\n'
+        return h + b'Content-Length: %d\r\n\r\n' % len(body) + body
+
+    def ib_h1(resp, w=None, fid='i1', src='10.0.0.9', dst='10.0.0.8', now=1.0,
+              target=b'/f.dat'):
+        w = w or hw.HttpWatch()
+        w.feed(fid, src, dst, 80, b'GET ' + target + b' HTTP/1.1\r\nHost: iis\r\n'
+               b'Range: bytes=0-99,5000-4990\r\n\r\n', True, now=now)
+        return [f for f in w.feed(fid, src, dst, 80, resp, False, now=now + 0.1)
+                if f.code == 'HTTP-024']
+
+    def ib_h2c_client(sid=1, path=b'/f.dat'):
+        blk = (bk_hl(b':method', b'GET') + bk_hl(b':scheme', b'http')
+               + bk_hl(b':path', path) + bk_hl(b':authority', b'iis')
+               + bk_hl(b'range', b'bytes=0-99,5000-4990'))
+        return (hw.H2_PREFACE + bk_frame(hw.FRAME_SETTINGS, 0, 0, b'')
+                + bk_frame(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS | hw.FLAG_END_STREAM,
+                           sid, blk))
+
+    def ib_h2c_server(sid=1, cr=None, ctype=None, body=b''):
+        blk = bk_hl(b':status', b'206')
+        if cr:
+            blk += bk_hl(b'content-range', cr)
+        if ctype:
+            blk += bk_hl(b'content-type', ctype)
+        out = (bk_frame(hw.FRAME_SETTINGS, 0, 0, b'')
+               + bk_frame(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS
+                          | (0 if body else hw.FLAG_END_STREAM), sid, blk))
+        # 64-byte DATA frames, so the part headers straddle frame boundaries
+        for i in range(0, len(body), 64):
+            out += bk_frame(hw.FRAME_DATA, hw.FLAG_END_STREAM if i + 64 >= len(body)
+                            else 0, sid, body[i:i + 64])
+        return out
+
+    def ib_h2c(server_bytes, w=None, fid='i2', src='10.0.0.9', dst='10.0.0.8', now=1.0):
+        w = w or hw.HttpWatch()
+        out = w.feed(fid, src, dst, 80, ib_h2c_client(), True, now=now)
+        out += w.feed(fid, src, dst, 80, server_bytes, False, now=now + 0.1)
+        return [f for f in out if f.code == 'HTTP-024']
+    _ib_c = ib_h2c(ib_h2c_server(ctype=_ib_mp, body=_ib_body))
+    ck('http024_h2c_multipart_names_cve',
+       [(f.severity, tuple(f.cves), f.evidence.get('where'), f.evidence.get('transport'),
+         f.evidence.get('request_ranges')) for f in _ib_c]
+       == [('critical', ('CVE-2026-145705',), 'multipart_part', 'h2c', 2)]
+       and 'ragnarLeakCanary' not in json.dumps([f.to_dict() for f in _ib_c], default=str))
+    ck('http024_http1_no_cve',
+       [(f.severity, tuple(f.cves), f.evidence.get('transport'))
+        for f in ib_h1(ib_h1resp(cr=b'bytes 10-8/100'))] == [('critical', (), 'http1')]
+       and [tuple(f.cves) for f in ib_h1(ib_h1resp(ctype=_ib_mp, body=_ib_body))] == [()])
+    ck('http024_correct_ranges_silent',
+       not ib_h1(ib_h1resp(cr=b'bytes 0-9/100'))
+       and not ib_h1(ib_h1resp(cr=b'bytes 7-7/100'))         # one byte: last == first
+       and not ib_h1(ib_h1resp(cr=b'bytes */5000', status=b'416 Range Not Satisfiable'))
+       and not ib_h1(ib_h1resp(cr=b'bytes 10-8/100', status=b'200 OK'))
+       and not ib_h2c(ib_h2c_server(cr=b'bytes 0-99/5000')))
+    ck('http024_ipv6_parity',
+       [tuple(f.cves) for f in ib_h2c(ib_h2c_server(cr=b'bytes 10-8/100'), src='fd00::9',
+                                      dst='fd00::8')] == [('CVE-2026-145705',)])
+    # one server answering one client both ways: the h2c leak (CVE named) must not fold
+    # into the HTTP/1.1 row (no CVE), whichever arrives first.
+    _ib_w = hw.HttpWatch()
+    _ib_x = ib_h1(ib_h1resp(cr=b'bytes 10-8/100'), _ib_w, 'x1', now=1.0)
+    _ib_y = ib_h2c(ib_h2c_server(cr=b'bytes 10-8/100'), _ib_w, 'x2', now=2.0)
+    ck('http024_http1_and_h2c_own_rows',
+       [tuple(f.cves) for f in _ib_x] == [()]
+       and [tuple(f.cves) for f in _ib_y] == [('CVE-2026-145705',)]
+       and _http_row_key(_ib_x[0], 'c', 's', 80) != _http_row_key(_ib_y[0], 'c', 's', 80))
+    # an 8.3 short-name request from the same client only annotates a later leak; on
+    # its own it is scanner noise and never a finding.
+    _sn_w = hw.HttpWatch()
+    _sn_0 = [f for f in _sn_w.feed('s0', '10.0.0.9', '10.0.0.8', 80,
+                                    b'GET /WEB~1.CON HTTP/1.1\r\nHost: iis\r\n\r\n',
+                                    True, now=1.0) if f.code == 'HTTP-024']
+    _sn_1 = ib_h2c(ib_h2c_server(cr=b'bytes 10-8/100'), _sn_w, 's1', now=2.0)
+    ck('http024_shortname_annotates_only',
+       not _sn_0 and [f.evidence.get('shortname_probe_recent') for f in _sn_1] == [True]
+       and [f.evidence.get('shortname_probe_recent') for f in _ib_y] == [None])
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -18385,18 +18583,21 @@ def _http_selftest():
        == 'credential-exposure'
        and _http_verdict([mk('HTTP-130', 'high')]) == 'exposure'
        and _http_verdict([mk('HTTP-130', 'high'), mk('HTTP-129', 'high')]) == 'attack'
+       and _http_verdict([mk('HTTP-023', 'high')]) == 'attack'
+       and _http_verdict([mk('HTTP-024', 'critical')]) == 'attack'
        and _http_verdict([mk('HTTP-001', 'warn')]) == 'anomaly'
        and _http_verdict([mk('HTTP-060', 'info')]) == 'observed'
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 80 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # catalog shape: 82 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
     # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E, the v20
-    # ScreenConnect rule in E and the Automate one in C); every attributed CVE is
-    # pinned in the catalog with a score; nothing deferred is also attributed.
+    # ScreenConnect rule in E and the Automate one in C, the v21 IIS rules in B); every
+    # attributed CVE is pinned in the catalog with a score; nothing deferred is also
+    # attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 80
+       len(hw.FINDING_REGISTRY) == 82
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -18415,7 +18616,9 @@ def _http_selftest():
        and _http_normalize({'code': 'HTTP-105', 'severity': 'critical',
                             'confidence': 'exact'})['klass'] == 'ATTACK'
        and _http_normalize({'code': 'HTTP-130', 'severity': 'high',
-                            'confidence': 'posture'})['klass'] == 'EXPOSURE')
+                            'confidence': 'posture'})['klass'] == 'EXPOSURE'
+       and _http_normalize({'code': 'HTTP-024', 'severity': 'critical',
+                            'confidence': 'exact', 'cves': []})['klass'] == 'ATTACK')
 
     # the vendored engine's own full suite. Its counters are module
     # globals, so reset them first or a second panel run would accumulate; it
@@ -18583,6 +18786,41 @@ def _http_selftest():
             Ether(**em) / IPv6(src='fd00::b1', dst='fd00::b0') / IPv6ExtHdrHopByHop()
             / TCP(sport=80, dport=40095, flags='PA')
             / Raw(load=cwresp(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1' + b'\x00' * 56)),
+            # v21 IIS tier, over IPv4: a NemesIIS traversal probe, then the compile
+            # breakout, from one client to one server (two rows: high and critical)...
+            Ether(**em) / IP(src='192.168.1.64', dst='192.168.1.65')
+            / TCP(sport=40100, dport=80, flags='PA')
+            / Raw(load=b'GET ' + _nm_tok + b'/x/.../p.aspx HTTP/1.1\r\nHost: iis\r\n\r\n'),
+            Ether(**em) / IP(src='192.168.1.64', dst='192.168.1.65')
+            / TCP(sport=40101, dport=80, flags='PA')
+            / Raw(load=b'GET ' + _nm_tok + b'/x/.../%E2%80%A8p.aspx HTTP/1.1\r\nHost: iis'
+                       b'\r\n\r\n'),
+            # ...and the breakout over IPv6 behind a Hop-by-Hop header.
+            Ether(**em) / IPv6(src='fd00::c0', dst='fd00::c1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40102, dport=80, flags='PA')
+            / Raw(load=b'GET ' + _nm_tok + b'/x/.../%EF%BC%82p HTTP/1.1\r\nHost: iis\r\n\r\n'),
+            # IIS2Bleed over IPv4 h2c: a two-range request, then a multipart/byteranges
+            # answer whose second part ends before it starts, split over three TCP
+            # segments; then the same server answers the same client over HTTP/1.1 with
+            # an inverted single range (no CVE: its own row).
+            Ether(**em) / IP(src='192.168.1.66', dst='192.168.1.67')
+            / TCP(sport=40110, dport=80, flags='PA') / Raw(load=ib_h2c_client()),
+        ] + [Ether(**em) / IP(src='192.168.1.67', dst='192.168.1.66')
+             / TCP(sport=80, dport=40110, flags='PA') / Raw(load=_seg)
+             for _seg in (lambda b: (b[:90], b[90:200], b[200:]))(
+                 ib_h2c_server(ctype=_ib_mp, body=_ib_body))] + [
+            Ether(**em) / IP(src='192.168.1.66', dst='192.168.1.67')
+            / TCP(sport=40111, dport=80, flags='PA')
+            / Raw(load=b'GET /f.dat HTTP/1.1\r\nHost: iis\r\nRange: bytes=10-8\r\n\r\n'),
+            Ether(**em) / IP(src='192.168.1.67', dst='192.168.1.66')
+            / TCP(sport=80, dport=40111, flags='PA')
+            / Raw(load=ib_h1resp(cr=b'bytes 10-8/100')),
+            # ...and a single inverted range over h2c on IPv6 behind a Hop-by-Hop header.
+            Ether(**em) / IPv6(src='fd00::c2', dst='fd00::c3') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40112, dport=80, flags='PA') / Raw(load=ib_h2c_client()),
+            Ether(**em) / IPv6(src='fd00::c3', dst='fd00::c2') / IPv6ExtHdrHopByHop()
+            / TCP(sport=80, dport=40112, flags='PA')
+            / Raw(load=ib_h2c_server(cr=b'bytes 5000-4990/5000')),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -18685,6 +18923,26 @@ def _http_selftest():
            and _cwr.get('requests_folded') == 2
            and sorted((s['server'], s['version']) for s in _cwr.get('automate_servers', []))
            == [('192.168.1.62', '2025.8.141'), ('fd00::b1', None)])
+        _nm_rows = [(f['severity'], f['af'], f['count']) for f in rr.get('findings', [])
+                    if f['code'] == 'HTTP-023']
+        ck('pcap_http023_probe_and_breakout_rows',
+           sorted(_nm_rows) == [('critical', 'ipv4', 1), ('critical', 'ipv6', 1),
+                                ('high', 'ipv4', 1)])
+        _ib_rows = sorted((tuple(f.get('cves') or ()), (f.get('evidence') or {}).get('transport'),
+                           (f.get('evidence') or {}).get('where'), f['af'], f['count'])
+                          for f in rr.get('findings', []) if f['code'] == 'HTTP-024')
+        ck('pcap_http024_h2c_and_http1_own_rows',
+           _ib_rows == [((), 'http1', 'response_header', 'ipv4', 1),
+                        (('CVE-2026-145705',), 'h2c', 'multipart_part', 'ipv4', 1),
+                        (('CVE-2026-145705',), 'h2c', 'response_header', 'ipv6', 1)]
+           and 'ragnarLeakCanary' not in json.dumps(rr.get('findings', []), default=str))
+        ck('pcap_http023_kev_flag',
+           {f['severity']: f['kev'] for f in rr.get('findings', [])
+            if f['code'] == 'HTTP-023'} == {'critical': True, 'high': True}
+           and not any(f['kev'] for f in rr.get('findings', []) if f['code'] == 'HTTP-024'))
+        ck('pcap_iis_reported',
+           rr.get('iis') == {'compile_breakout': 2, 'traversal': 1, 'range_leak': 2,
+                             'range_defect_http1': 1})
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')
            == [{'site': 'drupal.example', 'server': '[fd00::61]:80', 'major': 11}])
