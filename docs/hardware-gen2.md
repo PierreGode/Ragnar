@@ -48,8 +48,10 @@ stack — web UI, recon tooling, the WiFi Spectrum Analyzer, and WiFi Defense
 
 ## Software configuration
 
-- Display: set `"epd_type": "st7735s"` in the config, or pick it from the web UI
-  under **Display settings** (auto-detects and restarts the service).
+- Display: set `"epd_type": "st7735s"` in the config, or pick
+  *"1.44" ST7735S LCD HAT + joystick (128x128)"* in the web UI under
+  **Config → Advanced → Display → Display Type** (Ragnar saves it and restarts
+  the service).
 - Wi-Fi radio: the Alfa comes up as `wlan1`; monitor mode is set up with plain
   `iw` (a separate `ragmon0` vif where the driver allows). No aircrack-ng needed.
 - Everything else is handled by `install_ragnar.sh` — the installer detects the

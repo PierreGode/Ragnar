@@ -66,7 +66,7 @@ cd /home/ragnar/Ragnar && sudo python3 ups_hat.py
 
 ## Turning it off
 
-**Config → Display → Waveshare UPS HAT Battery** (`ups_hat_monitor`, on by
+**Config → Advanced → Display → Waveshare UPS HAT Battery** (`ups_hat_monitor`, on by
 default), then restart Ragnar. With no HAT attached the monitor probes the bus a
 few times at start and then stays idle, so there is normally no reason to turn
 it off.

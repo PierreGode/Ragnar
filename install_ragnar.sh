@@ -70,7 +70,7 @@ IS_ARM=false
 #                            (default for tft: gc9a01; for epaper: epd2in13_V4)
 #   RAGNAR_INSTALL_ALL_DISPLAYS  1 = install every display driver even on a
 #                            headless profile (so a screen can be enabled later
-#                            from Config → Display without reinstalling). The OS
+#                            from Config → Advanced → Display without reinstalling). The OS
 #                            image sets this.
 #   RAGNAR_INSTALL_PISUGAR   y/n  (default: n)
 #   RAGNAR_INSTALL_ADVANCED  auto | yes | no  (default: auto = RAM-gated)
@@ -1621,7 +1621,7 @@ print('SUCCESS: Set shared_config.json epd_type to $EPD_VERSION')
     }
 
     # Display drivers — install support for EVERY screen, not just the one
-    # picked during install. Config → Display in the web UI can switch to any
+    # picked during install. Config → Advanced → Display in the web UI can switch to any
     # profile in shared.py's DISPLAY_PROFILES at any time, and that switch has
     # to just work. Previously this was an if/elif chain that installed only the
     # selected driver's dependency, so picking e-Paper at install and later
@@ -1693,7 +1693,7 @@ print('SUCCESS: Set shared_config.json epd_type to $EPD_VERSION')
                 || unusable+=("${drv} (driver file missing)")
         done
         if [ ${#unusable[@]} -eq 0 ]; then
-            log "SUCCESS" "All display types supported — any screen can be selected in Config → Display"
+            log "SUCCESS" "All display types supported — any screen can be selected in Config → Advanced → Display"
         else
             log "WARNING" "These display types will NOT work until fixed: ${unusable[*]}"
         fi
@@ -2844,7 +2844,7 @@ main() {
             echo "6. LCD1602     (16x2 I2C Character LCD)"
             echo "7. No display  (headless install)"
             echo ""
-            echo -e "${YELLOW}You can change this later in the web UI under Config → Display.${NC}"
+            echo -e "${YELLOW}You can change this later in the web UI under Config → Advanced → Display.${NC}"
             echo -e "${YELLOW}The 3.5\" TFT targets pure-SPI ILI9486/9488 boards (Waveshare 3.5\" C, MHS-3.5);${NC}"
             echo -e "${YELLOW}the older Waveshare 3.5\" (A/B) needs the vendor LCD-show/fbtft overlay instead.${NC}"
 
@@ -3052,7 +3052,7 @@ except:
             echo -e "${YELLOW}e-Paper: pick the version printed on the sticker on the back of the panel.${NC}"
             echo -e "${YELLOW}4 and 5 are different panels: 5 is only for the three-colour B model (it shows red).${NC}"
             echo -e "${YELLOW}A driver for another version can leave faint ghost images on the panel.${NC}"
-            echo -e "${YELLOW}You can change this later in the web UI under Config → Display.${NC}"
+            echo -e "${YELLOW}You can change this later in the web UI under Config → Advanced → Display.${NC}"
             echo -e "${YELLOW}The 3.5\" TFT targets pure-SPI ILI9486/9488 boards (Waveshare 3.5\" C, MHS-3.5);${NC}"
             echo -e "${YELLOW}the older Waveshare 3.5\" (A/B) needs the vendor LCD-show/fbtft overlay instead.${NC}"
 

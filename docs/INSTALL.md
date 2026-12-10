@@ -132,7 +132,7 @@ The installer asks which screen you have, but that is only a starting value —
 backing dependencies go on (`spidev`, `smbus2`, `luma.led_matrix`, the Waveshare
 e-Paper library), and SPI and I2C are both enabled.
 
-So you can change screens at any time in the web UI under **Config → Display**
+So you can change screens at any time in the web UI under **Config → Advanced → Display**
 without reinstalling. The choice is written to `config/shared_config.json`, which
 is gitignored — it survives both reboots and `update_ragnar.sh`, so the screen
 you select stays selected.
@@ -182,7 +182,7 @@ until it is installed.
 The paragraph above applies to **display** installs only. A headless/server
 install ("No display") skips the display drivers, never writes `epd_type`, and
 runs `headlessRagnar.py` with `RAGNAR_HEADLESS=1` — so plugging in a screen
-later (e.g. the 1.44" LCD HAT) and picking it under **Config → Display** leaves
+later (e.g. the 1.44" LCD HAT) and picking it under **Config → Advanced → Display** leaves
 it dark, and its keys/joystick do nothing. Run:
 
 ```bash
@@ -492,8 +492,9 @@ Change the value according to your screen model:
 - For 1.44" ST7735S LCD HAT (keys + joystick): "epd_type": "st7735s",
 - For 0.96" SSD1306 OLED: "epd_type": "ssd1306",
 
-You can also pick the display from the web UI under **Display settings** instead
-of editing this file — that path auto-detects and restarts the service for you.
+You can also pick the display in the web UI under
+**Config → Advanced → Display → Display Type** instead of editing this file:
+Ragnar saves your choice and restarts the service for you.
 
 If your HAT has hardware controls (the 2.7" e‑Paper HAT's 4 keys, or the 1.44"
 LCD HAT's 3 keys + joystick), see the

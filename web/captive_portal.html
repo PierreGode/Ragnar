@@ -423,29 +423,32 @@
                 <select id="displaySelect">
                     <option value="headless" selected>Headless — no screen (default)</option>
                     <optgroup label="e-Paper (Waveshare)">
-                        <option value="epd2in13_V4">e-Paper 2.13" V4 (black/white)</option>
-                        <option value="epd2in13_V3">e-Paper 2.13" V3</option>
-                        <option value="epd2in13_V2">e-Paper 2.13" V2</option>
-                        <option value="epd2in13">e-Paper 2.13"</option>
-                        <option value="epd2in13b_V4">e-Paper 2.13" B V4 (black/white/red)</option>
-                        <option value="epd2in7">e-Paper 2.7"</option>
-                        <option value="epd2in7_V2">e-Paper 2.7" V2</option>
-                        <option value="epd2in9_V2">e-Paper 2.9" V2</option>
-                        <option value="epd3in7">e-Paper 3.7"</option>
-                        <option value="epd4in26">e-Paper 4.26"</option>
+                        <!-- Same names and order as Config → Advanced → Display → Display Type
+                             (displaySelectOptions in ragnar_modern.js), so a screen
+                             reads the same on both pages. -->
+                        <option value="epd2in13_V4">2.13" e-Paper V4 — black/white</option>
+                        <option value="epd2in13b_V4">2.13" e-Paper B V4 — black/white/red</option>
+                        <option value="epd2in13_V3">2.13" e-Paper V3 (122x250)</option>
+                        <option value="epd2in13_V2">2.13" e-Paper V2 (122x250)</option>
+                        <option value="epd2in13">2.13" e-Paper V1 (122x250)</option>
+                        <option value="epd2in7_V2">2.7" e-Paper V2 (176x264)</option>
+                        <option value="epd2in7">2.7" e-Paper V1 (176x264)</option>
+                        <option value="epd2in9_V2">2.9" e-Paper (128x296)</option>
+                        <option value="epd3in7">3.7" e-Paper (280x480)</option>
+                        <option value="epd4in26">4.26" e-Paper (800x480)</option>
                     </optgroup>
                     <optgroup label="TFT / OLED">
-                        <option value="gc9a01">GC9A01 1.28" round TFT</option>
-                        <option value="st7735s">ST7735S TFT</option>
-                        <option value="st7789v2">M5Stack CardputerZero</option>
-                        <option value="ili9486">ILI9486 3.5" TFT</option>
-                        <option value="whisplay">Whisplay HAT</option>
-                        <option value="ssd1306">SSD1306 0.96" OLED</option>
-                        <option value="lcd1602">LCD1602 character LCD</option>
+                        <option value="ili9486">3.5" SPI TFT — ILI9486/ILI9488 (320x480)</option>
+                        <option value="gc9a01">1.28" GC9A01 Round TFT (240x240)</option>
+                        <option value="st7735s">1.44" ST7735S LCD HAT + joystick (128x128)</option>
+                        <option value="st7789v2">1.9" M5Stack CardputerZero ST7789 V3 (320x170)</option>
+                        <option value="whisplay">1.69" Whisplay ST7789 TFT (240x280)</option>
+                        <option value="ssd1306">0.96" SSD1306 OLED (128x64)</option>
+                        <option value="lcd1602">16×2 LCD1602 Character LCD (I2C)</option>
                     </optgroup>
                     <optgroup label="LED matrix">
-                        <option value="max7219_8panel">MAX7219 8-panel</option>
-                        <option value="max7219_4panel">MAX7219 4-panel</option>
+                        <option value="max7219_8panel">MAX7219 8-panel LED Matrix (64×8)</option>
+                        <option value="max7219_4panel">MAX7219 4-panel LED Matrix (32×8)</option>
                     </optgroup>
                 </select>
                 <p class="text-xs text-gray-400 mt-2">Pick your screen to see the IP on the display after connecting. Leave as Headless for web-only.</p>

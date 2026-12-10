@@ -317,8 +317,9 @@ page shows the interface used.
 
 The Waveshare **1.44" LCD HAT** (ST7735S, 128×128) carries **3 keys plus a
 5-way joystick**. On this HAT **KEY1 is the mode switch** — it toggles On-Screen
-Network Diagnostic Mode on/off directly (no web UI needed). Select the HAT in
-**Display settings** as *"1.44" ST7735S LCD HAT + joystick"*.
+Network Diagnostic Mode on/off directly (no web UI needed). Select the HAT under
+**Config → Advanced → Display → Display Type** as
+*"1.44" ST7735S LCD HAT + joystick (128x128)"*.
 
 The mode is navigated as a stack of **cards** — `LINK · IP · SWITCH · DHCP ·
 WIFI · SIGNAL · SPECTRUM · IFACE · BT · ZIGBEE`. **Left/Right move between cards; Up/Down

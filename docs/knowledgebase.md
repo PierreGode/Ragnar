@@ -1094,9 +1094,9 @@ Source: wifi-defense.md
 ## Display
 
 ### How do I change the display type?
-Not from chat. Set **EPD Type** in **Config → Advanced**, in the Display section.
+Not from chat. Set **Display Type** in **Config → Advanced**, in the Display section.
 Source: web/scripts/ragnar_modern.js
-<!-- proof: web/scripts/ragnar_modern.js | label: "EPD Type" -->
+<!-- proof: web/scripts/ragnar_modern.js | label: "Display Type" -->
 
 ### What is the Display tab for?
 It shows the same content as the unit's physical screen, plus its current status. The tab only appears on units with a display.

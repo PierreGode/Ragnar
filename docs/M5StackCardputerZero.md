@@ -121,7 +121,7 @@ The panel is mounted upside down relative to the picture its driver shows, so th
 first start on a CardputerZero turns the screen 180°. This is a one-time default:
 a unit already turned by hand is left as it is, and a later choice is kept.
 **Backspace** flips the screen between its two landscape positions and saves the
-choice. **Config → Display** can set any rotation.
+choice. **Config → Advanced → Display** can set any rotation.
 
 ### The battery
 
@@ -363,7 +363,7 @@ install use `RAGNAR_PROFILE=cardputer`.
 > register set this driver uses; only the on-screen labels say "V3".
 
 The display choice is written to `config/shared_config.json`, which is gitignored and
-survives `update_ragnar.sh`. Picking the CardputerZero under **Config → Display** or
+survives `update_ragnar.sh`. Picking the CardputerZero under **Config → Advanced → Display** or
 with `installhead.sh st7789v2` sets up the same things, and the updater re-applies them.
 
 ### Taking over from APPLaunch
@@ -496,7 +496,7 @@ no direction remap is applied.
 |---|---|
 | **Stock launcher still on screen / LCD frozen** | Run `sudo scripts/cardputer_takeover.sh status`, then `apply` if needed. |
 | **Text console draws over Ragnar** | Reboot after the takeover; the `cmdline.txt` change only applies at boot. |
-| **Screen is upside down** | Press **Backspace** on a Ragnar screen, or set the rotation under **Config → Display**. |
+| **Screen is upside down** | Press **Backspace** on a Ragnar screen, or set the rotation under **Config → Advanced → Display**. |
 | **Cap fitted while running is not seen** | Expected: Caps are not hot-swappable. Power off, fit the Cap, power on. |
 | **Cap not detected** | `sudo python3 cardputer_caps.py`. "Cap 5 V rail: not present" means the kernel has no `ext_5v_out` control (not M5Stack's image). |
 | **No GPS from the LoRa Cap** | The antenna is inside the Cap and needs sky view. Check **System → CardputerZero hardware**: "Silent" means no data on `/dev/ttyS0`. |
