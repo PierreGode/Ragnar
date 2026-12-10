@@ -398,7 +398,7 @@ const configMetadata = {
         description: "Rotate the display output. Use 180° when mounted upside down, or 90°/270° for portrait orientation."
     },
     epd_type: {
-        label: "EPD Type",
+        label: "Display Type",
         description: "The connected screen. For e-Paper, pick the exact version printed on the sticker on the back of the panel: a 2.13\" \"B\" panel (black, white and red) has its own driver, and a driver for another version can leave faint ghost images on the panel."
     },
     gc9a01_mascot_color: {

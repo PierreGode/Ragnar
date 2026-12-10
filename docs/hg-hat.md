@@ -65,7 +65,7 @@ On battery power (no charger) below the threshold for a full minute of fresh
 readings, Ragnar shuts the system down cleanly. Plugging a charger in, or the
 battery reading above the threshold, restarts the minute.
 
-**Config → Display**:
+**Config → Advanced → Display**:
 
 | Setting | Key | Default |
 |---|---|---|

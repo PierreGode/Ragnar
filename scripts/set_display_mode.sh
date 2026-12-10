@@ -5,7 +5,7 @@
 # switch, used by:
 #   * scripts/ragnar-firstboot.sh   (ragnar.conf  display= at first boot)
 #   * the AP onboarding portal       (/api/wifi/connect  "display" field)
-#   * the web UI                     (Config -> Display)
+#   * the web UI                     (Config -> Advanced -> Display)
 #
 # Ragnar has two entrypoints by design: headlessRagnar.py (never touches the
 # EPD/GPIO — SharedData() builds the display at import time) and Ragnar.py (full

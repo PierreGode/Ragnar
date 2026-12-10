@@ -4,6 +4,16 @@
 
 ### 2026-12-10
 
+#### [#1148](https://github.com/PierreGode/Ragnar/pull/1148) — fix(display): the 1.44" LCD HAT is easy to find — same screen names on the Wi-Fi page and in Config, and the right path in the docs
+*branch `fix/display-picker-labels`*
+
+- **Why:** users with the 1.44" ST7735S LCD HAT reported it missing from the display list. Config already listed it, but under a Config sub-tab the docs and installer didn't name, and the first-boot Wi-Fi page called it just "ST7735S TFT".
+- **The first-boot Wi-Fi page** names every screen exactly as **Config → Advanced → Display** does, in the same order: *1.44" ST7735S LCD HAT + joystick (128x128)*, *1.9" M5Stack CardputerZero ST7789 V3 (320x170)*, *1.69" Whisplay ST7789 TFT (240x280)*, the e-Paper versions with sizes, and so on. The names already had translations, so German, Spanish and French show them too.
+- **The field is called Display Type** (was "EPD Type"), because it picks TFTs, OLEDs, LCDs and LED matrices as well as e-Paper.
+- **The path is Config → Advanced → Display.** The installer's closing hint, `installhead.sh`, `set_display_mode.sh` and the docs said "Config → Display" or "Display settings", names the web UI doesn't use.
+- **New test** `tests/test_display_picker_names.py`: both pages list the same screens, with the same names, in the same order, and the field is called Display Type. Putting back the old "ST7735S TFT" or "EPD Type" makes it fail.
+- **Docs:** [nettools.md › Field-test pad](nettools.md#field-test-pad-144-lcd-hat--joystick), [INSTALL.md](INSTALL.md), [hardware-gen2.md](hardware-gen2.md), [DISPLAY_CONTROLS.md](DISPLAY_CONTROLS.md), [knowledgebase.md](knowledgebase.md), [M5StackCardputerZero.md](M5StackCardputerZero.md), [ups-hat.md](ups-hat.md), [hg-hat.md](hg-hat.md), [ragnar-os.md](ragnar-os.md), [README (root)](../README.md)
+
 #### feat(net): HTTP Watch v21 — IIS tier: NemesIIS and IIS2Bleed
 *branch `feature/http-watch-v21`*
 

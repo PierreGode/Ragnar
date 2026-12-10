@@ -292,7 +292,7 @@ def test_every_2in13_and_2in7_driver_can_be_picked_in_config_display():
     values = _select_values()
     for drv in _display_profiles():
         if drv.startswith(("epd2in13", "epd2in7")):
-            assert drv in values, f"{drv} missing from Config → Display"
+            assert drv in values, f"{drv} missing from Config → Advanced → Display"
 
 
 def test_exact_driver_from_the_web_ui_is_saved_as_is():

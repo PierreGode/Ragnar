@@ -9,7 +9,7 @@
 #     were skipped;
 #   * epd_type was never written to config/shared_config.json;
 #   * SPI/I2C may not be enabled and the wipe_epd.py pre-start hook is missing.
-# Picking a screen in Config -> Display can't fix that, because the headless
+# Picking a screen in Config -> Advanced -> Display can't fix that, because the headless
 # entrypoint never draws anything. This script fixes all of it for the chosen
 # screen, then restarts Ragnar. It can also switch a display install back to
 # headless.
