@@ -1735,8 +1735,13 @@
             <div class="glass rounded-xl p-6">
                 <div class="stackable-row mb-4">
                     <h3 class="text-lg font-semibold">Discovered Hosts</h3>
-                    <div class="flex items-center space-x-2">
+                    <div class="flex flex-wrap items-center gap-2">
                         <span id="host-count" class="text-sm text-gray-300">0 hosts</span>
+                        <button id="clear-hosts-btn" type="button" onclick="clearDiscoveredHosts()"
+                                class="bg-slate-700 hover:bg-red-700 text-white text-xs px-3 py-1 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                title="Remove every host from this list. Hosts on the network Ragnar is on now come back with the next scan.">
+                            Clear
+                        </button>
                     </div>
                 </div>
                 
@@ -10260,7 +10265,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261210-http-watch-v21"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261210-clear-hosts"></script>
 
 
 

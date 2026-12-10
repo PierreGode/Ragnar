@@ -14866,6 +14866,31 @@ async function loadStableNetworkData() {
     }
 }
 
+// Empty the Discovered Hosts list for the network being viewed: used when
+// moving from one site to the next on the same network store (Ethernet all
+// lands in "lan"). Hosts still on the wire come back with the next ARP sweep.
+async function clearDiscoveredHosts() {
+    const { network } = getSelectedDashboardNetworkKey() || {};
+    const where = network ? ` for network "${network}"` : '';
+    if (!confirm(`Clear every host from Discovered Hosts${where}?\n\n`
+        + 'Hosts on the network Ragnar is on now come back with the next scan (about a minute). '
+        + 'Credentials, loot and scan reports are kept.')) return;
+    const btn = document.getElementById('clear-hosts-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const data = await postAPI('/api/network/hosts/clear', {});
+        const removed = Number(data && data.removed) || 0;
+        addConsoleMessage(`Discovered Hosts cleared: ${removed} host${removed === 1 ? '' : 's'} removed`, 'info');
+        showNotification(`Cleared ${removed} host${removed === 1 ? '' : 's'} from Discovered Hosts`, 'success');
+    } catch (error) {
+        console.error('Error clearing discovered hosts:', error);
+        showNotification(`Failed to clear hosts: ${error.message}`, 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+        loadStableNetworkData();
+    }
+}
+
 function displayStableNetworkTable(data) {
     const tableBody = document.getElementById('network-hosts-table');
     const hostCountSpan = document.getElementById('host-count');

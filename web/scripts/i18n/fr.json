@@ -5774,6 +5774,7 @@
  "Remote shell or syslog - no encryption": "Shell distant ou syslog - sans chiffrement",
  "Remove": "Retirer",
  "Remove bridge": "Retirer le pont",
+ "Remove every host from this list. Hosts on the network Ragnar is on now come back with the next scan.": "Retire tous les hôtes de cette liste. Les hôtes du réseau sur lequel Ragnar se trouve reviennent au prochain scan.",
  "Remove failed": "Échec de la suppression",
  "Remove failed: {0}": "Échec du retrait: {0}",
  "Remove hardware-specific noise, normalize signal phase": "Supprime le bruit propre au matériel, normalise la phase du signal",

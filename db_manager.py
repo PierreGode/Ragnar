@@ -898,7 +898,30 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"Failed to delete host {mac}: {e}")
             return False
-    
+
+    def clear_all_hosts(self) -> Optional[int]:
+        """Delete every host row in the active network's database.
+
+        Backs the Discovered Hosts "Clear" button, used when moving from one
+        site to the next on the same network store (e.g. Ethernet, which all
+        lands in the "lan" store). scan_history rows go with their hosts via
+        ON DELETE CASCADE.
+
+        Returns:
+            The number of hosts removed, or None if the delete failed.
+        """
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM hosts")
+                removed = cursor.rowcount
+                conn.commit()
+            logger.info(f"Cleared {removed} hosts from {self.db_path}")
+            return removed
+        except Exception as e:
+            logger.error(f"Failed to clear hosts in {self.db_path}: {e}")
+            return None
+
     def get_host_by_mac(self, mac: str) -> Optional[Dict]:
         """Get host record by MAC address."""
         try:

@@ -12629,6 +12629,42 @@ def get_stable_network_data():
                 'count': 0
             }), 500
 
+
+@app.route('/api/network/hosts/clear', methods=['POST'])
+def clear_discovered_hosts():
+    """Empty the Discovered Hosts list for the network being viewed.
+
+    Removes every row from that network's hosts table. When it is the network
+    Ragnar is attached to, the ARP cache and the presence monitor are reset
+    too, so the next ARP sweep repopulates the list with only the hosts on
+    the current wire. Credentials, loot and scan reports are kept.
+    """
+    manager = getattr(shared_data, 'storage_manager', None)
+    attached_slug = getattr(manager, 'active_slug', None)
+    with _network_context_from_request() as requested_slug:
+        db = get_db(currentdir=shared_data.currentdir)
+        removed = db.clear_all_hosts()
+        cleared_slug = requested_slug or getattr(shared_data, 'active_network_slug', None)
+    if removed is None:
+        return jsonify({'success': False, 'error': 'Could not clear the hosts database'}), 500
+
+    if not requested_slug or requested_slug == attached_slug:
+        network_scan_cache['arp_hosts'] = {}
+        monitor = host_presence_monitor
+        if monitor is not None:
+            try:
+                monitor.forget_all()
+            except Exception as exc:                            # noqa: BLE001
+                logger.debug(f"presence reset after host clear failed: {exc}")
+
+    logger.info(f"Discovered Hosts cleared for network '{cleared_slug}': {removed} hosts removed")
+    try:
+        socketio.emit('network_update', {'refresh': True})
+    except Exception:                                           # noqa: BLE001
+        pass
+    return jsonify({'success': True, 'removed': removed, 'network': cleared_slug})
+
+
 @app.route('/api/network')
 def get_network():
     """Get network scan data from SQLite database - returns ALL hosts (alive and degraded)."""
