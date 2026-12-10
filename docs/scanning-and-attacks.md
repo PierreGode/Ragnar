@@ -21,7 +21,35 @@ still show up if [Traffic Analysis](traffic-analysis.md) sees them on the wire.
 - **Per-host Ignore** — each row on the Network tab has an **Ignore** button that
   excludes a MAC/IP from future scans and automated actions. The master switch
   ("Honor Scan Blacklists") lives in Settings.
+- **Clear** — the button beside the host count empties the Discovered Hosts
+  list. See [Clearing the Discovered Hosts list](#clearing-the-discovered-hosts-list).
 - Results and every nmap invocation are logged (see **Logging** below).
+
+### Clearing the Discovered Hosts list
+
+Each network keeps its own hosts database: one per Wi-Fi SSID, and wired
+Ethernet scans are filed under one shared `LAN` network. Moving from one
+client site to the next on the same network (typically plugging into a new
+client's wired network) keeps the previous site's hosts and IPs in the table
+until you clear them.
+
+**Clear** (beside the host count, after a confirm prompt) does this for the
+network selected in the dashboard:
+
+- deletes every row of that network's hosts table, with each host's scan
+  history;
+- when it is the network Ragnar is attached to, it also empties the ARP
+  cache and resets the live presence monitor, so the next ARP sweep (about
+  a minute) brings back only the hosts on the current network;
+- refreshes the table in every open browser.
+
+Credentials, loot and scan reports stay in the Files tab. The Assets
+sub-tab lists the same hosts table, so it empties too and refills with the
+next scan; the owner, criticality and authorized tags you set there, and its
+event history, are kept and come back with a device whose MAC returns.
+
+Endpoint: `POST /api/network/hosts/clear` (optional `?network=<slug>`)
+returns `{"success": true, "removed": <count>, "network": "<slug>"}`.
 
 ### Discovered Hosts: live Online / Offline status
 

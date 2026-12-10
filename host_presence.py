@@ -537,6 +537,18 @@ class HostPresenceMonitor:
         except Exception as exc:                                # noqa: BLE001
             logger.debug(f"host presence: change callback failed: {exc}")
 
+    def forget_all(self):
+        """Drop every tracked host and re-read the target list on the next tick.
+
+        Called when the Discovered Hosts list is cleared, so verdicts for the
+        previous site's hosts stop immediately instead of after the next
+        target refresh.
+        """
+        with self._lock:
+            self._hosts.clear()
+            self._by_mac.clear()
+        self._last_target_refresh = 0.0
+
     # -------------------------------------------------------------- readout
     def snapshot(self):
         """{ip: {'status': 'up'|'down', 'seen_ago': seconds|None, 'mac', 'since'}}
