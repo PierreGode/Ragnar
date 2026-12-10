@@ -12684,7 +12684,7 @@ const _HTTP_VERDICT_STYLE = {
     anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
     exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Management service exposed in cleartext — a Docker Engine API answering over HTTP (unauthenticated root on that host) or ConnectWise Automate agents talking to their server over HTTP'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, cPanel session injection, ScreenConnect SetupWizard bypass, Shellshock…), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, cPanel session injection, ScreenConnect SetupWizard bypass, IIS NemesIIS, Shellshock…), an IIS server leaking memory in a range response (IIS2Bleed), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };
@@ -12702,11 +12702,22 @@ function _httpFillIfaces() {
         sel.dataset.filled = '1';
     }).catch(() => {});
 }
+// Keys the row already shows (client → server:port), so they don't crowd out the evidence.
+const _HTTP_EV_SKIP = new Set(['note', 'client', 'server', 'server_port']);
+// A request target the engine kept as raw bytes (one character per byte): read it back as
+// UTF-8 and show anything outside printable ASCII as [U+XXXX], so an invisible line
+// separator or a direction override in attacker-chosen text can't hide or reorder it.
+function _httpTargetText(s) {
+    if (typeof s !== 'string' || /[^\x00-\xff]/.test(s)) return s;
+    let t = s;
+    try { t = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(s, c => c.charCodeAt(0))); } catch (e) { t = s; }
+    return t.replace(/[^\x20-\x7e]/gu, ch => '[U+' + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + ']');
+}
 function _httpEvidence(ev) {
     // Evidence is already redacted server-side (8-hex SHA-256 tags for secrets).
     if (!ev || typeof ev !== 'object') return '';
-    return Object.entries(ev).filter(([k]) => k !== 'note').slice(0, 6).map(([k, v]) => {
-        const val = (v && typeof v === 'object') ? JSON.stringify(v) : String(v);
+    return Object.entries(ev).filter(([k]) => !_HTTP_EV_SKIP.has(k)).slice(0, 6).map(([k, v]) => {
+        const val = (v && typeof v === 'object') ? JSON.stringify(v) : (k === 'decoded_target' ? _httpTargetText(v) : String(v));
         return `<span class="text-gray-500">${escapeHtml(k)}:</span> ${escapeHtml(val.length > 80 ? val.slice(0, 80) + '…' : val)}`;
     }).join(' · ');
 }
@@ -12772,6 +12783,19 @@ async function runHttpWatch() {
         if (cw.code_fetch) {
             html += `<p class="text-xs text-red-300 mb-2 break-words">ConnectWise Automate: ${cw.code_fetch} agent download(s) of code (an installer or program) went over plain HTTP. Before Automate 2025.9 the agent did not check what it downloaded, so anyone on the path could have swapped it (CVE-2025-11493). Check the hosts of those agents.</p>`;
         }
+        const iis = d.iis || {};
+        if (iis.compile_breakout) {
+            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.compile_breakout} NemesIIS request(s) carried the compile breakout (CVE-2026-142748), the step that makes ASP.NET compile and run the attacker's code. An IIS server on .NET Framework 3.5 or 4.6.2–4.8.1 without the 8 December 2026 update should be treated as compromised: install the update and check that server.</p>`;
+        }
+        if (iis.traversal) {
+            html += `<p class="text-xs text-amber-300 mb-2 break-words">IIS: ${iis.traversal} NemesIIS traversal probe(s), a cookieless session token followed by a dots-only path segment, with no breakout character yet. No ordinary client sends this; install the .NET Framework update from 8 December 2026 on the IIS servers named below.</p>`;
+        }
+        if (iis.range_leak) {
+            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.range_leak} HTTP/2 range response(s) ended before they started, so the server sent memory from past the file (IIS2Bleed, CVE-2026-145705). That memory can hold the site's machineKey: install the update, then change the machineKey.</p>`;
+        }
+        if (iis.range_defect_http1) {
+            html += `<p class="text-xs text-gray-500 mb-2 break-words">${iis.range_defect_http1} HTTP/1.1 range response(s) ended before they started. HTTP/1.1 is not IIS2Bleed's path, so no CVE is named, but the server sent a range it should never send.</p>`;
+        }
         if (d.tool_markers_suppressed) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">AI pentest tools: ${d.tool_markers_suppressed} more request(s) carrying a tool marker already reported were folded in (one finding per tool marker, source and destination per hour).</p>`;
         }
@@ -12806,10 +12830,16 @@ async function runHttpWatch() {
                 if (fe.cleartext_code_fetch) rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">Code download over plain HTTP: anyone on the path could have swapped it (CVE-2025-11493)</div>';
                 if (fe.same_host_automate) rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">This server also runs ConnectWise Automate in cleartext: a takeover here reaches every agent it manages</div>';
                 if (fe.same_host_screenconnect) rowNote += '<div class="text-[11px] text-amber-300 mt-0.5 break-words">A ScreenConnect SetupWizard bypass (HTTP-129) was also aimed at this server</div>';
+                if (f.code === 'HTTP-023') rowNote += fe.stage === 'compile_breakout'
+                    ? '<div class="text-[11px] text-red-300 mt-0.5 break-words">Compile breakout: a VB quote or line-break character' + (fe.breakout_codepoints ? ' (' + escapeHtml([].concat(fe.breakout_codepoints).join(', ')) + ')' : '') + ' after the cookieless token and the dots-only segment</div>'
+                    : '<div class="text-[11px] text-amber-300 mt-0.5 break-words">Traversal stage: a cookieless token and a dots-only segment, no breakout character yet</div>';
+                if (f.code === 'HTTP-024') rowNote += (f.cves || []).length
+                    ? '<div class="text-[11px] text-red-300 mt-0.5 break-words">The server sent memory from past the file over HTTP/2' + (fe.part_past_eof ? '; the range runs past the end of the file' : '') + (fe.shortname_probe_recent ? '; this client asked for an 8.3 short name in the 10 minutes before' : '') + '</div>'
+                    : '<div class="text-[11px] text-gray-400 mt-0.5 break-words">Over HTTP/1.1, which is not IIS2Bleed\'s path: a broken range, no CVE named</div>';
                 html += `<tr class="border-t border-slate-800 align-top">
                     <td class="nd-card-head px-2 py-1 font-mono whitespace-nowrap ${sev}" data-label="Code">${escapeHtml(f.code)} <span class="text-gray-500">tier ${escapeHtml(f.tier || '')}</span>${f.count > 1 ? ` <span class="text-gray-500">×${f.count}</span>` : ''}</td>
                     <td class="px-2 py-1 whitespace-nowrap ${sev}" data-label="Severity">${escapeHtml(f.severity)} <span class="text-gray-500">${escapeHtml(f.confidence || '')}</span></td>
-                    <td class="px-2 py-1 font-mono text-gray-400 whitespace-nowrap" data-label="Client → server">${escapeHtml(f.client || '')} → ${escapeHtml(f.server || '')}:${escapeHtml(String(f.port || ''))}</td>
+                    <td class="px-2 py-1 font-mono text-gray-400 whitespace-nowrap" data-label="Client → server">${escapeHtml(f.client || '')} → ${escapeHtml(String(f.server || '').includes(':') ? '[' + f.server + ']' : (f.server || ''))}:${escapeHtml(String(f.port || ''))}</td>
                     <td class="px-2 py-1 text-gray-400 whitespace-nowrap" data-label="AF">${escapeHtml(f.af || '')}</td>
                     <td class="px-2 py-1 font-mono text-gray-400 whitespace-nowrap" data-label="CVE">${cves ? escapeHtml(cves) + (f.kev ? ' <span class="text-red-300">KEV</span>' : '') : '—'}</td>
                     <td class="px-2 py-1 whitespace-normal" style="min-width:14rem" data-label="Finding"><div style="min-width:0;flex:1 1 auto;text-align:left">${escapeHtml(f.summary || f.name || '')}${rowNote}${ev ? `<div class="text-[11px] text-gray-400 mt-0.5 break-words">${ev}</div>` : ''}</div></td>
