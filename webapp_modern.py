@@ -2166,7 +2166,7 @@ _NI_CLEAN = {'clean', 'unknown', 'ok', 'none', 'hardened', 'learned', 'n/a',
              'randomization',       # mac: privacy-MAC inventory is benign, not an alert
              'fhrp',                # mac: HSRP/VRRP/GLBP virtual-MAC inventory is expected
              'observed',            # guards: a vendor device seen, no CVE-relevant finding
-             'learning'}            # modbus: master baseline still being learned
+             'learning'}            # modbus: master / EtherNet/IP / CODESYS baseline still being learned
 _NI_CRITICAL = {
     'hijacked', 'spoofed', 'rogue', 'starvation', 'compromised',        # dns/arp/dhcp
     'root-hijack', 'bpdu-flood',                                        # stp
@@ -2188,7 +2188,7 @@ _NI_CRITICAL = {
     'failover-manipulation',                                           # bfd (forged teardown / forced AdminDown / illegal state regression -> induced reconvergence)
     'segment-injection',                                               # sr-mpls (MPLS/SRH on a customer-facing port = label-injection / VRF-hopping primitive)
     'attack',                                                          # vendor guards: an exploitation primitive observed on the wire
-    'plc-abuse',                                                       # modbus (off-baseline write / Force Listen Only / ModiPwn sequence)
+    'plc-abuse',                                                       # modbus (off-baseline write / Force Listen Only / ModiPwn sequence; EtherNet/IP write or CPU mode change from outside the engineering set; CODESYS PLC2SHELL overrun)
     'rogue-rmm',                                                       # rmm (a remote-access tool calling a server its vendor does not run)
 }
 
@@ -2309,7 +2309,10 @@ def _net_integrity_check_once():
         # one calls a server its vendor does not run. The card's allowlist silences
         # the site's own tool.
         ('rmm', 'RMM', lambda: watch(nd.do_rmm_watch, interface=cap_iface)),
-        ('modbus', 'Modbus', lambda: watch(nd.do_modbus_watch, interface=cap_iface)),
+        # Modbus/TCP plus the v4 EtherNet/IP and CODESYS tiers: one capture, each
+        # protocol with its own learning window kept in data/modbus_watch.json.
+        ('modbus', 'Modbus / EtherNet/IP / CODESYS',
+         lambda: watch(nd.do_modbus_watch, interface=cap_iface)),
     ]
 
     # LAN-only vendor switch/router guards: only auto-run when a genuine wired

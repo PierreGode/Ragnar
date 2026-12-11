@@ -14,18 +14,18 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **453 CVEs detected from the wire**, out of **560** distinct CVE IDs named in Ragnar's
+- **455 CVEs detected from the wire**, out of **562** distinct CVE IDs named in Ragnar's
   code. The other 107 are named but not detected: 98 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
   group, and the generated **[CVE Index](CVE.md)** lists every ID with its detector and status.
-- **72 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
-  19 of them with known ransomware use. 20 more KEV CVEs are named as context.
+- **73 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
+  20 of them with known ransomware use. 20 more KEV CVEs are named as context.
   [CISA KEV coverage](#cisa-kev-coverage) lists them by detector.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
   **CVE-2026-145705** (IIS2Bleed, an HTTP.sys range response that ends before it starts).
-- **Weighted to the current threat wave:** just over half of the named IDs (290 of 560) are
-  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 100 from 2026. Another 134 are
+- **Weighted to the current threat wave:** just over half of the named IDs (292 of 562) are
+  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 102 from 2026. Another 134 are
   from 2020–2022 (38 / 53 / 43).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
@@ -33,20 +33,20 @@ behind them is Solarflere's work.
   Aruba, APC, Liebert) and **Dell Guard** as a standalone daemon.
 - **63 self-test suites** check every detector offline; see the end of this page.
 
-_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 10 December 2026
-(after HTTP Watch v21; KEV catalog 2026.12.09). The index is regenerated with every detector
+_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 11 December 2026
+(after HTTP Watch v22 and Modbus & LoRaWAN Watch v4; KEV catalog 2026.12.10). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
 ### CISA KEV coverage
 
 The KEV CVEs each detector identifies on the wire. † marks known ransomware use. A CVE that
-two watchers detect is listed under both, so the rows add up to more than 72. The generated
+two watchers detect is listed under both, so the rows add up to more than 73. The generated
 list is in the [CVE Index › CISA KEV](CVE.md#cisa-kev).
 
 | Detector | KEV CVEs detected |
 |---|---|
-| HTTP Watch (34) | **Shellshock** CVE-2014-6271 / CVE-2014-6278 / CVE-2014-7169 · **MS15-034** CVE-2015-1635 · HTTP.sys Accept-Encoding CVE-2021-31166 · **NemesIIS** CVE-2026-142748 · **HTTP/2 Rapid Reset** CVE-2023-44487 · Struts S2-016 CVE-2013-2251, S2-032 CVE-2016-3081, S2-045 CVE-2017-5638† · **Drupalgeddon 2 / 3** CVE-2018-7600† / CVE-2018-7602† · **ProxyLogon** CVE-2021-26855† · **ProxyShell** CVE-2021-34473† · **ProxyNotShell** CVE-2022-41040† · **Log4Shell** CVE-2021-44228† / CVE-2021-45046† · **Spring4Shell** CVE-2022-22965 · **ToolShell** CVE-2025-49706† · **React2Shell** CVE-2025-55182† · Drupal placeholder-key SQL injection CVE-2026-9082 · Drupal **Fail2Install** CVE-2026-132165 and installer reopen CVE-2026-136716 · WordPress pagename traversal CVE-2026-87902, REST batch desync CVE-2026-63030, `author_exclude` CVE-2026-60137 and upgrade-staging race CVE-2026-119977 · vBulletin `widget_php` render CVE-2019-16759 · cPanel session-file injection CVE-2026-41940† · ScreenConnect SetupWizard bypass CVE-2024-1709† · Apache Axis SOAP Fault CVE-2026-90436 · **PHP2Shell** CVE-2026-109618 / CVE-2026-109619 · **Brotli** block-switch write CVE-2026-111497 |
+| HTTP Watch (35) | **Shellshock** CVE-2014-6271 / CVE-2014-6278 / CVE-2014-7169 · **MS15-034** CVE-2015-1635 · HTTP.sys Accept-Encoding CVE-2021-31166 · **NemesIIS** CVE-2026-142748† · IIS **path equivalence** CVE-2026-105519 · **HTTP/2 Rapid Reset** CVE-2023-44487 · Struts S2-016 CVE-2013-2251, S2-032 CVE-2016-3081, S2-045 CVE-2017-5638† · **Drupalgeddon 2 / 3** CVE-2018-7600† / CVE-2018-7602† · **ProxyLogon** CVE-2021-26855† · **ProxyShell** CVE-2021-34473† · **ProxyNotShell** CVE-2022-41040† · **Log4Shell** CVE-2021-44228† / CVE-2021-45046† · **Spring4Shell** CVE-2022-22965 · **ToolShell** CVE-2025-49706† · **React2Shell** CVE-2025-55182† · Drupal placeholder-key SQL injection CVE-2026-9082 · Drupal **Fail2Install** CVE-2026-132165 and installer reopen CVE-2026-136716 · WordPress pagename traversal CVE-2026-87902, REST batch desync CVE-2026-63030, `author_exclude` CVE-2026-60137 and upgrade-staging race CVE-2026-119977 · vBulletin `widget_php` render CVE-2019-16759 · cPanel session-file injection CVE-2026-41940† · ScreenConnect SetupWizard bypass CVE-2024-1709† · Apache Axis SOAP Fault CVE-2026-90436 · **PHP2Shell** CVE-2026-109618 / CVE-2026-109619 · **Brotli** block-switch write CVE-2026-111497 |
 | SNMP Watch (8) | Cisco IOS / IOS XE SNMP RCE CVE-2017-6736 / -6737 / -6738 / -6739 / -6740 / -6742 / -6743 / -6744 |
 | RPC / NetLogon Watch (6) | **Zerologon** CVE-2020-1472† · **PrintNightmare** CVE-2021-1675† / CVE-2021-34527† · **PetitPotam** CVE-2021-36942† · LSA coercion CVE-2022-26925 · HTTP.sys Accept-Encoding CVE-2021-31166 |
 | Juniper Guard (4) | Junos J-Web chain CVE-2023-36844 / CVE-2023-36845 / CVE-2023-36846 / CVE-2023-36847 |
@@ -275,7 +275,10 @@ end to end is not evidence of safety.
   characters are ported from `System.Web`'s and Roslyn's own source. **IIS2Bleed**
   (CVE-2026-145705), a server's range response that ends before it starts, in its header or in
   any part of a multi-range answer: the HTTP.sys memory leak itself, named over h2c and reported
-  without a CVE over HTTP/1.1. The leaked bytes are never kept.
+  without a CVE over HTTP/1.1. The leaked bytes are never kept. IIS **path equivalence**
+  (CVE-2026-105519, CISA KEV), a cookieless token and a `..` segment right before the `?`, which
+  returns a page's source: critical as sent, high when it only forms after one percent-decode,
+  critical again on an Exchange server, where that spelling can crash the OWA or ECP worker.
 - **h2c / gRPC:** **HTTP/2 Rapid Reset** (CVE-2023-44487, scaled to the server's own
   `MAX_CONCURRENT_STREAMS`), CONTINUATION and HPACK abuse (CVE-2023-32731 / CVE-2023-33953)
   and the gRPC te / `:scheme` header abort (CVE-2023-1428).
@@ -476,7 +479,11 @@ enrollment pages (no CVE).
   the malformed MBAP/PDU framing that triggers the libmodbus out-of-bounds reads
   (CVE-2019-14462 / CVE-2019-14463) and over-length reply (CVE-2024-10918). The libmodbus
   findings are labelled as triggers: the packet is seen, but the PLC's code base is not
-  confirmed.
+  confirmed. In the same scan it reads **EtherNet/IP + CIP** (a device census, sessions with a
+  public address, CIP and PCCC writes and CPU mode changes from outside the learned engineering
+  hosts — the TURNTAG moves, which need no CVE) and **CODESYS V3**, where it checks the channel
+  block bound **PLC2SHELL** breaks (CVE-2026-127148: a block past the negotiated buffer, out of
+  order), reporting the in-order overrun that the fix leaves open with no CVE named.
 
 #### Beyond the CVE corpus
 

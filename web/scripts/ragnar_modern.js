@@ -11200,24 +11200,33 @@ async function lldpwBaseline(action) {
         addConsoleMessage('LLDP baseline update failed: ' + e.message, 'error');
     }
 }
-// ---- Modbus Watch (Modbus/TCP posture: PLC writes / listen-only / UMAS) ----
+// ---- Modbus Watch (PLC posture: Modbus/TCP, v4 EtherNet/IP + CIP and CODESYS V3) ----
 const _MODBUS_VERDICT_STYLE = {
-    clean:       ['bg-green-950/40 border-green-900 text-green-400', '✓ No off-baseline write, listen-only, UMAS, sweep or malformed framing seen'],
-    learning:    ['bg-slate-800 border-slate-700 text-slate-300', 'ℹ Learning — recording which masters talk to each PLC; off-baseline alerts start when the window closes'],
-    exposure:    ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ Exposure — device enumeration, a unit-ID sweep or cleartext Modbus where it should not be'],
-    suspicious:  ['bg-orange-950/50 border-orange-800 text-orange-300', '⚠ Suspicious — an unlearned master, UMAS activity, a restart / clear-counters, or malformed framing (libmodbus CVE trigger)'],
-    'plc-abuse': ['bg-red-950/60 border-red-800 text-red-300', '🛑 PLC ABUSE — a write from an unlearned master, Force Listen Only, or the ModiPwn UMAS sequence (CVE-2021-22779)'],
+    clean:       ['bg-green-950/40 border-green-900 text-green-400', '✓ No off-baseline write, listen-only, UMAS, sweep, overrun or malformed framing seen'],
+    learning:    ['bg-slate-800 border-slate-700 text-slate-300', 'ℹ Learning — recording which hosts talk to and write to each PLC; alerts start when each protocol\'s window closes'],
+    exposure:    ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ Exposure — device census or enumeration, a unit-ID sweep, or cleartext Modbus / EtherNet/IP where it should not be'],
+    suspicious:  ['bg-orange-950/50 border-orange-800 text-orange-300', '⚠ Suspicious — an unlearned master, UMAS activity, a restart / clear-counters, malformed framing (libmodbus CVE trigger), an EtherNet/IP session with a public address, or a CODESYS channel opened from an unlearned host'],
+    'plc-abuse': ['bg-red-950/60 border-red-800 text-red-300', '🛑 PLC ABUSE — a write from an unlearned master, Force Listen Only, the ModiPwn UMAS sequence (CVE-2021-22779), a CIP / PCCC write or CPU mode change from outside the engineering set, or a CODESYS block past its buffer (PLC2SHELL, CVE-2026-127148)'],
     unknown:     ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _MODBUS_SEV_STYLE = {
-    high: 'text-red-300', medium: 'text-amber-300', low: 'text-gray-400', info: 'text-gray-500',
+    critical: 'text-red-400 font-semibold', high: 'text-red-300', medium: 'text-amber-300', low: 'text-gray-400', info: 'text-gray-500',
 };
 function _modbusLearnLine(d) {
-    if (d.learning_ends == null) return 'baseline: waiting for the first Modbus traffic';
+    if (d.learning_ends == null) return 'Modbus baseline: waiting for the first Modbus traffic';
     const t = new Date(d.learning_ends * 1000);
     return d.learning
-        ? 'baseline: learning until ' + t.toLocaleString()
-        : 'baseline: armed (learned ' + (d.slaves || 0) + ' slave/unit pair' + ((d.slaves || 0) === 1 ? '' : 's') + ')';
+        ? 'Modbus baseline: learning until ' + t.toLocaleString()
+        : 'Modbus baseline: armed (learned ' + (d.slaves || 0) + ' slave/unit pair' + ((d.slaves || 0) === 1 ? '' : 's') + ')';
+}
+// v4: EtherNet/IP and CODESYS each learn their engineering hosts in their own window.
+function _modbusTierLine(name, t) {
+    if (!t) return '';
+    if (t.learning_ends == null) return name + ': waiting for the first traffic';
+    const when = new Date(t.learning_ends * 1000).toLocaleString();
+    const n = t.controllers != null ? t.controllers : Object.keys(t.engineering || {}).length;
+    return t.learning ? name + ': learning until ' + when
+        : name + ': armed (' + n + ' controller' + (n === 1 ? '' : 's') + ' with learned hosts)';
 }
 async function _modbusLoadBaseline() {
     const el = document.getElementById('modbus-ot');
@@ -11226,14 +11235,15 @@ async function _modbusLoadBaseline() {
         const d = await fetchAPI('/api/net/modbus-baseline');
         if (!d || d.success === false) return;
         if (el && !el.dataset.touched) el.value = (d.ot_subnets || []).join(', ');
-        if (st) st.textContent = _modbusLearnLine(d) + (d.masters && d.masters.length ? ' · masters: ' + d.masters.slice(0, 8).join(', ') : '');
+        if (st) st.textContent = _modbusLearnLine(d) + (d.masters && d.masters.length ? ' · masters: ' + d.masters.slice(0, 8).join(', ') : '')
+            + ' · ' + _modbusTierLine('EtherNet/IP', d.enip) + ' · ' + _modbusTierLine('CODESYS', d.codesys);
     } catch (e) { /* card still works without the status line */ }
 }
 async function modbusBaseline(action) {
-    if (action === 'reset' && !confirm('Forget the learned Modbus masters? The next Modbus traffic starts a new learning window.')) return;
+    if (action === 'reset' && !confirm('Forget the learned Modbus masters and the EtherNet/IP and CODESYS engineering hosts? The next traffic of each protocol starts a new learning window.')) return;
     try {
         await postAPI('/api/net/modbus-baseline', { action: action });
-        addConsoleMessage(action === 'arm' ? 'Modbus baseline armed — off-baseline masters alert from now on' : 'Modbus baseline reset — re-learning masters', 'info');
+        addConsoleMessage(action === 'arm' ? 'PLC baselines armed — unlearned Modbus masters and EtherNet/IP / CODESYS hosts alert from now on' : 'PLC baselines reset — re-learning Modbus masters and EtherNet/IP / CODESYS hosts', 'info');
         await _modbusLoadBaseline();
     } catch (e) {
         addConsoleMessage('Modbus baseline update failed: ' + e.message, 'error');
@@ -11250,7 +11260,7 @@ async function runModbusWatch() {
     const otEl = document.getElementById('modbus-ot');
     _ndBusy(btn, true, 'Listening…');
     out.classList.remove('hidden');
-    out.innerHTML = '<p class="text-sm text-gray-400">Passively capturing Modbus/TCP (tcp/502)…</p>';
+    out.innerHTML = '<p class="text-sm text-gray-400">Passively capturing Modbus/TCP (tcp/502), EtherNet/IP (44818) and CODESYS (11740)…</p>';
     try {
         _fillIfaceSel('modbus-iface');
         const qs = '?seconds=' + encodeURIComponent(secs)
@@ -11268,20 +11278,24 @@ async function runModbusWatch() {
         }
         const [cls, label] = _MODBUS_VERDICT_STYLE[d.verdict] || _MODBUS_VERDICT_STYLE.unknown;
         let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
-        html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · Modbus ADUs: ${d.adus || 0} · ${escapeHtml(_modbusLearnLine(d))}${(d.ot_subnets || []).length ? ' · OT: ' + escapeHtml(d.ot_subnets.join(', ')) : ''}</p>`;
+        const en = d.enip || {}, cd = d.codesys || {};
+        html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · Modbus ADUs: ${d.adus || 0} · EtherNet/IP packets: ${en.packets || 0} · CODESYS packets: ${cd.packets || 0} · ${escapeHtml(_modbusLearnLine(d))} · ${escapeHtml(_modbusTierLine('EtherNet/IP', en))} · ${escapeHtml(_modbusTierLine('CODESYS', cd))}${(d.ot_subnets || []).length ? ' · OT: ' + escapeHtml(d.ot_subnets.join(', ')) : ''}</p>`;
+        if ((en.devices || []).length) {
+            html += '<p class="text-xs text-gray-400 mb-2 break-words">EtherNet/IP devices: ' + en.devices.slice(0, 12).map(x => escapeHtml((x.vendor || '') + ' ' + (x.product || '') + ' rev ' + (x.revision || '') + ' (' + (x.address || '') + ')')).join(' · ') + '</p>';
+        }
         const findings = d.findings || [];
         if (findings.length) {
             html += '<table class="min-w-full text-xs text-gray-300 whitespace-nowrap"><thead>' +
-                '<tr class="text-left text-gray-500"><th class="px-2 py-1">Sev</th><th class="px-2 py-1">Code</th><th class="px-2 py-1">What</th><th class="px-2 py-1">Master → PLC</th><th class="px-2 py-1">Unit</th><th class="px-2 py-1">#</th><th class="px-2 py-1">CVE</th></tr>' +
+                '<tr class="text-left text-gray-500"><th class="px-2 py-1">Sev</th><th class="px-2 py-1">Code</th><th class="px-2 py-1">What</th><th class="px-2 py-1">Host → PLC</th><th class="px-2 py-1">Unit</th><th class="px-2 py-1">#</th><th class="px-2 py-1">CVE</th></tr>' +
                 '</thead><tbody>' +
                 findings.slice(0, 40).map(f => {
                     const sc = _MODBUS_SEV_STYLE[f.severity] || 'text-gray-400';
                     return `<tr class="border-t border-slate-800">
                     <td class="px-2 py-1 ${sc}">${escapeHtml(f.severity || '')}</td>
-                    <td class="px-2 py-1 font-mono ${sc}">${escapeHtml(f.code || '')}</td>
-                    <td class="px-2 py-1 text-gray-300 whitespace-normal" style="min-width:14rem">${escapeHtml(f.name || '')}<span class="block text-gray-500">${escapeHtml(f.detail || '')}</span></td>
+                    <td class="px-2 py-1 font-mono ${sc}">${escapeHtml(f.code || '')}${f.tier && f.tier !== 'modbus' ? '<span class="block text-gray-500">' + (f.tier === 'enip' ? 'EtherNet/IP' : 'CODESYS') + '</span>' : ''}</td>
+                    <td class="px-2 py-1 text-gray-300 whitespace-normal" style="min-width:14rem">${escapeHtml(f.name || '')}<span class="block text-gray-500">${escapeHtml(f.detail || '')}</span>${f.notes ? '<span class="block text-gray-500 break-words">' + escapeHtml(f.notes) + '</span>' : ''}</td>
                     <td class="px-2 py-1 font-mono text-gray-400">${escapeHtml(f.af)} ${escapeHtml(f.master)} → ${escapeHtml(f.slave)}</td>
-                    <td class="px-2 py-1 font-mono text-gray-400">${f.unit}</td>
+                    <td class="px-2 py-1 font-mono text-gray-400">${f.unit == null ? '—' : escapeHtml(String(f.unit))}</td>
                     <td class="px-2 py-1 font-mono text-gray-400">${f.count}</td>
                     <td class="px-2 py-1 font-mono text-gray-400 whitespace-normal" style="min-width:8rem">${escapeHtml((f.cves || []).join(' '))}</td>
                 </tr>`; }).join('') +
@@ -12684,7 +12698,7 @@ const _HTTP_VERDICT_STYLE = {
     anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
     exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Management service exposed in cleartext — a Docker Engine API answering over HTTP (unauthenticated root on that host) or ConnectWise Automate agents talking to their server over HTTP'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, cPanel session injection, ScreenConnect SetupWizard bypass, IIS NemesIIS, Shellshock…), an IIS server leaking memory in a range response (IIS2Bleed), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, cPanel session injection, ScreenConnect SetupWizard bypass, IIS NemesIIS, IIS path equivalence, Shellshock…), an IIS server leaking memory in a range response (IIS2Bleed), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };
@@ -12717,7 +12731,7 @@ function _httpEvidence(ev) {
     // Evidence is already redacted server-side (8-hex SHA-256 tags for secrets).
     if (!ev || typeof ev !== 'object') return '';
     return Object.entries(ev).filter(([k]) => !_HTTP_EV_SKIP.has(k)).slice(0, 6).map(([k, v]) => {
-        const val = (v && typeof v === 'object') ? JSON.stringify(v) : (k === 'decoded_target' ? _httpTargetText(v) : String(v));
+        const val = (v && typeof v === 'object') ? JSON.stringify(v) : ((k === 'decoded_target' || k === 'raw_target') ? _httpTargetText(v) : String(v));
         return `<span class="text-gray-500">${escapeHtml(k)}:</span> ${escapeHtml(val.length > 80 ? val.slice(0, 80) + '…' : val)}`;
     }).join(' · ');
 }
@@ -12785,13 +12799,16 @@ async function runHttpWatch() {
         }
         const iis = d.iis || {};
         if (iis.compile_breakout) {
-            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.compile_breakout} NemesIIS request(s) carried the compile breakout (CVE-2026-142748), the step that makes ASP.NET compile and run the attacker's code. An IIS server on .NET Framework 3.5 or 4.6.2–4.8.1 without the 8 December 2026 update should be treated as compromised: install the update and check that server.</p>`;
+            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.compile_breakout} NemesIIS request(s) carried the compile breakout (CVE-2026-142748), the step that makes ASP.NET compile and run the attacker's code. An IIS server on .NET Framework 3.5 or 4.6.2–4.8.1 without the .NET Framework update from 8 December 2026 should be treated as compromised: install that update and check the server.</p>`;
         }
         if (iis.traversal) {
             html += `<p class="text-xs text-amber-300 mb-2 break-words">IIS: ${iis.traversal} NemesIIS traversal probe(s), a cookieless session token followed by a dots-only path segment, with no breakout character yet. No ordinary client sends this; install the .NET Framework update from 8 December 2026 on the IIS servers named below.</p>`;
         }
         if (iis.range_leak) {
-            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.range_leak} HTTP/2 range response(s) ended before they started, so the server sent memory from past the file (IIS2Bleed, CVE-2026-145705). That memory can hold the site's machineKey: install the update, then change the machineKey.</p>`;
+            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.range_leak} HTTP/2 range response(s) ended before they started, so the server sent memory from past the file (IIS2Bleed, CVE-2026-145705). That memory can hold the site's machineKey: install the Windows update from 8 December 2026 or later (it fixes HTTP.sys; the .NET update does not), then change the machineKey.</p>`;
+        }
+        if (iis.path_equivalence) {
+            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.path_equivalence} path-equivalence request(s) (CVE-2026-105519, on CISA's exploited list): a cookieless token and a ".." right before the "?", which walks a request past ASP.NET's access rules and returns a page's source.${iis.patheq_exchange ? ` ${iis.patheq_exchange} reached an Exchange server, where this form can crash the OWA or ECP worker.` : ''}${iis.patheq_unpatched_tell ? ` ${iis.patheq_unpatched_tell} went to a server that had already answered with the error page of an unpatched IIS.` : ''} Install the out-of-band Windows update from 10 December 2026 (Server 2022 build 20348.6019, Server 2025 26100.34034) or later; the 8 December updates do not fix it.</p>`;
         }
         if (iis.range_defect_http1) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">${iis.range_defect_http1} HTTP/1.1 range response(s) ended before they started. HTTP/1.1 is not IIS2Bleed's path, so no CVE is named, but the server sent a range it should never send.</p>`;
@@ -12833,6 +12850,8 @@ async function runHttpWatch() {
                 if (f.code === 'HTTP-023') rowNote += fe.stage === 'compile_breakout'
                     ? '<div class="text-[11px] text-red-300 mt-0.5 break-words">Compile breakout: a VB quote or line-break character' + (fe.breakout_codepoints ? ' (' + escapeHtml([].concat(fe.breakout_codepoints).join(', ')) + ')' : '') + ' after the cookieless token and the dots-only segment</div>'
                     : '<div class="text-[11px] text-amber-300 mt-0.5 break-words">Traversal stage: a cookieless token and a dots-only segment, no breakout character yet</div>';
+                if (f.code === 'HTTP-023' && fe.also_iis_patheq) rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">The same request is also IIS path equivalence (CVE-2026-105519): it needs the separate Windows update from 10 December 2026</div>';
+                if (f.code === 'HTTP-025' || f.code === 'HTTP-026') rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">' + (f.code === 'HTTP-025' ? 'IIS path equivalence: a cookieless token and a ".." right before the "?"' : 'IIS path equivalence after one percent-decode') + (fe.exchange_worker_crash_risk ? '; on an Exchange server (' + (fe.exchange_context === 'response_header' ? 'known from its Exchange response headers' : 'known from its Exchange paths') + '), where it can crash the OWA or ECP worker' : '') + (fe.stale_path_error ? '; this server already answered with the error page of an unpatched IIS' : '') + (fe.prior_login_redirect ? '; this client was sent to a login for the same file just before' : '') + (fe.also_nemesiis ? '; also NemesIIS, which needs the separate .NET Framework update' : '') + '</div>';
                 if (f.code === 'HTTP-024') rowNote += (f.cves || []).length
                     ? '<div class="text-[11px] text-red-300 mt-0.5 break-words">The server sent memory from past the file over HTTP/2' + (fe.part_past_eof ? '; the range runs past the end of the file' : '') + (fe.shortname_probe_recent ? '; this client asked for an 8.3 short name in the 10 minutes before' : '') + '</div>'
                     : '<div class="text-[11px] text-gray-400 mt-0.5 break-words">Over HTTP/1.1, which is not IIS2Bleed\'s path: a broken range, no CVE named</div>';
@@ -13457,7 +13476,7 @@ async function runRoutingSelftest() {
                         lacp: 'LACP Watch (802.1AX LAG-hijack / flapping)', rpc: 'RPC/NetLogon Watch (Zerologon / DCSync / WinRM)',
                         bfd: 'BFD Watch (failover manipulation)', ptp: 'PTP Watch (IEEE-1588 grandmaster takeover)', srmpls: 'SR-MPLS Watch (MPLS segment injection)', ipsec: 'IPsec/IKE Watch (D(HE)at / weak-DH / SWEET32)',
                         dns_passive: 'DNS Watch (KeyTrap / NSEC3 / NXNSAttack / MaginotDNS / SAD DNS)',
-                        modbus: 'Modbus + LoRaWAN Watch (PLC write / listen-only / UMAS / libmodbus framing; LoRaWAN GWMP census / impersonation / replay)',
+                        modbus: 'Modbus + LoRaWAN Watch (PLC write / listen-only / UMAS / libmodbus framing; EtherNet/IP writes / CPU mode / public peers; CODESYS PLC2SHELL overrun; LoRaWAN GWMP census / impersonation / replay)',
                         cisco_guard: 'Cisco Guard (IOS/IOS-XE/NX-OS CVEs)', juniper_guard: 'Juniper Guard (J-Web/SSR/Space CVEs)', arista_guard: 'Arista Guard (EOS CVEs)', comware_guard: 'Comware Guard (VRF-hop / MPLS CVEs)',
                         mikrotik_guard: 'MikroTik Guard (RouterOS CVEs)', aruba_guard: 'Aruba Guard (ArubaOS PAPI CVEs)', apc_guard: 'APC Guard (NMC Ripple20)', liebert_guard: 'Liebert Guard (RomPager / RDU101)', dell_guard: 'Dell Guard (OS10 SmartFabric CVE)',
                         bgp_speaker: 'BGP Speaker (codec/FSM/RIB)', path_asymmetry: 'Path Asymmetry (OWD)' };

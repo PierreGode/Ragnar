@@ -199,8 +199,11 @@ DEFAULT_SOURCES = {
                       'paths': ['/var/log/ragnar/rmm_watch.jsonl']},
     # Modbus/TCP posture: off-baseline writes, FC8 Force Listen Only / restart, UMAS
     # + the ModiPwn sequence (CVE-2021-22779) and malformed MBAP/PDU framing — the
-    # libmodbus trigger (CVE-2019-14462/14463, CVE-2024-10918) — do_modbus_watch.
-    'modbus_watch':  {'label': 'Modbus Watch (PLC write / listen-only / UMAS)',
+    # libmodbus trigger (CVE-2019-14462/14463, CVE-2024-10918) — do_modbus_watch; v4
+    # adds EtherNet/IP writes / CPU mode changes from outside the engineering set and
+    # the CODESYS PLC2SHELL overrun (CVE-2026-127148) from the same scan, and the
+    # LoRaWAN backhaul scan (do_lorawan_watch) writes here too.
+    'modbus_watch':  {'label': 'Modbus Watch (PLC write / listen-only / UMAS; EtherNet/IP; CODESYS; LoRaWAN)',
                       'paths': ['/var/log/ragnar/modbus_watch.jsonl']},
     # LLDP (802.1AB) malformed-TLV CVE shapes (lldpd CVE-2015-8011, Cisco, Juniper
     # l2cpd, OVS, Aruba, PAN-OS, SonicWall), LLDP flood and forged neighbour —

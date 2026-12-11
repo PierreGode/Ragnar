@@ -71,7 +71,17 @@ def _udp_from_v6(pkt):
     return _l4_from_v6(pkt, UDP)
 
 
-def process_packet(pkt, engine: Engine) -> None:
+def process_packet(pkt, engine: Engine, tierset=None) -> None:
+    """
+    One packet, three possible owners.
+
+    The Modbus core (502/802) and the LoRaWAN backhaul (UDP, configurable) keep
+    their own paths below. Every other tier — EtherNet/IP + CIP, CODESYS, and
+    any later one — is routed by tiers.TierSet, which is asked first because its
+    ports never overlap the two paths here, so the hand-off is unambiguous
+    rather than a shared path. With no tierset the function behaves exactly as
+    it did before the merge.
+    """
     l3 = _l3(pkt)
     if l3 is None:
         return
@@ -80,12 +90,37 @@ def process_packet(pkt, engine: Engine) -> None:
     tcp = pkt[TCP] if (family == socket.AF_INET and TCP in pkt) else (
         _tcp_from_v6(pkt) if family == socket.AF_INET6 else None)
     if tcp is not None:
+        if _to_tier(pkt, tierset, family, src, dst, tcp):
+            return
         return _process_tcp(pkt, engine, family, src, dst, tcp)
 
     udp = pkt[UDP] if (family == socket.AF_INET and UDP in pkt) else (
         _udp_from_v6(pkt) if family == socket.AF_INET6 else None)
     if udp is not None:
+        if _to_tier(pkt, tierset, family, src, dst, udp):
+            return
         return _process_udp(pkt, engine, family, src, dst, udp)
+
+
+def _to_tier(pkt, tierset, family, src, dst, layer) -> bool:
+    """
+    Hand the packet to a registered tier if one owns its ports. Returns True
+    when the packet was claimed, so the caller stops.
+
+    The l4 layer is already resolved by the caller, extension headers walked,
+    so a v6 tier packet behind a Hop-by-Hop / Routing / DestOpt / Fragment
+    header reaches its tier exactly like a v4 one.
+    """
+    if tierset is None:
+        return False
+    sport, dport = int(layer.sport), int(layer.dport)
+    if tierset.owns(dport, sport) is None:
+        return False
+    data = bytes(layer.payload)
+    if data:
+        ts = float(pkt.time) if hasattr(pkt, "time") else time.time()
+        tierset.dispatch(family, src, dst, data, dport, sport, ts)
+    return True
 
 
 def _process_udp(pkt, engine: Engine, family, src, dst, udp) -> None:
@@ -141,8 +176,8 @@ def _process_tcp(pkt, engine: Engine, family, src, dst, tcp) -> None:
     engine.feed(key, adu, dst_port=(sport if is_response else dport), now=ts)
 
 
-def run_pcap(path: str, engine: Engine | None = None) -> Engine:
+def run_pcap(path: str, engine: Engine | None = None, tierset=None) -> Engine:
     engine = engine or Engine()
     for pkt in rdpcap(path):
-        process_packet(pkt, engine)
+        process_packet(pkt, engine, tierset)
     return engine

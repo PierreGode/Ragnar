@@ -16870,8 +16870,11 @@ _HTTP_EXPOSURE_CODES = frozenset(('HTTP-103', 'HTTP-130'))
 # earlier finding of the same code on the same client -> server pair. The engine gives
 # each its own dedup slot (v19 ProxyLogon write stage; v20 Automate code fetch), and
 # the fold has to keep them apart the same way, or the routine finding that arrives
-# first swallows the one that matters.
-_HTTP_ROW_MARKS = ('proxylogon_stage', 'cleartext_code_fetch')
+# first swallows the one that matters. v22: an IIS path-equivalence request
+# (HTTP-025/026) that arrives after the server showed ASP.NET's stale-path error page
+# carries stale_path_error, the sign the server is not patched; an earlier request
+# to the same server without it must not swallow it.
+_HTTP_ROW_MARKS = ('proxylogon_stage', 'cleartext_code_fetch', 'stale_path_error')
 _HTTP_BROTLI = None        # cached (probe-or-None, status dict): arm once per process
 _HTTP_KEV = None           # cached CISA KEV CVE IDs from scripts/cisa_kev.json
 
@@ -16882,7 +16885,8 @@ def _http_kev_set():
     the day its catalog was checked, and CISA can add one later: NemesIIS
     (CVE-2026-142748) joined in catalog 2026.12.09, the day after the engine's v21
     catalog was checked. So a finding counts as KEV when either source says so. An
-    empty set if the file is missing (the engine's flag still applies)."""
+    empty set if the file is missing (the engine's flag still applies). v22's engine
+    catalog still records NemesIIS as not KEV."""
     global _HTTP_KEV
     if _HTTP_KEV is None:
         try:
@@ -17035,7 +17039,10 @@ def _http_row_key(f, src, dst, port):
       * v21: a NemesIIS attacker probes the traversal (HTTP-023 high) before the
         compile breakout (critical), and HTTP-024 names CVE-2026-145705 only over
         h2c - the same inverted Content-Range over HTTP/1.1 carries no CVE, so one
-        server answering both ways must not show one row with the wrong attribution.
+        server answering both ways must not show one row with the wrong attribution;
+      * v22: an IIS path-equivalence request (HTTP-025/026) sent after the server
+        answered with ASP.NET's stale-path error page carries stale_path_error, and
+        HTTP-026 is critical on an Exchange server and high elsewhere.
     Folding on the code alone would show the first, routine one with a count and
     drop the material one."""
     ev = getattr(f, 'evidence', None) or {}
@@ -17049,8 +17056,9 @@ def _http_analyze(packets, ports):
     (dual-stack, extension headers included); feed() classifies each flow by its
     first bytes and returns findings. The same finding on the same client -> server
     pair is folded into one row with a count (_http_row_key; a ProxyLogon write stage,
-    a ScreenConnect wizard POST, an Automate code fetch, a NemesIIS compile breakout and
-    an h2c IIS2Bleed leak keep their own rows). No persistence — pure/testable."""
+    a ScreenConnect wizard POST, an Automate code fetch, a NemesIIS compile breakout,
+    an h2c IIS2Bleed leak and an IIS path-equivalence request after the server's
+    unpatched error page keep their own rows). No persistence — pure/testable."""
     hw = _http_import()
     probe, brotli = _http_brotli()
     watch = hw.HttpWatch(tcp_ports=ports, cfg=hw.WatchConfig(brotli=probe))
@@ -17120,6 +17128,27 @@ def _http_analyze(packets, ports):
                     if ev.get('stage') == 'compile_breakout' else
                     ' — the traversal stage: a cookieless token and a dots-only segment, '
                     'no breakout character yet')
+        if f.get('code') in ('HTTP-025', 'HTTP-026'):
+            out = (' — IIS path equivalence: a cookieless token and a ".." right before '
+                   'the "?", which can return a page\'s source'
+                   if f['code'] == 'HTTP-025' else
+                   ' — the IIS path-equivalence shape after one percent-decode')
+            if ev.get('exchange_worker_crash_risk'):
+                out += '; on an Exchange server, where it can crash the OWA or ECP worker'
+            if ev.get('stale_path_error'):
+                out += '; this server already answered with the error page of an unpatched IIS'
+            if ev.get('prior_login_redirect'):
+                out += '; this client was sent to a login for the same file just before'
+            if ev.get('also_nemesiis'):
+                out += ('; the same request is also NemesIIS, which needs the separate '
+                        '.NET Framework update')
+            return out
+        if f.get('code') == 'HTTP-023' and ev.get('also_iis_patheq'):
+            return (' — the compile breakout, in a request that is also IIS path '
+                    'equivalence (CVE-2026-105519, a separate Windows update)'
+                    if ev.get('stage') == 'compile_breakout' else
+                    ' — the traversal stage, in a request that is also IIS path '
+                    'equivalence (CVE-2026-105519, a separate Windows update)')
         if f.get('code') == 'HTTP-024':
             if not f.get('cves'):
                 return (' — over HTTP/1.1, which is not this CVE\'s path: the server '
@@ -17216,12 +17245,26 @@ def _http_analyze(packets, ports):
     # byte range that ends before it starts - the memory leak itself, not an attempt.
     # It names CVE-2026-145705 only over h2c (HTTP.sys's HTTP/2); the same broken range
     # over HTTP/1.1 is a real defect with no CVE. Counts are over all folded rows.
+    # v22 IIS path equivalence (CVE-2026-105519): HTTP-025 is the literal spelling,
+    # HTTP-026 the one formed after a single percent-decode (critical on an Exchange
+    # server, where it can crash the OWA/ECP worker). patheq_unpatched_tell counts the
+    # requests sent after that server answered with ASP.NET's stale-path error page.
     def _iis(code, pred):
         return sum(f['count'] for f in findings if f['code'] == code and pred(f))
+
+    def _ev(f, k):
+        return bool((f.get('evidence') or {}).get(k))
     iis = {'compile_breakout': _iis('HTTP-023', lambda f: f['severity'] == 'critical'),
            'traversal': _iis('HTTP-023', lambda f: f['severity'] != 'critical'),
            'range_leak': _iis('HTTP-024', lambda f: bool(f['cves'])),
-           'range_defect_http1': _iis('HTTP-024', lambda f: not f['cves'])}
+           'range_defect_http1': _iis('HTTP-024', lambda f: not f['cves']),
+           'path_equivalence': sum(f['count'] for f in findings
+                                   if f['code'] in ('HTTP-025', 'HTTP-026')),
+           'patheq_exchange': _iis('HTTP-026',
+                                   lambda f: _ev(f, 'exchange_worker_crash_risk')),
+           'patheq_unpatched_tell': (_iis('HTTP-025', lambda f: _ev(f, 'stale_path_error'))
+                                     + _iis('HTTP-026',
+                                            lambda f: _ev(f, 'stale_path_error')))}
     bk_grants = getattr(getattr(watch, 'buildkit_armory', None), 'grants', None) or {}
     buildkit = {'builds_seen': len(bk_grants),
                 'builds': [{'server': _http_server_label(k[0]),
@@ -17328,7 +17371,10 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     and its code downloads; see result['connectwise']), the v21 IIS tier (the
     NemesIIS cookieless-token compile breakout CVE-2026-142748, and IIS2Bleed
     CVE-2026-145705: a byte-range response that ends before it starts, the HTTP.sys
-    memory leak itself, attributed over h2c only; see result['iis']), Brotli
+    memory leak itself, attributed over h2c only; see result['iis']), the v22 IIS
+    path equivalence CVE-2026-105519 (a cookieless token and a ".." right before the
+    "?", literal HTTP-025 or after one percent-decode HTTP-026, critical on an
+    Exchange server; its own Windows update, separate from NemesIIS's .NET one), Brotli
     block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
@@ -17393,7 +17439,10 @@ def _http_selftest():
     Automate cleartext as an exposure, its code download on its own row) and the v21
     IIS tier (NemesIIS traversal and compile breakout on their own rows; IIS2Bleed over
     h2c naming its CVE and over HTTP/1.1 naming none, on their own rows; the leaked
-    bytes never kept), each
+    bytes never kept) and the v22 IIS path equivalence (literal critical, encoded high
+    or critical with Exchange context, the unpatched error page and the login
+    redirect annotations, cross-linked with NemesIIS, over h2c, its own row once the
+    server showed the unpatched page), each
     with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
@@ -18435,6 +18484,7 @@ def _http_selftest():
     # (which still says not-KEV) was frozen; the snapshot Ragnar ships says so.
     ck('http023_kev_from_snapshot',
        'CVE-2026-142748' in _http_kev_set()
+       and 'CVE-2026-105519' in _http_kev_set()
        and 'CVE-2026-145705' not in _http_kev_set()
        and 'CVE-2015-1635' in _http_kev_set())
     ck('http023_ipv6_parity',
@@ -18544,6 +18594,116 @@ def _http_selftest():
        not _sn_0 and [f.evidence.get('shortname_probe_recent') for f in _sn_1] == [True]
        and [f.evidence.get('shortname_probe_recent') for f in _ib_y] == [None])
 
+    # v22 HTTP-025 / HTTP-026 (CVE-2026-105519, IIS path equivalence): a cookieless
+    # token plus a dot-dot segment immediately before the first '?'. HTTP-025 reads the
+    # raw target (critical); HTTP-026 is the shape formed only after ONE percent-decode
+    # (high, critical with Exchange context). Neither ingredient alone fires.
+    _pe_tok = b'/(S(bbbbbbbbbbbbbbbbbbbbbbbb))'
+
+    def pe(target, w=None, fid='pe', src='10.0.0.9', dst='10.0.0.6', now=1.0):
+        w = w or hw.HttpWatch()
+        return [f for f in w.feed(fid, src, dst, 80, b'GET ' + target
+                                  + b' HTTP/1.1\r\nHost: iis\r\n\r\n', True, now=now)
+                if f.code in ('HTTP-025', 'HTTP-026')]
+
+    def pe_resp(w, fid, status, body=b'', hdrs=b'', src='10.0.0.9', dst='10.0.0.6',
+                now=1.0, target=b'/zz'):
+        w.feed(fid, src, dst, 80, b'GET ' + target + b' HTTP/1.1\r\nHost: iis\r\n\r\n',
+               True, now=now)
+        w.feed(fid, src, dst, 80, b'HTTP/1.1 ' + status + b'\r\n' + hdrs
+               + b'Content-Length: %d\r\n\r\n' % len(body) + body, False, now=now + 0.1)
+    _pe_stale = (b"<p>The virtual path '/app/secret.config/?x' is not a valid "
+                 b"virtual path.</p>")
+    _pe_lit = pe(_pe_tok + b'/app/secret.config/..?x')
+    _pe_enc = pe(_pe_tok + b'/app/secret.config/..%3Fx')
+    ck('http025_literal_critical_encoded_high',
+       [(f.code, f.severity, tuple(f.cves)) for f in _pe_lit]
+       == [('HTTP-025', 'critical', ('CVE-2026-105519',))]
+       and [(f.code, f.severity) for f in _pe_enc] == [('HTTP-026', 'high')]
+       and _pe_enc[0].evidence.get('decoded_target', '').endswith('/..?x')
+       and [f.evidence.get('dotdot_separator')
+            for f in pe(_pe_tok + b'/app/b.cs\\..?q')] == ['\\'])
+    ck('http025_one_ingredient_silent',
+       not pe(b'/app/secret.config/..?x')                     # no cookieless token
+       and not pe(_pe_tok + b'/app/a/..x?q')                  # a byte between .. and ?
+       and not pe(_pe_tok + b'/app/a/.?q')                    # one dot is not ..
+       and not pe(_pe_tok + b'/app/a..?q')                    # no separator before ..
+       and not pe(_pe_tok + b'/../a?q')                       # .. not at the end of path
+       and not pe(b'/(s(bbbb))/a/..?q')                       # lower-case token
+       and not pe(_pe_tok + b'/a/..%253Fq')                   # decoded once, not twice
+       and not pe(b'/a/..?/(S(bbbb))/'))                      # token after the ?
+    _pe_w = hw.HttpWatch()
+    pe_resp(_pe_w, 'x0', b'200 OK', hdrs=b'X-FEServer: EX01\r\n', now=1.0)
+    ck('http026_exchange_context_critical',
+       [(f.severity, f.evidence.get('exchange_context'))
+        for f in pe(b'/owa' + _pe_tok + b'/x/..%3Fq')] == [('critical', 'route')]
+       and [(f.severity, f.evidence.get('exchange_context'))
+            for f in pe(_pe_tok + b'/x/..%3Fq', _pe_w, 'x1', now=2.0)]
+       == [('critical', 'response_header')]
+       and not pe(b'/owa' + _pe_tok + b'/x/..?q')[0].evidence.get('exchange_context'))
+    _pe_s = hw.HttpWatch()
+    pe_resp(_pe_s, 's0', b'500 Internal Server Error', _pe_stale, now=1.0)
+    _pe_s200 = hw.HttpWatch()                  # the tell is a 500; a 200 page is not
+    pe_resp(_pe_s200, 's0', b'200 OK', _pe_stale, now=1.0)
+    _pe_l = hw.HttpWatch()
+    pe_resp(_pe_l, 'l0', b'302 Found', hdrs=b'Location: /login\r\n', now=1.0,
+            target=b'/app/secret.config')
+    ck('http025_response_annotations',
+       [f.evidence.get('stale_path_error')
+        for f in pe(_pe_tok + b'/app/secret.config/..?x', _pe_s, 's1', now=2.0)] == [True]
+       and [f.evidence.get('prior_login_redirect')
+            for f in pe(_pe_tok + b'/app/secret.config/..?x', _pe_l, 'l1', now=2.0)]
+       == [True]
+       and 'is not a valid' not in json.dumps([f.to_dict() for f in pe(
+           _pe_tok + b'/app/secret.config/..?x', _pe_s, 's2', now=3.0)], default=str)
+       and [f.evidence.get('stale_path_error')
+            for f in pe(_pe_tok + b'/app/secret.config/..?x', _pe_s200, 's1', now=2.0)]
+       == [None])
+    # one request can be NemesIIS and path equivalence at once: both are reported,
+    # cross-linked, because they need two different updates.
+    _pe_both = [f for f in hw.HttpWatch().feed(
+        'b1', '10.0.0.9', '10.0.0.6', 80, b'GET ' + _pe_tok
+        + b'/x/.../%E2%80%A8p/..?q HTTP/1.1\r\nHost: iis\r\n\r\n', True, now=1.0)
+        if f.code in ('HTTP-023', 'HTTP-025')]
+    ck('http025_nemesiis_cross_linked',
+       sorted((f.code, f.severity) for f in _pe_both)
+       == [('HTTP-023', 'critical'), ('HTTP-025', 'critical')]
+       and [f.evidence.get('also_iis_patheq') for f in _pe_both if f.code == 'HTTP-023']
+       == ['HTTP-025']
+       and 'separate_patch' in [f for f in _pe_both if f.code == 'HTTP-025'][0].evidence)
+    ck('http025_ipv6_parity',
+       [f.severity for f in pe(_pe_tok + b'/app/secret.config/..?x', src='fd00::9',
+                               dst='fd00::6')] == ['critical'])
+    _pe_h2 = hw.HttpWatch().feed(
+        'h1', '10.0.0.9', '10.0.0.6', 80, hw.H2_PREFACE + bk_frame(hw.FRAME_SETTINGS, 0, 0, b'')
+        + bk_frame(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS | hw.FLAG_END_STREAM, 1,
+                   bk_hl(b':method', b'GET') + bk_hl(b':scheme', b'http')
+                   + bk_hl(b':path', _pe_tok + b'/app/secret.config/..?x')
+                   + bk_hl(b':authority', b'iis')), True, now=1.0)
+    ck('http025_h2c_path',
+       [(f.code, f.severity) for f in _pe_h2 if f.code in ('HTTP-025', 'HTTP-026')]
+       == [('HTTP-025', 'critical')])
+    # the engine rate-limits HTTP-025 per client -> server for 5 minutes; a request
+    # after that window, once the server has shown the unpatched error page, carries
+    # stale_path_error and must keep its own row.
+    _pe_d = hw.HttpWatch()
+    _pe_d1 = pe(_pe_tok + b'/app/secret.config/..?x', _pe_d, 'd1', now=1.0)
+    pe_resp(_pe_d, 'd2', b'500 Internal Server Error', _pe_stale, now=2.0)
+    _pe_d3 = pe(_pe_tok + b'/app/secret.config/..?x', _pe_d, 'd3', now=400.0)
+    ck('http025_unpatched_tell_own_row',
+       [f.evidence.get('stale_path_error') for f in _pe_d1] == [None]
+       and [f.evidence.get('stale_path_error') for f in _pe_d3] == [True]
+       and _http_row_key(_pe_d1[0], 'c', 's', 80) != _http_row_key(_pe_d3[0], 'c', 's', 80))
+    # one client, one server: the encoded shape at the root (high), then on /owa
+    # (critical). The engine gives HTTP-026 one dedup slot per severity, and the fold
+    # keeps the two apart.
+    _pe_x = hw.HttpWatch()
+    _pe_e = (pe(_pe_tok + b'/x/..%3Fq', _pe_x, 'e1', now=1.0)
+             + pe(b'/owa' + _pe_tok + b'/x/..%3Fq', _pe_x, 'e2', now=2.0))
+    ck('http026_exchange_and_plain_own_rows',
+       [f.severity for f in _pe_e] == ['high', 'critical']
+       and _http_row_key(_pe_e[0], 'c', 's', 80) != _http_row_key(_pe_e[1], 'c', 's', 80))
+
     # Tier G (v3): Brotli arming is always reported; a refused library raises. When
     # the host decoder is patched, a valid br body decodes clean and stays silent.
     _probe, _bst = _http_brotli()
@@ -18585,19 +18745,22 @@ def _http_selftest():
        and _http_verdict([mk('HTTP-130', 'high'), mk('HTTP-129', 'high')]) == 'attack'
        and _http_verdict([mk('HTTP-023', 'high')]) == 'attack'
        and _http_verdict([mk('HTTP-024', 'critical')]) == 'attack'
+       and _http_verdict([mk('HTTP-025', 'critical')]) == 'attack'
+       and _http_verdict([mk('HTTP-026', 'high')]) == 'attack'
        and _http_verdict([mk('HTTP-001', 'warn')]) == 'anomaly'
        and _http_verdict([mk('HTTP-060', 'info')]) == 'observed'
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 82 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # catalog shape: 84 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
     # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E, the v20
-    # ScreenConnect rule in E and the Automate one in C, the v21 IIS rules in B); every
+    # ScreenConnect rule in E and the Automate one in C, the v21 and v22 IIS rules in
+    # B); every
     # attributed CVE is pinned in the catalog with a score; nothing deferred is also
     # attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 82
+       len(hw.FINDING_REGISTRY) == 84
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
        and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
@@ -18618,7 +18781,9 @@ def _http_selftest():
        and _http_normalize({'code': 'HTTP-130', 'severity': 'high',
                             'confidence': 'posture'})['klass'] == 'EXPOSURE'
        and _http_normalize({'code': 'HTTP-024', 'severity': 'critical',
-                            'confidence': 'exact', 'cves': []})['klass'] == 'ATTACK')
+                            'confidence': 'exact', 'cves': []})['klass'] == 'ATTACK'
+       and _http_normalize({'code': 'HTTP-025', 'severity': 'critical',
+                            'confidence': 'exact'})['klass'] == 'ATTACK')
 
     # the vendored engine's own full suite. Its counters are module
     # globals, so reset them first or a second panel run would accumulate; it
@@ -18821,6 +18986,29 @@ def _http_selftest():
             Ether(**em) / IPv6(src='fd00::c3', dst='fd00::c2') / IPv6ExtHdrHopByHop()
             / TCP(sport=80, dport=40112, flags='PA')
             / Raw(load=ib_h2c_server(cr=b'bytes 5000-4990/5000')),
+            # v22 IIS path equivalence, over IPv4: the server answers one request with
+            # ASP.NET's stale-path error page (the unpatched tell), then the literal
+            # shape arrives in a new flow (HTTP-025 critical, carrying the tell)...
+            Ether(**em) / IP(src='192.168.1.69', dst='192.168.1.68')
+            / TCP(sport=40120, dport=80, flags='PA')
+            / Raw(load=b'GET /zz HTTP/1.1\r\nHost: iis\r\n\r\n'),
+            Ether(**em) / IP(src='192.168.1.68', dst='192.168.1.69')
+            / TCP(sport=80, dport=40120, flags='PA')
+            / Raw(load=b'HTTP/1.1 500 Internal Server Error\r\nContent-Length: %d'
+                       b'\r\n\r\n' % len(_pe_stale) + _pe_stale),
+            Ether(**em) / IP(src='192.168.1.69', dst='192.168.1.68')
+            / TCP(sport=40121, dport=80, flags='PA')
+            / Raw(load=b'GET ' + _pe_tok + b'/app/secret.config/..?x HTTP/1.1\r\n'
+                       b'Host: iis\r\n\r\n'),
+            # ...and the encoded shape on /owa over IPv6 behind a Hop-by-Hop header
+            # (HTTP-026, critical: Exchange context from the route), plus the literal
+            # shape to a server that never showed the tell (HTTP-025, no annotation).
+            Ether(**em) / IPv6(src='fd00::c4', dst='fd00::c5') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40122, dport=80, flags='PA')
+            / Raw(load=b'GET /owa' + _pe_tok + b'/x/..%3Fq HTTP/1.1\r\nHost: iis\r\n\r\n'),
+            Ether(**em) / IPv6(src='fd00::c6', dst='fd00::c7') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40123, dport=80, flags='PA')
+            / Raw(load=b'GET ' + _pe_tok + b'/web.config/..?x HTTP/1.1\r\nHost: iis\r\n\r\n'),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -18940,9 +19128,20 @@ def _http_selftest():
            {f['severity']: f['kev'] for f in rr.get('findings', [])
             if f['code'] == 'HTTP-023'} == {'critical': True, 'high': True}
            and not any(f['kev'] for f in rr.get('findings', []) if f['code'] == 'HTTP-024'))
+        _pe_rows = sorted((f['code'], f['severity'], f['af'],
+                           bool((f.get('evidence') or {}).get('stale_path_error')),
+                           (f.get('evidence') or {}).get('exchange_context'), f['kev'])
+                          for f in rr.get('findings', [])
+                          if f['code'] in ('HTTP-025', 'HTTP-026'))
+        ck('pcap_http025_http026_rows',
+           _pe_rows == [('HTTP-025', 'critical', 'ipv4', True, None, True),
+                        ('HTTP-025', 'critical', 'ipv6', False, None, True),
+                        ('HTTP-026', 'critical', 'ipv6', False, 'route', True)]
+           and 'is not a valid' not in json.dumps(rr.get('findings', []), default=str))
         ck('pcap_iis_reported',
            rr.get('iis') == {'compile_breakout': 2, 'traversal': 1, 'range_leak': 2,
-                             'range_defect_http1': 1})
+                             'range_defect_http1': 1, 'path_equivalence': 3,
+                             'patheq_exchange': 1, 'patheq_unpatched_tell': 1})
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')
            == [{'site': 'drupal.example', 'server': '[fd00::61]:80', 'major': 11}])
@@ -31445,24 +31644,54 @@ def _smtp_selftest():
 # window (default one hour, across scans and the background rotation); masters seen
 # in it are trusted per (slave, unit). It persists in data/modbus_watch.json so the
 # window spans scans. "Arm now" ends learning early; "Re-learn" forgets it.
+#
+# v4 adds two more PLC protocols to the SAME scan (one capture, the same button and
+# the background rotation), each with its own learning window, because a tier's
+# traffic must never arm or close another tier's window:
+#   * EtherNet/IP + CIP (tcp/udp 44818; CIP Security on tcp/2221, presence only),
+#     MBW-200..204. Driver: the TURNTAG tool used against internet-exposed
+#     Rockwell / Allen-Bradley PLCs (CISA AA26-097A). It uses legitimate engineering
+#     services with no malformed bytes, so there is no CVE and the tier is posture and
+#     behaviour: a device census from ListIdentity (MBW-200), an EtherNet/IP session
+#     with a public peer (MBW-201), a CIP or PCCC write from a host outside the learned
+#     engineering set (MBW-202; critical from a public address), a PCCC CPU mode
+#     change from an unlearned host (MBW-203, critical) and a controller reached in
+#     cleartext that never showed CIP Security (MBW-204).
+#   * CODESYS V3 (tcp 11740-11743 block driver, tcp/1217 gateway, udp 1740-1743),
+#     MBW-300..302. MBW-300 checks the bound PLC2SHELL breaks (CVE-2026-127148): a
+#     channel block whose start offset plus length runs past the negotiated buffer.
+#     A block arriving out of order is that CVE; an in-order overrun is a second,
+#     uncredited bug (no CVE named). MBW-301 is a block past the declared total, and
+#     MBW-302 a channel opened from a host outside the learned set.
+# The two tiers learn for seven days by default (the module's default: engineering
+# workstations connect rarely); MBW-200/201/204 and the CODESYS bounds checks never
+# wait. Their learned sets persist beside the Modbus baseline; "Arm now" and
+# "Re-learn" act on all three. The declared OT subnets also count as internal for
+# the EtherNet/IP / CODESYS public-address test.
 _MODBUS_PY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'python')
 _MODBUS_STATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   'data', 'modbus_watch.json')
 _modbus_lock = threading.Lock()
 _MODBUS_LEARN_S = 3600.0
+_MODBUS_TIER_LEARN_S = 604800.0     # EtherNet/IP and CODESYS learning windows (7 days)
 _MODBUS_MAX_PROFILES = 2048
 _MODBUS_MAX_MASTERS = 64
-_MODBUS_SEV_RANK = {'info': 0, 'low': 1, 'medium': 2, 'high': 3}
-_MODBUS_SEV_TO_GUARD = {'high': 'HIGH', 'medium': 'MEDIUM', 'low': 'LOW', 'info': 'INFO'}
+_MODBUS_SEV_RANK = {'info': 0, 'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
+_MODBUS_SEV_TO_GUARD = {'critical': 'CRITICAL', 'high': 'HIGH', 'medium': 'MEDIUM',
+                        'low': 'LOW', 'info': 'INFO'}
 # Codes that name a CVE. MBW-030 is trigger detection for the libmodbus framing
 # class; MBW-011 tracks the published ModiPwn chain over UMAS.
 _MODBUS_CVES = {'MBW-030': ['CVE-2019-14462', 'CVE-2019-14463', 'CVE-2024-10918'],
                 'MBW-011': ['CVE-2021-22779']}
-# Capture filter: Modbus/TCP and Modbus Security, plus IPv6 whose first next-header
-# is NOT TCP/UDP/ICMPv6 — i.e. an extension-header chain (or a fragment), which a
-# plain `tcp port 502` can never match in libpcap. The sensor walks the chain and
-# its own port gate drops anything that is not Modbus.
-_MODBUS_BPF = ('tcp port 502 or tcp port 802 or '
+# Capture filter: Modbus/TCP and Modbus Security, the v4 EtherNet/IP (44818, CIP
+# Security 2221) and CODESYS (11740-11743, gateway 1217, udp 1740-1743) ports - the
+# module's own tiers.TIER_CLAUSES, which the self-test pins - plus IPv6 whose first
+# next-header is NOT TCP/UDP/ICMPv6, i.e. an extension-header chain (or a fragment),
+# which a plain `tcp port 502` can never match in libpcap. The sensor walks the chain
+# and its own port gate drops anything that is not one of these protocols.
+_MODBUS_BPF = ('tcp port 502 or tcp port 802 or tcp port 44818 or udp port 44818 or '
+               'tcp port 2221 or tcp portrange 11740-11743 or tcp port 1217 or '
+               'udp portrange 1740-1743 or '
                '(ip6 and not ip6 proto 6 and not ip6 proto 17 and not ip6 proto 58)')
 
 
@@ -31550,6 +31779,91 @@ def _modbus_baseline_to(bl, security_hosts, ot_clean):
             'ot_subnets': ot_clean}
 
 
+def _modbus_tierset(d, internal_nets, window_s):
+    """The v4 EtherNet/IP + CODESYS tiers, rebuilt from the persisted state: each
+    tier's own armed_at (set by the first packet that tier saw) and its learned
+    engineering set, plus the controllers seen on CIP Security (2221)."""
+    from modbuswatch import tiers as _T, enip as _E, codesys as _C
+    e = _E.EnipTier(internal_nets=internal_nets, learn_window=window_s)
+    c = _C.CodesysTier(internal_nets=internal_nets, learn_window=window_s)
+    for tier, key in ((e, 'enip'), (c, 'codesys')):
+        st = d.get(key) or {}
+        tier.armed_at = st.get('armed_at')
+        for row in (st.get('engineering') or [])[:_MODBUS_MAX_PROFILES]:
+            try:
+                slot = (_modbus_family(row['af']), str(row['ctrl']))
+            except (KeyError, TypeError, ValueError):
+                continue
+            tier.learned_eng.setdefault(slot, set()).update(
+                str(h) for h in (row.get('hosts') or [])[:_MODBUS_MAX_MASTERS])
+    for item in ((d.get('enip') or {}).get('cip_security') or [])[:_MODBUS_MAX_PROFILES]:
+        try:
+            e.security_seen.add((_modbus_family(item[0]), str(item[1])))
+        except (IndexError, TypeError, ValueError):
+            continue
+    return _T.TierSet(e, c)
+
+
+def _modbus_tier_state_to(ts, window_s):
+    """Persistable state of the two v4 tiers (see _modbus_tierset)."""
+    def _eng(tier):
+        return [{'af': _modbus_af(fam), 'ctrl': ctrl,
+                 'hosts': sorted(hosts)[:_MODBUS_MAX_MASTERS]}
+                for (fam, ctrl), hosts in sorted(tier.learned_eng.items())[:_MODBUS_MAX_PROFILES]]
+    return {'enip': {'armed_at': ts.enip.armed_at, 'window_s': window_s,
+                     'engineering': _eng(ts.enip),
+                     'cip_security': sorted([_modbus_af(f), h] for f, h in
+                                            ts.enip.security_seen)[:_MODBUS_MAX_PROFILES]},
+            'codesys': {'armed_at': ts.codesys.armed_at, 'window_s': window_s,
+                        'engineering': _eng(ts.codesys)}}
+
+
+def _modbus_tier_status(tier, packets, now):
+    """Learning state of one v4 tier for the card and the baseline endpoint."""
+    learning = tier.armed_at is None or tier.learning(now)
+    return {'packets': packets, 'learning': learning,
+            'learning_ends': (tier.armed_at + tier.learn_window)
+            if tier.armed_at is not None else None,
+            'engineering': {k: v[:_MODBUS_MAX_MASTERS] for k, v in
+                            list(tier.arm_summary().items())[:64]}}
+
+
+# Annotation keys a v4 tier finding carries that the card shows under its row. The
+# rest (severity_override, cve) become the row's severity and CVE list instead.
+_MODBUS_TIER_NOTE_SKIP = ('severity_override', 'cve')
+
+
+def _modbus_tier_summarize(ts):
+    """Fold the EtherNet/IP and CODESYS findings into rows like the Modbus ones: one
+    per (code, family, source, controller, effective severity, CVE list) with a count.
+    The severity is the tier's own override when it gives one (a public source raises
+    MBW-202 to critical and MBW-302 to high), and the CVE list comes from the finding
+    itself - MBW-300 names CVE-2026-127148 only for an out-of-order block - so an
+    in-order overrun and the CVE's out-of-order one never share a row."""
+    from modbuswatch import tiers as _T
+    rows = {}
+    for tier, f in ([('enip', x) for x in ts.enip.findings]
+                    + [('codesys', x) for x in ts.codesys.findings]):
+        title, klass, sev, conf = _T.ALL_REGISTRY[f.code]
+        ann = dict(getattr(f, 'annotations', None) or {})
+        sev = ann.get('severity_override') or sev
+        cve = ann.get('cve')
+        cves = [cve] if isinstance(cve, str) and cve.startswith('CVE-') else []
+        k = (f.code, f.family, f.src, f.dst, sev, tuple(cves))
+        r = rows.get(k)
+        if r is not None:
+            r['count'] += 1
+            continue
+        notes = ' · '.join('%s=%s' % (a, str(v)[:80]) for a, v in ann.items()
+                           if a not in _MODBUS_TIER_NOTE_SKIP)[:300]
+        rows[k] = {'code': f.code, 'name': title, 'klass': klass, 'severity': sev,
+                   'confidence': conf, 'af': 'v%d' % _modbus_af(f.family),
+                   'master': f.src, 'slave': f.dst, 'unit': None, 'tier': tier,
+                   'detail': str(f.detail)[:300], 'notes': notes, 'cves': cves,
+                   'count': 1, 'first_ts': f.ts}
+    return list(rows.values())
+
+
 def _modbus_summarize(engine, findings_mod):
     """Collapse the engine's per-ADU findings into one row per (code, family, master,
     slave, unit) with a count — the engine emits on every matching request."""
@@ -31562,7 +31876,8 @@ def _modbus_summarize(engine, findings_mod):
             rows[k] = {'code': f.code, 'name': title, 'klass': klass, 'severity': sev,
                        'confidence': conf, 'af': 'v%d' % _modbus_af(f.key.family),
                        'master': f.key.src, 'slave': f.key.dst, 'unit': f.key.unit_id,
-                       'detail': f.detail, 'cves': list(_MODBUS_CVES.get(f.code, [])),
+                       'tier': 'modbus', 'detail': f.detail,
+                       'cves': list(_MODBUS_CVES.get(f.code, [])),
                        'count': 1, 'first_ts': f.ts}
         else:
             r['count'] += 1
@@ -31571,16 +31886,20 @@ def _modbus_summarize(engine, findings_mod):
 
 
 def _modbus_verdict(findings, adus, learning):
-    """clean < learning < exposure < suspicious < plc-abuse. A high finding is an
-    observed action against a PLC (off-baseline write, Force Listen Only, the ModiPwn
-    sequence); medium is a trigger or unusual-but-possibly-legitimate activity
-    (malformed framing, UMAS, restart, an unlearned master reading)."""
-    sev = {f['severity'] for f in findings}
-    if 'high' in sev:
+    """clean < learning < exposure < suspicious < plc-abuse. A critical or high
+    abuse finding is an observed action against a PLC (off-baseline write, Force
+    Listen Only, the ModiPwn sequence, a CIP / PCCC write or CPU mode change from
+    outside the engineering set, a CODESYS block past its buffer or total); any other
+    medium-or-worse finding is a trigger or unusual-but-possibly-legitimate activity
+    (malformed framing, UMAS, restart, an unlearned master reading, an EtherNet/IP
+    session with a public peer, a CODESYS channel opened from an unlearned host).
+    `adus` / `learning`: traffic was seen and a window is still open."""
+    if any(f['klass'] == 'abuse' and f['severity'] in ('critical', 'high')
+           for f in findings):
         return 'plc-abuse'
-    if 'medium' in sev:
+    if any(f['severity'] in ('critical', 'high', 'medium') for f in findings):
         return 'suspicious'
-    if sev:
+    if findings:
         return 'exposure'
     if adus and learning:
         return 'learning'
@@ -31594,19 +31913,25 @@ def _modbus_normalize(f):
             'klass': 'ATTACK' if f['klass'] == 'abuse' else 'EXPOSURE',
             'src': f['master'], 'cves': list(f.get('cves') or []),
             'detail': {'slave': f['slave'], 'unit': f['unit'], 'af': f['af'],
+                       'tier': f.get('tier', 'modbus'),
                        'confidence': f['confidence'], 'count': f['count'],
-                       'text': f['detail']}}
+                       'text': f['detail'], 'notes': f.get('notes', '')}}
 
 
-def _modbus_analyze(pcap, ot_subnets=None, learn_seconds=None, persist=True):
+def _modbus_analyze(pcap, ot_subnets=None, learn_seconds=None, persist=True,
+                    tier_learn_seconds=None):
     """Replay a pcap through the vendored sensor + engine with the persisted (or, when
-    persist=False, a fresh) baseline. Returns (summary rows, stats dict)."""
+    persist=False, a fresh) baseline. The v4 EtherNet/IP and CODESYS tiers ride the
+    same replay through tiers.TierSet, each with its own persisted learning window
+    (tier_learn_seconds overrides it). Returns (summary rows, stats dict)."""
     F, S, _P = _modbus_import()
     from modbuswatch import sensor as _sensor
     from scapy.utils import PcapReader
     d = _modbus_load() if persist else {}
     window = float(learn_seconds if learn_seconds is not None
                    else d.get('window_s') or _MODBUS_LEARN_S)
+    tier_window = float(tier_learn_seconds if tier_learn_seconds is not None
+                        else (d.get('enip') or {}).get('window_s') or _MODBUS_TIER_LEARN_S)
     if ot_subnets is None:
         ot_clean, ot_nets = _modbus_parse_subnets(d.get('ot_subnets') or [])
     else:
@@ -31620,46 +31945,76 @@ def _modbus_analyze(pcap, ot_subnets=None, learn_seconds=None, persist=True):
     # here and the Modbus capture BPF stays TCP-scoped.
     eng = F.Engine(baseline=bl, ot_subnets=ot_nets, security_hosts=sec_hosts,
                    lora=F.LoraConfig(ports=()))
-    counts = {'frames': 0, 'adus': 0}
+    # v4 tiers. The declared OT subnets count as internal for their public-address
+    # test (a plant numbered out of public space is still the plant).
+    ts = _modbus_tierset(d, [n for _f, n in ot_nets], tier_window)
+    counts = {'frames': 0, 'adus': 0, 'enip': 0, 'codesys': 0}
     _feed = eng.feed
 
     def _counting_feed(*a, **k):
         counts['adus'] += 1
         return _feed(*a, **k)
     eng.feed = _counting_feed
+    _dispatch = ts.dispatch
+
+    def _counting_dispatch(*a, **k):
+        which = _dispatch(*a, **k)
+        if which in counts:
+            counts[which] += 1
+        return which
+    ts.dispatch = _counting_dispatch
     last_ts = None
     with PcapReader(pcap) as rd:
         for pkt in rd:
             counts['frames'] += 1
             try:
                 last_ts = float(pkt.time)
-                _sensor.process_packet(pkt, eng)
+                _sensor.process_packet(pkt, eng, ts)
             except Exception:
                 continue          # one malformed frame must never kill the scan
-    rows = _modbus_summarize(eng, F)
+    rows = _modbus_summarize(eng, F) + _modbus_tier_summarize(ts)
+    rows.sort(key=lambda r: (-_MODBUS_SEV_RANK.get(r['severity'], 0), r['code'],
+                             r['slave'], r['master']))
     now = last_ts if last_ts is not None else time.time()
     learning = bl.armed_at is not None and bl.learning(now)
+    devices = [{'af': 'v%d' % _modbus_af(fam), 'address': ctrl,
+                'vendor': str(ident.get('vendor'))[:40],
+                'product': str(ident.get('product_name'))[:80],
+                'revision': str(ident.get('revision'))[:16]}
+               for (fam, ctrl), ident in list(ts.enip.identity.items())[:64]]
+    enip = _modbus_tier_status(ts.enip, counts['enip'], now)
+    enip['devices'] = devices
+    enip['cip_security_hosts'] = sorted(h for _f, h in ts.enip.security_seen)[:64]
     stats = {'adus': counts['adus'], 'frames': counts['frames'],
              'learning': learning,
              'learning_ends': (bl.armed_at + bl.window_s) if bl.armed_at is not None else None,
              'slaves': len(bl.profiles),
              'masters': sorted({m for p in bl.profiles.values() for m in p.masters_seen}),
              'security_hosts': sorted(h for _f, h in eng.security_hosts),
-             'ot_subnets': ot_clean}
+             'ot_subnets': ot_clean, 'enip': enip,
+             'codesys': _modbus_tier_status(ts.codesys, counts['codesys'], now)}
     if persist:
-        _modbus_save(_modbus_baseline_to(bl, eng.security_hosts, ot_clean))
+        out = _modbus_baseline_to(bl, eng.security_hosts, ot_clean)
+        out.update(_modbus_tier_state_to(ts, tier_window))
+        _modbus_save(out)
     return rows, stats
 
 
 def do_modbus_watch(interface=None, seconds=20, ot_subnets=None, learn_seconds=None,
-                    pcap=None, persist=True, quick=False):
-    """Passive Modbus/TCP posture scan (detection-only, never transmits). Learns which
-    masters talk to each PLC, then flags off-baseline writes and function codes, FC8
-    Force Listen Only / restart, UMAS + the ModiPwn sequence (CVE-2021-22779),
+                    pcap=None, persist=True, quick=False, tier_learn_seconds=None):
+    """Passive PLC posture scan (detection-only, never transmits). Modbus/TCP: learns
+    which masters talk to each PLC, then flags off-baseline writes and function codes,
+    FC8 Force Listen Only / restart, UMAS + the ModiPwn sequence (CVE-2021-22779),
     enumeration and unit-ID sweeps, malformed framing (libmodbus CVE-2019-14462 /
-    CVE-2019-14463 / CVE-2024-10918 trigger) and cleartext-segment posture.
-    Dual-stack. `ot_subnets` (list) is saved for later scans when given; `pcap`
-    replays a file instead of capturing."""
+    CVE-2019-14463 / CVE-2024-10918 trigger) and cleartext-segment posture. v4 adds,
+    in the same capture: EtherNet/IP + CIP (device census, public peers, CIP / PCCC
+    writes and PCCC CPU mode changes from outside the learned engineering set,
+    cleartext with no CIP Security; see result['enip']) and CODESYS V3 (the PLC2SHELL
+    CVE-2026-127148 block-overrun bound, a block past its declared total, channel
+    opens from unlearned hosts; see result['codesys']), each with its own learning
+    window. Dual-stack. `ot_subnets` (list) is saved for later scans when given; `pcap`
+    replays a file instead of capturing; `tier_learn_seconds` sets the EtherNet/IP and
+    CODESYS windows (default seven days)."""
     if not _have_scapy():
         return {'success': False, 'error': 'Modbus Watch needs the Python scapy module '
                 '(pip install scapy).'}
@@ -31698,7 +32053,8 @@ def do_modbus_watch(interface=None, seconds=20, ot_subnets=None, learn_seconds=N
     try:
         with _modbus_lock:
             rows, st = _modbus_analyze(pcap, ot_subnets=ot_subnets,
-                                       learn_seconds=learn_seconds, persist=persist)
+                                       learn_seconds=learn_seconds, persist=persist,
+                                       tier_learn_seconds=tier_learn_seconds)
     except Exception as e:
         return {'success': False, 'interface': iface,
                 'error': 'modbus analysis failed: %s: %s' % (type(e).__name__, e)}
@@ -31709,25 +32065,46 @@ def do_modbus_watch(interface=None, seconds=20, ot_subnets=None, learn_seconds=N
             except OSError:
                 pass
 
-    verdict = _modbus_verdict(rows, st['adus'], st['learning'])
+    en, cd = st['enip'], st['codesys']
+    # 'learning' only when a protocol was actually seen while its window is open
+    learning_now = bool((st['adus'] and st['learning'])
+                        or (en['packets'] and en['learning'])
+                        or (cd['packets'] and cd['learning']))
+    traffic = st['adus'] + en['packets'] + cd['packets']
+    verdict = _modbus_verdict(rows, traffic, learning_now)
     reasons = []
     for f in rows:
         if f['severity'] == 'info' and len(rows) > 1:
             continue
-        reasons.append('%s: %s — %s %s → %s unit %s (%s×)' % (
-            f['code'], f['name'], f['af'], f['master'], f['slave'], f['unit'], f['count']))
+        reasons.append('%s: %s — %s %s → %s%s (%s×)%s' % (
+            f['code'], f['name'], f['af'], f['master'], f['slave'],
+            (' unit %s' % f['unit']) if f['unit'] is not None else '', f['count'],
+            (' — ' + ', '.join(f['cves'])) if f['cves'] else ''))
         if len(reasons) >= 8:
             break
     if not reasons:
-        if not st['adus']:
-            reasons = ['No Modbus/TCP traffic seen on this segment (tcp/502)']
-        elif st['learning']:
-            reasons = ['Learning the master baseline — %d slave/unit pair(s), %d master(s) '
-                       'so far; off-baseline writes alert once the window closes'
-                       % (st['slaves'], len(st['masters']))]
+        if not traffic:
+            reasons = ['No Modbus/TCP (tcp/502), EtherNet/IP (44818) or CODESYS '
+                       '(11740-11743, 1217, udp 1740-1743) traffic seen on this segment']
+        elif learning_now:
+            reasons = []
+            if st['adus'] and st['learning']:
+                reasons.append('Learning the Modbus master baseline — %d slave/unit '
+                               'pair(s), %d master(s) so far; off-baseline writes alert '
+                               'once the window closes'
+                               % (st['slaves'], len(st['masters'])))
+            if en['packets'] and en['learning']:
+                reasons.append('Learning the EtherNet/IP engineering set — %d controller(s) '
+                               'with a learned writer so far; writes from anyone else '
+                               'alert once its window closes' % len(en['engineering']))
+            if cd['packets'] and cd['learning']:
+                reasons.append('Learning the CODESYS engineering set — %d runtime(s) so '
+                               'far; channel opens from anyone else alert once its window '
+                               'closes (block overruns never wait)'
+                               % len(cd['engineering']))
         else:
-            reasons = ['Modbus/TCP observed; every request came from a learned master and '
-                       'no abuse, sweep or malformed framing was seen']
+            reasons = ['PLC traffic observed; every write came from a learned host and no '
+                       'abuse, sweep, overrun or malformed framing was seen']
     by_sev = {}
     for f in rows:
         by_sev[f['severity']] = by_sev.get(f['severity'], 0) + 1
@@ -31737,40 +32114,61 @@ def do_modbus_watch(interface=None, seconds=20, ot_subnets=None, learn_seconds=N
               'adus': st['adus'], 'packet_count': st['frames'],
               'learning': st['learning'], 'learning_ends': st['learning_ends'],
               'slaves': st['slaves'], 'masters': st['masters'],
-              'security_hosts': st['security_hosts'], 'ot_subnets': st['ot_subnets']}
-    # HIGH and MEDIUM reach Watchtower: both are observed actions or triggers on a
-    # PLC segment. Low/info posture (enumeration, cleartext segment) stays in the card.
-    alerts = [_modbus_normalize(f) for f in rows if f['severity'] in ('high', 'medium')]
+              'security_hosts': st['security_hosts'], 'ot_subnets': st['ot_subnets'],
+              'enip': en, 'codesys': cd}
+    # CRITICAL, HIGH and MEDIUM reach Watchtower: observed actions or triggers on a
+    # PLC segment. Low/info posture (enumeration, census, cleartext) stays in the card.
+    alerts = [_modbus_normalize(f) for f in rows
+              if f['severity'] in ('critical', 'high', 'medium')]
     if not quick and persist and alerts:
         _guard_emit_jsonl('modbus_watch', {'interface': iface, 'findings': alerts})
     return result
 
 
 def do_modbus_baseline(action='get', ot_subnets=None):
-    """Manage the learned Modbus master baseline. 'arm' ends the learning window now
-    (keeps what was learned); 'reset' forgets it so the next Modbus seen starts a new
+    """Manage the learned baselines: the Modbus masters and the v4 EtherNet/IP and
+    CODESYS engineering sets. 'arm' ends every learning window now (keeps what was
+    learned); 'reset' forgets them so the next traffic of each protocol starts a new
     window; 'config' saves the declared OT subnet list (enables MBW-040)."""
+    now = time.time()
     with _modbus_lock:
         d = _modbus_load()
         if action == 'reset':
             d = {'ot_subnets': d.get('ot_subnets') or [],
-                 'window_s': d.get('window_s') or _MODBUS_LEARN_S}
+                 'window_s': d.get('window_s') or _MODBUS_LEARN_S,
+                 'enip': {'window_s': (d.get('enip') or {}).get('window_s')
+                          or _MODBUS_TIER_LEARN_S},
+                 'codesys': {'window_s': (d.get('codesys') or {}).get('window_s')
+                             or _MODBUS_TIER_LEARN_S}}
             _modbus_save(d)
         elif action == 'arm':
-            d['armed_at'] = time.time() - float(d.get('window_s') or _MODBUS_LEARN_S)
+            d['armed_at'] = now - float(d.get('window_s') or _MODBUS_LEARN_S)
+            for key in ('enip', 'codesys'):
+                tier = d.setdefault(key, {})
+                tier['armed_at'] = now - float(tier.get('window_s') or _MODBUS_TIER_LEARN_S)
             _modbus_save(d)
         elif action == 'config':
             d['ot_subnets'] = _modbus_parse_subnets(ot_subnets or [])[0]
             _modbus_save(d)
         armed_at = d.get('armed_at')
         window = float(d.get('window_s') or _MODBUS_LEARN_S)
+
+        def _tier(key):
+            t = d.get(key) or {}
+            at, w = t.get('armed_at'), float(t.get('window_s') or _MODBUS_TIER_LEARN_S)
+            return {'learning': at is None or (now - at) < w,
+                    'learning_ends': (at + w) if at is not None else None,
+                    'controllers': len(t.get('engineering') or []),
+                    'hosts': sorted({h for r in t.get('engineering') or []
+                                     for h in r.get('hosts') or []})[:_MODBUS_MAX_MASTERS]}
         return {'success': True, 'action': action,
-                'learning': armed_at is None or (time.time() - armed_at) < window,
+                'learning': armed_at is None or (now - armed_at) < window,
                 'learning_ends': (armed_at + window) if armed_at is not None else None,
                 'slaves': len(d.get('profiles') or []),
                 'masters': sorted({m for p in d.get('profiles') or []
                                    for m in p.get('masters') or []}),
-                'ot_subnets': d.get('ot_subnets') or []}
+                'ot_subnets': d.get('ot_subnets') or [],
+                'enip': _tier('enip'), 'codesys': _tier('codesys')}
 
 
 # --------------------------------------------------------------------------
@@ -31955,7 +32353,12 @@ def do_lorawan_watch(interface=None, seconds=20, pcap=None, quick=False):
 def _modbus_selftest():
     """Offline scenarios over the vendored parser + engine (no scapy, no root), plus
     a Scapy end-to-end leg that writes IPv4, IPv6 and IPv6-behind-an-extension-header
-    pcaps and replays them through do_modbus_watch's own pcap path."""
+    pcaps and replays them through do_modbus_watch's own pcap path; the LoRaWAN
+    backhaul tier; and the v4 EtherNet/IP + CIP and CODESYS tiers (census, the
+    engineering-set writes, the 0x52 trap, Unconnected Send, the PCCC CPU mode change,
+    public peers, CIP Security, the PLC2SHELL buffer bound with its out-of-order CVE
+    and in-order variant on their own rows, the declared total, rogue channel opens,
+    IPv6, the persisted learned sets, and a v4 + v6-extension-header pcap leg)."""
     import socket as _sock
     import struct as _st
     scenarios = []
@@ -32139,10 +32542,19 @@ def _modbus_selftest():
     check('adapter: verdict ladder clean/learning/exposure/suspicious/plc-abuse',
           _modbus_verdict([], 0, False) == 'clean'
           and _modbus_verdict([], 5, True) == 'learning'
-          and _modbus_verdict([{'severity': 'low'}], 5, False) == 'exposure'
-          and _modbus_verdict([{'severity': 'medium'}], 5, False) == 'suspicious'
-          and _modbus_verdict([{'severity': 'high'}, {'severity': 'low'}], 5, False)
-          == 'plc-abuse')
+          and _modbus_verdict([{'severity': 'low', 'klass': 'exposure'}], 5, False)
+          == 'exposure'
+          and _modbus_verdict([{'severity': 'medium', 'klass': 'abuse'}], 5, False)
+          == 'suspicious'
+          and _modbus_verdict([{'severity': 'high', 'klass': 'abuse'},
+                               {'severity': 'low', 'klass': 'exposure'}], 5, False)
+          == 'plc-abuse'
+          # v4: a critical tier abuse finding is plc-abuse; an EtherNet/IP session
+          # with a public peer (high, but exposure) is suspicious, not abuse.
+          and _modbus_verdict([{'severity': 'critical', 'klass': 'abuse'}], 5, False)
+          == 'plc-abuse'
+          and _modbus_verdict([{'severity': 'high', 'klass': 'exposure'}], 5, False)
+          == 'suspicious')
 
     # Scapy end-to-end: pcap -> do_modbus_watch (fresh, non-persisted baseline).
     e2e = {'ran': False, 'reason': 'scapy not installed'}
@@ -32378,8 +32790,334 @@ def _modbus_selftest():
     else:
         lora_e2e = {'ran': False, 'reason': 'lora module import failed'}
 
+    # ---------------- v4: EtherNet/IP + CIP (MBW-200..204) and CODESYS (MBW-300..302)
+    # Frames hand-assembled (mirrors the module's craft_enip.py / craft_codesys.py,
+    # which are test harnesses and not vendored) and fed through the real tiers.
+    tier_e2e = {'ran': False, 'reason': 'tier import failed'}
+    try:
+        from modbuswatch import tiers as T, enip as EN, codesys as CS
+    except Exception as e:
+        check('v4 tier import failed: %s' % e, False)
+        T = None
+    if T is not None:
+        def _cip(service, path, data=b''):
+            return bytes([service, len(path) // 2]) + path + data
+
+        def _sym(name):
+            b = name.encode('ascii')
+            return bytes([0x91, len(b)]) + b + (b'\x00' if len(b) & 1 else b'')
+
+        def _encap(cmd, body=b''):
+            return _st.pack('<HHII', cmd, len(body), 0x11223344, 0) + b'\x00' * 12 + body
+
+        def _cpf(items):
+            return _st.pack('<H', len(items)) + b''.join(
+                _st.pack('<HH', t, len(d_)) + d_ for t, d_ in items)
+
+        def _rr(cip):                        # SendRRData, unconnected
+            return _encap(0x006F, _st.pack('<IH', 0, 10)
+                          + _cpf([(0x0000, b''), (0x00B2, cip)]))
+
+        def _write(tag='Tank1_HiLimit'):
+            return _cip(0x4D, _sym(tag), _st.pack('<HHi', 0x00C4, 1, 1234))
+
+        def _read_frag(tag='Hist_Buffer'):   # 0x52 on a symbolic path: a READ
+            return _cip(0x52, _sym(tag), _st.pack('<HI', 1, 0))
+
+        def _ucs(inner):                     # 0x52 to the connection manager
+            body = bytes([0x0A, 0xF0]) + _st.pack('<H', len(inner)) + inner
+            body += (b'\x00' if len(inner) & 1 else b'') + bytes([1, 0, 1, 0])
+            return _cip(0x52, bytes([0x20, 0x06, 0x24, 0x01]), body)
+
+        def _pccc(fnc, fdata=b''):
+            req = bytes([7]) + _st.pack('<H', 1) + _st.pack('<I', 0x1234)
+            return _cip(0x4B, bytes([0x20, 0x67, 0x24, 0x01]),
+                        req + bytes([0x0F, 0]) + _st.pack('<H', 1) + bytes([fnc]) + fdata)
+
+        def _ident(product='1756-L83E/B LOGIX5583E'):
+            name = product.encode('ascii')
+            it = (_st.pack('<H', 1) + b'\x00' * 16 + _st.pack('<HHH', 1, 14, 94)
+                  + bytes((32, 11)) + _st.pack('<HI', 0x30, 0xC0FFEE)
+                  + bytes([len(name)]) + name + bytes([3]))
+            return _encap(0x0063, _cpf([(0x000C, it)]))
+
+        PLC4, ENG4, ROG4, PUB4 = '10.30.0.20', '10.30.0.10', '10.30.0.66', '93.184.216.34'
+
+        def etier(window=60.0):
+            return EN.EnipTier(learn_window=window)
+
+        def efeed(t, src, dst, payload, now, to_plc=True, dport=44818):
+            if to_plc:
+                t.feed(V4, src, dst, payload, dport, 40000, now)
+            else:
+                t.feed(V4, src, dst, payload, 40000, dport, now)
+
+        def ecodes(t):
+            return [f.code for f in t.findings]
+
+        check('v4 registry: 8 tier codes MBW-200..204 / 300..302, MBW-203 and MBW-300 '
+              'critical',
+              sorted(T.ALL_REGISTRY) == ['MBW-200', 'MBW-201', 'MBW-202', 'MBW-203',
+                                          'MBW-204', 'MBW-300', 'MBW-301', 'MBW-302']
+              and T.ALL_REGISTRY['MBW-203'][2] == 'critical'
+              and T.ALL_REGISTRY['MBW-300'][2] == 'critical')
+        check('v4 capture filter carries every tier clause the module declares',
+              all(c in _MODBUS_BPF for c in T.TIER_CLAUSES)
+              and 'ip6 and not ip6 proto 6' in _MODBUS_BPF)
+        t = etier()
+        efeed(t, PLC4, ENG4, _ident(), 1.0, to_plc=False)
+        check('enip: ListIdentity reply -> MBW-200 census naming the device',
+              ecodes(t) == ['MBW-200'] and 'LOGIX5583E' in t.findings[0].detail
+              and t.identity[(V4, PLC4)]['vendor'] == 'Rockwell')
+        t = etier()
+        efeed(t, ENG4, PLC4, _rr(_write()), 1.0)            # learning: ENG learned
+        efeed(t, ENG4, PLC4, _rr(_write()), 100.0)          # armed: learned writer
+        efeed(t, ROG4, PLC4, _rr(_read_frag()), 101.0)      # 0x52 symbolic = a read
+        n_before = ecodes(t).count('MBW-202')
+        efeed(t, ROG4, PLC4, _rr(_write()), 102.0)          # armed: unlearned writer
+        check('enip: write from outside the learned engineering set -> MBW-202; the '
+              'learned writer and a Read Tag Fragmented (0x52 trap) stay silent',
+              n_before == 0 and ecodes(t).count('MBW-202') == 1
+              and t.findings[-1].src == ROG4
+              and t.findings[-1].annotations.get('tag') == 'Tank1_HiLimit')
+        t = etier()
+        efeed(t, ENG4, PLC4, _rr(_read_frag()), 1.0)
+        efeed(t, ROG4, PLC4, _rr(_ucs(_write('Valve7'))), 100.0)
+        check('enip: a write wrapped in Unconnected Send is still a write -> MBW-202',
+              ecodes(t).count('MBW-202') == 1
+              and t.findings[-1].annotations.get('wrapped_in'))
+        t = etier()
+        efeed(t, ENG4, PLC4, _rr(_read_frag()), 1.0)
+        efeed(t, ROG4, PLC4, _rr(_pccc(0x80, b'\x01')), 100.0)
+        check('enip: PCCC change CPU mode from an unlearned host -> MBW-203 (critical)',
+              'MBW-203' in ecodes(t) and t.findings[-1].annotations.get('cpu_mode')
+              == 'Remote Program')
+        t = etier()
+        efeed(t, ENG4, PLC4, _rr(_read_frag()), 1.0)
+        efeed(t, PUB4, PLC4, _rr(_write()), 2.0)            # learning: never learned
+        efeed(t, PUB4, PLC4, _rr(_write()), 100.0)
+        _rows = _modbus_tier_summarize(T.TierSet(t, CS.CodesysTier()))
+        check('enip: a write from a PUBLIC source -> MBW-201 + MBW-202 raised to critical '
+              '(a public writer is never learned, even inside the window)',
+              {'MBW-201', 'MBW-202'} <= set(ecodes(t))
+              and [r['severity'] for r in _rows if r['code'] == 'MBW-202'] == ['critical'])
+        t = etier()
+        efeed(t, ENG4, PLC4, _rr(_read_frag()), 1.0)
+        n204 = ecodes(t).count('MBW-204')
+        t2 = etier()
+        t2.feed(V4, ENG4, PLC4, b'\x16\x03', 2221, 40001, 0.5)   # seen on CIP Security
+        efeed(t2, ENG4, PLC4, _rr(_read_frag()), 1.0)
+        check('enip: a cleartext session to a controller never seen on 2221 -> MBW-204; '
+              'one seen on CIP Security stays silent',
+              n204 == 1 and 'MBW-204' not in ecodes(t2))
+        t = EN.EnipTier(learn_window=60.0)
+        t.feed(V6, '2001:db8:c1b::10', '2001:db8:c1b::20', _rr(_write()), 44818, 40000, 1.0)
+        t.feed(V6, '2001:db8:c1b::66', '2001:db8:c1b::20', _rr(_write()), 44818, 40000,
+               100.0)
+        check('enip: IPv6 write from an unlearned host -> MBW-202 (families apart)',
+              [f.code for f in t.findings if f.code == 'MBW-202'] == ['MBW-202']
+              and t.findings[-1].family == V6)
+
+        # CODESYS. Block driver (magic + length) / 12-byte datagram header / channel.
+        def _dg(payload):
+            fixed = bytes([0xC5, 3 | (13 << 3), 0, 64, 1, 3 | (3 << 4)])
+            return _st.pack('<II', 0xE8170100, 8 + 12 + len(payload)) + fixed \
+                + b'\xaa' * 6 + payload
+
+        def _open_req(buf):
+            return _dg(bytes([0xC3, 0]) + _st.pack('<H', 0x0101)
+                       + _st.pack('<IIII', 0, 1, buf, 0))
+
+        def _first(n, total, cid=1):
+            return _dg(bytes([0x01, 0x81]) + _st.pack('<HIIII', cid, 1, 0, total, 0)
+                       + b'\x5a' * n)
+
+        def _cont(n, blk, cid=1):
+            return _dg(bytes([0x01, 0x80]) + _st.pack('<HII', cid, blk, 0) + b'\x5a' * n)
+        RT4, CE4, CR4 = '10.31.0.30', '10.31.0.11', '10.31.0.77'
+
+        def ctier(window=60.0):
+            return CS.CodesysTier(learn_window=window)
+
+        def cfeed(t, src, payload, now, dst=RT4):
+            t.feed(V4, src, dst, payload, 11740, 40000, now)
+
+        def ccodes(t):
+            return [f.code for f in t.findings]
+        t = ctier()
+        cfeed(t, CE4, _open_req(2000), 1.0)
+        cfeed(t, CE4, _first(472, 1500), 2.0)
+        cfeed(t, CE4, _cont(480, 2), 2.1)
+        cfeed(t, CE4, _cont(480, 3), 2.2)
+        cfeed(t, CE4, _cont(68, 4), 2.3)
+        check('codesys: a well-formed transfer inside its buffer and total is silent',
+              ccodes(t) == [])
+        t = ctier()
+        cfeed(t, CE4, _open_req(1000), 1.0)
+        cfeed(t, CE4, _first(472, 5000), 2.0)
+        cfeed(t, CE4, _cont(480, 2), 2.1)                   # 472..952: inside
+        cfeed(t, CE4, _cont(480, 3), 2.2)                   # 952..1432: past 1000
+        _in = [f for f in t.findings if f.code == 'MBW-300']
+        t = ctier()
+        cfeed(t, CE4, _open_req(1000), 1.0)
+        cfeed(t, CE4, _first(472, 5000), 2.0)
+        cfeed(t, CE4, _cont(480, 5), 2.1)                   # jumps 2..4: out of order
+        _oo = [f for f in t.findings if f.code == 'MBW-300']
+        check('codesys: a block past the negotiated buffer -> MBW-300; out of order names '
+              'CVE-2026-127148, in order names none (variant=in_order)',
+              [(f.annotations.get('variant'), f.annotations.get('cve')) for f in _in]
+              == [('in_order', 'none')]
+              and [(f.annotations.get('variant'), f.annotations.get('cve')) for f in _oo]
+              == [('out_of_order', 'CVE-2026-127148')]
+              and _in[0].annotations.get('past_buffer') == 432)
+        _both = CS.CodesysTier()
+        _both.findings = _in + _oo
+        _r = _modbus_tier_summarize(T.TierSet(EN.EnipTier(), _both))
+        check('codesys: the CVE and the uncredited in-order overrun keep their own rows',
+              sorted(tuple(r['cves']) for r in _r if r['code'] == 'MBW-300')
+              == [(), ('CVE-2026-127148',)])
+        t = ctier()
+        cfeed(t, CE4, _first(472, 600), 1.0)
+        cfeed(t, CE4, _cont(480, 2), 1.1)                   # 472..952 past total 600
+        check('codesys: no channel open seen, a block past the declared total -> MBW-301',
+              ccodes(t) == ['MBW-301']
+              and t.findings[0].annotations.get('note_buffer'))
+        t = ctier()
+        cfeed(t, CE4, _open_req(2000), 1.0)                 # learning: CE4 learned
+        cfeed(t, CE4, _open_req(2000), 100.0)
+        cfeed(t, CR4, _open_req(2000), 101.0)
+        cfeed(t, PUB4, _open_req(2000), 102.0)
+        _r = _modbus_tier_summarize(T.TierSet(EN.EnipTier(), t))
+        check('codesys: channel open from an unlearned host -> MBW-302 (high from a '
+              'public one), the learned host stays silent',
+              sorted((r['master'], r['severity']) for r in _r if r['code'] == 'MBW-302')
+              == [(CR4, 'medium'), (PUB4, 'high')])
+        t = CS.CodesysTier(learn_window=60.0)
+        t.feed(V6, '2001:db8:cd5::11', '2001:db8:cd5::30', _open_req(1000), 11740, 40000, 1.0)
+        t.feed(V6, '2001:db8:cd5::11', '2001:db8:cd5::30', _first(472, 5000), 11740, 40000,
+               2.0)
+        t.feed(V6, '2001:db8:cd5::11', '2001:db8:cd5::30', _cont(480, 6), 11740, 40000, 2.1)
+        check('codesys: IPv6 out-of-order overrun -> MBW-300 with the CVE',
+              [(f.code, f.annotations.get('cve'), f.family) for f in t.findings]
+              == [('MBW-300', 'CVE-2026-127148', V6)])
+
+        # Adapter: tier state survives a JSON round trip, and the families stay apart.
+        ts = T.TierSet(EN.EnipTier(learn_window=60.0), CS.CodesysTier(learn_window=60.0))
+        ts.enip.armed_at, ts.codesys.armed_at = 5.0, 6.0
+        ts.enip.learned_eng[(V6, '2001:db8::20')] = {'2001:db8::10'}
+        ts.enip.security_seen.add((V4, PLC4))
+        ts.codesys.learned_eng[(V4, RT4)] = {CE4}
+        d_ = json.loads(json.dumps(_modbus_tier_state_to(ts, 60.0)))
+        ts2 = _modbus_tierset(d_, [], 60.0)
+        check('adapter: EtherNet/IP and CODESYS learned sets survive a JSON round trip',
+              ts2.enip.armed_at == 5.0 and ts2.codesys.armed_at == 6.0
+              and ts2.enip._is_engineering(V6, '2001:db8::10', '2001:db8::20')
+              and not ts2.enip._is_engineering(V4, '2001:db8::10', '2001:db8::20')
+              and (V4, PLC4) in ts2.enip.security_seen
+              and CE4 in ts2.codesys.learned_eng[(V4, RT4)])
+        _, _ot = _modbus_parse_subnets(['93.184.216.0/24'])
+        ts3 = _modbus_tierset({}, [n for _f, n in _ot], 60.0)
+        efeed(ts3.enip, ENG4, PLC4, _rr(_read_frag()), 1.0)
+        efeed(ts3.enip, PUB4, PLC4, _rr(_write()), 100.0)
+        check('adapter: a declared OT subnet counts as internal (no MBW-201 for it)',
+              'MBW-201' not in ecodes(ts3.enip) and 'MBW-202' in ecodes(ts3.enip))
+
+        # Scapy end-to-end: v4 and v6-behind-a-Destination-Options-header pcaps through
+        # do_modbus_watch: the learned engineering host, then an unlearned writer, a
+        # CPU mode change, an out-of-order CODESYS overrun and a rogue channel open.
+        if _have_scapy():
+            import tempfile
+            try:
+                from scapy.all import Ether, IP, IPv6, TCP, wrpcap
+                from scapy.layers.inet6 import IPv6ExtHdrDestOpt
+                legs = [('IPv4', lambda s, d2: IP(src=s, dst=d2),
+                         PLC4, ENG4, ROG4, RT4, CE4, CR4),
+                        ('IPv6 + Destination-Options header',
+                         lambda s, d2: IPv6(src=s, dst=d2) / IPv6ExtHdrDestOpt(),
+                         '2001:db8:c1b::20', '2001:db8:c1b::10', '2001:db8:c1b::66',
+                         '2001:db8:cd5::30', '2001:db8:cd5::11', '2001:db8:cd5::77')]
+                ok_all = True
+                for label, l3, plc, eng_, rog, rt, ce, cr in legs:
+                    pk = []
+
+                    def put(src, dst, sport, dport, payload, tm):
+                        p = Ether() / l3(src, dst) / TCP(sport=sport, dport=dport,
+                                                         flags='PA') / payload
+                        p.time = tm
+                        pk.append(p)
+                    put(plc, eng_, 44818, 40000, _ident(), 1000.0)
+                    put(eng_, plc, 40000, 44818, _rr(_write()), 1000.5)
+                    put(ce, rt, 40001, 11740, _open_req(1000), 1000.6)
+                    put(rog, plc, 40002, 44818, _rr(_write()), 1010.0)
+                    put(rog, plc, 40002, 44818, _rr(_pccc(0x80, b'\x01')), 1010.5)
+                    put(ce, rt, 40001, 11740, _first(472, 5000), 1011.0)
+                    put(ce, rt, 40001, 11740, _cont(480, 5), 1011.1)
+                    put(cr, rt, 40003, 11740, _open_req(1000), 1012.0)
+                    fd, path = tempfile.mkstemp(suffix='.pcap')
+                    os.close(fd)
+                    try:
+                        wrpcap(path, pk)
+                        r = do_modbus_watch(pcap=path, persist=False, quick=True,
+                                            tier_learn_seconds=5.0)
+                    finally:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+                    rows = r.get('findings') or []
+                    got = {f['code'] for f in rows}
+                    fam = 'v4' if label == 'IPv4' else 'v6'
+                    ok = (r.get('success') and r.get('verdict') == 'plc-abuse'
+                          and {'MBW-200', 'MBW-202', 'MBW-203', 'MBW-300', 'MBW-302'} <= got
+                          and all(f['af'] == fam for f in rows)
+                          and [f['cves'] for f in rows if f['code'] == 'MBW-300']
+                          == [['CVE-2026-127148']]
+                          and [f['master'] for f in rows if f['code'] == 'MBW-202'] == [rog]
+                          and r['enip']['packets'] == 4 and r['codesys']['packets'] == 4
+                          and not r['enip']['learning'] and not r['codesys']['learning']
+                          and (r['enip'].get('devices') or [{}])[0].get('vendor')
+                          == 'Rockwell'
+                          and r.get('adus') == 0)
+                    check('e2e %s pcap: EtherNet/IP writer + CPU mode change and a CODESYS '
+                          'overrun + rogue channel open -> plc-abuse' % label, ok)
+                    ok_all = ok_all and ok
+                # a plant numbered out of public space: once its subnet is declared as
+                # OT, a writer there is internal (no MBW-201, MBW-202 stays high).
+                pk = []
+                for src, dst, payload, tm in ((PUB4, PLC4, _rr(_read_frag()), 1000.0),
+                                              ('93.184.216.77', PLC4, _rr(_write()), 1010.0)):
+                    p = Ether() / IP(src=src, dst=dst) / TCP(sport=40000, dport=44818,
+                                                            flags='PA') / payload
+                    p.time = tm
+                    pk.append(p)
+                fd, path = tempfile.mkstemp(suffix='.pcap')
+                os.close(fd)
+                try:
+                    wrpcap(path, pk)
+                    r = do_modbus_watch(pcap=path, persist=False, quick=True,
+                                        tier_learn_seconds=5.0,
+                                        ot_subnets=['93.184.216.0/24'])
+                finally:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                rows = r.get('findings') or []
+                ok = (r.get('success') and 'MBW-201' not in {f['code'] for f in rows}
+                      and [f['severity'] for f in rows if f['code'] == 'MBW-202']
+                      == ['high'])
+                check('e2e declared OT subnet: a public-numbered plant is internal to the '
+                      'EtherNet/IP tier (no MBW-201, MBW-202 high)', ok)
+                ok_all = ok_all and ok
+                tier_e2e = {'ran': True, 'pass': ok_all, 'scenarios_run': len(legs) + 1}
+            except Exception as ex:
+                check('v4 tier e2e leg raised %s: %s' % (type(ex).__name__, ex), False)
+                tier_e2e = {'ran': True, 'pass': False}
+        else:
+            tier_e2e = {'ran': False, 'reason': 'scapy not installed'}
+
     return {'success': all(s['pass'] for s in scenarios), 'scenarios': scenarios,
-            'scapy': e2e, 'lora_scapy': lora_e2e}
+            'scapy': e2e, 'lora_scapy': lora_e2e, 'tier_scapy': tier_e2e}
 
 
 # ==========================================================================
@@ -39377,14 +40115,18 @@ def _cli(argv=None):
     lw_.add_argument('--json', action='store_true', help='emit JSON')
 
     mw_ = sub.add_parser('modbus-watch',
-                         help='passive Modbus/TCP posture scan (off-baseline writes, '
-                              'FC8 listen-only, UMAS/ModiPwn, libmodbus framing)')
+                         help='passive PLC posture scan: Modbus/TCP (off-baseline '
+                              'writes, FC8 listen-only, UMAS/ModiPwn, libmodbus framing), '
+                              'EtherNet/IP + CIP and CODESYS V3 (PLC2SHELL)')
     mw_.add_argument('--iface', '-i', default=None, help='interface (default: route)')
     mw_.add_argument('--seconds', '-s', type=int, default=20, help='capture window (5-60)')
     mw_.add_argument('--pcap', default=None,
                      help='replay a pcap instead of capturing (fresh baseline, not saved)')
     mw_.add_argument('--learn', type=float, default=None,
-                     help='learning window seconds for --pcap (default 3600)')
+                     help='Modbus learning window seconds for --pcap (default 3600)')
+    mw_.add_argument('--tier-learn', type=float, default=None,
+                     help='EtherNet/IP and CODESYS learning window seconds for --pcap '
+                          '(default 604800)')
     mw_.add_argument('--ot-subnet', action='append', default=None,
                      help='declared OT subnet (enables MBW-040); repeatable')
     mw_.add_argument('--json', action='store_true', help='emit JSON')
@@ -40164,17 +40906,22 @@ def _cli(argv=None):
     if args.cmd == 'modbus-watch':
         r = do_modbus_watch(interface=args.iface, seconds=args.seconds,
                             ot_subnets=args.ot_subnet, pcap=args.pcap,
-                            learn_seconds=args.learn, persist=not args.pcap)
+                            learn_seconds=args.learn, persist=not args.pcap,
+                            tier_learn_seconds=args.tier_learn)
         if args.json:
             print(json.dumps(r, indent=2))
         elif not r.get('success'):
             print(f"error: {r.get('error')}")
         else:
             print(f"verdict: {r['verdict']}  ({r['adus']} Modbus ADUs, "
-                  f"{r['slaves']} slave/unit pairs, learning={r['learning']})")
+                  f"{r['slaves']} slave/unit pairs, learning={r['learning']}; "
+                  f"EtherNet/IP {r['enip']['packets']} pkts learning="
+                  f"{r['enip']['learning']}; CODESYS {r['codesys']['packets']} pkts "
+                  f"learning={r['codesys']['learning']})")
             for f in r['findings']:
-                print(f"  [{f['code']}] {f['severity'].upper():6} {f['name']} | {f['af']} "
-                      f"{f['master']} -> {f['slave']} unit {f['unit']} x{f['count']} "
+                unit = f" unit {f['unit']}" if f['unit'] is not None else ''
+                print(f"  [{f['code']}] {f['severity'].upper():8} {f['name']} | {f['af']} "
+                      f"{f['master']} -> {f['slave']}{unit} x{f['count']} "
                       f"| {f['detail']}" + (f"  {' '.join(f['cves'])}" if f['cves'] else ''))
         return 0 if r.get('success') else 1
 
