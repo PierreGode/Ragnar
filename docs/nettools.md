@@ -782,7 +782,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v21). **82 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v22). **84 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -849,6 +849,33 @@ name-matched field) or `posture`:
     which gate: `part_past_eof`, `request_ranges` (the h2c request asked for two or more ranges) and
     `shortname_probe_recent` (the same client asked for an 8.3 short name such as `WEB~1.CON` in the
     previous 10 minutes — on its own that is scanner noise and never a finding).
+- **Tier B — IIS path equivalence** (*v22*; `HTTP-025` / `HTTP-026`, `CVE-2026-105519`, CVSS 8.1,
+  CWE-41, Microsoft-rated Critical, **CISA KEV** since 10 December 2026). The ASP.NET 4.x ISAPI filter
+  strips a cookieless `/(X(…))/` token out of the raw URL, and on that second pass IIS records where
+  the query starts before it backs out a `..` segment sitting right in front of the `?`; the stale
+  lengths walk the request past ASP.NET's access rules and return a page's source. The rule needs
+  both ingredients in the request target — a **cookieless token** (the same `IsValidHeader` port
+  NemesIIS uses, so a lower-case token is rejected) and a **`..` segment immediately before the first
+  `?`**, after a `/` or `\` — and neither fires alone. The dots must be the last thing in the path:
+  `/(S(x))/a/..x?q`, `/(S(x))/a/.?q` and `/(S(x))/../a?q` are all silent. `HTTP-025` (**critical**)
+  reads the raw target with no decoding; `HTTP-026` (**high**) is the spelling that only forms after
+  **exactly one** percent-decode (an encoded `?`, token, dots or separator; `%253F` forms nothing) and
+  fires only when `HTTP-025` did not. On an **Exchange** server the encoded spelling crashed the OWA or
+  ECP worker in about half of the published test rounds, so `HTTP-026` is **critical** with Exchange
+  context, which the engine records per server from an Exchange path (`/owa`, `/ecp`,
+  `/autodiscover`, `/ews`, `/mapi`, …) or from a response header only Exchange sends
+  (`X-FEServer`, `X-OWA-Version`, `X-DiagInfo`, …) for seven days, so a root-application request
+  inherits it. Two annotations come from responses and never gate: `stale_path_error` (the server
+  answered a `500` naming a virtual path that still holds `/?`, the unpatched-server tell; only the
+  first 2 KiB of the page is read and none of it is logged) and `prior_login_redirect` (this client
+  was sent a `302` / `401` / `403` for the same file in the previous two minutes). A request that is
+  also NemesIIS is reported under both codes, cross-linked, because **each IIS bug needs its own
+  update**: NemesIIS the .NET Framework update of 8 December 2026, IIS2Bleed the Windows update of
+  8 December, path equivalence the **out-of-band Windows update of 10 December** (Server 2022
+  20348.6019, Server 2025 26100.34034). A request sent after the server showed the unpatched page
+  keeps its own row, and the encoded spelling keeps a row per severity. Over h2c the request rule is
+  the same, but the engine reads neither the Exchange response headers nor the error page there, so
+  an h2c-only server gets Exchange context from its paths alone.
 - **Tier C — posture** (`HTTP-040..047`): HTTP Basic, form passwords, credential cookies, the
   **FS S3150-8T2F** username / password / `GSESSIONID` cookie (`CVE-2025-25613` — firmware version
   is not on the wire, so it says *verify this device*), userinfo / query-string credentials, TRACE,
@@ -1246,14 +1273,16 @@ standard ports.
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
 AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, cPanel session injection or a
 control byte in a Basic credential, reopened Drupal installer, ScreenConnect SetupWizard bypass,
-NemesIIS request, a range response leaking memory (IIS2Bleed), Brotli or h2c / gRPC finding) ·
+NemesIIS or IIS path-equivalence request, a range response leaking memory (IIS2Bleed), Brotli or
+h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, or ConnectWise Automate agents talking to their server over HTTP, with no
 attack request seen) · `anomaly` (warn posture) · `observed`
 (info only — h2c in use, TRACE, bare LF) · `clean` · `no-traffic`. The same finding on the same
 client → server pair is folded into one row with a count; a different severity, a different CVE
-list (IIS2Bleed over h2c versus HTTP/1.1), a ProxyLogon write stage and an Automate code download each
-keep their own row. HTTP Watch runs in the **Network Integrity**
+list (IIS2Bleed over h2c versus HTTP/1.1), a ProxyLogon write stage, an Automate code download and
+an IIS path-equivalence request sent after the server showed its unpatched error page each keep
+their own row. HTTP Watch runs in the **Network Integrity**
 rotation, and its HIGH / CRITICAL findings stream to **Watchtower** (`/var/log/ragnar/http_watch.jsonl`).
 The engine also states its considered-and-rejected CVEs (`DEFERRED_CVES`) — no wire artifact, below
 the 6.5 bar, a local-API defect, host configuration rather than wire bytes (the PHP
@@ -1311,7 +1340,16 @@ in the finding; HTTP/1.1 with no CVE; a correct range, a one-byte range, a `416`
 IPv6; the h2c and HTTP/1.1 findings for one server on separate rows; the short-name note that never
 fires alone), with pcap legs for the NemesIIS probe and breakout over IPv4 and the breakout over IPv6
 behind a Hop-by-Hop header, and IIS2Bleed over h2c split across three TCP segments plus HTTP/1.1 from
-the same server over IPv4, and over h2c on IPv6 behind a Hop-by-Hop header.
+the same server over IPv4, and over h2c on IPv6 behind a Hop-by-Hop header. v22 adds IIS
+path-equivalence cases (the literal shape critical, the encoded one high, a backslash separator;
+no token, a byte between the dots and the `?`, one dot, `..` not at the end, dots with no separator,
+a lower-case token, a doubly-encoded `?` and a token after the `?` silent; Exchange context from a
+route and from an `X-FEServer` answer; the unpatched error page and the login redirect annotated,
+the page text never in the finding and a `200` with the same text not counted; one request reported
+as NemesIIS and path equivalence, cross-linked; IPv6; h2c; a request after the unpatched page and
+the encoded spelling at both severities on their own rows), with pcap legs for the unpatched page
+then the literal shape over IPv4, the encoded shape on `/owa` over IPv6 behind a Hop-by-Hop header
+and the literal shape to a second IPv6 server.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1331,7 +1369,10 @@ the same server over IPv4, and over h2c on IPv6 behind a Hop-by-Hop header.
   seen serving Automate agents in cleartext, with any version it stated), `code_fetch` (agent code
   downloads over plain HTTP) and `requests_folded` (agent requests folded into the 24-hour latch),
   and `iis` — `compile_breakout` / `traversal` (NemesIIS findings by stage), `range_leak` (IIS2Bleed
-  over h2c) and `range_defect_http1` (the same broken range over HTTP/1.1, no CVE)
+  over h2c), `range_defect_http1` (the same broken range over HTTP/1.1, no CVE),
+  `path_equivalence` (HTTP-025 and HTTP-026 findings), `patheq_exchange` (those that reached an
+  Exchange server) and `patheq_unpatched_tell` (those sent after the server showed its unpatched
+  error page)
 
 ### RMM Watch
 A **passive** detector for remote-access and RMM tools that nobody sanctioned —
@@ -2089,8 +2130,9 @@ is retired in a follow-up; Arista Guard keeps its EOS-specific CVEs.)*
 - Endpoint: `GET /api/net/radius-watch` `{interface, seconds}` · binary: `tcpdump`
 
 ### Modbus & LoRaWAN Watch
-A **passive** Modbus/TCP posture monitor for OT / PLC segments, plus a **LoRaWAN gateway-backhaul
-tier** (its own scan, below). It is **detection-only** and
+A **passive** Modbus/TCP posture monitor for OT / PLC segments — with, in the same scan since v4,
+**EtherNet/IP + CIP** and **CODESYS V3** tiers — plus a **LoRaWAN gateway-backhaul tier** (its own
+scan, below). It is **detection-only** and
 never sends a Modbus request. Modbus/TCP (`tcp/502`) has no authentication and no
 encryption, so any host that can reach a PLC can write its coils and registers. Most of
 what matters is therefore posture: **who is talking to the PLCs and what are they telling
@@ -2103,8 +2145,10 @@ master alert. The baseline is kept in `data/modbus_watch.json`, so the window sp
 manual scans and the background rotation. **Arm now** ends learning early and keeps what
 was learned. **Re-learn** forgets the baseline after a legitimate SCADA/HMI change.
 
-Nineteen finding codes (`MBW-nnn`) — the twelve Modbus codes below, plus seven LoRaWAN backhaul
-codes (`MBW-100..106`) under the **LoRaWAN gateway backhaul** tier further down:
+Twenty-seven finding codes (`MBW-nnn`) — the twelve Modbus codes below, the five EtherNet/IP codes
+(`MBW-200..204`) and three CODESYS codes (`MBW-300..302`) under **EtherNet/IP and CODESYS (v4)**,
+and seven LoRaWAN backhaul codes (`MBW-100..106`) under the **LoRaWAN gateway backhaul** tier further
+down:
 
 | Code | Finding | Severity |
 |------|---------|----------|
@@ -2136,22 +2180,72 @@ learning suppresses it, and a slave later seen on `802` is reported as `MBW-041`
 never re-reported as `042`.
 
 **Dual-stack.** IPv4 and IPv6 are tracked separately end to end: a master learned on IPv6 is
-not trusted on IPv4. The sensor walks IPv6 extension headers to reach the TCP header. The
-capture filter admits IPv6 whose first next-header is not TCP, UDP or ICMPv6, because a
-plain `tcp port 502` filter can never match a segment behind an extension header. Capture is
+not trusted on IPv4. The sensor walks IPv6 extension headers to reach the TCP or UDP header.
+The capture filter covers `502`, `802` and the v4 EtherNet/IP and CODESYS ports, and admits IPv6
+whose first next-header is not TCP, UDP or ICMPv6, because a plain `tcp port 502` filter can never
+match a segment behind an extension header. Capture is
 at full snaplen so a truncated segment is never misread as malformed framing.
 
-Verdicts: `clean` < `learning` (Modbus seen, baseline still being built) < `exposure`
-(low/info only) < `suspicious` (a medium finding) < **`plc-abuse`** (a high finding; pages
-in the [Network Integrity Monitor](#-network-integrity-monitor)). HIGH and MEDIUM findings
-feed [Watchtower](watchtower.md). The card and the API collapse the engine's per-request
-findings into one row per code, master, slave and unit, with a count.
+Verdicts: `clean` < `learning` (a protocol seen while its window is still open) < `exposure`
+(low/info only) < `suspicious` (a medium finding, or a high one that is posture — an
+EtherNet/IP session with a public address) < **`plc-abuse`** (a critical or high abuse
+finding; pages in the [Network Integrity Monitor](#-network-integrity-monitor)). CRITICAL,
+HIGH and MEDIUM findings feed [Watchtower](watchtower.md). The card and the API collapse the
+engine's per-request findings into one row per code, master, slave and unit (per code, source,
+controller, severity and CVE list for the v4 tiers), with a count.
 
 Out of scope: **Modbus RTU/serial**, which a network tap cannot see. Upstream's sealed
 network-namespace lab (tier 5) is not shipped. On a namespace with a working IPv6 stack its
 IPv6 leg runs over `::1`, so the "attacker" and the learned master share one address and
 `MBW-001` cannot fire. The Detector Self-Test covers that case instead by replaying IPv4,
 IPv6 and IPv6-with-extension-header pcaps with distinct master and attacker addresses.
+
+#### EtherNet/IP and CODESYS (v4)
+
+The **Modbus scan** (the same capture, button and Network Integrity rotation) also reads two more
+PLC protocols. Each has **its own learning window, seven days by default** from the first packet of
+that protocol, because engineering workstations connect rarely and one protocol's traffic must
+never arm or close another's window. Their learned sets sit beside the Modbus baseline in
+`data/modbus_watch.json`; **Arm now** and **Re-learn** act on all three. Declared OT subnets count
+as internal for the public-address check, so a plant numbered out of public space is still the
+plant. Census and posture codes and the CODESYS buffer checks never wait for learning.
+
+**EtherNet/IP + CIP** (`tcp/udp 44818`; CIP Security on `tcp/2221` is recorded by presence only;
+implicit I/O on `udp/2222` is cyclic data and out of scope). The driver is the TURNTAG tool used
+against internet-exposed Rockwell / Allen-Bradley PLCs (CISA AA26-097A). It uses ordinary
+engineering services with no malformed bytes, so **no CVE applies** and every finding is posture or
+behaviour: who wrote, from where, and how.
+
+| Code | Finding | Severity |
+|------|---------|----------|
+| `MBW-200` | EtherNet/IP **device census** from a ListIdentity reply (vendor, product, revision, serial) | info |
+| `MBW-201` | EtherNet/IP session with a **public** address (a bare ListIdentity is called a scan) | high |
+| `MBW-202` | **CIP or PCCC write** from a host outside the learned engineering set (critical from a public address) | high |
+| `MBW-203` | **PCCC CPU mode change** from an unlearned host (the CPU mode is decoded) | critical |
+| `MBW-204` | Controller reached in cleartext and never seen on CIP Security (`2221`) | low |
+
+Writes are Logix `0x4D` / `0x4E` / `0x53`, the generic Set services and the PCCC write set. The
+`0x52` trap is decided by the request path, never the byte: `0x52` to the connection manager is
+Unconnected Send and carries another request, while `0x52` on a symbolic tag path is Read Tag
+Fragmented, a read. Multiple Service Packet and Unconnected Send are both recursed (depth 4). A
+public source is never learned. Annotations, none of which gate: the tag name, a read-then-overwrite
+tag sweep, a re-read after a write, connected or not, the vendor from the census.
+
+**CODESYS V3** (`tcp 11740–11743` block driver, `tcp/1217` gateway, `udp 1740–1743`). PLC2SHELL
+(`CVE-2026-127148`, CmpChannelMgr, pre-auth, CVSS 9.8, CERT@VDE VDE-2026-169) writes a channel
+block past the communication buffer the two sides negotiated: the runtime checks a block's start
+against the declared total but never start plus length against the buffer. `MBW-300` checks exactly
+that bound, so block sizes, numbering and payload are free to vary; block placement is derived from
+the first block's length on the wire (continuation stride = first + 8), never hard-coded.
+
+| Code | Finding | Severity |
+|------|---------|----------|
+| `MBW-300` | Channel block **overruns the negotiated buffer** — out of order = `CVE-2026-127148`; in order = a second, uncredited bug (no CVE named) | critical |
+| `MBW-301` | Channel block passes the declared total size (the buffer was not seen) | high |
+| `MBW-302` | Channel opened from a host outside the learned set (high from a public address) | medium |
+
+The out-of-order (CVE) and in-order overruns keep separate rows. The UDP leg is parsed and its
+findings say no public PoC has used it. Encrypted CODESYS sessions are not judged.
 
 #### LoRaWAN gateway backhaul (v3)
 
@@ -2196,17 +2290,21 @@ headers; the capture filter is `udp port 1700 or (ip6 and not tcp/udp/icmp6)` so
 behind an extension header is not missed.
 
 - Endpoints: `GET /api/net/modbus-watch` `{interface, seconds, ot}` (`ot` = comma-separated
-  CIDRs; when present, even empty, it replaces the saved list) ·
+  CIDRs; when present, even empty, it replaces the saved list; the result adds `enip` — packets,
+  learning state, the learned engineering hosts per controller, the census `devices` and
+  `cip_security_hosts` — and `codesys` — packets, learning state, learned hosts per runtime) ·
   `GET/POST /api/net/modbus-baseline` `{action: arm|reset|config, ot: [...]}` ·
   `GET /api/net/lorawan-watch` `{interface, seconds}` (the LoRaWAN scan — no baseline, no arming) ·
   binary: `tcpdump` · Python: `scapy`
 - CLI: `python3 network_diagnostics.py modbus-watch [--iface I] [--seconds N]
-  [--ot-subnet CIDR ...] [--pcap FILE [--learn S]] [--json]` (`--pcap` replays a file
-  against a fresh baseline and does not save it)
+  [--ot-subnet CIDR ...] [--pcap FILE [--learn S] [--tier-learn S]] [--json]` (`--pcap` replays a
+  file against a fresh baseline and does not save it; `--tier-learn` sets the EtherNet/IP and CODESYS
+  windows)
 - Vendored engine: `python/modbuswatch/` (Solarflere): `parser`, `state`, `findings`,
   `sensor`, `lora` (hand-rolled Semtech GWMP + LoRaWAN PHYPayload decoder), `fingerprint`
-  (with the bundled `oui_snapshot.dat` IEEE OUI registry), plus the standalone `modbuswatch.py`
-  entrypoint
+  (with the bundled `oui_snapshot.dat` IEEE OUI registry), `enip` (EtherNet/IP + CIP tier),
+  `codesys` (CODESYS V3 channel tier), `tiers` (their capture clauses and dispatch), plus the
+  standalone `modbuswatch.py` entrypoint
 
 ### Cert Watch
 Internal networks are full of TLS services — router/switch admin UIs, NAS boxes,

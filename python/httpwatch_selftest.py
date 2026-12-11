@@ -2234,7 +2234,8 @@ def test_struts_attack_dedup():
                               "HTTP-100", "HTTP-101",
                               "HTTP-104", "HTTP-105", "HTTP-106",
                               "HTTP-108",
-                              "HTTP-107", "HTTP-129", "HTTP-023"})
+                              "HTTP-107", "HTTP-129", "HTTP-023",
+                              "HTTP-025", "HTTP-026"})
     check("attack dedup: and no posture code is",
           not (hw.ATTACK_CODES & {"HTTP-045", "HTTP-048", "HTTP-060",
                                   "HTTP-102", "HTTP-103", "HTTP-130",
@@ -2266,7 +2267,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 82 codes", len(hw.FINDING_REGISTRY) == 82)
+    check("registry: 84 codes", len(hw.FINDING_REGISTRY) == 84)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -9987,8 +9988,8 @@ def test_proxylogon_stage_outer_and_anon():
     # one finding, never two
     got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS1"][0]))
     check("stage: one HTTP-086 per cookie, no extra finding", len(got) == 1)
-    check("stage: code count unchanged at 82",
-          len(hw.FINDING_REGISTRY) == 82)
+    check("stage: code count unchanged at 84",
+          len(hw.FINDING_REGISTRY) == 84)
     # IPv6 endpoints, same verdicts
     for name, (val, parent, ann) in PL_FIXTURES.items():
         got = _pl_fire(_pl_req(b"X-BEResource=" + val),
@@ -11254,7 +11255,8 @@ def test_y1_critical_survives_dedup():
     check("Y1 dedup: a repeated Critical is rate-limited too",
           not send(crit, "p4", 4.0))
     check("Y1 dedup: both split codes are named in one place",
-          hw.SEVERITY_SPLIT_CODES == frozenset({"HTTP-023", "HTTP-129"}))
+          hw.SEVERITY_SPLIT_CODES
+          == frozenset({"HTTP-023", "HTTP-026", "HTTP-129"}))
     # the split touches no other code
     w2 = hw.HttpWatch()
     sh = (b"GET / HTTP/1.1\r\nHost: v\r\n"
@@ -11265,6 +11267,408 @@ def test_y1_critical_survives_dedup():
            if f.code == "HTTP-080"]
     check("Y1 dedup: the severity split touches no other code",
           len(one) == 1 and not two)
+
+
+# ---------------------------------------------------------------------------
+# Preflight Y3: IIS path equivalence (HTTP-025, HTTP-026) — CVE-2026-105519
+# ---------------------------------------------------------------------------
+Y3_POSITIVES = {
+    "minimal_core": b"/(S(x))/a/..?",
+    "poc_shape": b"/(S(1234567890123456789012))/a/b.js/..?",
+    "backslash_dotdot": b"/(S(x))/a\\..?",
+    "backslash_token": b"\\(S(x))\\a\\..?",
+    "stacked_tokens": b"/(S(x))/(A(y))/a/..?x=1",
+    "deep_path": b"/app/(S(abc))/dir/sub/..?q",
+    "handler_ashx": b"/(S(x))/a/h.ashx/..?q",
+    "second_query": b"/(S(x))/a/..?q=/..?",
+    "multi_group_token": b"/(S(a)D(b))/x/..?q",
+}
+Y3_NEGATIVES = {
+    "token_only": b"/(S(x))/default.aspx",
+    "real_session": b"/(S(lit3py55t21z5v55vlm25s55))/default.aspx",
+    "dotdot_only": b"/a/..?q",
+    "dotdot_no_token": b"/a/b/..?x=1",
+    "lower_case_token": b"/(s(x))/a/..?",
+    "dots_not_last": b"/(S(x))/../a?q",
+    "byte_between": b"/(S(x))/a/..x?q",
+    "single_dot": b"/(S(x))/a/.?q",
+    "triple_dot": b"/(S(x))/a/...?q",
+    "no_query": b"/(S(x))/a/..",
+    "token_after_dots": b"/a/..?/(S(x))",
+    "no_separator": b"/(S(x))/a..?q",
+    "empty_token": b"/()/a/..?q",
+    "forms_url": b"/(S(x))/login.aspx?ReturnUrl=%2fdefault.aspx",
+}
+Y3B_POSITIVES = {
+    "encoded_query": b"/(S(x))/a/..%3Fq",
+    "encoded_query_upper": b"/(S(x))/a/..%3fq",
+    "encoded_token": b"/%28S%28x%29%29/a/..?q",
+    "encoded_dots": b"/(S(x))/a/%2E%2E?q",
+    "encoded_separator": b"/(S(x))/a%2F..?q",
+}
+
+
+def _y3_msg(target):
+    m = hw.ParsedMessage(kind="request")
+    m.method = b"GET"
+    m.target = target
+    return m
+
+
+def _y3_fire(target, peer=("198.51.100.5", "203.0.113.5", 80),
+             exchange=None, patheq=None, now=1.0):
+    return hw.check_iis_patheq(_y3_msg(target), peer=peer,
+                               exchange_watch=exchange,
+                               patheq_watch=patheq, now=now)
+
+
+def _y3_h2(target, peer=("198.51.100.5", "203.0.113.5", 80), exchange=None):
+    st = hw.H2ConnectionState("y3h2", synced=True, peer=peer,
+                              exchange_watch=exchange)
+    blk = b"".join(_hpack_literal(n, v) for n, v in [
+        (b":method", b"GET"), (b":path", target), (b":scheme", b"http"),
+        (b":authority", b"iis.lab")])
+    return [f for f in st.feed([hw.H2Frame(len(blk), hw.FRAME_HEADERS,
+                                           hw.FLAG_END_HEADERS, 1, blk)],
+                               from_client=True, now=1.0)
+            if f.code in ("HTTP-025", "HTTP-026")]
+
+
+def test_y3_positives():
+    for name, target in Y3_POSITIVES.items():
+        got = _y3_fire(target)
+        check(f"Y3 {name}: HTTP-025 fires",
+              [f.code for f in got] == ["HTTP-025"])
+        if not got:
+            continue
+        f = got[0]
+        check(f"Y3 {name}: critical", f.severity == hw.CRITICAL)
+        check(f"Y3 {name}: exact confidence", f.confidence == hw.EXACT)
+        check(f"Y3 {name}: carries CVE-2026-105519",
+              tuple(f.cves) == ("CVE-2026-105519",))
+        check(f"Y3 {name}: records the token and the separator",
+              f.evidence["cookieless_token"].startswith("(")
+              and f.evidence["dotdot_separator"] in ("/", "\\"))
+        check(f"Y3 {name}: the raw target is recorded, undecoded",
+              f.evidence["raw_target"] == target.decode("latin-1"))
+        check(f"Y3 {name}: no decoded_target on the literal leg",
+              "decoded_target" not in f.evidence)
+    # the separator is reported as it appeared
+    check("Y3: a backslash separator is reported as one",
+          _y3_fire(Y3_POSITIVES["backslash_dotdot"])[0]
+          .evidence["dotdot_separator"] == "\\")
+    # annotations that never gate
+    got = _y3_fire(Y3_POSITIVES["stacked_tokens"])
+    check("Y3: stacked tokens are counted, not keyed on",
+          got and got[0].evidence.get("stacked_tokens") == 2)
+    check("Y3: a single token earns no stacked annotation",
+          "stacked_tokens" not in _y3_fire(Y3_POSITIVES["minimal_core"])[0]
+          .evidence)
+    got = _y3_fire(Y3_POSITIVES["backslash_token"])
+    check("Y3: tail_shape records the backslashes",
+          got and "backslash_separator" in got[0].evidence["tail_shape"])
+    got = _y3_fire(Y3_POSITIVES["second_query"])
+    check("Y3: tail_shape records a second query mark",
+          got and "second_query_mark" in got[0].evidence["tail_shape"])
+    check("Y3: the minimal core has no tail shape at all",
+          "tail_shape" not in _y3_fire(Y3_POSITIVES["minimal_core"])[0]
+          .evidence)
+    check("Y3: token groups come from the reused grammar",
+          _y3_fire(Y3_POSITIVES["multi_group_token"])[0]
+          .evidence["token_groups"] == ["S", "D"])
+
+
+def test_y3_negatives():
+    for name, target in Y3_NEGATIVES.items():
+        check(f"Y3 {name}: must not fire", not _y3_fire(target))
+    # each ingredient alone, which is the zero-FP argument
+    check("Y3: a token alone is a real cookieless session",
+          not _y3_fire(b"/(S(abcdefghijklmnopqrstuvwx))/app/page.aspx"))
+    check("Y3: a dot-dot before a query alone is traversal noise",
+          not _y3_fire(b"/static/js/..?v=2"))
+    # a response is never a request
+    m = hw.ParsedMessage(kind="response")
+    m.status = 200
+    m.target = b"/(S(x))/a/..?q"
+    check("Y3: a response carrying the shape fires nothing",
+          not hw.check_iis_patheq(m))
+    check("Y3: an empty target is silent",
+          not hw.check_iis_patheq(_y3_msg(b"")))
+    # the dots must be the LAST thing in the path, exactly
+    for tail in (b"/..%20?q", b"/.. ?q", b"/..a?q", b"/a..?q", b"/..?",):
+        got = _y3_fire(b"/(S(x))/a" + tail)
+        want = tail == b"/..?"
+        check(f"Y3: tail {tail!r} fires {want}", bool(got) == want)
+
+
+def test_y3b_encoded():
+    for name, target in Y3B_POSITIVES.items():
+        got = _y3_fire(target)
+        check(f"Y3b {name}: HTTP-026 fires",
+              [f.code for f in got] == ["HTTP-026"])
+        if not got:
+            continue
+        f = got[0]
+        check(f"Y3b {name}: high without Exchange context",
+              f.severity == hw.HIGH)
+        check(f"Y3b {name}: carries CVE-2026-105519",
+              tuple(f.cves) == ("CVE-2026-105519",))
+        check(f"Y3b {name}: both targets recorded",
+              f.evidence["raw_target"] == target.decode("latin-1")
+              and f.evidence["decoded_target"] != f.evidence["raw_target"])
+    # one request never yields both codes
+    for target in list(Y3_POSITIVES.values()) + list(Y3B_POSITIVES.values()):
+        codes = [f.code for f in _y3_fire(target)]
+        check(f"Y3/Y3b are exclusive for {target!r}", len(codes) == 1)
+    # decoding runs exactly once
+    check("Y3b: a doubly-encoded query mark does not form the shape",
+          not _y3_fire(b"/(S(x))/a/..%253Fq"))
+    check("Y3b: a doubly-encoded token does not form the shape",
+          not _y3_fire(b"/%2528S%2528x%2529%2529/a/..?q"))
+    # a target with no escapes is never re-judged as encoded
+    check("Y3b: a plain negative stays silent on the encoded leg",
+          not _y3_fire(b"/a/b/..?q"))
+
+
+def test_y3b_exchange_context():
+    """Gate G3: Exchange context must reach a ROOT-application request."""
+    enc = Y3B_POSITIVES["encoded_query"]
+    check("Y3b: high with no Exchange context at all",
+          _y3_fire(enc, exchange=hw.ExchangeWatch())[0].severity == hw.HIGH)
+    # by route, on the request itself
+    got = _y3_fire(b"/owa/(S(x))/a/..%3Fq", exchange=hw.ExchangeWatch())
+    check("Y3b: an /owa route raises it to critical",
+          got and got[0].severity == hw.CRITICAL
+          and got[0].evidence["exchange_context"] == "route")
+    check("Y3b: and records the worker-crash risk",
+          got and got[0].evidence.get("exchange_worker_crash_risk") is True)
+    # by server, for a root-application request with no /owa anywhere
+    w = hw.ExchangeWatch()
+    w.mark("203.0.113.5", "response_header", 10.0)
+    got = _y3_fire(enc, exchange=w, now=20.0)
+    check("G3: a root-application request inherits Exchange from the server",
+          got and got[0].severity == hw.CRITICAL
+          and got[0].evidence["exchange_context"] == "response_header")
+    check("G3: and the path really has no Exchange route in it",
+          not hw.exchange_route_match(enc))
+    # a different server does not
+    w2 = hw.ExchangeWatch()
+    w2.mark("203.0.113.99", "route", 10.0)
+    check("G3: another server's mark does not leak",
+          _y3_fire(enc, exchange=w2, now=20.0)[0].severity == hw.HIGH)
+    # the literal leg is critical either way, and never annotated as crash
+    got = _y3_fire(b"/owa/(S(x))/a/..?q", exchange=hw.ExchangeWatch())
+    check("Y3: the literal leg is critical without Exchange context",
+          got and got[0].severity == hw.CRITICAL
+          and "exchange_worker_crash_risk" not in got[0].evidence)
+    # Exchange context never creates a finding
+    check("G3: Exchange context alone fires nothing",
+          not _y3_fire(b"/owa/auth/logon.aspx", exchange=w))
+
+
+def test_exchange_watch_state():
+    R = hw.exchange_route_match
+    for p, want in ((b"/owa", True), (b"/owa/", True),
+                    (b"/OWA/auth/logon.aspx", True), (b"/ecp/x", True),
+                    (b"/autodiscover/autodiscover.xml", True),
+                    (b"/ews/exchange.asmx", True), (b"/mapi/emsmdb", True),
+                    (b"/microsoft-server-activesync", True),
+                    (b"\\owa\\x", True), (b"/owa2", False),
+                    (b"/owning/x", False), (b"/app/owa", False),
+                    (b"/x?p=/owa", False), (b"/", False)):
+        check(f"exchange_route_match({p!r}) == {want}", R(p) == want)
+    w = hw.ExchangeWatch(ttl=100.0, cap=3)
+    w.mark("10.0.0.1", "route", 10.0)
+    check("ExchangeWatch: inside the TTL", w.seen("10.0.0.1", 50.0) == "route")
+    check("ExchangeWatch: expired past the TTL",
+          w.seen("10.0.0.1", 500.0) is None)
+    check("ExchangeWatch: unknown server", w.seen("10.0.0.2", 11.0) is None)
+    w.mark("10.0.0.1", "response_header", 60.0)
+    check("ExchangeWatch: a response header outranks a route",
+          w.seen("10.0.0.1", 70.0) == "response_header")
+    for i in range(4):
+        w.mark(f"10.1.0.{i}", "route", 10.0)
+    check("ExchangeWatch: capped", len(w.servers) == 3)
+    w2 = hw.ExchangeWatch()
+    w2.mark("2001:0db8:0000:0000:0000:0000:0000:0005", "route", 1.0)
+    check("ExchangeWatch: IPv6 is canonicalised to one entry",
+          w2.seen("2001:db8::5", 2.0) == "route" and len(w2.servers) == 1)
+    check("ExchangeWatch: default TTL is 7 days",
+          hw.ExchangeWatch().ttl == 7 * 86400.0)
+    M = hw.exchange_response_marker
+
+    def resp_with(name):
+        m = hw.ParsedMessage(kind="response")
+        m.status = 200
+        m.headers = [(name, b"v")]
+        return m
+    for name in (b"X-FEServer", b"x-owa-version", b"X-DiagInfo",
+                 b"X-CalculatedBETarget"):
+        check(f"exchange_response_marker({name!r}) found",
+              M(resp_with(name)) == name.lower().decode())
+    check("exchange_response_marker: an ordinary header is not one",
+          M(resp_with(b"Server")) is None)
+
+
+def test_y3_response_annotations():
+    """The two response-side annotations, kept where they keep their sense."""
+    W = hw.IisPathEqWatch
+    F = W.file_of
+    for t, want in ((b"/(S(x))/a/secret.js/..?q", b"secret.js"),
+                    (b"/secret.js", b"secret.js"),
+                    (b"/SECRET.JS", b"secret.js"),
+                    (b"/a/b/..", b"b"), (b"/a/./..?x", b"a"),
+                    (b"/..", b""), (b"/", b""),
+                    (b"\\a\\b.ashx\\..?q", b"b.ashx")):
+        check(f"file_of({t!r}) == {want!r}", F(t) == want)
+    w = W()
+    w.mark_denied("10.0.0.1", b"/secret.js", 100.0)
+    check("prior_login_redirect: inside 120 s",
+          w.denied_recently("10.0.0.1", b"/(S(x))/a/secret.js/..?q", 200.0))
+    check("prior_login_redirect: outside 120 s",
+          not w.denied_recently("10.0.0.1",
+                                b"/(S(x))/a/secret.js/..?q", 300.0))
+    check("prior_login_redirect: a different file does not match",
+          not w.denied_recently("10.0.0.1",
+                                b"/(S(x))/a/other.js/..?q", 150.0))
+    check("prior_login_redirect: a different client does not match",
+          not w.denied_recently("10.0.0.2",
+                                b"/(S(x))/a/secret.js/..?q", 150.0))
+    check("prior_login_redirect: the window is 120 s",
+          hw.PRIOR_LOGIN_WINDOW == 120.0)
+    check("prior_login_redirect: the statuses are 302, 401 and 403",
+          W.LOGIN_STATUSES == (302, 401, 403))
+    w.mark_stale("10.0.0.9", 10.0)
+    check("stale_path_error: recorded per server",
+          w.stale_seen("10.0.0.9", 1000.0))
+    check("stale_path_error: another server is unaffected",
+          not w.stale_seen("10.0.0.8", 20.0))
+    S = hw.stale_path_body
+
+    def resp(status, body, kind="response"):
+        raw = (b"HTTP/1.1 " + str(status).encode() + b" X\r\nContent-Length: "
+               + str(len(body)).encode() + b"\r\n\r\n" + body)
+        m = hw.ParsedMessage(kind=kind)
+        m.status = status
+        m.body_offset = raw.index(b"\r\n\r\n") + 4
+        return m, raw
+    # The reported path is the PRE-BACKUP one with the dots already
+    # removed, so the tell is '/?' inside it - which is what CyberOK's
+    # response-side rule matches, and not the '..?' this test first guessed.
+    m, raw = resp(500, b"'/(S(x))/a/?q' is not a valid virtual path.")
+    check("stale_path_body: a 500 naming a stale virtual path", S(raw, m))
+    m, raw = resp(200, b"'/(S(x))/a/?q' is not a valid virtual path.")
+    check("stale_path_body: only a 500 counts", not S(raw, m))
+    m, raw = resp(500, b"Virtual path '/(S(x))/a/?q' is invalid.")
+    check("stale_path_body: the generic wording also counts", S(raw, m))
+    m, raw = resp(500, b"Virtual path '/(S(x))/a/..?q' is not valid.")
+    check("stale_path_body: a path still holding '..' is not the tell",
+          not S(raw, m))
+    m, raw = resp(500, b"Server Error in '/' Application.")
+    check("stale_path_body: an ordinary 500 is not the tell", not S(raw, m))
+    m, raw = resp(500, b"Virtual path '/app/default.aspx' is not valid.")
+    check("stale_path_body: a virtual path with no query mark is not it",
+          not S(raw, m))
+    # end to end: the annotations ride later findings for that server
+    w2 = hw.HttpWatch()
+    src, dst = "198.51.100.31", "203.0.113.31"
+    w2.feed("q", src, dst, 80,
+            b"GET /(S(x))/a/..?q HTTP/1.1\r\nHost: i\r\n"
+            b"Content-Length: 0\r\n\r\n", True, now=10.0)
+    body = b"'/(S(x))/a/?q' is not a valid virtual path."
+    w2.feed("q", src, dst, 80,
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: "
+            + str(len(body)).encode() + b"\r\n\r\n" + body, False, now=11.0)
+    got = [f for f in w2.feed("r", "198.51.100.32", dst, 80,
+                              b"GET /(S(y))/b/..?z HTTP/1.1\r\nHost: i\r\n"
+                              b"Content-Length: 0\r\n\r\n", True, now=20.0)
+           if f.code == "HTTP-025"]
+    check("stale_path_error: carried on that server's next finding",
+          got and got[0].evidence.get("stale_path_error") is True)
+
+
+def test_y3_nemesiis_coexistence():
+    """Decision 1: both findings, cross-linked, two different patches."""
+    w = hw.HttpWatch()
+    src, dst = "198.51.100.41", "203.0.113.41"
+    both = (b"/(S(aaaaaaaaaaaaaaaaaaaaaaaa))/x/.../%E2%80%A8p/..?q")
+    got = {f.code: f for f in w.feed("z", src, dst, 80,
+                                     b"GET " + both + b" HTTP/1.1\r\n"
+                                     b"Host: i\r\nContent-Length: 0\r\n\r\n",
+                                     True, now=1.0)}
+    check("Y1+Y3: both findings are emitted",
+          "HTTP-023" in got and "HTTP-025" in got)
+    check("Y1+Y3: each names the other",
+          got["HTTP-025"].evidence.get("also_nemesiis") == "HTTP-023"
+          and got["HTTP-023"].evidence.get("also_iis_patheq") == "HTTP-025")
+    check("Y1+Y3: the finding says the patches differ",
+          "2026-12-10 Windows update"
+          in got["HTTP-025"].evidence.get("separate_patch", ""))
+    check("Y1+Y3: neither is downgraded by the other",
+          got["HTTP-023"].severity == hw.CRITICAL
+          and got["HTTP-025"].severity == hw.CRITICAL)
+    # and a Y3-only request carries no cross-link
+    w2 = hw.HttpWatch()
+    got = [f for f in w2.feed("y", src, dst, 80,
+                              b"GET /(S(x))/a/..?q HTTP/1.1\r\nHost: i\r\n"
+                              b"Content-Length: 0\r\n\r\n", True, now=1.0)
+           if f.code == "HTTP-025"]
+    check("Y3 alone: no cross-link annotation",
+          got and "also_nemesiis" not in got[0].evidence)
+
+
+def test_y3_h2c():
+    for name, target in Y3_POSITIVES.items():
+        got = _y3_h2(target)
+        check(f"Y3 {name} over h2c: fires critical",
+              [f.code for f in got] == ["HTTP-025"]
+              and got[0].severity == hw.CRITICAL)
+    for name, target in Y3_NEGATIVES.items():
+        check(f"Y3 {name} over h2c: silent", not _y3_h2(target))
+    for name, target in Y3B_POSITIVES.items():
+        got = _y3_h2(target)
+        check(f"Y3b {name} over h2c: fires high",
+              [f.code for f in got] == ["HTTP-026"]
+              and got[0].severity == hw.HIGH)
+    # Exchange context works on the h2c leg too
+    w = hw.ExchangeWatch()
+    w.mark("203.0.113.5", "route", 0.0)
+    got = _y3_h2(Y3B_POSITIVES["encoded_query"], exchange=w)
+    check("Y3b over h2c: Exchange context raises it to critical",
+          got and got[0].severity == hw.CRITICAL)
+
+
+def test_y3_registry_and_catalog():
+    r25 = hw.FINDING_REGISTRY["HTTP-025"]
+    r26 = hw.FINDING_REGISTRY["HTTP-026"]
+    check("Y3 registry: name, tier B, critical, exact",
+          r25.name == "iis_cookieless_dotdot_query" and r25.tier == "B"
+          and r25.severity == hw.CRITICAL and r25.confidence == hw.EXACT)
+    check("Y3b registry: name, tier B, high, exact",
+          r26.name == "iis_cookieless_dotdot_query_encoded"
+          and r26.tier == "B" and r26.severity == hw.HIGH
+          and r26.confidence == hw.EXACT)
+    check("both are attack-class", {"HTTP-025", "HTTP-026"}
+          <= hw.ATTACK_CODES)
+    check("Y3b splits its dedup slot by severity, like the other two",
+          "HTTP-026" in hw.SEVERITY_SPLIT_CODES)
+    c = hw.CVE_CATALOG["CVE-2026-105519"]
+    check("CVE-2026-105519: 8.1 and the CNA base vector",
+          c["score"] == 8.1
+          and c["vector"] == "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H")
+    check("CVE-2026-105519: CWE-41", c["cwe"] == "CWE-41")
+    check("CVE-2026-105519: KEV with the catalog's own dates",
+          c["kev"] and c["kev_added"] == "2026-12-10"
+          and c["kev_due"] == "2026-12-13")
+    check("CVE-2026-105519: ransomware Unknown is recorded as False, "
+          "and the note says so",
+          c["kev_ransomware"] is False and "not a" in c["note"])
+    check("CVE-2026-105519: the note records the NVD lag",
+          "NVD had not enriched" in c["note"])
+    check("CVE-2026-105519: the note names both patch levels",
+          "20348.6019" in c["note"] and "2026-12-08 .NET update" in c["note"])
+    check("CVE-2026-105519: the note states IIS was not run",
+          "IIS was not run" in c["note"])
 
 
 if __name__ == "__main__":

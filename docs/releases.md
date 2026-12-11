@@ -2,6 +2,71 @@
 
 ## Releases
 
+### 2026-12-11
+
+#### feat(net): HTTP Watch v22 — IIS path equivalence; Modbus & LoRaWAN Watch v4 — EtherNet/IP and CODESYS
+*branch `feature/http-v22-modbus-lorawan-v4`*
+
+- **HTTP Watch v22** (engine re-vendored, 82 → 84 codes, both in tier B).
+  - **HTTP-025 / HTTP-026 — IIS path equivalence** (`CVE-2026-105519`, CVSS 8.1, on CISA KEV since 10 December 2026). The request target holds an ASP.NET cookieless token and a `..` segment right before the `?`. On the second pass after the ASP.NET filter strips the token, IIS records where the query starts before it backs out the `..`, and the request walks past ASP.NET's access rules and returns a page's source. Neither ingredient fires alone, and the dots must be the last thing in the path.
+    - HTTP-025 (critical) reads the raw target.
+    - HTTP-026 (high) is the spelling that only forms after one percent-decode. It is critical on an Exchange server, where that spelling crashed the OWA or ECP worker in about half of the published test rounds. The engine knows a server is Exchange from its paths or from response headers only Exchange sends.
+  - Two notes come from the server's answers and never decide a finding: the server already answered with the error page of an unpatched IIS, or this client was just sent to a login for the same file.
+  - A request that is also NemesIIS is reported under both codes, linked, because each needs a different update.
+- **Ragnar (HTTP):**
+  - The card now names the update each IIS bug needs: NemesIIS the **.NET Framework** update of 8 December, IIS2Bleed the **Windows** update of 8 December (it fixes HTTP.sys), path equivalence the **out-of-band Windows update of 10 December** (Server 2022 build 20348.6019, Server 2025 26100.34034). The IIS2Bleed line used to say only "install the update", which read as if one update fixed both.
+  - A path-equivalence request sent after the server showed its unpatched error page keeps its own row, so the earlier request cannot hide that sign. The encoded spelling keeps one row per severity.
+  - `iis` in the result adds `path_equivalence`, `patheq_exchange` and `patheq_unpatched_tell`. The card shows a summary line and a note per finding, and raw request targets get the same `[U+XXXX]` treatment as decoded ones.
+- **Modbus & LoRaWAN Watch v4** (package re-vendored: `enip.py`, `codesys.py` and `tiers.py` are new, `sensor.py` and `modbuswatch.py` changed; 19 → 27 codes).
+  - **EtherNet/IP + CIP** (`MBW-200..204`, ports 44818 and CIP Security 2221). These are the moves of the TURNTAG tool against internet-exposed Rockwell PLCs (CISA AA26-097A), which uses ordinary engineering services, so no CVE applies.
+    - A device census from ListIdentity.
+    - A session with a public address.
+    - A CIP or PCCC write from a host outside the learned engineering set; critical from a public address.
+    - A PCCC CPU mode change (critical).
+    - A controller reached in cleartext that never showed CIP Security.
+  - **CODESYS V3** (`MBW-300..302`, ports 11740–11743, 1217 and UDP 1740–1743).
+    - A channel block that writes past the buffer the two sides negotiated. Out of order, that is **PLC2SHELL** (`CVE-2026-127148`). The in-order overrun, which still affects the fixed runtime, is reported with no CVE.
+    - A block past its declared total.
+    - A channel opened from a host outside the learned set.
+- **Ragnar (Modbus):**
+  - Both tiers run inside the existing **Modbus scan**: one capture, the same button (now **Scan Modbus · EtherNet/IP · CODESYS**) and the background rotation. LoRaWAN keeps its own button.
+  - Each protocol learns its hosts in its own window. EtherNet/IP and CODESYS learn for seven days, the module's default. The learned hosts are kept in `data/modbus_watch.json` beside the Modbus baseline, and **Arm now** / **Re-learn** act on all three. Declared OT subnets count as internal for the public-address check.
+  - The out-of-order (CVE) and in-order CODESYS overruns keep separate rows, and the tiers' own severity raises (a public source) are shown.
+  - The verdict: a critical or high **abuse** finding is `plc-abuse`. A high **exposure** finding (an EtherNet/IP session with a public address) is `suspicious`.
+  - CRITICAL findings now reach Watchtower too. The card shows each protocol's learning state, the EtherNet/IP devices it saw and each finding's details. The CLI gains `--tier-learn` for pcap replays.
+- CVE index 560 / 453 → **562 / 455**. KEV-detected 72 → 73 (catalog 2026.12.10, which also now records ransomware use for NemesIIS).
+- **Earlier bite result:** HTTP Watch v21's bite (PR #1147), still running when that PR was opened, finished with 443 of 443 mutations caught.
+- **Validation:**
+  - **HTTP drop tiers:**
+    - Passed: self-test 4505/4505, conformance 1267/1267, dual-stack parity 1036/1036, cross-check 1711/1711.
+    - The cross-check skipped 21 oracles whose toolchains are not here, including CyberOK's Suricata rules for this CVE: Suricata is not installed.
+    - README verifier 1143/1146: the misses are the README's own stated counts, which this freeze outgrew.
+    - The cross-check's System.Uri test needs Mono, so it was run against .NET 8's System.Uri: 7/7.
+    - The drop's bite (458 mutations) was still running when this was opened, with 62 of 62 caught so far. Its result comes with the next release, or as a patch release if anything escapes.
+  - **Modbus drop tiers:**
+    - The verifier passes 315/315, and the 12 tiers pass 900 checks, including both new tiers' conformance, bite (7/7 and 7/7), capture-filter and live-socket labs.
+    - The sealed Modbus/LoRaWAN lab (tier 5) fails 3 checks on this Pi, as it did for v3. Its IPv6 leg runs live on `::1`, so attacker and learned host share one address. With its own frame-replay fallback, which uses distinct addresses, it passes.
+  - **Ragnar adapters:**
+    - HTTP suite 197 → 207 scenarios, Modbus suite 46 → 66.
+    - Mutations caught: HTTP 11/11 (4 in Ragnar's code, 7 in the engine) and Modbus 11/11 (9 in Ragnar's code, 2 in the package), each by the scenario aimed at it.
+    - Detector Self-Test: all 63 suites pass.
+    - pytest: 2,185 passed. The two failures that main also has (`test_env_manager`, `test_zap_target_resolve`) are unchanged.
+  - **Live** (real sockets, real `tcpdump`, through Ragnar's own capture code):
+    - HTTP Watch on loopback with real `curl` against a stand-in IIS (HTTP/1.1 and h2c, IPv4 and IPv6). It produced:
+      - the literal shape with both notes;
+      - the encoded shape made critical by an Exchange path and by Exchange response headers;
+      - NemesIIS and path equivalence from one request, linked.
+      - The page's text never reached the result.
+    - The Modbus scan in a network namespace with distinct IPv4 and IPv6 addresses (real TCP on 44818 and 11740). It produced:
+      - the Rockwell device census;
+      - a rogue CIP write;
+      - a CPU mode change;
+      - the out-of-order CODESYS overrun naming the CVE;
+      - a rogue channel open.
+      - The engineering host's own write stayed quiet. Nothing was written to `data/` or `/var/log`.
+  - **Rendered** in Chromium at 1000 px and 390 px.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [nettools.md › Modbus & LoRaWAN Watch](nettools.md#modbus--lorawan-watch), [watchtower.md](watchtower.md), [CREDITS.md](CREDITS.md), [CVE.md](CVE.md), [README (root)](../README.md)
+
 ### 2026-12-10
 
 #### [#1148](https://github.com/PierreGode/Ragnar/pull/1148) — fix(display): the 1.44" LCD HAT is easy to find — same screen names on the Wi-Fi page and in Config, and the right path in the docs

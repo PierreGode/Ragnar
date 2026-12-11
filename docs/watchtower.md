@@ -125,13 +125,19 @@ TE / CL / chunk grammar, **HTTP/2 Rapid Reset** (**CVE-2023-44487**, KEV), CONTI
 HPACK / gRPC header abuse and **credentials in the clear** (class `EXPOSURE`, values already
 redacted to an 8-hex SHA-256 tag) as **high**. Warn / info posture stays in the card.
 
-[`modbus_watch`](nettools.md#modbus--lorawan-watch) (Modbus & LoRaWAN Watch) appends its **HIGH** and
-**MEDIUM** findings to `/var/log/ragnar/modbus_watch.jsonl` (deduplicated per code + master).
-A write from a master outside the learned baseline, FC8 **Force Listen Only** and the
+[`modbus_watch`](nettools.md#modbus--lorawan-watch) (Modbus & LoRaWAN Watch) appends its **CRITICAL**,
+**HIGH** and **MEDIUM** findings to `/var/log/ragnar/modbus_watch.jsonl` (deduplicated per code +
+master). A write from a master outside the learned baseline, FC8 **Force Listen Only** and the
 **ModiPwn** UMAS sequence (**CVE-2021-22779**) land as **high**. An unlearned master's other
 requests, FC8 restart / clear-counters, UMAS activity and malformed MBAP/PDU framing (the
 libmodbus trigger, **CVE-2019-14462** / **CVE-2019-14463** / **CVE-2024-10918**) land as
-**medium**. Enumeration, unit-ID sweeps and cleartext-segment posture stay in the card.
+**medium**. From the same scan (v4), a PCCC CPU mode change from an unlearned host and a CODESYS
+channel block past its negotiated buffer (**PLC2SHELL**, **CVE-2026-127148** when the block
+arrives out of order) land as **critical**; a CIP or PCCC write from outside the EtherNet/IP
+engineering set as **high** (**critical** from a public address), an EtherNet/IP session with a
+public address and a CODESYS block past its declared total as **high**, and a CODESYS channel
+opened from an unlearned host as **medium**. Enumeration, unit-ID sweeps, the EtherNet/IP device
+census and cleartext-segment posture stay in the card.
 
 [`lldp_watch`](nettools.md#lldp-watch) (LLDP Watch) appends its **MEDIUM** and higher
 findings to `/var/log/ragnar/lldp_watch.jsonl` (deduplicated per code + source MAC).

@@ -349,6 +349,16 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "ConnectWise Automate agent traffic under /LabTech/ carried in "
            "cleartext - the enabling condition of CVE-2025-11492",
            ["CVE-2025-11492"]),
+        _f("HTTP-025", "iis_cookieless_dotdot_query", "B", CRITICAL, EXACT,
+           "Cookieless token and a dot-dot segment immediately before the "
+           "query mark - the CVE-2026-105519 IIS path-equivalence shape, "
+           "read off the raw request-target",
+           ["CVE-2026-105519"]),
+        _f("HTTP-026", "iis_cookieless_dotdot_query_encoded", "B", HIGH,
+           EXACT,
+           "The CVE-2026-105519 shape formed only after one percent-decode "
+           "(critical with Exchange context, where it crashes the worker)",
+           ["CVE-2026-105519"]),
         _f("HTTP-087", "exchange_proxyshell_logon_strip", "F", CRITICAL, EXACT,
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
@@ -629,6 +639,40 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "and 7.1.4/7.1.5 with it). No CVSS vector was published. "
                 "HTTP-122 reports the attempt, which is all the wire shows - "
                 "winning the race is not visible.",
+    },
+    "CVE-2026-105519": {
+        "score": 8.1,
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": True,
+        "kev_added": "2026-12-10",
+        "kev_due": "2026-12-13",
+        "kev_ransomware": False,
+        "cwe": "CWE-41",
+        "note": "IIS improper resolution of path equivalence. The ASP.NET "
+                "4.x ISAPI filter strips a cookieless /(X(...))/ token out "
+                "of the raw URL, and on that second pass iisutil.dll's "
+                "UlpCleanAndCopyUrlByType records the query start before a "
+                "dot-dot segment ahead of the '?' is backed out, so path "
+                "and query lengths describe the pre-backup URL - which "
+                "walks the request past ASP.NET access rules and returns "
+                "protected source. Fixed by the 2026-12-10 out-of-band "
+                "Windows updates (Server 2022 20348.6019, Server 2025 "
+                "26100.34034); the 2026-12-08 .NET update for NemesIIS does "
+                "NOT fix it, and the fix ships in Windows rather than an "
+                "Exchange CU. Microsoft rates it Critical and says publicly "
+                "disclosed and exploited; the CVE record carries temporal "
+                "metrics /E:F/RL:O/RC:C beside the base vector above. "
+                "Confirmed 2026-12-11 against the CVE Program record "
+                "(published 2026-12-10T19:17:29) and a direct read of "
+                "CISA's KEV catalog (catalogVersion 2026.12.10): added "
+                "2026-12-10, due 2026-12-13, ransomware Unknown - recorded "
+                "as False here, which is the catalog's Unknown and not a "
+                "claim that no ransomware uses it. NVD had not enriched the "
+                "record at that point. Two independent patch diffs (CyberOK "
+                "on iisutil.dll 20348.6016 vs .6019, Equixly on KB5143579) "
+                "agree on the root cause. IIS was not run: it cannot run in "
+                "this sandbox, so the shape comes from Microsoft's own WAF "
+                "rule and those diffs.",
     },
     "CVE-2026-142748": {
         "score": 9.8,
@@ -2451,7 +2495,7 @@ PHP_DEDUP_WINDOW = 300.0             # one HTTP-048 per server:port per 5 min
 # therefore take one attack-dedup slot per severity: a critical finding
 # must never be rate-limited away by an earlier high one for the same code
 # from the same client. Both members were found by the sealed lab.
-SEVERITY_SPLIT_CODES = frozenset({"HTTP-023", "HTTP-129"})
+SEVERITY_SPLIT_CODES = frozenset({"HTTP-023", "HTTP-026", "HTTP-129"})
 
 ATTACK_DEDUP_WINDOW = 300.0
 ATTACK_CODES = frozenset({
@@ -2473,6 +2517,9 @@ ATTACK_CODES = frozenset({
     # malformed response - the leak itself, not an attempt - and one
     # response per stream is already bounded.
     "HTTP-023",
+    # Y3/Y3b: a crafted request target, so attack-class.
+    "HTTP-025",
+    "HTTP-026",
 })
 
 # Codes whose claim is about the server, not the request. Rate-limited per
@@ -4517,6 +4564,376 @@ def check_nemesiis(msg: ParsedMessage,
     return [make_finding("HTTP-023", ev,
                          severity=CRITICAL if breakout else HIGH,
                          flow=flow_id)]
+
+
+# --- HTTP-025 / HTTP-026: IIS path equivalence (CVE-2026-105519) ----------
+# Preflight Y3. Y1's cookieless token grammar, reused unchanged, plus one new
+# test: a dot-dot segment immediately before the first '?'.
+#
+# CVE-2026-105519, CVSS 3.1 8.1 (AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H),
+# CWE-41, Microsoft rates it Critical. Confirmed 2026-12-11 against the CVE
+# Program record (published 2026-12-10T19:17:29, title "Microsoft Internet
+# Information Services Remote Code Execution Vulnerability") and a direct
+# read of CISA's KEV catalog (catalogVersion 2026.12.10, 1825 entries):
+# added 2026-12-10, federal due date 2026-12-13, ransomware use Unknown.
+# NVD had not enriched it yet at that time - that is NVD lag, not absence.
+#
+# WHY BOTH INGREDIENTS ARE FORCED, and so why neither alone fires. HTTP.sys
+# canonicalizes paths correctly. The broken code in iisutil.dll runs only on
+# a SECOND pass, after the ASP.NET 4.x ISAPI filter (aspnet_filter.dll,
+# registered server-wide by default) strips a /(X(...))/ token out of the raw
+# URL. On that pass the query start is recorded before a dot-dot segment
+# ahead of the '?' is backed out, so path length and query length go on
+# describing the pre-backup URL. No token means no second pass; no '..'
+# immediately before '?' means nothing stale.
+#
+# NO DECODING in HTTP-025. The shape is read off the RAW request-target,
+# which is what CyberOK measured: Suricata's normalized URI no longer holds
+# the dot-dot segment, and only their raw-URI rule caught it. Encoded
+# spellings are HTTP-026's job, after exactly one decode.
+#
+# Everything else in the published request is attacker latitude and is never
+# keyed on: the token's letter and contents, the file and handler extension,
+# filler segments, and whatever follows the '?'.
+IIS_PATHEQ_SEPARATORS = (0x2F, 0x5C)          # '/' and '\', both separators
+EXCHANGE_ROUTES = (b"/owa", b"/ecp", b"/autodiscover", b"/ews", b"/mapi",
+                   b"/rpc", b"/microsoft-server-activesync", b"/oab",
+                   b"/powershell", b"/api/@v1")
+# Response headers only an Exchange front end sends. Used so a root
+# application request - no /owa in its path at all - still gets Exchange
+# context, which is what gate G3 asked for.
+EXCHANGE_RESPONSE_HEADERS = (b"x-owa-version", b"x-owa-canary",
+                             b"x-diaginfo", b"x-feserver",
+                             b"x-calculatedbetarget", b"x-owa-diagnosticsinfo",
+                             b"x-dagid", b"x-beserver")
+EXCHANGE_WATCH_TTL = 7 * 86400.0
+PRIOR_LOGIN_WINDOW = 120.0                    # per the preflight
+
+
+class IisPathEqWatch:
+    """The two response-side annotations for HTTP-025 / HTTP-026.
+
+    Both are facts a RESPONSE shows, and a response cannot amend a finding
+    already emitted - the same constraint HTTP-129's response_status ran
+    into. Each is therefore kept where it keeps its meaning:
+
+    * `stale_path_error` belongs to the SERVER. A 500 whose body carries a
+      virtual path containing '?' is the unpatched-server tell CyberOK
+      measured, and a server does not stop being unpatched between
+      requests, so it is recorded per server and carried on that server's
+      later findings.
+    * `prior_login_redirect` belongs to a CLIENT and a FILE. It is recorded
+      when a 302, 401 or 403 goes back, and read at REQUEST time: this
+      client was sent to a login for this file, and is now sending the
+      path-equivalence request. The preflight also asks that the Y3
+      request's own answer be a 200, which no request-time check can know;
+      that clause is the one part not honoured, and the README says so.
+
+    Annotation state only. Nothing here creates or suppresses a finding.
+    """
+
+    LOGIN_STATUSES = (302, 401, 403)
+
+    def __init__(self, window: float = PRIOR_LOGIN_WINDOW,
+                 ttl: float = EXCHANGE_WATCH_TTL, cap: int = 4096) -> None:
+        self.window = window
+        self.ttl = ttl
+        self.cap = cap
+        self.stale: "OrderedDict[str, float]" = OrderedDict()
+        self.denied: "OrderedDict[Tuple[str, bytes], float]" = OrderedDict()
+
+    @staticmethod
+    def key(addr: str) -> str:
+        try:
+            return ipaddress.ip_address(addr).compressed
+        except ValueError:
+            return addr.lower()
+
+    @staticmethod
+    def file_of(target: bytes) -> bytes:
+        """The file a target is about, ignoring trailing dot segments.
+
+        The path-equivalence shape ENDS in '..', so the last segment is
+        never the file: /(S(x))/a/secret.js/..? is about secret.js. Dot
+        segments are skipped from the end so the denied file recorded from
+        an ordinary request matches the one in the trick request.
+        """
+        path = target.split(b"?", 1)[0].replace(b"\\", b"/")
+        segs = [sg for sg in path.split(b"/") if sg]
+        while segs and segs[-1] in (b".", b".."):
+            segs.pop()
+        return segs[-1].lower() if segs else b""
+
+    def _trim(self, od) -> None:
+        while len(od) > self.cap:
+            od.popitem(last=False)
+
+    def mark_stale(self, server: str, now: float) -> None:
+        k = self.key(server)
+        self.stale[k] = now
+        self.stale.move_to_end(k)
+        self._trim(self.stale)
+
+    def stale_seen(self, server: str, now: float) -> bool:
+        at = self.stale.get(self.key(server))
+        return at is not None and 0.0 <= now - at <= self.ttl
+
+    def mark_denied(self, client: str, target: bytes, now: float) -> None:
+        k = (self.key(client), self.file_of(target))
+        self.denied[k] = now
+        self.denied.move_to_end(k)
+        self._trim(self.denied)
+
+    def denied_recently(self, client: str, target: bytes,
+                        now: float) -> bool:
+        at = self.denied.get((self.key(client), self.file_of(target)))
+        return at is not None and 0.0 <= now - at <= self.window
+
+
+def stale_path_body(raw: bytes, msg: ParsedMessage) -> bool:
+    """Does a 500 body carry a virtual path containing '?'.
+
+    ASP.NET, with detailed errors on, names the stale virtual path in the
+    message - and that path still holds the query mark the backup should
+    have removed. Only the first 2 KiB of the body is read and no body
+    bytes are ever logged.
+    """
+    if msg.kind != "response" or msg.status != 500 or not msg.body_offset:
+        return False
+    head = raw[msg.body_offset:msg.body_offset + 2048]
+    low = head.lower()
+    # The phrase is ASP.NET's own, as CyberOK's response-side rule
+    # (sid 1000105193) matches it. Their pcre looks for a quoted path
+    # containing "/?" followed by that phrase, so the query mark inside the
+    # reported path is the tell - NOT a dot-dot segment, which the backup
+    # has already removed by the time the page is rendered.
+    i = low.find(b"is not a valid virtual path")
+    if i < 0:
+        i = low.find(b"virtual path")
+        if i < 0:
+            return False
+        return b"/?" in head[i:i + 400]
+    # Look back over the quoted path that precedes the phrase.
+    return b"/?" in head[max(0, i - 2048):i]
+
+
+class ExchangeWatch:
+    """Per-server note that a host is an Exchange front end.
+
+    Gate G3: the ProxyLogon rules recognise Exchange from their own cookies
+    and routes, which does not help a request to the ROOT application whose
+    path carries no /owa. So Exchange is recorded against the SERVER - from
+    any Exchange route, or from a response header only Exchange sends - and
+    a later root-application request on that server inherits it.
+
+    Annotation state only. It raises HTTP-026 to critical, but it can
+    never produce a finding: no finding is created or suppressed here.
+    """
+
+    def __init__(self, ttl: float = EXCHANGE_WATCH_TTL,
+                 cap: int = 4096) -> None:
+        self.ttl = ttl
+        self.cap = cap
+        self.servers: "OrderedDict[str, Dict[str, float]]" = OrderedDict()
+
+    @staticmethod
+    def key(server: str) -> str:
+        try:
+            return ipaddress.ip_address(server).compressed
+        except ValueError:
+            return server.lower()
+
+    def mark(self, server: str, how: str, now: float) -> None:
+        k = self.key(server)
+        entry = self.servers.get(k)
+        if entry is None:
+            entry = {}
+            self.servers[k] = entry
+        entry[how] = now
+        self.servers.move_to_end(k)
+        while len(self.servers) > self.cap:
+            self.servers.popitem(last=False)
+
+    def seen(self, server: str, now: float) -> Optional[str]:
+        entry = self.servers.get(self.key(server))
+        if not entry:
+            return None
+        fresh = [how for how, at in entry.items()
+                 if 0.0 <= now - at <= self.ttl]
+        # A response header is the stronger evidence, so it is reported
+        # first when both are on file.
+        for how in ("response_header", "route"):
+            if how in fresh:
+                return how
+        return None
+
+
+def exchange_route_match(target: bytes) -> bool:
+    """Does a request target sit under a known Exchange virtual directory?"""
+    path = target.split(b"?", 1)[0].replace(b"\\", b"/").lower()
+    for route in EXCHANGE_ROUTES:
+        if path == route or path.startswith(route + b"/"):
+            return True
+    return False
+
+
+def exchange_response_marker(msg: ParsedMessage) -> Optional[str]:
+    """An Exchange-only response header name, or None."""
+    for name, _value in msg.headers:
+        low = name.lower()
+        if low in EXCHANGE_RESPONSE_HEADERS:
+            return low.decode("ascii")
+    return None
+
+
+def iis_patheq_tokens(target: bytes) -> List[bytes]:
+    """Every cookieless token segment in a raw target's path.
+
+    The grammar is Y1's port of System.Web CookielessHelper.IsValidHeader,
+    reused unchanged - which is also gate G2: that port requires a CAPITAL
+    letter, so a lower-case token is rejected exactly as CyberOK measured on
+    Server 2022. Backslash counts as a separator, as IIS treats it.
+    """
+    path = target.split(b"?", 1)[0]
+    out: List[bytes] = []
+    for seg in path.replace(b"\\", b"/").split(b"/"):
+        if (len(seg) >= 2 and seg[0] == 0x28 and seg[-1] == 0x29
+                and cookieless_is_valid_header(seg[1:-1])):
+            out.append(seg)
+    return out
+
+
+def iis_dotdot_before_query(target: bytes) -> Optional[Dict[str, Any]]:
+    """Is there a separator, then '..', then the FIRST '?' - nothing between?
+
+    The stale offset is recorded at the query mark, so the dot-dot segment
+    has to be the last thing in the path. One byte between the dots and the
+    '?' and the bug is not reached, which is why this is an exact test and
+    not a search for '..' anywhere.
+    """
+    q = target.find(b"?")
+    if q < 3:
+        return None
+    if target[q - 2:q] != b"..":
+        return None
+    sep = target[q - 3]
+    if sep not in IIS_PATHEQ_SEPARATORS:
+        return None
+    return {"separator": chr(sep), "query_offset": q}
+
+
+def iis_patheq_match(target: bytes) -> Optional[Dict[str, Any]]:
+    """The HTTP-025 core: a cookieless token AND '..' before the first '?'.
+
+    The token must come BEFORE the dot-dot segment, because the ISAPI
+    filter's strip is what puts the request on the second pass in the first
+    place.
+    """
+    dd = iis_dotdot_before_query(target)
+    if dd is None:
+        return None
+    tokens = iis_patheq_tokens(target)
+    if not tokens:
+        return None
+    first = target.find(tokens[0])
+    if first < 0 or first > dd["query_offset"] - 3:
+        return None
+    out = dict(dd)
+    out["tokens"] = tokens
+    return out
+
+
+def iis_patheq_evidence(target: bytes, hit: Dict[str, Any]) -> Dict[str, Any]:
+    """Shared evidence, including the annotations that never gate."""
+    tokens = hit["tokens"]
+    ev: Dict[str, Any] = {
+        "raw_target": target.decode("latin-1")[:256],
+        "cookieless_token": tokens[0].decode("latin-1")[:64],
+        "token_groups": cookieless_token_groups(tokens[0][1:-1]),
+        "dotdot_separator": hit["separator"],
+    }
+    if len(tokens) > 1:
+        # CyberOK did not reach the bug with two stacked tokens in their
+        # lab, and it is not legitimate traffic either, so it is recorded
+        # rather than used to decide anything.
+        ev["stacked_tokens"] = len(tokens)
+    tail = target[hit["query_offset"]:]
+    shape = []
+    if b"\\" in target.split(b"?", 1)[0]:
+        shape.append("backslash_separator")
+    if tail.count(b"?") > 1:
+        shape.append("second_query_mark")
+    if shape:
+        # The published request's backslashes and second '?' are one choice
+        # of tail. Recording the shape keeps that family visible without
+        # keying on it.
+        ev["tail_shape"] = shape
+    return ev
+
+
+def check_iis_patheq(msg: ParsedMessage,
+                     peer: Optional[Tuple[str, str, int]] = None,
+                     exchange_watch: Optional["ExchangeWatch"] = None,
+                     patheq_watch: Optional["IisPathEqWatch"] = None,
+                     now: float = 0.0,
+                     flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-025 (Y3) and HTTP-026 (Y3b): IIS path equivalence.
+
+    HTTP-025 reads the raw target, undecoded. HTTP-026 covers the spellings
+    that only form after ONE percent-decode - an encoded query mark, token
+    or dots - and fires only when HTTP-025 did not, so one request never
+    yields both.
+
+    Zero-FP ground: browsers resolve dot segments before sending (WHATWG
+    URL), so a raw '..' never leaves a browser, and ASP.NET's own cookieless
+    URLs never contain one. CyberOK's 107 real cookieless requests produced
+    no matches.
+    """
+    if msg.kind != "request" or not msg.target:
+        return []
+    target = msg.target
+    hit = iis_patheq_match(target)
+    encoded = False
+    if hit is None:
+        # Exactly one decode, then the same test. Any deeper encoding is
+        # not what the server resolves.
+        decoded = pct_decode(target)
+        if decoded == target:
+            return []
+        hit = iis_patheq_match(decoded)
+        if hit is None:
+            return []
+        encoded = True
+        target = decoded
+    ev = iis_patheq_evidence(target, hit)
+    if encoded:
+        ev["raw_target"] = msg.target.decode("latin-1")[:256]
+        ev["decoded_target"] = target.decode("latin-1")[:256]
+    severity = CRITICAL
+    if peer:
+        ev["client"], ev["server"], ev["server_port"] = peer
+        if patheq_watch is not None:
+            if patheq_watch.stale_seen(peer[1], now):
+                ev["stale_path_error"] = True
+            if patheq_watch.denied_recently(peer[0], msg.target, now):
+                ev["prior_login_redirect"] = True
+    if encoded:
+        severity = HIGH
+        how = None
+        if peer and exchange_watch is not None:
+            how = exchange_watch.seen(peer[1], now)
+        if how is None and exchange_route_match(msg.target):
+            how = "route"
+        if how is not None:
+            # On an unpatched Exchange front end an encoded spelling
+            # crashed the OWA or ECP pool's worker in about half of
+            # CyberOK's rounds, so the encoded leg is the dangerous one
+            # there even though the literal spelling 400s on plain IIS.
+            ev["exchange_context"] = how
+            ev["exchange_worker_crash_risk"] = True
+            severity = CRITICAL
+    return [make_finding("HTTP-026" if encoded else "HTTP-025", ev,
+                         severity=severity, flow=flow_id)]
 
 
 # --- HTTP-024 IIS2Bleed: the response-side range invariant ----------------
@@ -13036,6 +13453,8 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
                           connectwise_armory: Optional["ConnectWiseArmory"] = None,
                           automate_dedup: Optional["LeakDedup"] = None,
                           shortname_watch: Optional["ShortNameWatch"] = None,
+                          exchange_watch: Optional["ExchangeWatch"] = None,
+                          patheq_watch: Optional["IisPathEqWatch"] = None,
                           ) -> List[Finding]:
     """Run every Tier A/B/C rule over one parsed message."""
     findings: List[Finding] = []
@@ -13045,6 +13464,38 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
     # without a peer there is no dedup, which only the live analyzer needs.
     # HTTP-023: the request target is the only carrier.
     findings.extend(check_nemesiis(msg, peer=peer, flow_id=None))
+    # Gate G3's widening, fed from both directions: an Exchange route on the
+    # way out, an Exchange-only response header on the way back.
+    if peer and exchange_watch is not None:
+        if msg.kind == "request" and msg.target:
+            if exchange_route_match(msg.target):
+                exchange_watch.mark(peer[1], "route", now)
+        elif msg.kind == "response":
+            if exchange_response_marker(msg) is not None:
+                exchange_watch.mark(peer[1], "response_header", now)
+    # HTTP-025 / HTTP-026. A NemesIIS request carries a token and dots too,
+    # so one request can match both rules; both are emitted, cross-linked,
+    # because they need two different patches - the 2026-12-08 .NET update
+    # and the 2026-12-10 Windows update - and a NOC has to apply both.
+    # The response-side annotations, fed here and read on later requests.
+    if peer and patheq_watch is not None and msg.kind == "response":
+        if stale_path_body(raw, msg):
+            patheq_watch.mark_stale(peer[1], now)
+        if (msg.status in IisPathEqWatch.LOGIN_STATUSES and req_path_hint):
+            patheq_watch.mark_denied(peer[0], req_path_hint, now)
+    _y3 = check_iis_patheq(msg, peer=peer, exchange_watch=exchange_watch,
+                           patheq_watch=patheq_watch, now=now, flow_id=None)
+    if _y3:
+        _nem = [f for f in findings if f.code == "HTTP-023"]
+        if _nem:
+            for f in _y3:
+                f.evidence["also_nemesiis"] = _nem[0].code
+                f.evidence["separate_patch"] = (
+                    "CVE-2026-105519 needs the 2026-12-10 Windows update; "
+                    "CVE-2026-142748 needs the 2026-12-08 .NET update")
+            for f in _nem:
+                f.evidence["also_iis_patheq"] = _y3[0].code
+        findings.extend(_y3)
     # HTTP-024 on HTTP/1.1. The CVE's path is HTTP/2 and HTTP/3, so the
     # same broken invariant here fires the same code with NO CVE
     # attribution: it is a real defect, just not this CVE.
@@ -13893,7 +14344,9 @@ class H2ConnectionState:
                  peer: Optional[Tuple[str, str, int]] = None,
                  connectwise_armory: Optional["ConnectWiseArmory"] = None,
                  automate_dedup: Optional["LeakDedup"] = None,
-                 shortname_watch: Optional["ShortNameWatch"] = None):
+                 shortname_watch: Optional["ShortNameWatch"] = None,
+                 exchange_watch: Optional["ExchangeWatch"] = None,
+                 patheq_watch: Optional["IisPathEqWatch"] = None):
         self.flow_id = flow_id
         # Carried for the ConnectWise tier: h2c IS a cleartext leg, so CW2
         # applies there, and without the peer its 24 h per-pair dedup could
@@ -13904,6 +14357,8 @@ class H2ConnectionState:
         self.connectwise_armory = connectwise_armory
         self.automate_dedup = automate_dedup
         self.shortname_watch = shortname_watch
+        self.exchange_watch = exchange_watch
+        self.patheq_watch = patheq_watch
         self._now = 0.0
         self.synced = synced
         if php_cfg is not None:
@@ -14282,6 +14737,23 @@ class H2ConnectionState:
             # HTTP/1.x, so the rule is the same call.
             findings.extend(check_nemesiis(
                 _cw_msg, peer=self.peer, flow_id=self.flow_id))
+            # HTTP-025/026 over h2c: :path is HPACK-decoded but never
+            # URL-decoded, so it is the raw target these rules need.
+            if (self.peer and self.exchange_watch is not None and path
+                    and exchange_route_match(path)):
+                self.exchange_watch.mark(self.peer[1], "route", self._now)
+            _y3h = check_iis_patheq(
+                _cw_msg, peer=self.peer, exchange_watch=self.exchange_watch,
+                patheq_watch=self.patheq_watch, now=self._now,
+                flow_id=self.flow_id)
+            if _y3h:
+                _nemh = [f for f in findings if f.code == "HTTP-023"]
+                if _nemh:
+                    for f in _y3h:
+                        f.evidence["also_nemesiis"] = _nemh[0].code
+                    for f in _nemh:
+                        f.evidence["also_iis_patheq"] = _y3h[0].code
+                findings.extend(_y3h)
             # HTTP-024 request side: how many ranges this stream asked for,
             # and the short-name note. Both annotate only.
             _y2_st = self.streams.setdefault(
@@ -14669,6 +15141,10 @@ class HttpWatch:
         # connections to the same server, which is what CW-A2 ties together.
         # HTTP-024 annotation state: which clients asked for a short-name
         # path recently. Annotation only; it can never make a finding.
+        # Gate G3: Exchange recorded per SERVER, so a root-application
+        # request with no /owa in its path still gets Exchange context.
+        self.exchange_watch = ExchangeWatch()
+        self.patheq_watch = IisPathEqWatch()
         self.shortname_watch = ShortNameWatch()
         self.connectwise_armory = ConnectWiseArmory()
         self.automate_dedup = LeakDedup(AUTOMATE_DEDUP_WINDOW)
@@ -14744,7 +15220,9 @@ class HttpWatch:
                     peer=(fl.src, fl.dst, fl.port),
                     connectwise_armory=self.connectwise_armory,
                     automate_dedup=self.automate_dedup,
-                    shortname_watch=self.shortname_watch)
+                    shortname_watch=self.shortname_watch,
+                    exchange_watch=self.exchange_watch,
+                    patheq_watch=self.patheq_watch)
                 del d.buf[:len(H2_PREFACE)]
 
         if fl.protocol == "h2c":
@@ -15018,7 +15496,9 @@ class HttpWatch:
                         peer=(fl.src, fl.dst, fl.port),
                         connectwise_armory=self.connectwise_armory,
                         automate_dedup=self.automate_dedup,
-                        shortname_watch=self.shortname_watch)
+                        shortname_watch=self.shortname_watch,
+                        exchange_watch=self.exchange_watch,
+                        patheq_watch=self.patheq_watch)
                     # The preface is NOT stripped here. It usually has
                     # not arrived yet - the client sends it after this 101 -
                     # so _feed_h2 owns it for both orderings.
@@ -15068,7 +15548,9 @@ class HttpWatch:
                         cpanel_armory=self.cpanel_armory,
                         connectwise_armory=self.connectwise_armory,
                         automate_dedup=self.automate_dedup,
-                        shortname_watch=self.shortname_watch))
+                        shortname_watch=self.shortname_watch,
+                        exchange_watch=self.exchange_watch,
+                        patheq_watch=self.patheq_watch))
                 break
 
             if not d.head_analysed:
@@ -15088,7 +15570,9 @@ class HttpWatch:
                     cpanel_armory=self.cpanel_armory,
                     connectwise_armory=self.connectwise_armory,
                     automate_dedup=self.automate_dedup,
-                    shortname_watch=self.shortname_watch)
+                    shortname_watch=self.shortname_watch,
+                    exchange_watch=self.exchange_watch,
+                    patheq_watch=self.patheq_watch)
                 findings.extend(msg_findings)
                 findings.extend(
                     self._drupal_pathinfo_escalate(fl, msg, msg_findings))

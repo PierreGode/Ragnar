@@ -37,12 +37,14 @@ import sys
 
 try:  # Ragnar: relative inside the vendored package, bare for flat standalone.
     from .findings import Engine, LoraConfig
+    from . import tiers
     from .state import Baseline
     from .sensor import process_packet, run_pcap
     from .lora import DEFAULT_LORA_PORT
     from .state import LORA_FCNT_LOW, LORA_FCNT_HIGH, LORA_GW_WINDOW_S
 except ImportError:
     from findings import Engine, LoraConfig
+    import tiers
     from state import Baseline
     from sensor import process_packet, run_pcap
     from lora import DEFAULT_LORA_PORT
@@ -69,10 +71,13 @@ def build_bpf(lora_ports=(DEFAULT_LORA_PORT,)) -> str:
 
     The LoRaWAN backhaul ports join the IPv4-scoped group; the trailing
     "or ip6" already admits their v6 traffic.
+
+    The clause list itself lives in tiers.TIER_CLAUSES, so a new tier adds its
+    ports in one place and automatically stays inside the `or ip6` pattern.
+    The LoRaWAN ports stay an argument because they are operator-configurable
+    and can be switched off entirely.
     """
-    terms = ["tcp port 502", "tcp port 802"]
-    terms += [f"udp port {int(p)}" for p in (lora_ports or ())]
-    return "(" + " or ".join(terms) + ") or ip6"
+    return tiers.build_bpf(lora_ports=lora_ports)
 
 
 def _parse_ports(spec: str | None, default=(DEFAULT_LORA_PORT,)):
@@ -204,18 +209,26 @@ def main(argv=None):
     lora = lora_config(args)
     engine = Engine(baseline=baseline, ot_subnets=ot_subnets(args.ot_subnet),
                     lora=lora)
+    # The EtherNet/IP + CIP and CODESYS tiers configure themselves from the
+    # inherited environment, so an unset Environment= line in the unit cannot
+    # break argparse (the FIX 2 lesson). Each tier keeps its own learning
+    # window, independent of MBW_WINDOW and of each other.
+    tierset = tiers.TierSet.from_env()
 
     logfh = open(args.log, "a") if args.log else None
 
+    def all_findings():
+        return list(engine.findings) + list(tierset.findings)
+
     def emit_new(seen_before):
-        for f in engine.findings[seen_before:]:
+        for f in all_findings()[seen_before:]:
             line = str(f)
             print(line, flush=True)
             if logfh:
                 logfh.write(line + "\n"); logfh.flush()
 
     if args.pcap:
-        run_pcap(args.pcap, engine)
+        run_pcap(args.pcap, engine, tierset)
         emit_new(0)
         return 0
 
@@ -224,9 +237,9 @@ def main(argv=None):
     seen = [0]
 
     def handle(pkt):
-        process_packet(pkt, engine)
+        process_packet(pkt, engine, tierset)
         emit_new(seen[0])
-        seen[0] = len(engine.findings)
+        seen[0] = len(all_findings())
 
     # store=False: never buffer
     sniff(iface=args.iface, prn=handle, store=False,
