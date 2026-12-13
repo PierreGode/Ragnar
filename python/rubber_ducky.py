@@ -211,10 +211,12 @@ class RubberDuckyScript:
                 block, i = _take_until(lines, i, terms)
                 tail = command == 'STRINGLN_BLOCK'
                 for bline in block:
+                    if defines:
+                        bline = _substitute_defines(bline, defines)
                     if bline.strip():
                         self._append_string(bline.rstrip(), line_num)
-                        if tail:
-                            self.commands.append({'type': 'key', 'key': 'ENTER'})
+                    if tail:
+                        self.commands.append({'type': 'key', 'key': 'ENTER'})
                 continue
 
             try:
@@ -285,9 +287,10 @@ class RubberDuckyScript:
         tokens: List[str] = []
         if '-' in command:
             pieces = command.split('-')
-            if all(p in MODIFIERS for p in pieces):
-                for p in pieces:
-                    mods |= MODIFIERS[p]
+            # A hyphenated stack may end in the key itself
+            # (``CTRL-ALT-DELETE``, ``GUI-r``), not just modifiers.
+            if pieces[0] in MODIFIERS:
+                tokens.extend(pieces)
             else:
                 tokens.append(command)
         else:
@@ -319,32 +322,39 @@ class RubberDuckyScript:
         """Gather ``DEFINE <name> <value>`` constants, in file order.
 
         DEFINE lines inside an EXTENSION block belong to that extension's own
-        scope and are skipped, so a shared constant name cannot leak in.
+        scope, and comment/string blocks contain example text rather than
+        executable declarations. All three are skipped so a shared constant
+        name cannot leak in.
         """
         defines: Dict[str, str] = {}
-        in_extension = False
+        skip_until: Optional[Tuple[str, ...]] = None
         for raw in lines:
             line = raw.strip()
+            if skip_until is not None:
+                head = line.split(None, 1)[0].upper() if line else ''
+                if head in skip_until:
+                    skip_until = None
+                continue
             if not line or line.startswith('#'):
                 continue
             parts = line.split(None, 2)
             cmd = parts[0].upper()
             if cmd == 'EXTENSION':
-                in_extension = True
+                skip_until = ('END_EXTENSION',)
                 continue
-            if cmd == 'END_EXTENSION':
-                in_extension = False
+            if cmd in ('REM_BLOCK', 'REM_BLOCK_DOCUMENTATION'):
+                skip_until = ('END_REM',)
                 continue
-            if in_extension or cmd != 'DEFINE' or len(parts) < 3:
+            if cmd in ('STRING_BLOCK', 'STRINGLN_BLOCK'):
+                skip_until = ('END_STRINGLN',) if cmd == 'STRINGLN_BLOCK' else ('END_STRING',)
+                continue
+            if cmd != 'DEFINE' or len(parts) < 3:
                 continue
             name = parts[1]
             value = parts[2].strip()
             if value.endswith('"') and value.startswith('"') and len(value) >= 2:
                 value = value[1:-1]
             defines[name] = value
-            bare = name.lstrip('#$')
-            if bare and bare != name:
-                defines[bare] = value
         return defines
 
     def parse_text_format(self, content: str) -> bool:
@@ -959,7 +969,9 @@ def list_hak5_payloads() -> Dict:
                 'description': description,
                 'size': src.stat().st_size,
                 'extra_files': [p.name for p in src.parent.iterdir()
-                                if p.is_file() and p.name != 'payload.txt'],
+                                if p.is_file()
+                                and p.name != 'payload.txt'
+                                and p.name.lower() not in ('readme.md', 'readme.txt')],
                 'install_name': _hak5_install_name(name_parts),
                 **info,
             })
