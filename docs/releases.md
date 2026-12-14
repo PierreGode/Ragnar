@@ -4,6 +4,17 @@
 
 ### 2026-12-14
 
+#### docs(matrix): the module visibility matrix brought up to date — Email Domain Check, L7 count 34
+*branch `feature/visibility-matrix-email-domain`*
+
+- There was no new render of the matrix this time, so the current graphic was edited in place, in its own font (Inter).
+  - L7's active tools get a second row with **Email Domain Check** (added in #1152), and the L7 layer button now counts **34** modules (was 33).
+  - The header reads 20 active tools and 455 CVEs detected · 73 KEV (was 19 and 451 · 71), the figures from the [CVE index](CVE.md).
+  - Two L7 cards had fallen behind their modules. HTTP Watch now shows 69 CVEs and 35 on KEV (was 66 and 33, before v21 and v22). Modbus & LoRaWAN Watch now shows v4: `502/802 · ENIP · CODESYS · 27 codes` and `PLC2Shell · LoRa backhaul, not RF` (was 19 codes).
+- The master grew by 52 px (2160×5236), so the L7 band is re-cut (1400×813). The L1–L6 bands are unchanged: they match the new master shifted by 52 px as closely as they matched the old one. The docs copy is byte-identical to the master. New cache-bust `20261214-email-matrix` on all 16 image links.
+- **Validation:** before editing, each text-drawing step redrew the graphic's original text by the same method and matched it. Every count on the L7 cards was checked against the CVE index's per-detector table; only the two above were out of date. The running web UI serves the new master and L7 band under the new token, and the L7 button reads 34.
+- **Docs:** [nettools.md › Module visibility matrix](nettools.md#module-visibility-matrix)
+
 #### feat(net): Email Domain Check — SPF, DKIM, DMARC, MTA-STS; the \*Shell family graphic refreshed
 *branch `feature/email-domain-check-shell-graphic`*
 
