@@ -2599,7 +2599,7 @@ function wifiSdrCheck() {
             ? `<div class="mt-2 text-xs" style="color:#9ca3af">HackRF (Wi-Fi bands): ${hk.detect.available ? '<span style="color:#34d399">detected</span>' : escapeHtml(String(hk.detect.error || 'not detected'))}</div>`
             : '';
         const espline = esp && esp.detect
-            ? `<div class="mt-2 text-xs" style="color:#9ca3af">ESP-SDR (2.4 GHz): ${esp.detect.available
+            ? `<div class="mt-2 text-xs" style="color:#9ca3af">ESP-SDR (${(esp.detect.bands || []).includes('5.2') ? '2.4 + 5–6 GHz' : '2.4 GHz'}): ${esp.detect.available
                 ? '<span style="color:#34d399">detected' + (esp.detect.model_name ? ' (' + escapeHtml(String(esp.detect.model_name)) + ')' : '') + '</span>'
                 : escapeHtml(String(esp.detect.error || 'not detected'))}</div>`
             : '';

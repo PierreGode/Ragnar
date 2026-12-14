@@ -2,7 +2,7 @@
 
 A dedicated full-screen page that stacks true-RF **waterfalls** — an RTL-SDR
 sub-GHz/broadcast panel (24 MHz–1.7 GHz), a HackRF panel (1 MHz–6 GHz) and an
-ESP-SDR panel (ESP32, ~2.2–2.7 GHz) — each scrolling a power-over-frequency
+ESP-SDR panel (ESP32, ~2.2–2.7 GHz; an ESP32-C5 adds 5.2–6.0 GHz) — each scrolling a power-over-frequency
 heatmap, with band-scope presets and a free-frequency manual tune.
 
 - Page: `demos/rf_waterfall.html`
@@ -37,11 +37,38 @@ the Pi's USB, and the panel flips live.
 
 - Unlike the HackRF (which *sweeps* a wide range) the ESP captures one fixed FFT
   **window** at a time — centre = the band's centre frequency, span = the sample
-  rate (16/40/80 MHz). A narrower zoom drops to a lower sample rate for finer
-  resolution (down to ~31 kHz/bin at 16 MS/s, 512 bins).
-- On an **ESP32-S3** the usable band is ~2.2–2.7 GHz (the 2.4 GHz ISM band, where
-  it sees Wi-Fi, Bluetooth, microwave ovens, drones and jammers); software
-  tuning attempts are accepted 100–6000 MHz but reception is uncalibrated.
+  rate (up to 80 MHz). A narrower zoom drops to the slowest sample rate the
+  chip offers that still covers it, for finer resolution. An S3 offers
+  80/40/16 MS/s (down to ~31 kHz/bin at 16 MS/s, 512 bins); a C5 offers
+  80/40/20/10/8/4 MS/s (down to ~8 kHz/bin at 4 MS/s). Ragnar reads the list from
+  the node (`SPECINFO?`), so a zoom never asks a chip for a rate it lacks.
+- On an **ESP32-S3** (and every other chip) the usable band is ~2.2–2.7 GHz (the
+  2.4 GHz ISM band, where it sees Wi-Fi, Bluetooth, microwave ovens, drones and
+  jammers); software tuning attempts are accepted 100–6000 MHz but reception is
+  uncalibrated.
+- An **ESP32-C5** also receives the **5 GHz Wi-Fi band and the bottom of the
+  6 GHz band**. When the node identifies as a C5 (`INFO` → `C5SDR …`) the panel
+  adds eight presets, each one 80 MHz window on the 20 MHz Wi-Fi channel grid:
+
+  | Preset | Window (MHz) | Wi-Fi channels |
+  |---|---|---|
+  | `5.2G` | 5170–5250 | U-NII-1, ch 36–48 |
+  | `5.3G` | 5250–5330 | U-NII-2A, ch 52–64 (DFS) |
+  | `5.5G` | 5490–5570 | U-NII-2C, ch 100–112 (DFS) |
+  | `5.6G` | 5570–5650 | U-NII-2C, ch 116–128 (DFS, weather radar) |
+  | `5.7G` | 5650–5730 | U-NII-2C, ch 132–144 (DFS) |
+  | `5.8G` | 5735–5815 | U-NII-3, ch 149–161 |
+  | `5.9G` | 5815–5895 | U-NII-3/4, ch 165–177 |
+  | `6.0G` | 5945–6025 | 6 GHz U-NII-5, ch 1–13 |
+
+  The firmware tunes whole MHz up to 6000, so the `6.0G` window (centre 5985) is
+  the highest one; a manual tune or zoom past 6 GHz keeps the centre at 6000.
+  The C5's manual-tune box reaches 2200–6025 MHz. An S3 never shows these
+  presets, and asking the API for one returns *"The 5.5 GHz band needs an
+  ESP32-C5"*. The ESP-SDR project has measured C5 reception at 5180–5800 MHz on
+  one board; the windows above 5.8 GHz are where the PLL is least proven.
+  The frequency trim (`FOFS`) works on the S3 and S31 only, so on a C5 the trim
+  buttons stay greyed out.
 - Levels are **dBFS** (0 = full scale), not calibrated dBm. The colour scale
   floors at −85 dBFS (just below the −84.3 dBFS quantisation floor).
 - **Frequency trim (no TCXO).** The ESP32 has no temperature-compensated
@@ -136,10 +163,12 @@ Each panel has a row of **band-scope presets** and a **Manual tune** box:
   `AM · SW · FM · Air · 27 · 40 · 315 · 433 · 868 · 915` — and the HackRF panel
   adds the Wi-Fi bands `2.4G · 5G · 6G` (it reaches 1 MHz–6 GHz, so it can sweep
   everything the RTL-SDR can). The ESP-SDR panel carries its own 2.4 GHz-centred
-  presets (`2.3G · 2.4G · 2.45G · 2.6G`), each a single FFT window not a sweep.
+  presets (`2.3G · 2.4G · 2.45G · 2.6G`), each a single FFT window not a sweep,
+  plus `5.2G … 6.0G` on an ESP32-C5 (see above). `GET /api/net/esp/status`
+  lists the presets the connected node can receive in `detect.bands`.
   The band tables live in `rtl_sdr.RTL_BANDS`, `sdr_spectrum.BANDS` and
-  `esp_sdr.BANDS`; keep them and the page's `SUBGHZ_BANDS`/`BAND_MHZ`/`ESP_WIN`
-  in sync.
+  `esp_sdr.BANDS` / `esp_sdr.C5_BANDS`; keep them and the page's
+  `SUBGHZ_BANDS`/`BAND_MHZ`/`ESP_WIN` in sync.
 - **Manual tune** (the `Tune ___ MHz ± ___ Go` box) sweeps an arbitrary window
   centred on any frequency the dongle can reach, reusing the zoom path
   (`lo_hz`/`hi_hz`). Hardware reach is clamped per panel:
