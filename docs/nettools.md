@@ -44,16 +44,17 @@ matrix to zoom (`/web/images/osi/`).
 ### \*Shell family coverage
 
 The named remote-code-execution families Ragnar detects on the wire, sorted by CVSS. There are
-21 families with 32 CVEs between them, and 14 of the families are on CISA KEV.
-[HTTP Watch](#http-watch) raises an alarm for every row. [DHCP Guardian](#dhcp-guardian) also
-catches ShellShock in DHCP options, and [LDAP Watch](#ldap-watch) also catches Log4Shell in LDAP
-traffic.
+24 families with 34 CVEs between them, every one detected directly, and 15 of the families are on
+CISA KEV. [HTTP Watch](#http-watch) raises the alarm for every row except PLC2Shell, which
+[Modbus & LoRaWAN Watch](#modbus--lorawan-watch) catches in CODESYS traffic.
+[DHCP Guardian](#dhcp-guardian) also catches ShellShock in DHCP options, and
+[LDAP Watch](#ldap-watch) also catches Log4Shell in LDAP traffic.
 
-31 of the 32 CVEs are detected directly. The other one is ToolShell's CVE-2025-53770, the
-deserialization at the end of that chain, which leaves no trace of its own on the wire. HTTP Watch
-flags the CVE-2025-49706 / CVE-2025-53771 sign-out bypass that reaches it. For ProxyLogon, HTTP Watch
-also marks a CVE-2021-26855 finding as the web-shell write stage when it is one (see HTTP-086 under
-[HTTP Watch](#http-watch)). The status of each CVE is in the [CVE index](CVE.md).
+For ToolShell the graphic lists the CVE-2025-49706 / CVE-2025-53771 sign-out bypass, which HTTP
+Watch flags. The deserialization it leads to, CVE-2025-53770, leaves no trace of its own on the
+wire. For ProxyLogon, HTTP Watch also marks a CVE-2021-26855 finding as the web-shell write stage
+when it is one (see HTTP-086 under [HTTP Watch](#http-watch)). The status of each CVE is in the
+[CVE index](CVE.md).
 
 <img src="ragnar_shell_cve_coverage.jpg" alt="The *Shell family: named remote-code-execution flaws Ragnar detects on the wire, with CVE IDs, affected software, CVSS and CISA KEV status" width="1080" />
 
@@ -100,6 +101,7 @@ also marks a CVE-2021-26855 finding as the web-shell write stage when it is one 
 | [RDAP](#rdap) | Diagnostics · L7 | `POST /api/net/rdap` |
 | [WHOIS](#whois) | Diagnostics · L7 | `POST /api/net/whois` |
 | [IP Attribution (country/ASN/ISP/abuse)](ip-intel.md) | Diagnostics · L7 | `POST /api/net/ip-intel` |
+| [Email Domain Check (SPF/DKIM/DMARC/MTA-STS)](#email-domain-check) | Diagnostics · L7 | `POST /api/net/email-domain` |
 | [Speed Test](#speed-test) | Diagnostics · L7 | `POST /api/net/speedtest` |
 | [TLS Watch](#tls-watch) | Diagnostics · L6 | `GET /api/net/tls-watch` |
 | [Cert Watch](#cert-watch) | Diagnostics · L6 | `POST /api/net/cert-watch`, `POST /api/net/cert-baseline` |
@@ -430,6 +432,65 @@ binary). For normalized fields plus ASN / prefix support and automatic RDAP, use
 [RDAP](#rdap) above.
 
 - Endpoint: `POST /api/net/whois` · binary: `whois`
+
+### Email Domain Check
+Shows whether someone can send mail that claims to come from a domain, and whether mail
+to the domain is protected in transit. Give it a domain, an email address or a `mailto:`
+link; international domain names are converted to punycode. It reads:
+
+- **SPF** (RFC 7208): one record, valid syntax, the 10-lookup limit counted across the
+  whole include/redirect tree, include loops, and how the record ends (`-all`, `~all`,
+  `?all`, `+all`).
+- **DMARC** (RFC 7489): the policy, `pct`, the subdomain policy, report addresses, and
+  whether an external report address has authorized itself. With no record at the
+  domain it walks up to the parent domain, the way receivers do.
+- **DKIM** (RFC 6376 / 8301 / 8463): key type and size, testing mode, SHA-1-only keys and
+  revoked keys at the selectors it tries.
+- **MX hosts**: each one is resolved over IPv4 and IPv6. A host that doesn't exist is a
+  **dangling MX**: mail to it bounces, and if its domain is unregistered whoever
+  registers it receives this domain's mail. Look that domain up with [RDAP](#rdap).
+- **MTA-STS** (RFC 8461) and **TLS-RPT** (RFC 8460): the record, the policy file fetched
+  over HTTPS from each address family the policy host has, the mode, and whether every
+  MX host is covered by the policy.
+
+The result carries two labels. The **verdict** answers "can someone send mail as this
+domain?" from DMARC: `enforced`, `partial` (pct under 100), `monitor-only` (p=none, so
+spoofed mail is delivered), `unprotected` (no valid DMARC record), `unknown` (the DMARC
+lookup failed) or `nxdomain`. **Inbound TLS** answers "is mail to it protected in
+transit?" from MTA-STS: `enforced`, `testing`, `none`, `broken` (published but senders
+can't use it), `unknown`, or `n/a` for a domain that takes no mail (null MX). The 41
+finding codes (EDC-001 … EDC-091) are listed worst first, with repeats of one code shown
+once with a count.
+
+**A failed lookup is never reported as a missing record.** A SERVFAIL or a timeout shows
+as EDC-090 (lookup failed) and suppresses that area's "missing" finding. A domain that
+the resolver says doesn't exist gets EDC-091 only, because a network that filters or
+intercepts DNS (captive portals, some guest networks) would otherwise make every domain
+look unprotected. Rerun with another resolver under *DKIM selectors and resolver* when you
+see either. The same goes for the policy fetch: only an answer from a server that actually
+responded (a certificate or TLS failure, an HTTP status, a redirect) counts against the
+domain. A timeout or a refused connection could be this network's own filtering, so it is
+reported as unknown.
+
+DNS can't list a domain's DKIM selectors, so with the field empty it tries 26 common ones
+(Microsoft 365, Google, Fastmail, Proton, Zoho, Mailchimp/Mandrill and others). "No DKIM
+key at the probed selectors" means exactly that. For a definite answer, copy `s=` from a
+DKIM-Signature header of a mail the domain sent. Up to 30 selectors and 3 resolvers (IP,
+`IP:port` or `[IPv6]:port`) can be given.
+
+Engine vendored byte-identical at `python/email_domain_check.py` (Python stdlib only, with
+its own DNS client: EDNS0, TCP retry on truncation, CNAME following, IPv4 and IPv6
+resolvers). **Active tool**: every check is a DNS query to the resolver, plus one HTTPS
+GET per address family for the MTA-STS policy file. It sends nothing to the domain's mail
+servers and never changes anything. It does not check DANE/TLSA, BIMI or ARC. Self-test:
+`python3 python/selftest_email_domain_check.py` (fixture DNS and HTTPS servers on
+loopback, over IPv4 and IPv6); `tests/test_email_domain_check.py` runs it and drives
+Ragnar's adapter and endpoint against the same fixtures.
+
+- Endpoint: `POST /api/net/email-domain` (`{target, selectors, resolvers}`; `selectors` and
+  `resolvers` are optional lists or comma-separated strings). Returns `verdict`, `spf`,
+  `dmarc`, `dkim`, `mx`, `mta_sts` (with `inbound_tls`), `findings`, `finding_groups`,
+  `worst`, `notes`, `resolvers`, `queries` and the text `report`.
 
 ### DNS Doctor
 Resolves a hostname through **every system resolver plus public 1.1.1.1 /

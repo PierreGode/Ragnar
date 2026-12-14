@@ -33,8 +33,8 @@ behind them is Solarflere's work.
   Aruba, APC, Liebert) and **Dell Guard** as a standalone daemon.
 - **63 self-test suites** check every detector offline; see the end of this page.
 
-_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 11 December 2026
-(after HTTP Watch v22 and Modbus & LoRaWAN Watch v4; KEV catalog 2026.12.10). The index is regenerated with every detector
+_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 14 December 2026
+(after HTTP Watch v22 and Modbus & LoRaWAN Watch v4; KEV catalog 2026.12.11). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
