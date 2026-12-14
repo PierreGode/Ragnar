@@ -347,6 +347,133 @@ def do_ip_intel(target, offline=False):
     return rec
 
 
+# --------------------------------------------------------------------------
+# Email Domain Check: can mail from this domain be spoofed, and is mail to it
+# protected in transit? Reads SPF (RFC 7208), DMARC (RFC 7489, with the
+# parent-domain walk), DKIM keys at known selectors (RFC 6376 / 8301 / 8463),
+# MTA-STS (RFC 8461) and TLS-RPT (RFC 8460), and resolves every MX host to
+# catch a dangling MX. Engine vendored byte-identical at
+# python/email_domain_check.py (stdlib only, hand-written DNS client). Active
+# tool: DNS queries to the recursive resolver(s), plus one HTTPS GET per address
+# family for the MTA-STS policy file. Nothing is sent to the domain's mail
+# servers. No CVEs: it reports configuration, not vulnerabilities.
+_EDC_MAX_SELECTORS = 30
+_EDC_MAX_RESOLVERS = 3
+_EDC_SELECTOR_RE = re.compile(r'^[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9_])?$')
+_EDC_SEV_ORDER = {'error': 0, 'high': 1, 'medium': 2, 'low': 3, 'info': 4}
+
+
+def _edc_import():
+    """Import the vendored email_domain_check engine (python/ on sys.path)."""
+    if _RDAP_PY_DIR not in sys.path:
+        sys.path.insert(0, _RDAP_PY_DIR)
+    import email_domain_check
+    return email_domain_check
+
+
+def _edc_list(value):
+    """Selectors / resolvers arrive as a list or as one comma/space separated string."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = re.split(r'[\s,]+', value)
+    if not isinstance(value, (list, tuple)):
+        raise ValueError('expected a list')
+    out = []
+    for v in value:
+        v = str(v).strip()
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def _edc_groups(findings):
+    """One row per finding code, worst first. A domain that publishes a wildcard
+    revoked key (example.com does) returns the same EDC-044 for every probed
+    selector; the card shows that once, with the count and the details."""
+    groups = {}
+    for f in findings:
+        g = groups.get(f['code'])
+        if g is None:
+            g = groups[f['code']] = {'code': f['code'], 'severity': f['severity'],
+                                     'area': f['area'], 'title': f['title'],
+                                     'count': 0, 'details': []}
+        g['count'] += 1
+        if f.get('detail'):
+            # The engine points CLI users at rdap_lookup; in Ragnar that is the RDAP card.
+            g['details'].append(f['detail'].replace('rdap_lookup', 'the RDAP card'))
+    return sorted(groups.values(),
+                  key=lambda g: (_EDC_SEV_ORDER.get(g['severity'], 9), g['code']))
+
+
+def do_email_domain_check(target, selectors=None, resolvers=None, timeout=3.0,
+                          _sts_opts=None):
+    """SPF / DKIM / DMARC / MTA-STS / TLS-RPT posture of an email domain, plus
+    dangling MX hosts. `target` is a domain, an email address or a mailto: URI.
+    `selectors` replaces the engine's 26 common DKIM selectors; `resolvers`
+    (IP, IP:port or [IPv6]:port) replaces /etc/resolv.conf. Returns the engine's
+    result (verdict, spf, dmarc, dkim, mx, mta_sts, findings, notes) plus
+    `finding_groups`, `worst`, `resolvers`, `queries` and the text `report`.
+    `_sts_opts` is for the self-test only (fixture HTTPS port and CA)."""
+    target = str(target if target is not None else '').strip()
+    if not target:
+        return {'success': False, 'error': 'no domain or email address'}
+    if len(target) > 320 or target.startswith('-'):
+        return {'success': False, 'error': 'not a domain or email address'}
+    try:
+        edc = _edc_import()
+    except Exception as exc:
+        return {'success': False, 'error': 'email domain check engine unavailable: %s' % exc}
+    try:
+        edc.normalize_target(target)          # the engine normalizes again in lookup()
+    except ValueError as exc:
+        return {'success': False, 'error': str(exc)}
+    try:
+        sels = _edc_list(selectors)
+        res_in = _edc_list(resolvers)
+    except ValueError:
+        return {'success': False, 'error': 'selectors and resolvers must be a list'}
+    bad = [s for s in sels if not _EDC_SELECTOR_RE.match(s)]
+    if bad:
+        return {'success': False, 'error': 'not a DKIM selector: %s' % bad[0]}
+    if len(sels) > _EDC_MAX_SELECTORS:
+        return {'success': False, 'error': 'at most %d DKIM selectors' % _EDC_MAX_SELECTORS}
+    if len(res_in) > _EDC_MAX_RESOLVERS:
+        return {'success': False, 'error': 'at most %d resolvers' % _EDC_MAX_RESOLVERS}
+    try:
+        servers = [edc.parse_server(r) for r in res_in]
+    except ValueError:
+        return {'success': False, 'error': 'not a resolver address (IP, IP:port or [IPv6]:port)'}
+    if not servers:
+        servers = edc.system_resolvers()
+    if not servers:
+        return {'success': False, 'error': 'no resolver in /etc/resolv.conf; give one'}
+    try:
+        timeout = max(1.0, min(10.0, float(timeout)))
+    except (TypeError, ValueError):
+        timeout = 3.0
+    res = edc.Resolver(servers, timeout)
+    sts = {'timeout': timeout}
+    sts.update(_sts_opts or {})
+    try:
+        rec = edc.lookup(res, target, sels or list(edc.DEFAULT_SELECTORS), sts)
+        rec['report'] = edc.render(rec)
+    except ValueError as exc:
+        return {'success': False, 'error': str(exc)}
+    except Exception as exc:
+        return {'success': False, 'error': 'email domain check failed: %s: %s'
+                % (type(exc).__name__, exc)}
+    rec['finding_groups'] = _edc_groups(rec.get('findings') or [])
+    rec['worst'] = rec['finding_groups'][0]['severity'] if rec['finding_groups'] else None
+    rec['resolvers'] = [('[%s]:%d' % (h, p) if ':' in h else '%s:%d' % (h, p)) if p != 53 else h
+                        for h, p in servers]
+    rec['selectors'] = sels or None          # None = the engine's built-in probe list
+    rec['selectors_probed'] = len(sels or edc.DEFAULT_SELECTORS)
+    rec['queries'] = res.queries
+    rec['success'] = True
+    return rec
+
+
 def _probe_egress(iface, timeout=4.0):
     """Can `iface` actually reach the internet? True / False / None (unknown).
 
@@ -36441,6 +36568,22 @@ def register_network_diagnostics(app, logger=None):
         whois_fallback = data.get('whois_fallback', True) is not False
         _log(f"net/rdap {target}" + ('' if whois_fallback else ' (no-whois)'))
         return jsonify(do_rdap(target, whois_fallback=whois_fallback))
+
+    @app.route('/api/net/email-domain', methods=['POST'])
+    def net_email_domain():
+        """SPF / DKIM / DMARC / MTA-STS / TLS-RPT posture of an email domain.
+        Takes a domain or an email address (so _valid_target, which has no '@',
+        is not used); do_email_domain_check validates it with the engine."""
+        data = request.get_json(silent=True) or {}
+        target = data.get('target')
+        if not isinstance(target, str) or not target.strip():
+            return _bad('No domain or email address')
+        target = target.strip()
+        selectors = data.get('selectors')
+        resolvers = data.get('resolvers')
+        _log(f"net/email-domain {target[:80]}"
+             + (' (selectors)' if selectors else '') + (' (resolver)' if resolvers else ''))
+        return jsonify(do_email_domain_check(target, selectors=selectors, resolvers=resolvers))
 
     @app.route('/api/net/ip-intel', methods=['POST'])
     def net_ip_intel():

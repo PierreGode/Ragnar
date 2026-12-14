@@ -2,6 +2,40 @@
 
 ## Releases
 
+### 2026-12-14
+
+#### feat(net): Email Domain Check — SPF, DKIM, DMARC, MTA-STS; the \*Shell family graphic refreshed
+*branch `feature/email-domain-check-shell-graphic`*
+
+- **Email Domain Check** is a new card in Network › Diagnostics › L7 › Active tools, after IP Attribution. Give it a domain or an email address. It shows whether someone can send mail that claims to come from that domain, and whether mail to the domain is protected in transit.
+  - It reads SPF, DMARC (walking up to the parent domain like receivers do), DKIM keys, MTA-STS and TLS-RPT. It also resolves every MX host to find one that no longer exists (a **dangling MX**: whoever registers that host's domain receives this domain's mail).
+  - Two labels: the DMARC verdict (enforced, partial, monitor-only, unprotected, unknown, nxdomain) and inbound TLS from MTA-STS (enforced, testing, none, broken, unknown, n/a). There are 41 finding codes, listed worst first. Repeats of one code show once with a count, because a domain with a catch-all revoked DKIM key (example.com has one) otherwise gives 26 identical rows.
+  - A failed lookup is never reported as a missing record, and a domain the resolver says doesn't exist gets one finding only. A network that filters DNS would otherwise make every domain look unprotected. Under *DKIM selectors and resolver* you can recheck through another resolver (IPv4 or IPv6) and give the DKIM selectors to try; with none given it tries 26 common ones.
+  - Active tool: DNS queries to the resolver, plus one HTTPS request per address family for the MTA-STS policy file. Nothing is sent to the domain's mail servers. Engine vendored byte-identical at `python/email_domain_check.py` (stdlib only). Endpoint `POST /api/net/email-domain`.
+- **\*Shell family coverage graphic** refreshed: 24 families, 34 CVEs, 15 families on CISA KEV (was 21 / 32 / 14).
+  - New rows: NemesIIS (`CVE-2026-142748`, on KEV), IIS2Bleed (`CVE-2026-145705`) and PLC2Shell (`CVE-2026-127148`, caught by Modbus & LoRaWAN Watch in CODESYS traffic).
+  - ToolShell now lists only the sign-out bypass HTTP Watch flags (`CVE-2025-49706` / `CVE-2025-53771`), so every CVE on the graphic is detected directly.
+  - Checked against Ragnar before shipping: all 34 are *detected* in the [CVE index](CVE.md), and every family's KEV marking matches the CISA catalog. Five CVSS figures differ from HTTP Watch's catalog, the same five as in the previous graphic (vendor or CVSS 4.0 scores against NVD's 3.1).
+- **RDAP card:** the lines between rows were drawn in bright white, because their colour class is not in Ragnar's pre-built stylesheet. They now use a colour that is.
+- **CVE index:** regenerated; CISA's KEV catalog 2026.12.11 adds one CVE Ragnar doesn't name, so every count is unchanged (562 named, 455 detected, 73 on KEV).
+- **Earlier bite result:** HTTP Watch v22's bite (PR #1150), still running when that PR was opened, finished with 458 of 458 mutations caught.
+- **Validation:**
+  - **Engine self-test:** 359/359 on this Pi, the IPv4 and IPv6 suites both (fixture DNS and HTTPS servers on loopback).
+  - **Ragnar:** `tests/test_email_domain_check.py` (11 tests) runs the engine self-test and drives the adapter and the endpoint, through Flask's test client, against the same fixtures. All 17 mutations in the adapter and endpoint are caught. pytest: 2,200 passed; the two failures that main also has (`test_env_manager`, `test_zap_target_resolve`) are unchanged. Detector Self-Test: 62 of 63 suites pass. DNS Doctor's `asn_set drops unknown` fails, which is the known open bug where a `dig` error naming this Pi's resolver (100.100.100.100) is read as AS100; nothing here touches it.
+  - **Live** from this Pi through its own resolvers (Tailscale, IPv4 and IPv6) and 1.1.1.1: google.com, example.com, proton.me, an email address at github.com, and a name that doesn't exist. Two results were checked against `dig` and `openssl`: Proton's DMARC record really has no report address, and GitHub's `k1` selector really is a 1024-bit Mailchimp key, reached through a CNAME. The MTA-STS policy was fetched over HTTPS for real.
+  - **Rendered** in Chromium at 1000 px and 390 px, for a spoofable domain, a dangling MX and example.com.
+- **Docs:** [nettools.md › Email Domain Check](nettools.md#email-domain-check), [nettools.md › \*Shell family coverage](nettools.md#shell-family-coverage), [CVE index](CVE.md), [CREDITS.md](CREDITS.md)
+
+### 2026-12-12
+
+#### fix(ip-intel): keep RDAP data when port43 is not whois.\<rir\>.net, and show the Network line again (PR #1151)
+*branch `fix/ip-intel-indentation`, contributed by cleoanka*
+
+- **IP Attribution kept no registry data** for an address whose registry record names a WHOIS server other than `whois.<registry>.net` (registro.br is one). The lookup crashed on a variable defined one indent level too deep, so the record lost its network name and abuse contact, on the Diagnostics card and in attack-alert enrichment. `python3 ip_intel.py --self-test` crashed the same way.
+- **The text report's `Network :` line** was never printed for a public address: it sat after a `return`.
+- Both lines are back at the right indent. The self-test's full-confidence fixture now includes the allocation date that the score has needed since July. 4 new tests in `tests/test_ip_intel.py`.
+- **Validation** (on this Pi, before merging): the self-test crashes on main and passes 41/41 with the fix. The 4 new tests all fail against main's code. A live lookup of a registro.br address lost its network name and abuse contact on main and keeps both with the fix.
+
 ### 2026-12-11
 
 #### feat(net): HTTP Watch v22 — IIS path equivalence; Modbus & LoRaWAN Watch v4 — EtherNet/IP and CODESYS

@@ -6540,7 +6540,7 @@ function _rdapRow(label, value, opts) {
     const v = Array.isArray(value) ? value.join(', ') : String(value);
     const o = opts || {};
     const vcls = (o.mono ? 'font-mono ' : '') + (o.strong ? 'text-gray-100 ' : 'text-gray-300 ') + 'break-words text-right';
-    return `<div class="flex justify-between gap-3 py-1 border-t border-slate-800/70">
+    return `<div class="flex justify-between gap-3 py-1 border-t border-slate-800/60">
         <span class="text-xs uppercase tracking-wide text-gray-500 shrink-0">${escapeHtml(label)}</span>
         <span class="${vcls}">${o.html ? v : escapeHtml(v)}</span></div>`;
 }
@@ -6646,6 +6646,141 @@ async function runRdap() {
         if (d.report) {
             h += `<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-300">Full report${d.whois_text ? ' + raw WHOIS' : ''}</summary>
                 <pre class="mt-2 text-xs font-mono bg-slate-900/70 rounded p-3 overflow-x-auto whitespace-pre-wrap max-h-96">${escapeHtml(d.report)}${d.whois_text ? '\n\n-- raw WHOIS --\n' + escapeHtml(d.whois_text) : ''}</pre></details>`;
+        }
+        out.innerHTML = h;
+    } catch (e) {
+        out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
+    } finally {
+        _ndBusy(btn, false);
+    }
+}
+
+// ---- Email Domain Check (SPF / DKIM / DMARC / MTA-STS / TLS-RPT) ----
+// The verdict is DMARC's answer to "can someone send mail as this domain?";
+// the second pill is MTA-STS's answer to "is mail to it protected in transit?".
+const _EDC_VERDICT_STYLE = {
+    'enforced':     ['bg-green-950/40 border-green-900 text-green-400', 'Spoofing blocked (DMARC enforced)'],
+    'partial':      ['bg-amber-950/50 border-amber-800 text-amber-300', 'DMARC enforced for part of the mail'],
+    'monitor-only': ['bg-amber-950/50 border-amber-800 text-amber-300', 'DMARC only monitors: spoofed mail is delivered'],
+    'unprotected':  ['bg-red-950/60 border-red-800 text-red-300', 'No valid DMARC: the domain can be spoofed'],
+    'unknown':      ['bg-slate-800 border-slate-700 text-slate-300', 'DMARC lookup failed'],
+    'nxdomain':     ['bg-slate-800 border-slate-700 text-slate-300', 'This resolver says the domain does not exist'],
+};
+const _EDC_TLS_STYLE = {
+    'enforced': ['bg-green-950/40 border-green-900 text-green-400', 'Inbound TLS enforced (MTA-STS)'],
+    'testing':  ['bg-amber-950/50 border-amber-800 text-amber-300', 'MTA-STS in testing mode'],
+    'none':     ['bg-slate-800 border-slate-700 text-slate-300', 'No MTA-STS: inbound TLS can be stripped'],
+    'broken':   ['bg-red-950/60 border-red-800 text-red-300', 'MTA-STS published but senders can’t use it'],
+    'unknown':  ['bg-slate-800 border-slate-700 text-slate-300', 'MTA-STS check failed from here'],
+    'n/a':      ['bg-slate-800 border-slate-700 text-slate-300', 'Takes no mail (null MX)'],
+};
+const _EDC_SEV_STYLE = {
+    error:  ['bg-slate-800 border-slate-600 text-slate-200', 'Lookup'],
+    high:   ['bg-red-950/60 border-red-800 text-red-300', 'High'],
+    medium: ['bg-amber-950/50 border-amber-800 text-amber-300', 'Medium'],
+    low:    ['bg-sky-950/50 border-sky-800 text-sky-300', 'Low'],
+    info:   ['bg-slate-800 border-slate-700 text-slate-400', 'Info'],
+};
+function _edcRecord(rec) {
+    if (!rec) return '(none)';
+    return Array.isArray(rec) ? rec.join('  |  ') : String(rec);
+}
+// One labelled row: the label sits above the value on a phone and beside it from sm up.
+// `record` is shown in mono (DNS text as published); `summary` is a plain-language line under it.
+function _edcRow(label, record, summary) {
+    if ((record === null || record === undefined || record === '') && !summary) return '';
+    return `<div class="flex flex-col sm:flex-row sm:gap-3 py-1 border-t border-slate-800/60">
+        <span class="text-xs uppercase tracking-wide text-gray-500 shrink-0 sm:w-24">${escapeHtml(label)}</span>
+        <div class="min-w-0 break-words">${record !== null && record !== undefined && record !== ''
+            ? `<div class="font-mono text-xs text-gray-200 break-all">${escapeHtml(record)}</div>` : ''}${summary
+            ? `<div class="text-xs text-gray-400 mt-0.5">${escapeHtml(summary)}</div>` : ''}</div></div>`;
+}
+function _edcResultHtml(d) {
+    let h = '';
+    const s = d.spf || {};
+    h += _edcRow('SPF', _edcRecord(s.record), typeof s.record === 'string'
+        ? `${s.lookups}/10 DNS lookups · ${s.ip4} IPv4 and ${s.ip6} IPv6 ranges · ends ${s.all || 'with no all'}` : '');
+    const m = d.dmarc || {};
+    h += _edcRow('DMARC', _edcRecord(m.record), m.found_at
+        ? `policy ${m.policy} on ${m.pct}% of mail · subdomains ${m.subdomain_policy}`
+          + (m.found_at !== d.domain ? ` · inherited from ${m.found_at}` : '') : '');
+    const dk = d.dkim || [];
+    const keys = dk.map(k => k.selector + ': ' + (k.revoked ? 'revoked' : (k.type || 'rsa') + (k.bits ? ' ' + k.bits + '-bit' : '')));
+    let dkimText = keys.join(', ');
+    if (!dk.length) dkimText = `No key at the ${d.selectors_probed || 0} selector${d.selectors_probed === 1 ? '' : 's'} tried`;
+    else if (dk.length > 3 && dk.every(k => k.revoked))
+        dkimText = `All ${dk.length} selectors tried return a revoked key (empty p=). That usually means one catch-all record that revokes every selector`;
+    h += _edcRow('DKIM', '', dkimText);
+    const mx = d.mx || {};
+    if (mx.null_mx) {
+        h += _edcRow('MX', '', 'Null MX: the domain takes no mail');
+    } else if (Array.isArray(mx.hosts)) {
+        h += _edcRow('MX', '', mx.hosts.length ? mx.hosts.map(x => `${x.pref} ${x.host} (${
+            (x.families || []).map(f => f.replace('IP', '')).join('/') || 'no address'})`).join(', ') : 'No MX record: mail goes to the domain itself');
+    }
+    const t = d.mta_sts;
+    if (t && t.inbound_tls !== 'n/a') {
+        h += _edcRow('MTA-STS', _edcRecord(t.record), t.mode
+            ? `mode ${t.mode} · max_age ${t.max_age} s · mx ${(t.mx_patterns || []).join(', ') || '-'}` : '');
+        h += _edcRow('TLS-RPT', _edcRecord(t.tlsrpt), '');
+    }
+    h += _edcRow('Resolver', '', (d.resolvers || []).join(', ') + (d.queries ? ` · ${d.queries} queries` : ''));
+    return h;
+}
+function _edcFindingsHtml(groups) {
+    if (!groups || !groups.length) return '<p class="text-sm text-green-400 mt-2">No findings.</p>';
+    let h = '<div class="mt-2 space-y-1">';
+    groups.forEach(g => {
+        const [cls, label] = _EDC_SEV_STYLE[g.severity] || _EDC_SEV_STYLE.info;
+        const det = g.details || [];
+        let detail = '';
+        if (det.length === 1) detail = escapeHtml(det[0]);
+        else if (det.length > 1) detail = escapeHtml(det.slice(0, 3).join(' · ')) + (det.length > 3 ? ` · and ${det.length - 3} more` : '');
+        h += `<div class="flex items-start gap-2 py-1 border-t border-slate-800/60">
+            <span class="px-2 py-0.5 rounded border text-xs shrink-0 ${cls}">${label}</span>
+            <div class="min-w-0">
+                <div class="text-gray-200">${escapeHtml(g.title)}${g.count > 1 ? ` <span class="text-xs text-gray-500">×${g.count}</span>` : ''}</div>
+                <div class="text-xs text-gray-500"><span class="font-mono">${escapeHtml(g.code)}</span> · ${escapeHtml(g.area)}${detail ? ' · <span class="break-words">' + detail + '</span>' : ''}</div>
+            </div></div>`;
+    });
+    return h + '</div>';
+}
+async function runEmailDomainCheck() {
+    const input = document.getElementById('email-domain-target');
+    const out = document.getElementById('email-domain-results');
+    if (!input || !out) return;
+    const target = (input.value || '').trim();
+    if (!target) { input.focus(); return; }
+    const sel = ((document.getElementById('email-domain-selectors') || {}).value || '').trim();
+    const rsv = ((document.getElementById('email-domain-resolver') || {}).value || '').trim();
+    const body = { target };
+    if (sel) body.selectors = sel;
+    if (rsv) body.resolvers = rsv;
+    const btn = (typeof event !== 'undefined' && event && event.target) ? event.target : null;
+    _ndBusy(btn, true, 'Checking');
+    out.classList.remove('hidden');
+    out.innerHTML = '<p class="text-sm text-gray-400">Reading the mail records of ' + escapeHtml(target) + '…</p>';
+    try {
+        const d = await postAPI('/api/net/email-domain', body);
+        if (!d || d.success === false) {
+            out.innerHTML = '<p class="text-sm text-red-400">Error: ' + escapeHtml((d && d.error) || 'failed') + '</p>';
+            return;
+        }
+        const [vcls, vlabel] = _EDC_VERDICT_STYLE[d.verdict] || ['bg-slate-800 border-slate-700 text-slate-300', d.verdict || 'unknown'];
+        const tls = d.mta_sts && d.mta_sts.inbound_tls;
+        const [tcls, tlabel] = tls ? (_EDC_TLS_STYLE[tls] || ['bg-slate-800 border-slate-700 text-slate-300', tls]) : [null, null];
+        let h = `<div class="flex flex-wrap items-center gap-2 mb-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold ${vcls}">${escapeHtml(vlabel)}</span>
+            ${tlabel ? `<span class="px-2 py-0.5 rounded border text-xs ${tcls}">${escapeHtml(tlabel)}</span>` : ''}
+            <span class="text-xs text-gray-500 font-mono break-all">${escapeHtml(d.domain || target)}</span>
+        </div>`;
+        if (d.verdict !== 'nxdomain')
+            h += '<div class="rounded-lg bg-slate-900/60 border border-slate-800 px-3 py-1">' + _edcResultHtml(d) + '</div>';
+        h += _edcFindingsHtml(d.finding_groups);
+        (d.notes || []).forEach(n => { h += '<p class="text-xs text-gray-500 mt-1">note: ' + escapeHtml(n) + '</p>'; });
+        if (d.report) {
+            h += `<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-300">Full report</summary>
+                <pre class="mt-2 text-xs font-mono bg-slate-900/70 rounded p-3 overflow-x-auto whitespace-pre-wrap max-h-96">${escapeHtml(d.report)}</pre></details>`;
         }
         out.innerHTML = h;
     } catch (e) {

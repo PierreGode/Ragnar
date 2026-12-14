@@ -1,7 +1,7 @@
 {
 "source": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
-"catalogVersion": "2026.12.10",
-"dateReleased": "2026-12-10T20:48:33.5411Z",
+"catalogVersion": "2026.12.11",
+"dateReleased": "2026-12-11T20:18:40.5654Z",
 "cves": [
 "CVE-2002-0367",
 "CVE-2004-0210",
@@ -1823,6 +1823,7 @@
 "CVE-2026-136716",
 "CVE-2026-136858",
 "CVE-2026-139934",
+"CVE-2026-140097",
 "CVE-2026-142748",
 "CVE-2026-144435",
 "CVE-2026-145693",

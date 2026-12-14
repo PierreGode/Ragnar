@@ -2764,6 +2764,29 @@
                             </div>
                             <div id="ipintel-results" class="hidden mt-3 text-sm"></div>
                         </div>
+                        <!-- Email Domain Check (SPF / DKIM / DMARC / MTA-STS / TLS-RPT) -->
+                        <div id="email-domain-card" class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
+                            <h3 class="text-lg font-semibold mb-1">Email Domain Check <span class="text-xs font-normal text-gray-500">(SPF · DKIM · DMARC · MTA-STS · TLS-RPT)</span></h3>
+                            <p class="text-sm text-gray-400 mb-3">Shows whether someone can send mail that claims to come from a domain, and whether mail to the domain is protected in transit. Reads the domain's <strong>SPF</strong>, <strong>DMARC</strong>, <strong>DKIM</strong>, <strong>MTA-STS</strong> and <strong>TLS-RPT</strong> records through DNS, resolves every MX host to find one that no longer exists (a <strong>dangling MX</strong>), and fetches the MTA-STS policy over HTTPS. Takes a domain or an email address. It sends nothing to the domain's mail servers. To see who registered a domain, use <a href="#rdap-card" onclick="revealNetCard('rdap-card'); return false;" class="text-cyan-400 underline">RDAP</a>.</p>
+                            <div class="flex flex-col sm:flex-row gap-2">
+                                <input id="email-domain-target" type="text" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="domain or email address (e.g. example.com · someone@example.com)" class="w-full flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm" onkeydown="if(event.key==='Enter')runEmailDomainCheck()">
+                                <button onclick="runEmailDomainCheck()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Check domain</button>
+                            </div>
+                            <details class="mt-2">
+                                <summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-300">DKIM selectors and resolver</summary>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+                                    <label class="text-xs text-gray-500">DKIM selectors
+                                        <input id="email-domain-selectors" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. selector1, google" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-200">
+                                        <span class="block mt-1">Empty tries 26 common selectors. DNS can't list a domain's selectors, so for a definite answer copy <span class="font-mono">s=</span> from a DKIM-Signature header of a mail the domain sent.</span>
+                                    </label>
+                                    <label class="text-xs text-gray-500">Resolver
+                                        <input id="email-domain-resolver" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. 1.1.1.1 · 2606:4700:4700::1111" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-200">
+                                        <span class="block mt-1">Empty uses this unit's resolvers. Give another one when a result says the domain doesn't exist or a lookup failed; this network may be filtering DNS.</span>
+                                    </label>
+                                </div>
+                            </details>
+                            <div id="email-domain-results" class="hidden mt-3 text-sm"></div>
+                        </div>
                         <!-- Speed Test -->
                         <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
                             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -10266,7 +10289,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261211-http-v22-modbus-v4"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261214-email-domain-check"></script>
 
 
 
