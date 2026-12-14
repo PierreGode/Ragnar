@@ -16,9 +16,12 @@ RTL backends use (``power`` per bin, ``band_mhz``, ``floor_dbm``).
 Unlike the HackRF (which sweeps a wide range) the ESP captures one fixed FFT
 *window* at a time — centre = ``FREQ``, span = the sample rate (16/40/80 MHz).
 A named band selects a centre; a zoom narrows the span and drops to a lower
-sample rate for finer resolution. On an ESP32-S3 the useful reception band is
-roughly 2.2–2.7 GHz (the 2.4 GHz ISM band), with software tuning attempts
-accepted 100–6000 MHz.
+sample rate for finer resolution. Every chip receives roughly 2.2–2.7 GHz (the
+2.4 GHz ISM band). An **ESP32-C5** also receives the 5 GHz Wi-Fi band and the
+bottom of the 6 GHz band: its presets (``C5_BANDS``) cover 5170–6025 MHz in
+80 MHz windows and are offered only when the node identifies as a C5. The
+firmware accepts any tuning from 100 to 6000 MHz; outside those ranges the
+radio's PLL may not lock.
 
 Everything here is **receive-only** — the firmware implements reception only.
 
@@ -84,17 +87,38 @@ _DETECTOR = 1                           # 1 = per-frame max-hold (0 = mean)
 _DISPLAY_HZ = 50                        # waterfall rows emitted per second
 _DISPLAY_INTERVAL = 1.0 / _DISPLAY_HZ
 
-# Sample-rate code -> nominal Hz (ESP32-S3 advertises 80/40/16 MS/s).
-_RATES = {0: 80_000_000, 1: 40_000_000, 6: 16_000_000}
+# Sample-rate code -> nominal Hz, the firmware's global table (docs/protocol.md).
+# Each chip supports a subset, listed by SPECINFO? profiles: the S3 does
+# 80/40/16 MS/s (codes 0/1/6), the C5 80/40/20/10/8/4 MS/s (codes 0-5).
+_RATES = {0: 80_000_000, 1: 40_000_000, 2: 20_000_000, 3: 10_000_000,
+          4: 8_000_000, 5: 4_000_000, 6: 16_000_000, 7: 32_000_000,
+          8: 10_666_667, 9: 6_400_000}
+_S3_RATE_CODES = (0, 1, 6)              # when SPECINFO? can't be read (old S3 firmware)
 
-# Named bands -> (centre MHz, rate code). Zoom overrides both. The S3 receives
-# well across ~2.2-2.7 GHz; wider attempts are accepted but uncalibrated.
+# Named bands -> (centre MHz, rate code). Zoom overrides both. Every chip
+# receives well across ~2.2-2.7 GHz; wider attempts are accepted but uncalibrated.
 BANDS = {
     "2.4":  (2442, 0),      # 80 MS/s -> 2402-2482, the whole 2.4 GHz ISM band
     "2.45": (2450, 1),      # 40 MS/s -> 2430-2470, finer RBW mid-band
     "2.3":  (2300, 1),      # 40 MS/s lower-edge probe
     "2.6":  (2600, 1),      # 40 MS/s (LTE band 7 downlink)
 }
+# ESP32-C5 only: the 5 GHz Wi-Fi band and the bottom of 6 GHz, one 80 MS/s
+# window each, laid on the 20 MHz Wi-Fi channel grid (channel n sits at
+# 5000 + 5n MHz on 5 GHz, 5950 + 5n MHz on 6 GHz). The firmware tunes up to
+# 6000 MHz, so the last window (centre 5985) reaches 6 GHz channel 13.
+C5_BANDS = {
+    "5.2":  (5210, 0),      # 5170-5250  U-NII-1, ch 36-48
+    "5.3":  (5290, 0),      # 5250-5330  U-NII-2A, ch 52-64 (DFS)
+    "5.5":  (5530, 0),      # 5490-5570  U-NII-2C, ch 100-112 (DFS)
+    "5.6":  (5610, 0),      # 5570-5650  U-NII-2C, ch 116-128 (DFS, weather radar)
+    "5.7":  (5690, 0),      # 5650-5730  U-NII-2C, ch 132-144 (DFS)
+    "5.8":  (5775, 0),      # 5735-5815  U-NII-3, ch 149-161
+    "5.9":  (5855, 0),      # 5815-5895  U-NII-3/4, ch 165-177
+    "6.0":  (5985, 0),      # 5945-6025  6 GHz U-NII-5, ch 1-13
+}
+BANDS.update(C5_BANDS)
+_BAND_ORDER = ("2.3", "2.4", "2.45", "2.6") + tuple(C5_BANDS)
 _DEFAULT_BAND = "2.4"
 
 # Fallback stride / units_per_frame when SPECINFO can't be read (offline tests).
@@ -191,6 +215,37 @@ def _parse_gain(gain, limits):
         return None
     lo, hi = (limits[0], limits[1]) if limits and len(limits) >= 2 else (0, 82)
     return max(lo, min(hi, g))
+
+
+def _is_c5(ident):
+    """An ESP32-C5 answers INFO with "C5SDR ..." and is the only chip that
+    receives 5 GHz."""
+    return bool(ident) and str(ident.get("chip", "")).upper().startswith("C5")
+
+
+def bands_for(ident):
+    """Preset bands the connected node can receive, in display order."""
+    return [b for b in _BAND_ORDER if b not in C5_BANDS or _is_c5(ident)]
+
+
+def _rate_codes(ident):
+    """{rate code: Hz} this node advertises (SPECINFO? profiles)."""
+    out = {}
+    for p in (ident or {}).get("profiles") or []:
+        try:
+            out[int(p[1])] = int(p[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out or {c: _RATES[c] for c in _S3_RATE_CODES}
+
+
+def _pick_rate(span_mhz, ident):
+    """Slowest advertised sample rate whose window still covers the span, for
+    the finest resolution; the fastest one when nothing is wide enough."""
+    rates = _rate_codes(ident)
+    wide = [(hz, c) for c, hz in rates.items() if hz >= span_mhz * 1e6 - 1]
+    hz, code = min(wide) if wide else max((hz, c) for c, hz in rates.items())
+    return code
 
 
 def _fofs_supported(ident):
@@ -636,15 +691,18 @@ class EspCapture:
         self._gain_limits = [0, 82, 1]  # [min, max, step] gain indices (from LIMITS?)
 
     # -- config resolution -------------------------------------------------
-    def _resolve(self, band, lo_mhz, hi_mhz):
-        """Map a band/zoom request to (label, centre MHz, rate_code)."""
+    def _resolve(self, band, lo_mhz, hi_mhz, ident=None):
+        """Map a band/zoom request to (label, centre MHz, rate_code).
+
+        A zoom picks the slowest sample rate the node offers that still spans
+        the request (finer bins). The firmware tunes whole MHz from 100 to
+        6000, so a window reaching past 6 GHz keeps its centre at 6000."""
         try:
             if lo_mhz is not None and hi_mhz is not None:
                 lo_mhz, hi_mhz = float(lo_mhz), float(hi_mhz)
-                if hi_mhz - lo_mhz >= 0.1 and 100 <= lo_mhz and hi_mhz <= 6000:
-                    span = hi_mhz - lo_mhz
-                    rate = 6 if span <= 16 else (1 if span <= 40 else 0)
-                    center = round((lo_mhz + hi_mhz) / 2)
+                if hi_mhz - lo_mhz >= 0.1 and 60 <= lo_mhz and hi_mhz <= 6040:
+                    rate = _pick_rate(hi_mhz - lo_mhz, ident)
+                    center = min(6000, max(100, round((lo_mhz + hi_mhz) / 2)))
                     return "zoom", center, rate
         except (TypeError, ValueError):
             pass
@@ -670,7 +728,10 @@ class EspCapture:
                 self._gain_limits = [int(lims[0]), int(lims[1]), int(lims[2])]
         except Exception:
             pass
-        label, center, rate = self._resolve(band, lo_mhz, hi_mhz)
+        if (lo_mhz is None or hi_mhz is None) and band in C5_BANDS and not _is_c5(ident):
+            return {"ok": False, "error": "The %s GHz band needs an ESP32-C5; this node is %s, "
+                    "which receives 2.4 GHz only" % (band, ident.get("chip", "ESP-SDR"))}
+        label, center, rate = self._resolve(band, lo_mhz, hi_mhz, ident)
         try:
             bins = int(fft_bins) if fft_bins else _FFT_BINS
         except (TypeError, ValueError):
@@ -1188,7 +1249,7 @@ def detect():
         return {"available": True, "streaming": True, "port": ident["port"],
                 "model_name": ident.get("chip", "ESP-SDR"),
                 "board": ident.get("chip", "ESP-SDR"),
-                "bands": sorted(BANDS.keys()), "range_mhz": ident.get("range_mhz")}
+                "bands": bands_for(ident), "range_mhz": ident.get("range_mhz")}
     ident = _probe_first()
     if not ident:
         _capture._identity = None   # device gone: don't let start() reuse a dead port
@@ -1206,7 +1267,7 @@ def detect():
     return {"available": True, "port": ident["port"],
             "model_name": ident.get("chip", "ESP-SDR"),
             "board": ident.get("chip", "ESP-SDR"),
-            "bands": sorted(BANDS.keys()), "range_mhz": ident.get("range_mhz"),
+            "bands": bands_for(ident), "range_mhz": ident.get("range_mhz"),
             "info": ident.get("info")}
 
 
@@ -1310,6 +1371,39 @@ def selftest():
     check("narrow zoom -> 16 MS/s", r == 6, "rate=%d" % r)
     lbl, c, r = cap._resolve(None, 2400, 2460)                      # 60 MHz zoom
     check("wide zoom -> 80 MS/s", r == 0, "rate=%d" % r)
+
+    # ESP32-C5: 5/6 GHz presets, and its own sample-rate set (no 16 MS/s).
+    c5 = {"chip": "C5SDR", "profiles": [[hz, code, 512, 1, 1, 0] for code, hz in
+                                        ((0, 80_000_000), (1, 40_000_000), (2, 20_000_000),
+                                         (3, 10_000_000), (4, 8_000_000), (5, 4_000_000))]}
+    s3 = {"chip": "S3SDR", "profiles": [[80_000_000, 0, 512, 12, 10], [40_000_000, 1, 512, 5, 5],
+                                        [16_000_000, 6, 512, 2, 2]]}
+    check("S3 lists 2.4 GHz presets only", bands_for(s3) == ["2.3", "2.4", "2.45", "2.6"],
+          str(bands_for(s3)))
+    check("C5 lists 5 and 6 GHz presets too",
+          bands_for(c5)[:4] == ["2.3", "2.4", "2.45", "2.6"] and bands_for(c5)[4:] == list(C5_BANDS),
+          str(bands_for(c5)))
+    # Each 80 MHz window starts at the lower edge of a 20 MHz Wi-Fi channel:
+    # 5 GHz channel n is centred on 5000 + 5n MHz, 6 GHz channel n on 5950 + 5n.
+    first = [(BANDS[b][0] - 30 - (5950 if b == "6.0" else 5000)) // 5 for b in C5_BANDS]
+    check("C5 windows start on Wi-Fi channels 36/52/100/116/132/149/165 and 6 GHz ch 1",
+          first == [36, 52, 100, 116, 132, 149, 165, 1], str(first))
+    check("every C5 centre is tunable (<= 6000 MHz)", all(BANDS[b][0] <= 6000 for b in C5_BANDS))
+    lbl, c, r = cap._resolve(None, 5175, 5185, c5)                  # 10 MHz zoom on a C5
+    check("C5 narrow zoom -> 10 MS/s (C5 has no 16)", r == 3 and c == 5180, "rate=%d c=%d" % (r, c))
+    lbl, c, r = cap._resolve(None, 5200, 5230, c5)                  # 30 MHz zoom
+    check("C5 30 MHz zoom -> 40 MS/s", r == 1, "rate=%d" % r)
+    lbl, c, r = cap._resolve(None, 2437, 2440, c5)                  # 3 MHz zoom
+    check("C5 3 MHz zoom -> 4 MS/s", r == 5, "rate=%d" % r)
+    lbl, c, r = cap._resolve(None, 2437, 2447, s3)
+    check("S3 narrow zoom -> 16 MS/s", r == 6, "rate=%d" % r)
+    lbl, c, r = cap._resolve(None, 5990, 6020, c5)                  # past the 6000 MHz tuning top
+    check("zoom past 6 GHz keeps the centre at 6000", c == 6000 and r == 1, "c=%d r=%d" % (c, r))
+    cap._identity = s3
+    res = cap.start(band="5.5")
+    check("a 5 GHz preset on an S3 is refused", not res.get("ok") and "C5" in res.get("error", ""),
+          str(res))
+    cap._identity = None
 
     # Wi-Fi offset estimator: build a 2.4 band with ch6/ch11 shifted -30 kHz.
     nb = 2048

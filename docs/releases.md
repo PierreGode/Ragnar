@@ -4,6 +4,17 @@
 
 ### 2026-12-14
 
+#### feat(rf): ESP-SDR on an ESP32-C5 — 5 GHz and low 6 GHz presets
+*branch `feature/esp-sdr-c5-5ghz`*
+
+- **Eight new presets for an ESP32-C5:** `5.2G · 5.3G · 5.5G · 5.6G · 5.7G · 5.8G · 5.9G · 6.0G`. Each is one 80 MHz window on the 20 MHz Wi-Fi channel grid, from U-NII-1 (5170–5250, ch 36–48) to the bottom of 6 GHz (5945–6025, 6 GHz ch 1–13). The firmware tunes up to 6000 MHz, so `6.0G` is the highest window.
+- **They appear only for a C5.** The node says what it is (`INFO` → `C5SDR …`). The status call lists the presets it can receive in `detect.bands`, and the RF Waterfall page shows the 5/6 GHz buttons and widens Manual tune to 2200–6025 MHz only then. An S3 keeps its 2.4 GHz presets, and asking the API for a 5 GHz preset on one returns *"The 5.5 GHz band needs an ESP32-C5"*. Each button's tooltip gives its window and channels, and the synthetic view labels the Wi-Fi channels in the window.
+- **Zoom on a C5 works at every width.** A zoom of 16 MHz or less asked for 16 MS/s, which the C5 does not have (its rates are 80/40/20/10/8/4 MS/s). A zoom now picks the slowest rate the node lists in `SPECINFO?` that still covers the span: 10 MS/s for a 10 MHz zoom on a C5, 16 MS/s on an S3, as before. A zoom past 6 GHz keeps the centre at 6000 MHz.
+- **Dashboard:** the SDR card reads *ESP-SDR (2.4 + 5–6 GHz)* when a C5 is attached.
+- **Ragnar Mobile** lists the presets the box sends, so a C5 shows them in the app as well. The app update adds a line under the band chips with the window and channels, and the ESP-SDR source shows *2.4 + 5–6 GHz · ESP32-C5*.
+- **Validation:** `esp_sdr.py selftest` 39/39 (was 29), with new checks for C5 and S3 presets, the channel grid, C5 and S3 zoom rates, the 6 GHz centre limit, and an S3 refusing a 5 GHz preset. `start`/`detect` were run against a simulated C5 and S3 identity. The page's preset logic was run in node, and its inline script passes `node --check`. No C5 is attached to the dev box, so reception has not been tested here. The ESP-SDR project has measured C5 reception at 5180–5800 MHz on one board; above 5.8 GHz is least proven.
+- **Docs:** [rf-waterfall.md › ESP-SDR panel](rf-waterfall.md#esp-sdr-panel-esp32-on-chip-fft), [README (root)](../README.md)
+
 #### docs(matrix): the module visibility matrix brought up to date — Email Domain Check, L7 count 34
 *branch `feature/visibility-matrix-email-domain`*
 

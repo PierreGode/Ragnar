@@ -304,7 +304,7 @@
     <div class="rigs">
       <div class="rig"><b>RTL-SDR</b> · 24&nbsp;MHz–1.7&nbsp;GHz <span class="tag idle" id="rig-rtl">detecting…</span></div>
       <div class="rig"><b>HackRF&nbsp;One</b> · 1&nbsp;MHz–6&nbsp;GHz <span class="tag idle" id="rig-hackrf">detecting…</span></div>
-      <div class="rig"><b>ESP-SDR</b> · 2.2–2.7&nbsp;GHz <span class="tag idle" id="rig-esp">detecting…</span></div>
+      <div class="rig"><b>ESP-SDR</b> · <span id="rig-esp-range">2.2–2.7&nbsp;GHz</span> <span class="tag idle" id="rig-esp">detecting…</span></div>
       <div class="rig"><b>CC1101</b> · 300–928&nbsp;MHz <span class="tag idle" id="rig-cc1101">detecting…</span></div>
     </div>
   </header>
@@ -751,6 +751,8 @@
     cfg.liveBands.forEach(function(b){
       var btn=document.createElement('button'); btn.textContent=b.label;
       btn.setAttribute('data-band',b.id); btn.setAttribute('data-synth',b.synthId||'');
+      if(b.title) btn.title=b.title;
+      if(b.chip){ btn.setAttribute('data-chip',b.chip); btn.hidden=true; }   // shown once that chip is detected
       btn.setAttribute('aria-pressed', b.id===cfg.defaultBand?'true':'false');
       btn.addEventListener('click',function(){ self.selectBand(b.id,b.synthId); });
       self.bandSel.appendChild(btn);
@@ -1855,6 +1857,7 @@
       self.available=!!det.available;
       self.board=det.model_name||det.board||(det.tuner?det.tuner+' tuner':'')||'';
       self.detErr=det.error||'';
+      if(self.cfg.onDetect) self.cfg.onDetect.call(self,det);
       if(self.devEl && self.available && self.board) self.devEl.textContent=self.board
         +(det.needs_blog_driver?' · needs RTL-SDR Blog driver':'');
       // radio vanished mid-decode -> drop back
@@ -3580,16 +3583,51 @@
   scopes.push(hackrf); stack.appendChild(hackrf.el);
   // ESP-SDR: an ESP32 running the ESP-SDR firmware streams on-chip FFT spectra
   // over native USB. One fixed FFT window at a time (centre=band, span=sample
-  // rate) rather than a sweep — on an ESP32-S3 the usable band is ~2.2-2.7 GHz.
-  var ESP_WIN={ '2.3':[2280,2320], '2.4':[2402,2482], '2.45':[2430,2470], '2.6':[2580,2620] };
-  function espSynth(b,lo,hi){ if(lo!=null&&hi!=null) return wifiModel('2.4',lo,hi);
-    var r=ESP_WIN[b]||ESP_WIN['2.4']; return wifiModel('2.4',r[0],r[1]); }
-  var ESP_BANDS=[{id:'2.3',label:'2.3G'},{id:'2.4',label:'2.4G'},{id:'2.45',label:'2.45G'},{id:'2.6',label:'2.6G'}];
+  // rate) rather than a sweep. Every chip receives ~2.2-2.7 GHz; an ESP32-C5
+  // also receives 5 GHz and the bottom of 6 GHz, so its presets (chip:'c5')
+  // appear only once the node identifies as a C5. Keep ESP_WIN in step with
+  // esp_sdr.BANDS / C5_BANDS.
+  var ESP_WIN={ '2.3':[2280,2320], '2.4':[2402,2482], '2.45':[2430,2470], '2.6':[2580,2620],
+    '5.2':[5170,5250], '5.3':[5250,5330], '5.5':[5490,5570], '5.6':[5570,5650], '5.7':[5650,5730],
+    '5.8':[5735,5815], '5.9':[5815,5895], '6.0':[5945,6025] };
+  // 20 MHz Wi-Fi channels: 5 GHz channel n at 5000+5n MHz, 6 GHz channel n at 5950+5n MHz.
+  var WIFI5_CH=[36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,144,149,153,157,161,165,169,173,177];
+  function espSynth(b,lo,hi){
+    var r=ESP_WIN[b]; if(lo==null||hi==null){ r=r||ESP_WIN['2.4']; lo=r[0]; hi=r[1]; }
+    var c=(lo+hi)/2, band=c>5920?'6':(c>4000?'5':'2.4'), m=wifiModel(band,lo,hi);
+    if(band!=='2.4' && hi-lo<=120){           // one 80 MHz window: label its Wi-Fi channels
+      var chans=band==='6'?[1,5,9,13,17,21]:WIFI5_CH, base=band==='6'?5950:5000;
+      m.ticks=null; m.chLabels=chans.map(function(n){return [base+5*n,'ch'+n];})
+        .filter(function(x){return x[0]>lo&&x[0]<hi;});
+    }
+    return m; }
+  function c5Band(id,title){ return {id:id,label:id+'G',chip:'c5',title:'ESP32-C5 only · '+title}; }
+  var ESP_BANDS=[{id:'2.3',label:'2.3G'},{id:'2.4',label:'2.4G'},{id:'2.45',label:'2.45G'},{id:'2.6',label:'2.6G'},
+    c5Band('5.2','5170–5250 MHz · U-NII-1, Wi-Fi ch 36–48'),
+    c5Band('5.3','5250–5330 MHz · U-NII-2A, ch 52–64 (DFS)'),
+    c5Band('5.5','5490–5570 MHz · U-NII-2C, ch 100–112 (DFS)'),
+    c5Band('5.6','5570–5650 MHz · U-NII-2C, ch 116–128 (DFS, weather radar)'),
+    c5Band('5.7','5650–5730 MHz · U-NII-2C, ch 132–144 (DFS)'),
+    c5Band('5.8','5735–5815 MHz · U-NII-3, ch 149–161'),
+    c5Band('5.9','5815–5895 MHz · U-NII-3/4, ch 165–177'),
+    c5Band('6.0','5945–6025 MHz · 6 GHz U-NII-5, ch 1–13')];
+  // A C5 shows its 5/6 GHz presets and can be tuned up to 6 GHz; any other
+  // chip (or none) keeps the 2.4 GHz presets and reach.
+  function espOnDetect(det){
+    var c5=!!(det.available && ((det.bands||[]).indexOf('5.2')>=0 || /^C5/i.test(det.model_name||'')));
+    if(c5===this._c5) return;
+    this._c5=c5; this.cfg.hwHi=c5?6025:2700;
+    Array.prototype.forEach.call(this.bandSel.querySelectorAll('button[data-chip="c5"]'),function(x){ x.hidden=!c5; });
+    var rg=document.getElementById('rig-esp-range');
+    if(rg) rg.innerHTML=c5?'2.2–2.7 + 5.2–6.0&nbsp;GHz':'2.2–2.7&nbsp;GHz';
+    this.buildTune();
+    if(!c5 && this.liveBand && ESP_WIN[this.liveBand] && ESP_WIN[this.liveBand][0]>4000) this.selectBand('2.4');
+  }
   var esp=new Scope({ name:"ESP-SDR", short:"ESP-SDR", dev:"ESP32 · on-chip FFT", rig:"rig-esp",
     api:{status:'/api/net/esp/status',start:'/api/net/esp/start',stop:'/api/net/esp/stop',frames:'/api/net/esp/frames',trim:'/api/net/esp/trim'},
     synth:espSynth, synthDefault:'2.4', synthBands:true, decode:false, zwave:false, minSpan:1, espTrim:true,
-    hwLo:2200, hwHi:2700, tuneSpan:16,   // ESP32-S3: ~2.2-2.7 GHz usable; 16 MHz min capture window
-    liveBands:ESP_BANDS, defaultBand:'2.4' });
+    hwLo:2200, hwHi:2700, tuneSpan:16,   // ~2.2-2.7 GHz on every chip; a C5 raises hwHi to 6025 (espOnDetect)
+    liveBands:ESP_BANDS, defaultBand:'2.4', onDetect:espOnDetect });
   scopes.push(esp); stack.appendChild(esp.el);
   // CC1101 (CardputerZero Cap CC1101): a narrow-band transceiver stepped across
   // the band reading RSSI at each step. Coarse, receive-only, sub-GHz ISM only.
