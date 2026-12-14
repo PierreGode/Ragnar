@@ -4,7 +4,7 @@
 
 ### 2026-12-14
 
-#### feat(net): Email Domain Check — SPF, DKIM, DMARC, MTA-STS; the \*Shell family graphic refreshed
+#### feat(net): Email Domain Check — SPF, DKIM, DMARC, MTA-STS; the \*Shell family graphic and the visibility matrix refreshed
 *branch `feature/email-domain-check-shell-graphic`*
 
 - **Email Domain Check** is a new card in Network › Diagnostics › L7 › Active tools, after IP Attribution. Give it a domain or an email address. It shows whether someone can send mail that claims to come from that domain, and whether mail to the domain is protected in transit.
@@ -16,6 +16,11 @@
   - New rows: NemesIIS (`CVE-2026-142748`, on KEV), IIS2Bleed (`CVE-2026-145705`) and PLC2Shell (`CVE-2026-127148`, caught by Modbus & LoRaWAN Watch in CODESYS traffic).
   - ToolShell now lists only the sign-out bypass HTTP Watch flags (`CVE-2025-49706` / `CVE-2025-53771`), so every CVE on the graphic is detected directly.
   - Checked against Ragnar before shipping: all 34 are *detected* in the [CVE index](CVE.md), and every family's KEV marking matches the CISA catalog. Five CVSS figures differ from HTTP Watch's catalog, the same five as in the previous graphic (vendor or CVSS 4.0 scores against NVD's 3.1).
+- **Module visibility matrix** brought up to date. There was no new render this time, so the current graphic was edited in place, in its own font (Inter).
+  - L7's active tools get a second row with **Email Domain Check**, and the L7 button now counts 34 modules (was 33).
+  - The header reads 20 active tools and 455 CVEs detected · 73 KEV (was 19 and 451 · 71), the figures from the [CVE index](CVE.md).
+  - Two L7 cards had fallen behind their modules. HTTP Watch now shows 69 CVEs and 35 on KEV (was 66 and 33, before v21 and v22). Modbus & LoRaWAN Watch now shows v4: `502/802 · ENIP · CODESYS · 27 codes` and `PLC2Shell · LoRa backhaul, not RF` (was 19 codes).
+  - The master grew by 52 px (2160×5236), so the L7 band is re-cut (1400×813). The L1–L6 bands are unchanged: they match the new master shifted by 52 px as closely as they matched the old one. New cache-bust `20261214-email-matrix` on all 16 image links.
 - **RDAP card:** the lines between rows were drawn in bright white, because their colour class is not in Ragnar's pre-built stylesheet. They now use a colour that is.
 - **CVE index:** regenerated; CISA's KEV catalog 2026.12.11 adds one CVE Ragnar doesn't name, so every count is unchanged (562 named, 455 detected, 73 on KEV).
 - **Earlier bite result:** HTTP Watch v22's bite (PR #1150), still running when that PR was opened, finished with 458 of 458 mutations caught.
@@ -24,7 +29,8 @@
   - **Ragnar:** `tests/test_email_domain_check.py` (11 tests) runs the engine self-test and drives the adapter and the endpoint, through Flask's test client, against the same fixtures. All 17 mutations in the adapter and endpoint are caught. pytest: 2,200 passed; the two failures that main also has (`test_env_manager`, `test_zap_target_resolve`) are unchanged. Detector Self-Test: 62 of 63 suites pass. DNS Doctor's `asn_set drops unknown` fails, which is the known open bug where a `dig` error naming this Pi's resolver (100.100.100.100) is read as AS100; nothing here touches it.
   - **Live** from this Pi through its own resolvers (Tailscale, IPv4 and IPv6) and 1.1.1.1: google.com, example.com, proton.me, an email address at github.com, and a name that doesn't exist. Two results were checked against `dig` and `openssl`: Proton's DMARC record really has no report address, and GitHub's `k1` selector really is a 1024-bit Mailchimp key, reached through a CNAME. The MTA-STS policy was fetched over HTTPS for real.
   - **Rendered** in Chromium at 1000 px and 390 px, for a spoofable domain, a dangling MX and example.com.
-- **Docs:** [nettools.md › Email Domain Check](nettools.md#email-domain-check), [nettools.md › \*Shell family coverage](nettools.md#shell-family-coverage), [CVE index](CVE.md), [CREDITS.md](CREDITS.md)
+  - **Matrix:** before editing, each text-drawing step redrew the graphic's original text by the same method and matched it. The running web UI serves the new master and L7 band under the new token, and the L7 button reads 34.
+- **Docs:** [nettools.md › Email Domain Check](nettools.md#email-domain-check), [nettools.md › Module visibility matrix](nettools.md#module-visibility-matrix), [nettools.md › \*Shell family coverage](nettools.md#shell-family-coverage), [CVE index](CVE.md), [CREDITS.md](CREDITS.md)
 
 ### 2026-12-12
 
