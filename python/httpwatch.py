@@ -363,6 +363,16 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
            ["CVE-2021-34473", "CVE-2022-41040"]),
+        # ---- Oracle XDB tier (Z1 HTTP-131, Z2 HTTP-132) ------------------
+        _f("HTTP-131", "oracle_xdb_auth_empty_quoted_user", "E", HIGH, SHAPE,
+           "An Oracle XDB aws/Basic Authorization header whose quoted "
+           "username reaches ':' before any closing quote - the "
+           "CVE-2026-127507 (Oracle24Shell) underflow shape",
+           ["CVE-2026-127507"]),
+        _f("HTTP-132", "oracle_xdb_http_exposed", "C", INFO, POSTURE,
+           "A TNS CONNECT whose connect-data selects PRESENTATION=HTTP "
+           "and/or an XDB service - XDB HTTP reachable via the listener; "
+           "verify patch level (19.33 / 23.26.4 / CPU465)"),
         # ---- Tier G: content-coding validation ---------------------------
         _f("HTTP-091", "log4shell_jndi_lookup", "E", CRITICAL, EXACT,
            "JNDI lookup delivered in a field Log4j interpolates (Log4Shell)",
@@ -381,6 +391,35 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
 # CVE catalog: score of record, dissent, KEV status.  Scores not yet pinned
 # against a primary source carry score=None and are never reported as fact.
 CVE_CATALOG: Dict[str, Dict[str, Any]] = {
+    "CVE-2026-127507": {
+        "score": 9.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": False,
+        "cwe": "CWE-191",
+        "alias": "Oracle24Shell",
+        "note": "Integer underflow in Oracle XML DB's HTTP Authorization "
+                "parser (qmhParseAuth), reached before any credential is "
+                "verified: an aws-scheme header whose quoted username has no "
+                "closing quote before the ':' makes the username length "
+                "compute as -1, stored as a 16-bit value (0xffff), so a NUL "
+                "is written far past the buffer - pre-auth RCE as the oracle "
+                "OS account. Present since 9.2.0.1 (2002). Affects 19.3-"
+                "19.32, 21.3-21.24, 23.4.0-23.26.3; fixed 19.33+, 23.26.4+, "
+                "21.x CPU465 (December 2026 CSPU, released 2026-12-15). "
+                "Credit Taisic Yun of Xint via ZDI-26-1268. Confirmed "
+                "2026-12-16 against the CVE Program metadata and a direct "
+                "read of CISA's KEV catalog (catalogVersion 2026.12.16, "
+                "1849 entries): NOT in KEV at that point, and Xint reports "
+                "no known exploitation - a PoC repository appeared the same "
+                "day and was deliberately not fetched. Oracle Database is "
+                "closed and could not run in this sandbox (the registry host "
+                "for the Oracle Free image is blocked at the proxy), so the "
+                "detector's shapes come from Xint's and Equixly's write-ups "
+                "and from genuine TNS CONNECT packets built by the "
+                "python-oracledb thin client and parsed by Wireshark's TNS "
+                "dissector - not from a live server. No exploit, trigger or "
+                "proof-of-concept request is stored in this repository.",
+    },
     "CVE-2015-1635": {
         "score": 9.8, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
         "kev": True, "kev_added": "2022-02-10", "alias": "MS15-034",
@@ -1625,12 +1664,14 @@ def build_bpf(tcp_ports: Sequence[int]) -> str:
     return f"({v4}) or ip6"
 
 
-DEFAULT_TCP_PORTS = (80, 8080, 8000, 8888, 5985, 50051, 9339, 6030, 57400)
+DEFAULT_TCP_PORTS = (80, 8080, 8000, 8888, 5985, 50051, 9339, 6030, 57400,
+                     1521)
 
 # Service map. Used only to scope suppressions, never to screen versions.
 SERVICE_PORTS: Dict[int, str] = {
     80: "http", 8080: "http", 8000: "http", 8888: "http",
     5985: "winrm", 50051: "grpc", 9339: "gnmi", 6030: "gnmi", 57400: "gnmi",
+    1521: "oracle-tns",
 }
 
 # rpcwatch owns WinRM authentication posture; do not report it twice.
@@ -2520,11 +2561,16 @@ ATTACK_CODES = frozenset({
     # Y3/Y3b: a crafted request target, so attack-class.
     "HTTP-025",
     "HTTP-026",
+    # Z1: a crafted Authorization header, so attack-class and rate-limited.
+    # Z2 (HTTP-132) is deliberately NOT here: it is a per-server exposure
+    # claim, rate-limited per server address:port below, not per request.
+    "HTTP-131",
 })
 
 # Codes whose claim is about the server, not the request. Rate-limited per
 # server address:port rather than per client/server pair.
-POSTURE_DEDUP_CODES = frozenset({"HTTP-048", "HTTP-102", "HTTP-103"})
+POSTURE_DEDUP_CODES = frozenset({"HTTP-048", "HTTP-102", "HTTP-103",
+                                 "HTTP-132"})
 
 _PCT_ESCAPE_RE = re.compile(rb"%([0-9A-Fa-f]{2})")
 
@@ -3653,6 +3699,253 @@ def check_cpanel_basic(msg: ParsedMessage,
 #     An unanchored "reference with a colon in it" rule fires on every Date
 #     in every Server Action. Hence the anchor, and the numeric chunk id.
 FLIGHT_PATH_REF = re.compile(r"^\$[0-9]+(?::[^:]+)+$")
+# === Oracle XDB tier (Z1 HTTP-131) =======================================
+#
+# Preflight Oracle24Shell (CVE-2026-127507). One trigger rule on a request
+# header and one exposure posture on the TNS listener (HTTP-132, below with
+# the TNS framer). Both are passive: the trigger reports a header a client
+# sent, the posture reports a CONNECT a client sent. Neither probes.
+#
+# Z1 keys on the victim's own grammar, inverted. Oracle XDB's qmhParseAuth
+# reads an aws-scheme Authorization header as  aws "<username>":<credential>
+# - a quoted username, a CLOSING quote, a colon, then the credential. The
+# bug is that the length of the username is computed from the two quote
+# positions without first confirming a closing quote exists: with no closing
+# quote before the colon the length underflows. So the structural tell is
+# exactly: an opening quote whose matching close does not arrive before the
+# ':' . A compliant client never sends that - a real aws header always
+# carries  "A":...  with both quotes - so this is a grammar violation, not a
+# payload signature, and it is zero-FP against ordinary AWS SigV4 or S3
+# Authorization headers, whose credentials do not begin with a quote at all.
+#
+# Scheme case-insensitive (confirmed on Xint's page). The Basic variant
+# carries the same bytes base64-encoded, so the handler base64-decodes first
+# and applies the identical shape test (Xint: the malformed form decodes
+# from Ijo= to  ":  ). No whitespace rule is published, so none is assumed
+# beyond the one space that RFC 7235 puts between scheme and credential;
+# anything subtler is flagged in the README, not guessed (DECODE PARITY).
+#
+# Oracle Database was not run - it is closed and the sandbox cannot reach
+# the container registry. The shape is Xint's and Equixly's; it is checked
+# in the xcheck tier against python-oracledb-built packets and the Wireshark
+# TNS dissector, neither of which is an Oracle server.
+_XDB_AWS_SCHEME = b"aws"
+
+
+def oracle_xdb_auth_match(credential: bytes) -> Optional[Dict[str, Any]]:
+    """Does a credential carry the empty/unterminated quoted-username shape?
+
+    The credential is the part after the scheme. Returns evidence when an
+    opening quote is not matched by a closing quote before the first ':',
+    else None. Two sub-shapes are distinguished for the evidence only; both
+    share the missing-closing-quote invariant that underflows the length:
+      - empty_quoted:        ':' immediately after the opening quote  ("::.. no: ":)
+      - unterminated_quoted: a username byte, then ':' , still no close ("A:..)
+    The documented, demonstrated trigger is the empty case; the unterminated
+    case shares the invariant and is reported under the same rule, as the
+    preflight's R1 definition directs, with the caveat recorded in the README.
+    """
+    if not credential or credential[0] != 0x22:      # must begin with a quote
+        return None
+    colon = credential.find(b":", 1)
+    if colon < 0:
+        return None                                   # no colon: not this grammar
+    close = credential.find(b"\x22", 1)
+    if close != -1 and close < colon:
+        return None                                   # a closing quote precedes ':'
+    shape = "empty_quoted" if colon == 1 else "unterminated_quoted"
+    return {"shape": shape, "colon_offset": colon}
+
+
+def _xdb_auth_schemes(msg: ParsedMessage) -> List[Tuple[str, bytes]]:
+    """(scheme_label, credential) pairs for aws and Basic, request-side.
+
+    aws is read as sent; Basic is base64-decoded first. Scheme match is
+    case-insensitive. Proxy-Authorization is included - an XDB request
+    traversing a proxy carries the same header there.
+    """
+    out: List[Tuple[str, bytes]] = []
+    for raw in (msg.get_all(b"authorization")
+                + msg.get_all(b"proxy-authorization")):
+        parts = raw.split(None, 1)
+        if len(parts) != 2:
+            continue
+        scheme, cred = parts[0].lower(), parts[1].strip(b" \t")
+        if scheme == _XDB_AWS_SCHEME:
+            out.append(("aws", cred))
+        elif scheme == b"basic":
+            dec = basic_decode_lenient(cred)
+            if dec is not None:
+                out.append(("Basic", dec))
+    return out
+
+
+def check_oracle_xdb_auth(msg: ParsedMessage,
+                          flow_id: Optional[str] = None,
+                          transport: str = "http") -> List[Finding]:
+    """HTTP-131 (Z1). Request-header trigger for CVE-2026-127507.
+
+    Fires on the first qualifying header. The credential bytes are never
+    logged - only the sub-shape and the colon offset, which carry no secret.
+    """
+    if msg.kind != "request":
+        return []
+    for scheme, credential in _xdb_auth_schemes(msg):
+        hit = oracle_xdb_auth_match(credential)
+        if hit is None:
+            continue
+        ev = {
+            "scheme": scheme,
+            "quoted_username_shape": hit["shape"],
+            "transport": transport,
+            "note": "An Oracle XDB aws-form Authorization header whose "
+                    "quoted username has no closing quote before the ':'. "
+                    "A compliant aws header carries both quotes; this is the "
+                    "length-underflow shape of CVE-2026-127507 "
+                    "(Oracle24Shell), read structurally from the header. The "
+                    "demonstrated trigger is the empty-username case; the "
+                    "unterminated case shares the missing-close invariant. "
+                    "The credential bytes are never logged.",
+        }
+        return [make_finding("HTTP-131", ev, flow=flow_id)]
+    return []
+
+
+# === Oracle TNS framer + XDB exposure (Z2 HTTP-132) ======================
+#
+# Gate G1, settled by measurement rather than a live server. The sandbox
+# cannot pull the Oracle Free container (the registry host is blocked at the
+# proxy), so the framing was established from genuine client packets and the
+# Wireshark TNS dissector:
+#   - python-oracledb 26.2 (thin) built a real CONNECT for a
+#     (PRESENTATION=HTTP)(SERVICE_NAME=FREEXDB) descriptor; tshark 4.2.2
+#     dissected it as TNS Connect(1) with Length/Offset of Connect Data at
+#     bytes 24-25 / 26-27, and the connect-data CLEARTEXT and readable.
+#   - a benign GET (no Authorization) wrapped in a DATA(6) packet dissected
+#     as TNS Data(6) with the HTTP bytes cleartext at offset 10 (8-byte
+#     header + 2-byte data flags).
+# So on the 1521 listener path the XDB HTTP request rides inside DATA
+# packets, in cleartext, UNLESS Oracle Native Network Encryption or TLS is
+# negotiated - in which case the DATA payload is ciphertext and Z1 goes
+# blind there, exactly as the HTTPS XDB path is opaque. Z2's CONNECT posture
+# still stands then, because the CONNECT/ACCEPT handshake precedes any
+# encryption negotiation. This framer reads the classic 16-bit-length TNS
+# header, which is what the current thin client emits; a session that
+# negotiates the larger (32-bit) header would need an extension, and the
+# README records that scope. R3 (a listener-version posture) is deferred:
+# the server version appears only in the ACCEPT/VSNNUM, which needs a live
+# listener the sandbox cannot reach - noted, not guessed.
+TNS_CONNECT = 1
+TNS_ACCEPT = 2
+TNS_REFUSE = 4
+TNS_REDIRECT = 5
+TNS_DATA = 6
+TNS_HEADER_LEN = 8
+TNS_DATA_PAYLOAD_OFFSET = 10          # 8-byte header + 2-byte data flags
+_TNS_CONNECT_MIN = 58                 # a CONNECT cannot be shorter
+_TNS_PKT_MAX = 0x2000                 # SDU ceiling for the classic header
+
+_TNS_PRESENTATION_RE = re.compile(rb"\(\s*PRESENTATION\s*=\s*([A-Za-z0-9]+)",
+                                  re.IGNORECASE)
+_TNS_SERVICE_RE = re.compile(rb"\(\s*SERVICE_NAME\s*=\s*([^)\s]+)",
+                             re.IGNORECASE)
+_TNS_SID_RE = re.compile(rb"\(\s*SID\s*=\s*([^)\s]+)", re.IGNORECASE)
+
+
+def looks_like_tns(data: bytes) -> bool:
+    """Is this the start of a TNS CONNECT packet?
+
+    Strict on purpose: the type byte is CONNECT, the packet checksum field
+    is zero (as a real client sends it), and the declared length is in the
+    CONNECT range. classify() tries HTTP first, so an HTTP request can never
+    reach here; this only has to separate a TNS CONNECT from arbitrary bytes.
+    """
+    if len(data) < TNS_HEADER_LEN:
+        return False
+    if data[4] != TNS_CONNECT:
+        return False
+    if data[2:4] != b"\x00\x00":          # packet checksum, zero in practice
+        return False
+    declared = int.from_bytes(data[0:2], "big")
+    return _TNS_CONNECT_MIN <= declared <= _TNS_PKT_MAX
+
+
+def take_tns_packet(buf: bytearray) -> Optional[Tuple[int, bytes, int]]:
+    """Peel one whole TNS packet off the front of buf.
+
+    Returns (type, packet_bytes, consumed) or None if a whole packet is not
+    yet present. A packet whose declared length is impossible returns a
+    1-byte consume so a desynced stream cannot wedge the parser.
+    """
+    if len(buf) < TNS_HEADER_LEN:
+        return None
+    declared = int.from_bytes(buf[0:2], "big")
+    if declared < TNS_HEADER_LEN or declared > 0xFFFF:
+        return (-1, b"", 1)               # malformed: skip one byte
+    if len(buf) < declared:
+        return None
+    return (buf[4], bytes(buf[:declared]), declared)
+
+
+def tns_connect_data(packet: bytes) -> Optional[bytes]:
+    """The connect-data blob of a CONNECT packet, by its length/offset fields.
+
+    Length at bytes 24-25, offset at bytes 26-27 (both big-endian), as the
+    tshark TNS dissector reads them and as a genuine thin-client CONNECT was
+    measured to carry. Bounds are checked; nothing is logged by this helper.
+    """
+    if len(packet) < 28 or packet[4] != TNS_CONNECT:
+        return None
+    cd_len = int.from_bytes(packet[24:26], "big")
+    cd_off = int.from_bytes(packet[26:28], "big")
+    if cd_len <= 0 or cd_off < TNS_HEADER_LEN or cd_off + cd_len > len(packet):
+        return None
+    return packet[cd_off:cd_off + cd_len]
+
+
+def oracle_xdb_exposure_match(connect_data: bytes) -> Optional[Dict[str, Any]]:
+    """Does a CONNECT select XDB HTTP? PRESENTATION=HTTP and/or an XDB service.
+
+    PRESENTATION must be exactly HTTP (not HTTPS, which is the opaque path).
+    A SERVICE_NAME or SID whose value ends XDB is the other, independent
+    signal. Returns the matched signals, or None.
+    """
+    signals: Dict[str, Any] = {}
+    m = _TNS_PRESENTATION_RE.search(connect_data)
+    if m and m.group(1).upper() == b"HTTP":
+        signals["presentation"] = "HTTP"
+    for rx, key in ((_TNS_SERVICE_RE, "service_name"), (_TNS_SID_RE, "sid")):
+        m = rx.search(connect_data)
+        if m and m.group(1).upper().endswith(b"XDB"):
+            signals[key] = m.group(1).decode("latin-1")
+    return signals or None
+
+
+def check_oracle_xdb_exposure(connect_data: bytes,
+                              peer: Optional[Tuple[str, str, int]] = None,
+                              now: float = 0.0,
+                              flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-132 (Z2). XDB HTTP reachability posture from a TNS CONNECT.
+
+    Never a vulnerable/not verdict and never a CVE claim - it says only that
+    the listener will route HTTP into XDB, which is the enabling surface for
+    CVE-2026-127507. The connect-data is parsed for the two signals; no
+    connect-data bytes beyond the matched service name are logged.
+    """
+    hit = oracle_xdb_exposure_match(connect_data)
+    if hit is None:
+        return []
+    ev: Dict[str, Any] = dict(hit)
+    if peer:
+        ev["client"], ev["server"], ev["server_port"] = peer
+    ev["note"] = ("A TNS CONNECT selects XDB HTTP on this listener "
+                  "(PRESENTATION=HTTP and/or an XDB service). XDB HTTP is "
+                  "the surface CVE-2026-127507 is reached through; verify "
+                  "the listener is patched (19.33 / 23.26.4 / CPU465). This "
+                  "is an exposure signal, not a vulnerability verdict.")
+    return [make_finding("HTTP-132", ev, flow=flow_id)]
+
+
 # Recorded on the finding so an analyst can see which chain was used. These
 # never gate the rule - the traversal does.
 JS_INHERITED_NAMES = frozenset({
@@ -13541,6 +13834,11 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
     findings.extend(check_cpanel_basic(msg, peer, cpanel_armory, now,
                                        flow_id=None))
 
+    # Oracle XDB tier Z1 (request-header trigger). Runs on every HTTP leg -
+    # plain-HTTP XDB ports fall here directly, and the 1521 TNS leg feeds
+    # reconstructed HTTP through this same path (transport is set there).
+    findings.extend(check_oracle_xdb_auth(msg, flow_id=None))
+
     cl_vals = msg.get_all(b"content-length")
     te_vals = msg.get_all(b"transfer-encoding")
     cl_value, cl_defects = parse_content_length(cl_vals)
@@ -14718,6 +15016,12 @@ class H2ConnectionState:
             findings.extend(check_cpanel_basic(
                 _cp_msg, peer=None, armory=None, now=0.0,
                 flow_id=self.flow_id))
+            # Oracle XDB Z1 over decoded h2 headers: the aws/Basic
+            # Authorization header is carried identically, so h2c coverage
+            # is free. (A real XDB request does not arrive as h2c, but the
+            # rule costs nothing and stays uniform across legs.)
+            findings.extend(check_oracle_xdb_auth(
+                _cp_msg, flow_id=self.flow_id, transport="h2c"))
             # ConnectWise tier over decoded h2 headers. Both rules read only
             # :method and :path, so h2c costs nothing. CW1's wizard_postback
             # annotation needs a body, which DATA frames never reach, so it
@@ -15047,6 +15351,10 @@ class Direction:
     # already been reported, and the buffer length at the last scan.
     php_reported: int = 0
     php_scanned_len: int = -1
+    # Oracle XDB-over-TNS: HTTP bytes reconstructed from DATA(6) payloads on
+    # this direction, kept apart from buf (which holds TNS frames). Never
+    # logged; bounded by HEAD_BUFFER_CEILING like any other head buffer.
+    tns_http: bytearray = field(default_factory=bytearray)
 
 
 class Flow:
@@ -15104,6 +15412,8 @@ def classify(data: bytes, from_client: bool) -> Optional[str]:
             return None                      # still arriving
         if looks_like_http1_request(data):
             return "http1"
+        if looks_like_tns(data):
+            return "tns"            # Oracle TNS CONNECT (XDB listener leg)
     else:
         if looks_like_http1_response(data):
             return "http1"
@@ -15227,6 +15537,8 @@ class HttpWatch:
 
         if fl.protocol == "h2c":
             out = self._feed_h2(fl, d, from_client, now)
+        elif fl.protocol == "tns":
+            out = self._feed_tns(fl, d, from_client, now)
         else:
             out = self._feed_http1(fl, d, from_client, now)
         return self._dedup_tool_markers(
@@ -15421,6 +15733,58 @@ class HttpWatch:
             return []
         self.stats["h2_frames"] += len(frames)
         findings = fl.h2.feed(frames, from_client, now)
+        self.stats["findings"] += len(findings)
+        return findings
+
+    def _feed_tns(self, fl: Flow, d: Direction, from_client: bool,
+                  now: float) -> List[Finding]:
+        """Oracle XDB-over-TNS leg: Z2 from CONNECT, Z1 from DATA-wrapped HTTP.
+
+        Peels whole TNS packets off the direction buffer. A CONNECT drives
+        the exposure posture (HTTP-132); DATA payloads are the cleartext
+        HTTP leg, reconstructed into tns_http and run through the Z1 header
+        trigger only. No other HTTP rule is applied to XDB traffic and no
+        payload byte is logged - this leg exists to carry Z1 and Z2, not to
+        re-home the whole HTTP rule-set onto the database listener.
+        """
+        findings: List[Finding] = []
+        peer = (fl.src, fl.dst, fl.port)
+        while True:
+            pkt = take_tns_packet(d.buf)
+            if pkt is None:
+                break
+            ptype, packet, consumed = pkt
+            del d.buf[:consumed]
+            if ptype == TNS_CONNECT and from_client:
+                cd = tns_connect_data(packet)
+                if cd is not None:
+                    findings.extend(check_oracle_xdb_exposure(
+                        cd, peer=peer, now=now, flow_id=fl.flow_id))
+            elif ptype == TNS_DATA and from_client:
+                payload = packet[TNS_DATA_PAYLOAD_OFFSET:]
+                if payload:
+                    d.tns_http.extend(payload)
+                    if len(d.tns_http) > HEAD_BUFFER_CEILING:
+                        del d.tns_http[HEAD_BUFFER_CEILING:]
+        # Reconstructed HTTP requests: run Z1 once per complete request.
+        if from_client and d.tns_http:
+            while True:
+                raw = bytes(d.tns_http)
+                if split_header_section(raw) is None:
+                    if len(d.tns_http) > HEAD_BUFFER_CEILING:
+                        del d.tns_http[HEAD_BUFFER_CEILING:]
+                    break
+                msg = parse_message(raw, "request")
+                if msg is None or not msg.complete:
+                    break
+                length = self._message_length(msg, raw)
+                if length is None:
+                    break                       # body not yet whole; wait
+                findings.extend(check_oracle_xdb_auth(
+                    msg, flow_id=fl.flow_id, transport="tns-xdb"))
+                del d.tns_http[:length]
+                if not d.tns_http:
+                    break
         self.stats["findings"] += len(findings)
         return findings
 

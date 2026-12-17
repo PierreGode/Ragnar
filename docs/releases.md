@@ -2,6 +2,39 @@
 
 ## Releases
 
+### 2026-12-17
+
+#### feat(net): HTTP Watch v23 — Oracle24Shell (Oracle XML DB); the \*Shell graphic and the matrix counts updated
+*branch `feature/http-watch-v23-oracle24shell`*
+
+- **Oracle24Shell** (`CVE-2026-127507`, CVSS 9.8): Oracle XML DB's HTTP login parser runs before any password is checked, and an `aws` Authorization header whose quoted user name has no closing quote makes it write past a buffer, which can run code as the oracle account. Fixed in Oracle's December 2026 patch (19.33, 23.26.4, CPU465 for 21c). Not on CISA KEV in catalog 2026.12.16. The engine goes from 84 to 86 codes:
+  - **HTTP-131** (high): an `aws` or Basic `Authorization` / `Proxy-Authorization` header whose credential starts with a quote and reaches the `:` before any closing quote. The scheme is matched in any case and a Basic token is decoded once. A compliant `aws "user":…` header and ordinary AWS credentials (S3 `AWS AKID:sig`, SigV4) are silent. Only the shape is recorded (`empty_quoted` or `unterminated_quoted`), never the credential. It runs on every watched port, including XDB's own HTTP port 8080, and over h2c.
+  - **HTTP-132** (info, posture, no CVE): a TNS CONNECT asking the Oracle listener for XDB over HTTP (`PRESENTATION=HTTP` and/or a service or SID ending in `XDB`). One per listener.
+  - **The listener port 1521 is now watched by default.** A flow that starts with a TNS CONNECT is framed as TNS. HTTP carried inside its DATA packets is checked by HTTP-131 only; no other HTTP rule runs on database traffic.
+- **Ragnar:**
+  - New result block `oracle_xdb` (HTTP-131 counts by shape and by transport, TNS flows seen, and each listener that asked for XDB over HTTP).
+  - Card lines, per-row notes and a TNS flow count in the stats line; Oracle24Shell in the attack verdict text.
+  - HTTP Watch's card now names 86 codes and port 1521.
+- **KEV:** CISA's catalog 2026.12.16 adds **IIS2Bleed** (`CVE-2026-145705`). HTTP Watch's engine still records it as not KEV, so Ragnar takes the flag from its own snapshot, the same way it does for NemesIIS. The card and docs now mark it KEV.
+- **Two limits on the listener leg**, measured here and reported upstream:
+  - A client whose connect descriptor is longer than 230 bytes sends it in its own packet after a short CONNECT. v23 reads the descriptor only from inside the CONNECT, so HTTP-132 and the listener-leg HTTP-131 do not fire on such a session. python-oracledb 26.2 sends 284 bytes on this box with its default fields; a live capture confirmed no finding. XDB's plain-HTTP port is not affected.
+  - The leg buffers an ordinary database session's client data (up to 1 MiB per flow) while it looks for an HTTP header, about 1 ms per packet on a Pi 5 once full. On a segment with a busy database and no XDB over TNS, take 1521 out of the port list.
+- **\*Shell family coverage graphic** refreshed: 25 families, 35 CVEs (was 24 / 34), with a new Oracle24Shell row. All 35 CVEs are *detected* in the [CVE index](CVE.md). The graphic marks 15 families as KEV; IIS2Bleed joined KEV after it was drawn, so 16 are. The caption in nettools.md says so.
+- **Module visibility matrix:** the header now reads 456 CVEs detected · 74 KEV, and the HTTP Watch card 70 CVEs · 36 KEV (were 455 · 73 and 69 · 35). Edited in place in the graphic's own font, as on 14 December. Only the header and the L7 band changed; the L7 band is re-cut, and all 16 image links use the new cache-bust `20261217-http-v23-matrix`.
+- **CVE index:** 562 named / 455 detected → 563 / 456; KEV-detected 73 → 74 (catalog 2026.12.16). HTTP Watch: 113 named, 70 detected, 36 on KEV.
+- **Validation:**
+  - **Engine drop tiers** on this Pi:
+    - self-test 4588/4588 (its README says 4590);
+    - conformance 1318/1318 (README 1268);
+    - dual-stack parity 1055/1055;
+    - cross-check 1723/1723 with 21 oracles skipped. The first cross-check run crashed in the new python-oracledb check: the descriptor here is over 230 bytes, so the CONNECT held no connect data. The second run passed only because the CONNECT and the DATA packet happened to arrive in one `recv()`, and the check reads that whole buffer rather than the packet the engine sees. Reported upstream;
+    - README verifier 1191/1194: the two stale counts above, and the cross-check crash.
+  - **Bite** (the drop's 469 mutations) is still running: 55 caught so far, 0 escaped. It runs with python-oracledb hidden, so the timing-dependent check above cannot decide its baseline. The result goes in the next release entry.
+  - **Ragnar:** HTTP Watch's adapter self-test 207 → 220 scenarios, all passing, including pcap legs for the TNS listener over IPv4 and XDB's HTTP port over IPv6 behind a Hop-by-Hop header. 13/13 mutations caught (5 in the adapter, 8 in the engine paths it relies on). Detector Self-Test 63/63 suites. pytest: 2,200 passed; the two failures main also has (`test_env_manager`, `test_zap_target_resolve`) are unchanged.
+  - **Live** on loopback, in a fresh process through Ragnar's own capture: real python-oracledb CONNECTs over IPv4 and IPv6 gave HTTP-132; the shape inside TNS on 1521, in an `aws` header over IPv4 and in a Basic header over IPv6 gave HTTP-131; a compliant `aws` header and a SigV4 header stayed silent; the credential canary was nowhere in the result. The stand-in listener sends nothing back, and no Oracle software ran.
+  - **Rendered** in Chromium at 1000 px and 390 px from the live result: no horizontal overflow.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [nettools.md › \*Shell family coverage](nettools.md#shell-family-coverage), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-14
 
 #### feat(rf): ESP-SDR on an ESP32-C5 — 5 GHz and low 6 GHz presets
