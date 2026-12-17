@@ -44,9 +44,11 @@ matrix to zoom (`/web/images/osi/`).
 ### \*Shell family coverage
 
 The named remote-code-execution families Ragnar detects on the wire, sorted by CVSS. There are
-24 families with 34 CVEs between them, every one detected directly, and 15 of the families are on
-CISA KEV. [HTTP Watch](#http-watch) raises the alarm for every row except PLC2Shell, which
-[Modbus & LoRaWAN Watch](#modbus--lorawan-watch) catches in CODESYS traffic.
+25 families with 35 CVEs between them, every one detected directly, and 16 of the families are on
+CISA KEV. The graphic marks 15: IIS2Bleed (CVE-2026-145705) joined KEV in CISA's catalog of
+16 December 2026, after it was drawn. [HTTP Watch](#http-watch) raises the alarm for every row
+except PLC2Shell, which [Modbus & LoRaWAN Watch](#modbus--lorawan-watch) catches in CODESYS
+traffic. Oracle24Shell (CVE-2026-127507) is HTTP Watch's Oracle XDB tier.
 [DHCP Guardian](#dhcp-guardian) also catches ShellShock in DHCP options, and
 [LDAP Watch](#ldap-watch) also catches Log4Shell in LDAP traffic.
 
@@ -843,7 +845,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v22). **84 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v23). **86 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -892,7 +894,8 @@ name-matched field) or `posture`:
     the breakout code points, the token's identifier letters and `dynamic_compile_target` (`.aspx`,
     `.asmx`, `.ashx`, `.asax`). The decoded target is logged to **256 bytes and no further** — past
     the traversal it is the injected VB source.
-  - `HTTP-024` — **IIS2Bleed** (`CVE-2026-145705`, CVSS 7.5, CWE-125; not on KEV; critical, because
+  - `HTTP-024` — **IIS2Bleed** (`CVE-2026-145705`, CVSS 7.5, CWE-125; **CISA KEV** since catalog
+    2026.12.16, which the engine's catalog predates, so the flag comes from Ragnar's snapshot; critical, because
     researchers chain the leaked `machineKey` to code execution): a `206` whose byte range **ends
     before it starts**, in its `Content-Range` header or in the part headers of a
     `multipart/byteranges` answer. RFC 9110 forbids it outright, so this is not an attempt — it is
@@ -937,6 +940,44 @@ name-matched field) or `posture`:
   keeps its own row, and the encoded spelling keeps a row per severity. Over h2c the request rule is
   the same, but the engine reads neither the Exchange response headers nor the error page there, so
   an h2c-only server gets Exchange context from its paths alone.
+- **Oracle XDB — Oracle24Shell** (*v23*; `HTTP-131` in tier E, `HTTP-132` in tier C;
+  `CVE-2026-127507`, CVSS 9.8, CWE-191, not on KEV as of catalog 2026.12.16). Oracle XML DB's HTTP
+  authentication parser (`qmhParseAuth`) runs before any credential is checked. For the `aws`
+  scheme it reads `aws "<user>":<credential>` and takes the user name's length from the two quote
+  positions without checking that a closing quote exists, so `aws ":…` makes the length −1, stored as
+  `0xffff`, and a NUL is written far past the buffer: remote code execution as the oracle account,
+  present since 9.2.0.1. Affected 19.3–19.32, 21.3–21.24 and 23.4.0–23.26.3; fixed in the December
+  2026 Critical Security Patch Update (19.33, 23.26.4, CPU465 for 21c, released 15 December).
+  - `HTTP-131` (**high**, shape) — an `aws` or Basic `Authorization` (or `Proxy-Authorization`)
+    header whose credential **starts with a quote and reaches the `:` before any closing quote**. The
+    scheme is matched case-insensitively and a Basic token is base64-decoded once first. A compliant
+    `aws` header carries both quotes, and ordinary AWS credentials (`AWS AKID:sig`, SigV4
+    `AWS4-HMAC-SHA256 Credential=…`) never start with a quote, so they never reach the test. The empty
+    user name (`":`) is the demonstrated trigger (`empty_quoted`); a user name with no closing quote
+    (`"A:…`) shares the missing-quote invariant and is reported as `unterminated_quoted`. Only the
+    shape and the colon offset are recorded, never the credential. The rule runs on every watched
+    port, which covers XDB's own plain-HTTP port (8080 by default), and over h2c.
+  - `HTTP-132` (**info**, posture, **no CVE claim**) — a TNS CONNECT on the Oracle listener whose
+    connect data asks for `PRESENTATION=HTTP` (exactly HTTP; HTTPS is the opaque path) and/or a
+    `SERVICE_NAME` or `SID` ending in `XDB`: the listener hands HTTP to XDB, the surface the CVE is
+    reached through. One finding per listener address and port, whichever client connects. It never
+    says vulnerable or not vulnerable; it asks you to check the patch level, or to set XDB's HTTP port
+    to 0 (`DBMS_XDB_CONFIG.SETHTTPPORT(0)`) if nothing uses it.
+  - **The listener leg (1521).** A flow whose first client bytes are a TNS CONNECT is framed as
+    TNS, whatever its port; an HTTP request on 1521 is still read as HTTP. On a TNS flow the engine
+    peels whole packets, takes the connect data from the CONNECT for `HTTP-132`, and rebuilds the
+    HTTP request carried in TNS DATA packets (payload at offset 10) for **`HTTP-131` only**: no other
+    HTTP rule runs on database traffic. Native Network Encryption or TLS makes the DATA payload
+    ciphertext, which leaves only the CONNECT readable. Two limits measured on this box: a client
+    whose connect descriptor is **longer than 230 bytes** sends it in a separate DATA packet after a
+    short CONNECT (python-oracledb 26.2 did so here with its default program, host and user fields:
+    a 284-byte descriptor), and v23 reads the descriptor only from inside the
+    CONNECT, so neither `HTTP-132` nor the listener-leg `HTTP-131` fires on such a session; XDB's
+    plain-HTTP port is not affected. And the leg buffers an ordinary database session's client DATA
+    up to 1 MiB per flow while it looks for an HTTP header, which costs about 1 ms per packet on a
+    Pi 5 once full; on a segment with a busy database and no XDB over TNS, leave 1521 out of the port
+    list. The listener-version posture (`R3`, from the ACCEPT packet) is deferred upstream: the
+    server version only appears in a packet a live listener sends.
 - **Tier C — posture** (`HTTP-040..047`): HTTP Basic, form passwords, credential cookies, the
   **FS S3150-8T2F** username / password / `GSESSIONID` cookie (`CVE-2025-25613` — firmware version
   is not on the wire, so it says *verify this device*), userinfo / query-string credentials, TRACE,
@@ -1323,7 +1364,8 @@ port-scoped and admits IPv6 with a bare `ip6` term — `(tcp port 80 or …) or 
 `tcp port N` misses any IPv6 packet carrying an extension header; the port decision for IPv6 is made
 after dissection. Default ports: 80, 8080, 8000, 8888 (HTTP), 2375 / 4243 (Docker Engine API),
 2082 / 2083 / 2086 / 2087 / 2095 / 2096 (cPanel), 8040 (ScreenConnect), 5985 (WinRM), 50051 (gRPC),
-9339 / 6030 / 57400 (gNMI); the card takes a custom comma-separated list. The Docker, cPanel and
+9339 / 6030 / 57400 (gNMI), 1521 (the Oracle listener, from v23); the card takes a custom
+comma-separated list. The Docker, cPanel and
 ScreenConnect ports are Ragnar's addition (the engine's own default list leaves them out, while its
 cPanel and ScreenConnect rules use those ports as context): the engine recognises a daemon on any port, but the
 port decision is made for both address families before a flow reaches it, and the engine's own
@@ -1334,12 +1376,13 @@ standard ports.
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
 AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, cPanel session injection or a
 control byte in a Basic credential, reopened Drupal installer, ScreenConnect SetupWizard bypass,
-NemesIIS or IIS path-equivalence request, a range response leaking memory (IIS2Bleed), Brotli or
-h2c / gRPC finding) ·
+NemesIIS or IIS path-equivalence request, a range response leaking memory (IIS2Bleed), an
+Oracle24Shell Authorization header, Brotli or h2c / gRPC finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, or ConnectWise Automate agents talking to their server over HTTP, with no
 attack request seen) · `anomaly` (warn posture) · `observed`
-(info only — h2c in use, TRACE, bare LF) · `clean` · `no-traffic`. The same finding on the same
+(info only — h2c in use, TRACE, bare LF, an Oracle listener handing HTTP to XDB) · `clean` ·
+`no-traffic`. The same finding on the same
 client → server pair is folded into one row with a count; a different severity, a different CVE
 list (IIS2Bleed over h2c versus HTTP/1.1), a ProxyLogon write stage, an Automate code download and
 an IIS path-equivalence request sent after the server showed its unpatched error page each keep
@@ -1410,7 +1453,15 @@ the page text never in the finding and a `200` with the same text not counted; o
 as NemesIIS and path equivalence, cross-linked; IPv6; h2c; a request after the unpatched page and
 the encoded spelling at both severities on their own rows), with pcap legs for the unpatched page
 then the literal shape over IPv4, the encoded shape on `/owa` over IPv6 behind a Hop-by-Hop header
-and the literal shape to a second IPv6 server.
+and the literal shape to a second IPv6 server. v23 adds Oracle XDB cases (the empty quoted user name
+in an `aws` header, the Basic form, the unterminated form, an upper-case scheme and
+`Proxy-Authorization`, the credential never in the finding; a compliant `aws` header, S3 and SigV4
+credentials, ordinary Basic, a Bearer token and `aws ""` silent; IPv6; h2c; a CONNECT asking for XDB
+over HTTP, by SID and with spaced lower-case keys; an ordinary CONNECT and `PRESENTATION=HTTPS`
+silent; the shape inside TNS DATA after a CONNECT, with a Shellshock header there not re-read; one
+`HTTP-132` per listener; 1521 in the default ports), with pcap legs for a CONNECT and the shape inside
+TNS on 1521 plus an ordinary CONNECT to the same listener over IPv4, and the Basic form on XDB's port
+8080 and an XDB SID CONNECT over IPv6 behind a Hop-by-Hop header.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1433,7 +1484,11 @@ and the literal shape to a second IPv6 server.
   over h2c), `range_defect_http1` (the same broken range over HTTP/1.1, no CVE),
   `path_equivalence` (HTTP-025 and HTTP-026 findings), `patheq_exchange` (those that reached an
   Exchange server) and `patheq_unpatched_tell` (those sent after the server showed its unpatched
-  error page)
+  error page), and `oracle_xdb` — `auth_underflow` (HTTP-131 findings) split into `empty_quoted` /
+  `unterminated_quoted`, `over_tns` (those carried inside TNS on the listener), `tns_flows` (flows
+  framed as Oracle TNS) and `exposed_listener_count` / `exposed_listeners` (each listener a CONNECT
+  asked for XDB over HTTP, with the service name or SID, capped at 64 characters, and whether
+  `PRESENTATION=HTTP` was named)
 
 ### RMM Watch
 A **passive** detector for remote-access and RMM tools that nobody sanctioned —

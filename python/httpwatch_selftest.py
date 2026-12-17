@@ -2235,16 +2235,17 @@ def test_struts_attack_dedup():
                               "HTTP-104", "HTTP-105", "HTTP-106",
                               "HTTP-108",
                               "HTTP-107", "HTTP-129", "HTTP-023",
-                              "HTTP-025", "HTTP-026"})
+                              "HTTP-025", "HTTP-026", "HTTP-131"})
     check("attack dedup: and no posture code is",
           not (hw.ATTACK_CODES & {"HTTP-045", "HTTP-048", "HTTP-060",
                                   "HTTP-102", "HTTP-103", "HTTP-130",
-                                  "HTTP-024"}))
+                                  "HTTP-024", "HTTP-132"}))
     # HTTP-102 is server-scoped posture: it belongs to the per-server
     # dedup, not the per-client attack dedup, or one CA would emit a
     # finding for every host that enrolls against it.
     check("posture dedup: the server-scoped codes and no others",
-          hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102", "HTTP-103"})
+          hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102", "HTTP-103",
+                                     "HTTP-132"})
     check("posture dedup: disjoint from the attack codes",
           not (hw.POSTURE_DEDUP_CODES & hw.ATTACK_CODES))
 
@@ -2267,7 +2268,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 84 codes", len(hw.FINDING_REGISTRY) == 84)
+    check("registry: 86 codes", len(hw.FINDING_REGISTRY) == 86)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -6363,7 +6364,8 @@ def test_adcs_posture_dedup():
     check("102: another CA reports separately", "HTTP-102" in codes(other))
     # HTTP-048 must not share HTTP-102's bucket.
     check("102: the posture codes are keyed apart",
-          hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102", "HTTP-103"})
+          hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102", "HTTP-103",
+                                     "HTTP-132"})
 
 
 def test_adcs_end_to_end():
@@ -9988,8 +9990,8 @@ def test_proxylogon_stage_outer_and_anon():
     # one finding, never two
     got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS1"][0]))
     check("stage: one HTTP-086 per cookie, no extra finding", len(got) == 1)
-    check("stage: code count unchanged at 84",
-          len(hw.FINDING_REGISTRY) == 84)
+    check("stage: code count unchanged at 86",
+          len(hw.FINDING_REGISTRY) == 86)
     # IPv6 endpoints, same verdicts
     for name, (val, parent, ann) in PL_FIXTURES.items():
         got = _pl_fire(_pl_req(b"X-BEResource=" + val),
@@ -11669,6 +11671,298 @@ def test_y3_registry_and_catalog():
           "20348.6019" in c["note"] and "2026-12-08 .NET update" in c["note"])
     check("CVE-2026-105519: the note states IIS was not run",
           "IIS was not run" in c["note"])
+
+
+# ---------------------------------------------------------------------------
+# Oracle XDB tier (Z1 HTTP-131, Z2 HTTP-132) - CVE-2026-127507.
+# ---------------------------------------------------------------------------
+import struct as _struct
+
+
+def _tns_connect(connect_data: bytes) -> bytes:
+    off = 58
+    pkt = bytearray(off + len(connect_data))
+    pkt[0:2] = _struct.pack("!H", len(pkt))
+    pkt[2:4] = b"\x00\x00"
+    pkt[4] = 1
+    pkt[24:26] = _struct.pack("!H", len(connect_data))
+    pkt[26:28] = _struct.pack("!H", off)
+    pkt[off:off + len(connect_data)] = connect_data
+    return bytes(pkt)
+
+
+def _tns_data(http: bytes) -> bytes:
+    body = _struct.pack("!H", 0) + http
+    return _struct.pack("!HHBBH", 10 + len(http), 0, 6, 0, 0) + body
+
+
+# Z1 grammar fixtures: (credential-after-scheme, expected sub-shape or None)
+Z1_MATCH = [
+    (b'":credential', "empty_quoted"),            # the demonstrated trigger
+    (b'":', "empty_quoted"),
+    (b'"A:credential', "unterminated_quoted"),    # same missing-close invariant
+    (b'"scott:tiger', "unterminated_quoted"),
+]
+Z1_NOMATCH = [
+    b'"A":credential',        # legitimate aws: both quotes
+    b'"scott":sig',
+    b'"":credential',         # closed empty username -> length 0, not -1
+    b'""',                    # closed empty, no colon
+    b'AKID:signature',        # S3 AWS style: no opening quote
+    b'AWS4-HMAC-SHA256 x',    # SigV4: no opening quote
+    b'',
+    b'"nocolon',              # opening quote, no colon at all
+    b'"a"',                   # quoted, closed, no colon
+]
+
+
+def test_z1_grammar():
+    for cred, want in Z1_MATCH:
+        got = hw.oracle_xdb_auth_match(cred)
+        check(f"Z1 grammar: {cred!r} -> {want}",
+              got is not None and got["shape"] == want)
+    for cred in Z1_NOMATCH:
+        check(f"Z1 grammar: {cred!r} does not match",
+              hw.oracle_xdb_auth_match(cred) is None)
+    # the colon offset is recorded and is where the ':' sits
+    g = hw.oracle_xdb_auth_match(b'":x')
+    check("Z1 grammar: colon offset recorded", g["colon_offset"] == 1)
+    g = hw.oracle_xdb_auth_match(b'"abc:x')
+    check("Z1 grammar: colon offset for the unterminated case",
+          g["colon_offset"] == 4)
+
+
+def _z1_req(cred_header: bytes, port=8080):
+    w = hw.HttpWatch()
+    rq = (b"GET /xdb HTTP/1.1\r\nHost: db\r\n" + cred_header + b"\r\n\r\n")
+    return w.feed("z", "10.0.0.1", "10.0.0.2", port, rq, True, now=1.0)
+
+
+def test_z1_over_http():
+    out = _z1_req(b"Authorization: aws \":deadbeef")
+    f = [x for x in out if x.code == "HTTP-131"]
+    check("Z1: fires on a plain-HTTP aws header", len(f) == 1)
+    check("Z1: high, shape confidence",
+          f[0].severity == hw.HIGH and f[0].confidence == hw.SHAPE)
+    check("Z1: carries the CVE", "CVE-2026-127507" in f[0].cves)
+    check("Z1: scheme and sub-shape recorded, transport http",
+          f[0].evidence["scheme"] == "aws"
+          and f[0].evidence["quoted_username_shape"] == "empty_quoted"
+          and f[0].evidence["transport"] == "http")
+    # scheme case-insensitive (confirmed on Xint's page)
+    for sch in (b"AWS", b"Aws", b"aWs"):
+        out = _z1_req(b"Authorization: " + sch + b" \":x")
+        check(f"Z1: scheme {sch!r} matches (case-insensitive)",
+              "HTTP-131" in codes(out))
+    # the credential is never logged
+    out = _z1_req(b"Authorization: aws \":SECRETSIGNATURE")
+    f = [x for x in out if x.code == "HTTP-131"][0]
+    blob = repr(f.evidence).encode()
+    check("Z1: the credential bytes are not logged",
+          b"SECRETSIGNATURE" not in blob)
+
+
+def test_z1_zero_fp():
+    # a legitimate aws header fires nothing
+    check("Z1: legitimate aws header silent",
+          "HTTP-131" not in codes(_z1_req(b"Authorization: aws \"scott\":sig")))
+    # real AWS auth schemes are silent (no opening quote)
+    for h in (b"Authorization: AWS AKIDEXAMPLE:sig",
+              b"Authorization: AWS4-HMAC-SHA256 Credential=AKID/x, Signature=ab"):
+        check(f"Z1: real AWS scheme silent {h[:30]!r}",
+              "HTTP-131" not in codes(_z1_req(h)))
+    # Proxy-Authorization is also read
+    check("Z1: Proxy-Authorization is read too",
+          "HTTP-131" in codes(_z1_req(b"Proxy-Authorization: aws \":x")))
+
+
+def test_z1_basic_variant():
+    import base64
+    tok = base64.b64encode(b'":x')          # decodes to the empty-quoted shape
+    out = _z1_req(b"Authorization: Basic " + tok)
+    f = [x for x in out if x.code == "HTTP-131"]
+    check("Z1: Basic variant decodes then matches", len(f) == 1)
+    check("Z1: Basic variant records scheme Basic",
+          f[0].evidence["scheme"] == "Basic")
+    # a legitimate Basic credential (user:pass, no leading quote) is silent
+    ok = base64.b64encode(b"scott:tiger")
+    check("Z1: ordinary Basic user:pass silent on Z1",
+          "HTTP-131" not in codes(_z1_req(b"Authorization: Basic " + ok)))
+
+
+def _z1_h2(cred_value, peer=("198.51.100.5", "203.0.113.5", 8080)):
+    st = hw.H2ConnectionState("z1h2", synced=True, peer=peer)
+    blk = b"".join(_hpack_literal(n, v) for n, v in [
+        (b":method", b"GET"), (b":path", b"/xdb"), (b":scheme", b"http"),
+        (b":authority", b"db"), (b"authorization", cred_value)])
+    return [f for f in st.feed([hw.H2Frame(len(blk), hw.FRAME_HEADERS,
+                                           hw.FLAG_END_HEADERS, 1, blk)],
+                               from_client=True, now=1.0)
+            if f.code == "HTTP-131"]
+
+
+def test_z1_over_h2c():
+    # h2c carries the aws header identically; Z1 must fire on the decoded set
+    got = _z1_h2(b'aws ":x')
+    check("Z1 h2c: fires over decoded h2 headers", len(got) == 1)
+    check("Z1 h2c: transport recorded h2c",
+          got and got[0].evidence["transport"] == "h2c")
+    check("Z1 h2c: a legit aws header is silent over h2c",
+          not _z1_h2(b'aws "u":s'))
+
+
+def test_z2_exposure():
+    cd = (b"(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=FREEXDB)"
+          b"(PRESENTATION=HTTP)))")
+    w = hw.HttpWatch()
+    out = w.feed("t", "10.0.0.1", "10.0.0.2", 1521, _tns_connect(cd), True,
+                 now=1.0)
+    f = [x for x in out if x.code == "HTTP-132"]
+    check("Z2: fires on a PRESENTATION=HTTP CONNECT", len(f) == 1)
+    check("Z2: info, posture, no CVE claim",
+          f[0].severity == hw.INFO and f[0].confidence == hw.POSTURE
+          and not f[0].cves)
+    check("Z2: both signals recorded",
+          f[0].evidence.get("presentation") == "HTTP"
+          and f[0].evidence.get("service_name") == "FREEXDB")
+    # either signal alone suffices
+    cd_svc = b"(CONNECT_DATA=(SERVICE_NAME=ORCLXDB)(PRESENTATION=TCP))"
+    out = hw.HttpWatch().feed("t", "10.0.0.1", "10.0.0.2", 1521,
+                              _tns_connect(cd_svc), True, now=1.0)
+    check("Z2: an XDB service name alone fires", "HTTP-132" in codes(out))
+    cd_pres = b"(CONNECT_DATA=(SERVICE_NAME=PROD)(PRESENTATION=HTTP))"
+    out = hw.HttpWatch().feed("t", "10.0.0.1", "10.0.0.2", 1521,
+                              _tns_connect(cd_pres), True, now=1.0)
+    check("Z2: PRESENTATION=HTTP alone fires", "HTTP-132" in codes(out))
+
+
+def test_z2_negatives():
+    # PRESENTATION=HTTPS is the opaque path - not a match
+    cd = b"(CONNECT_DATA=(SERVICE_NAME=PROD)(PRESENTATION=HTTPS))"
+    out = hw.HttpWatch().feed("t", "10.0.0.1", "10.0.0.2", 1521,
+                              _tns_connect(cd), True, now=1.0)
+    check("Z2: PRESENTATION=HTTPS does not match (opaque path)",
+          "HTTP-132" not in codes(out))
+    # an ordinary database CONNECT with no XDB and no HTTP presentation
+    cd = b"(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=PROD)(PRESENTATION=TCP)))"
+    out = hw.HttpWatch().feed("t", "10.0.0.1", "10.0.0.2", 1521,
+                              _tns_connect(cd), True, now=1.0)
+    check("Z2: an ordinary SQL*Net CONNECT is silent",
+          "HTTP-132" not in codes(out))
+    # a service name that merely contains XDB mid-token does not end in it
+    cd = b"(CONNECT_DATA=(SERVICE_NAME=XDBREPORTS)(PRESENTATION=TCP))"
+    out = hw.HttpWatch().feed("t", "10.0.0.1", "10.0.0.2", 1521,
+                              _tns_connect(cd), True, now=1.0)
+    check("Z2: a service name not ending XDB is silent",
+          "HTTP-132" not in codes(out))
+
+
+def test_z_tns_leg_reconstruction():
+    # One flow: CONNECT then a DATA-wrapped malformed request.
+    cd = b"(CONNECT_DATA=(SERVICE_NAME=FREEXDB)(PRESENTATION=HTTP))"
+    w = hw.HttpWatch()
+    out1 = w.feed("leg", "10.0.0.1", "10.0.0.2", 1521, _tns_connect(cd),
+                  True, now=1.0)
+    check("Z-leg: CONNECT gives Z2", "HTTP-132" in codes(out1))
+    http = b"GET /xdb HTTP/1.1\r\nHost: db\r\nAuthorization: aws \":x\r\n\r\n"
+    out2 = w.feed("leg", "10.0.0.1", "10.0.0.2", 1521, _tns_data(http),
+                  True, now=1.0)
+    f = [x for x in out2 if x.code == "HTTP-131"]
+    check("Z-leg: DATA-wrapped request gives Z1", len(f) == 1)
+    check("Z-leg: Z1 transport recorded as tns-xdb",
+          f[0].evidence["transport"] == "tns-xdb")
+    # DATA split across two segments still reconstructs
+    w2 = hw.HttpWatch()
+    w2.feed("s", "10.0.0.1", "10.0.0.2", 1521, _tns_connect(cd), True, now=1.0)
+    blob = _tns_data(http)
+    w2.feed("s", "10.0.0.1", "10.0.0.2", 1521, blob[:20], True, now=1.0)
+    out = w2.feed("s", "10.0.0.1", "10.0.0.2", 1521, blob[20:], True, now=1.0)
+    check("Z-leg: a CONNECT/DATA split across segments still fires Z1",
+          "HTTP-131" in codes(out))
+    # a legit DATA-wrapped request fires nothing
+    w3 = hw.HttpWatch()
+    w3.feed("ok", "10.0.0.1", "10.0.0.2", 1521, _tns_connect(cd), True, now=1.0)
+    okhttp = b"GET /xdb HTTP/1.1\r\nHost: db\r\nAuthorization: aws \"u\":s\r\n\r\n"
+    out = w3.feed("ok", "10.0.0.1", "10.0.0.2", 1521, _tns_data(okhttp),
+                  True, now=1.0)
+    check("Z-leg: a legit DATA-wrapped aws request is silent on Z1",
+          "HTTP-131" not in codes(out))
+
+
+def test_z_classify_and_framer():
+    # a TNS CONNECT classifies as tns, not http1
+    cd = b"(CONNECT_DATA=(SERVICE_NAME=FREEXDB)(PRESENTATION=HTTP))"
+    check("classify: a CONNECT is tns",
+          hw.classify(_tns_connect(cd), True) == "tns")
+    # an HTTP request on 1521 is still http1 (byte-based, not port-based)
+    check("classify: an HTTP request is http1 even on the DB port",
+          hw.classify(b"GET / HTTP/1.1\r\n", True) == "http1")
+    check("classify: random bytes are neither",
+          hw.classify(b"\x00\x01\x02\x03garbage", True) is None)
+    # take_tns_packet waits for a whole packet and then peels exactly one
+    pkt = _tns_connect(cd)
+    buf = bytearray(pkt[:10])
+    check("framer: a partial packet is not taken", hw.take_tns_packet(buf) is None)
+    buf = bytearray(pkt + pkt)
+    t, p, n = hw.take_tns_packet(buf)
+    check("framer: one whole packet peeled",
+          t == 1 and n == len(pkt) and len(p) == len(pkt))
+    # a malformed length consumes one byte rather than wedging
+    bad = bytearray(b"\x00\x02\x00\x00\x01\x00\x00\x00rest")
+    r = hw.take_tns_packet(bad)
+    check("framer: an impossible length skips one byte", r == (-1, b"", 1))
+    # connect-data is read by the length/offset fields
+    check("framer: connect-data extracted by its fields",
+          hw.tns_connect_data(pkt) == cd)
+
+
+def test_z_registry_and_catalog():
+    r1 = hw.FINDING_REGISTRY["HTTP-131"]
+    r2 = hw.FINDING_REGISTRY["HTTP-132"]
+    check("Z1 registry: name, tier E, high, shape",
+          r1.name == "oracle_xdb_auth_empty_quoted_user" and r1.tier == "E"
+          and r1.severity == hw.HIGH and r1.confidence == hw.SHAPE
+          and r1.cves == ("CVE-2026-127507",))
+    check("Z2 registry: name, tier C, info, posture, no CVE",
+          r2.name == "oracle_xdb_http_exposed" and r2.tier == "C"
+          and r2.severity == hw.INFO and r2.confidence == hw.POSTURE
+          and r2.cves == ())
+    check("Z1 is attack-class, Z2 is not",
+          "HTTP-131" in hw.ATTACK_CODES and "HTTP-132" not in hw.ATTACK_CODES)
+    check("Z2 is server-scoped posture", "HTTP-132" in hw.POSTURE_DEDUP_CODES)
+    c = hw.CVE_CATALOG["CVE-2026-127507"]
+    check("CVE-2026-127507: 9.8 and the base vector",
+          c["score"] == 9.8
+          and c["vector"] == "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+    check("CVE-2026-127507: CWE-191 integer underflow", c["cwe"] == "CWE-191")
+    check("CVE-2026-127507: not in KEV at the recorded read",
+          c["kev"] is False)
+    check("CVE-2026-127507: the note records the KEV read and no exploitation",
+          "catalogVersion 2026.12.16" in c["note"]
+          and "no known exploitation" in c["note"])
+    check("CVE-2026-127507: the note records the PoC was not fetched",
+          "deliberately not fetched" in c["note"])
+    check("CVE-2026-127507: the note states Oracle was not run",
+          "could not run in this sandbox" in c["note"]
+          and "No exploit, trigger or proof-of-concept" in c["note"])
+    check("CVE-2026-127507: the note names the fixed releases",
+          "19.33" in c["note"] and "23.26.4" in c["note"]
+          and "CPU465" in c["note"])
+
+
+def test_z1_survives_dedup():
+    # Z1 is attack-class: the first fires, repeats are rate-limited, and a
+    # different client is a fresh key.
+    w = hw.HttpWatch()
+    rq = b"GET /xdb HTTP/1.1\r\nHost: db\r\nAuthorization: aws \":x\r\n\r\n"
+    first = w.feed("a", "10.0.0.1", "10.0.0.2", 8080, rq, True, now=1.0)
+    check("Z1 dedup: first fires", "HTTP-131" in codes(first))
+    again = w.feed("a", "10.0.0.1", "10.0.0.2", 8080, rq, True, now=2.0)
+    check("Z1 dedup: the immediate repeat is suppressed",
+          "HTTP-131" not in codes(again))
+    other = w.feed("b", "10.0.0.9", "10.0.0.2", 8080, rq, True, now=2.0)
+    check("Z1 dedup: a different client is a fresh key",
+          "HTTP-131" in codes(other))
 
 
 if __name__ == "__main__":
