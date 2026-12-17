@@ -303,6 +303,17 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
         _f("HTTP-119", "drupal_installer_reachable", "F", INFO, POSTURE,
            "An installed Drupal host answers /core/install.php instead of "
            "denying it (installer not blocked)"),
+        _f("HTTP-133", "drupal_jsonapi_column_traversal", "F", HIGH, SHAPE,
+           "A JSON:API filter or sort path continues past the scalar column "
+           "target_id/target_revision_id - the shape the 11.5.1 resolver "
+           "answers 400 (SA-CORE-2026-020); critical when the continuation "
+           "reaches a user-sensitive leaf",
+           ["CVE-2026-154269"]),
+        _f("HTTP-134", "drupal_jsonapi_omitted_meta", "F", WARN, POSTURE,
+           "A JSON:API response carries meta.omitted, which core emits only "
+           "when the jsonapi.debug parameter it ships false is on - JSON:API "
+           "unpatched or in debug mode; verify patch level "
+           "(12.0.1 / 11.5.1 / 11.4.15 / 10.6.24)"),
         # ---- WordPress core tier (W1-W4) ---------------------------------
         _f("HTTP-120", "wp_template_pagename_traversal", "F", CRITICAL, EXACT,
            "A pagename value reaches get_page_template() as a path "
@@ -587,6 +598,47 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "with a byte outside [A-Za-z0-9_]. Bites only on "
                 "PostgreSQL, which the wire does not show. KEV 2026-05-22; "
                 "9.8 is a write-up's figure, no vector published.",
+    },
+    "CVE-2026-154269": {
+        # Drupal does not use CVSS, and NVD was still awaiting analysis on
+        # the day this was built, so there is no score to pin. Recording a
+        # number here would mean converting Drupal's own 25-point scale into
+        # a CVSS figure nobody published, so the score is explicitly absent
+        # and the admission basis is the vendor's own Critical rating plus
+        # exploitation, not a number. Backfill score/vector if NVD publishes.
+        "score": None, "score_unpublished": True,
+        "vector": None, "vector_unpublished": True,
+        "drupal_rating": "17/25",
+        "bar_basis": "vendor_critical_exploited",
+        "kev": False,
+        "cwe": "CWE-285",
+        "note": "Drupal SA-CORE-2026-020, published 2026-12-16 and stated "
+                "by the Drupal security team to be EXPLOITED IN THE WILD. "
+                "Core's JSON:API module 'doesn't sufficiently check access "
+                "to restricted data and values': unauthenticated "
+                "information disclosure, with no data modification, code "
+                "execution or takeover established by the advisory. Only "
+                "sites with JSON:API installed are affected; the advisory's "
+                "own mitigation without patching is to uninstall it. "
+                "Affected <10.6.24 || >=11.0.0 <11.4.15 || >=11.5.0 "
+                "<11.5.1 || >=12.0.0 <12.0.1; fixed 10.6.24 (a one-off for "
+                "end-of-life Drupal 10), 11.4.15, 11.5.1 and 12.0.1 - all "
+                "four tags confirmed to exist upstream. Credited to "
+                "Anthropic's OSS Scanner (ANT-2026-A0G3R7C7, "
+                "ANT-2026-5W3IZJDE, ANT-2026-6Q59KHDW) plus eight named "
+                "reporters. HTTP-133 fires on the leg the 11.5.1 "
+                "FieldResolver guard turns into a 400 (a filter/sort path "
+                "continuing past target_id/target_revision_id), read from "
+                "the 11.5.0 -> 11.5.1 diff. HTTP-134 carries no CVE claim: "
+                "meta.omitted is also legitimate on a patched site running "
+                "jsonapi.debug. Which leg is the one exploited in the wild "
+                "is NOT published - leg A is the likeliest by mechanism, "
+                "but that is inference and is not claimed. CWE-285 is this "
+                "module's classification; Drupal publishes a category "
+                "(information disclosure), not a CWE. Not in CISA KEV on a "
+                "live read of catalogVersion 2026.12.16 (1850 entries). No "
+                "public proof-of-concept, request pattern or IOC had been "
+                "published, and none was sought.",
     },
     "CVE-2014-3704": {
         "score": 7.5,
@@ -2536,7 +2588,8 @@ PHP_DEDUP_WINDOW = 300.0             # one HTTP-048 per server:port per 5 min
 # therefore take one attack-dedup slot per severity: a critical finding
 # must never be rate-limited away by an earlier high one for the same code
 # from the same client. Both members were found by the sealed lab.
-SEVERITY_SPLIT_CODES = frozenset({"HTTP-023", "HTTP-026", "HTTP-129"})
+SEVERITY_SPLIT_CODES = frozenset({"HTTP-023", "HTTP-026", "HTTP-129",
+                                  "HTTP-133"})
 
 ATTACK_DEDUP_WINDOW = 300.0
 ATTACK_CODES = frozenset({
@@ -2565,12 +2618,16 @@ ATTACK_CODES = frozenset({
     # Z2 (HTTP-132) is deliberately NOT here: it is a per-server exposure
     # claim, rate-limited per server address:port below, not per request.
     "HTTP-131",
+    # D7: a crafted JSON:API filter/sort path, so attack-class. D8
+    # (HTTP-134) is deliberately NOT here: it reports the server's own
+    # response leaking omitted resources, which is posture about the host.
+    "HTTP-133",
 })
 
 # Codes whose claim is about the server, not the request. Rate-limited per
 # server address:port rather than per client/server pair.
 POSTURE_DEDUP_CODES = frozenset({"HTTP-048", "HTTP-102", "HTTP-103",
-                                 "HTTP-132"})
+                                 "HTTP-132", "HTTP-134"})
 
 _PCT_ESCAPE_RE = re.compile(rb"%([0-9A-Fa-f]{2})")
 
@@ -2623,6 +2680,18 @@ DJANGO_DATA_UPLOAD_MAX = 2621440
 # trusted after it was last seen, in seconds. Defined above WatchConfig,
 # which takes it as a field default.
 DRUPAL_EVIDENCE_TTL = 86400.0        # 24 h (preflight-settled)
+# HTTP-133/134: core's own jsonapi.base_path default, and the media type
+# every JSON:API response carries. Both read from the 11.5.1 tree.
+JSONAPI_BASE_DEFAULT = b"/jsonapi"
+JSONAPI_CTYPE = b"application/vnd.api+json"
+# HTTP-134: a JSON:API document is parsed for meta.omitted only up to this
+# much body. 'meta' is merged after 'data' and 'included', so it sits near
+# the end of a large collection document and a truncated document does not
+# parse at all - above the cap the rule stays silent rather than guessing.
+# At the defaults cfg.body_cap (1 MiB) binds first, so the practical ceiling
+# is body_cap; an operator closes that gap by raising it. Recorded, not
+# hidden: a JSON:API collection larger than the cap is a real blind spot.
+JSONAPI_META_SCAN_MAX = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -2685,6 +2754,11 @@ class WatchConfig:
     # keeps. Empty by default; a site that allows some '#' keys mirrors them
     # here so the rule does not fire on its own legitimate traffic.
     drupal_safe_keys: Tuple[str, ...] = ()
+    # HTTP-133: the JSON:API base route. Core ships jsonapi.base_path as
+    # /jsonapi and the rule gates on it, so a site that changes the
+    # parameter mirrors it here rather than going undetected. Matched
+    # case-sensitively, as Symfony routes it.
+    jsonapi_base_path: bytes = JSONAPI_BASE_DEFAULT
     # HTTP-122: extra directories to treat like wp-content/upgrade/ when a
     # site relocates wp-content via WP_CONTENT_DIR. Each is matched
     # case-insensitively against the normalised request path.
@@ -12370,6 +12444,260 @@ def check_httpoxy_proxy(msg: ParsedMessage,
 
 
 # ---------------------------------------------------------------------------
+# Drupal JSON:API tier (HTTP-133..134) - SA-CORE-2026-020 / CVE-2026-154269
+# ---------------------------------------------------------------------------
+# Both rules invert a condition read from Drupal's own fix, diffed 11.5.0 ->
+# 11.5.1 from the vendor's release tags in the sandbox on 2026-12-17:
+#
+#  - D7 (HTTP-133) inverts the guard FieldResolver::resolveInternalEntityQueryPath
+#    gained in 11.5.1. A property that is not a reference property now "must
+#    be the last part of the path", so a path that continues past one is a
+#    400 on every patched branch. The vendor's own fix comment names
+#    `uid.target_id.entity.name` as the example, and says that without the
+#    guard "the entity query system would follow a relationship after a field
+#    column ... without validating the remaining parts" - which is how the
+#    resolver's field-access checks were skipped.
+#  - D8 (HTTP-134) inverts the jsonapi.debug container parameter added in the
+#    same release. Core ships it false, with the comment "Do not enable on
+#    production sites: it discloses information about inaccessible
+#    resources." The normalizer now emits meta.omitted only when it is on.
+#
+# Where a path LANDS is measured, not inferred. Query/Filter.php and
+# Query/Sort.php are byte-identical across the fix, and their own
+# expand()/expandItem()/expandFieldString() were executed against 11 query
+# strings by oracles/drupal_jsonapi/path_positions.php. That is where the
+# precedence below comes from, including the one case a naive reading gets
+# wrong: with a top-level `value`, an explicit top-level `path` WINS over the
+# filter id, so `filter[uid.target_id.x][value]=v&filter[uid.target_id.x][path]=created`
+# resolves to `created` and must stay silent. Query keys are decoded by
+# php_parse_keys, already pinned byte-for-byte against PHP 8.3's parse_str.
+#
+# The rule is deliberately NARROWER than the fix. Only target_id and
+# target_revision_id are tested: they are scalar columns on every
+# entity_reference / entity_reference_revisions field, so a continuation past
+# one has no legitimate form on any site and needs no schema. Other scalar
+# columns (value, format, uri ...) are equally covered by the fix but telling
+# a column from a relationship there needs the site's field definitions, so
+# they are NOT flagged - a gap recorded rather than guessed at.
+#
+# Neither rule matches an attacker-chosen value: D7 reads a path in a fixed
+# query position and D8 reads a member name the server itself emitted, so the
+# rejected signature engine stays rejected. Filter VALUES are never logged.
+
+# Scalar columns present on every entity-reference field.
+JSONAPI_SCALAR_COLUMNS = frozenset({"target_id", "target_revision_id"})
+# The hop a continuation uses to leave the column, and the user-sensitive
+# leaves that raise the finding to critical. Annotation only, never a gate:
+# the rule fires identically without them.
+JSONAPI_ENTITY_HOP = "entity"
+JSONAPI_SENSITIVE_LEAVES = frozenset({"mail", "pass", "init"})
+
+
+def jsonapi_under_base(target: bytes,
+                       base: bytes = JSONAPI_BASE_DEFAULT) -> bool:
+    """True when a request target's path sits under the JSON:API base route.
+
+    Case-sensitive, as Symfony matches a route prefix. The query string is
+    cut first so a '?jsonapi' in it cannot arm the rule.
+    """
+    if not target or not base:
+        return False
+    path = target.split(b"?", 1)[0]
+    if not path.startswith(base):
+        return False
+    rest = path[len(base):]
+    return rest == b"" or rest.startswith(b"/")
+
+
+def jsonapi_query_paths(target: bytes) -> List[Tuple[str, str]]:
+    """Every (carrier, path) a JSON:API query resolves, as Drupal resolves it.
+
+    Mirrors Query/Filter.php expand()/expandItem() and Query/Sort.php
+    expandFieldString()/expandItem(), measured against those very files:
+
+      filter[K]=v                      -> path is K
+      filter[K][value]=v               -> path is K
+      filter[K][value]=v & [path]=p    -> path is p   (explicit path wins)
+      filter[K][condition][path]=p     -> path is p
+      filter[K][path]=p   (no value)   -> no path; the resolver is not reached
+      filter[K][operator]=x (no value) -> no path
+      filter[K][condition][value]=v    -> no path
+      filter[K][group][...]            -> no path; groups do not carry one
+      sort=a,-b                        -> paths a and b
+      sort[K][path]=p                  -> path is p
+    """
+    out: List[Tuple[str, str]] = []
+    qm = target.find(b"?")
+    if qm < 0:
+        return out
+    items: Dict[str, Dict[str, Any]] = {}
+    sort_paths: List[str] = []
+    for pair in target[qm + 1:].split(b"&"):
+        if not pair:
+            continue
+        k, _, v = pair.partition(b"=")
+        raw = k.strip()
+        if not raw:
+            continue
+        keys = php_parse_keys(raw)
+        if not keys:
+            continue
+        val = urldecode(v)
+        if keys[0] == "filter" and len(keys) >= 2:
+            item = items.setdefault(keys[1], {})
+            if len(keys) == 2:
+                item["value"] = True            # filter[K]=v
+            elif keys[2] == "value":
+                item["value"] = True            # filter[K][value] (or deeper)
+            elif keys[2] == "path" and len(keys) == 3:
+                item["path"] = val.decode("latin-1", "replace")
+            elif (len(keys) == 4 and keys[2] == "condition"
+                  and keys[3] == "path"):
+                item["condition_path"] = val.decode("latin-1", "replace")
+        elif keys[0] == "sort":
+            if len(keys) == 1:
+                for field in val.split(b","):
+                    if field.startswith(b"-"):
+                        field = field[1:]
+                    if field:
+                        out.append(
+                            ("sort", field.decode("latin-1", "replace")))
+            elif len(keys) == 3 and keys[2] == "path":
+                sort_paths.append(val.decode("latin-1", "replace"))
+    for fid, item in items.items():
+        if item.get("value"):
+            resolved = item["path"] if "path" in item else fid
+        elif "condition_path" in item:
+            resolved = item["condition_path"]
+        else:
+            continue
+        out.append(("filter", resolved))
+    for p in sort_paths:
+        out.append(("sort", p))
+    return out
+
+
+def jsonapi_column_continuation(path_value: str) -> Optional[Dict[str, Any]]:
+    """The offending column when a path continues past a scalar column.
+
+    None when the path is legitimate: the column is the last part, or no
+    universal column appears in it at all. Segment equality is exact, so a
+    field actually named 'target_idx' is untouched.
+    """
+    segs = path_value.split(".")
+    for i, seg in enumerate(segs[:-1]):          # never the final segment
+        if seg in JSONAPI_SCALAR_COLUMNS:
+            return {"column": seg, "index": i, "tail": segs[i + 1:]}
+    return None
+
+
+def _jsonapi_sensitive_leaf(tail: Sequence[str]) -> Optional[str]:
+    """The user-sensitive leaf a continuation reaches, for the severity."""
+    if JSONAPI_ENTITY_HOP not in tail:
+        return None
+    for seg in tail:
+        if seg in JSONAPI_SENSITIVE_LEAVES:
+            return seg
+    return None
+
+
+def check_drupal_jsonapi_paths(target: bytes,
+                               base: bytes = JSONAPI_BASE_DEFAULT,
+                               flow_id: Optional[str] = None,
+                               transport: str = "http") -> List[Finding]:
+    """HTTP-133: a JSON:API filter/sort path continuing past a column.
+
+    Armed by the base path and the grammar alone, not by a Drupal
+    fingerprint - the same reasoning as the WordPress tier. A decoupled
+    frontend's JSON:API calls are often the only Drupal traffic on the tap,
+    and a site that strips X-Generator would otherwise go uncovered.
+    """
+    if not jsonapi_under_base(target, base):
+        return []
+    out: List[Finding] = []
+    for carrier, path_value in jsonapi_query_paths(target):
+        hit = jsonapi_column_continuation(path_value)
+        if hit is None:
+            continue
+        leaf = _jsonapi_sensitive_leaf(hit["tail"])
+        ev: Dict[str, Any] = {
+            "carrier": carrier,
+            "path": path_value[:200],
+            "column": hit["column"],
+            "continues_with": ".".join(hit["tail"])[:120],
+            "transport": transport,
+            "note": "A JSON:API " + carrier + " path continues past the "
+                    "scalar column '" + hit["column"] + "'. Drupal 11.5.1 "
+                    "answers such a path 400 ('is not a reference property "
+                    "and must be the last part of the path'); before the "
+                    "fix the entity query followed a relationship after the "
+                    "column without the resolver's field-access checks, so "
+                    "an anonymous caller could filter or sort on fields it "
+                    "cannot read and infer their values (SA-CORE-2026-020). "
+                    "Verify patch level: 12.0.1 / 11.5.1 / 11.4.15 / "
+                    "10.6.24. The filter value is deliberately not logged.",
+        }
+        if leaf:
+            ev["sensitive_leaf"] = leaf
+        out.append(make_finding(
+            "HTTP-133", ev,
+            severity=CRITICAL if leaf else HIGH,
+            flow=flow_id))
+    return out
+
+
+def jsonapi_meta_omitted(body: bytes) -> bool:
+    """True when a JSON:API document's TOP-LEVEL meta carries 'omitted'.
+
+    Only the top level counts: that is the member the normalizer merges, so
+    an 'omitted' key nested inside data or included is not this signal.
+    """
+    if not body or len(body) > JSONAPI_META_SCAN_MAX:
+        return False
+    try:
+        doc = json.loads(body.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    meta = doc.get("meta")
+    return isinstance(meta, dict) and "omitted" in meta
+
+
+def check_drupal_jsonapi_omitted(msg: ParsedMessage, body: bytes,
+                                 flow_id: Optional[str] = None,
+                                 transport: str = "http") -> List[Finding]:
+    """HTTP-134: meta.omitted in a JSON:API response (posture, no CVE claim).
+
+    Never a vulnerable/not verdict: a patched site running jsonapi.debug
+    emits the same member, which is exactly why this carries no CVE.
+    """
+    if msg.kind != "response":
+        return []
+    ctype = (msg.get(b"content-type") or b"").strip().lower()
+    if not ctype.startswith(JSONAPI_CTYPE):
+        return []
+    if not jsonapi_meta_omitted(body):
+        return []
+    ev: Dict[str, Any] = {
+        "content_type": ctype.decode("latin-1", "replace")[:80],
+        "transport": transport,
+        "note": "A JSON:API response carries a top-level meta.omitted, "
+                "which lists resources withheld for access reasons. Since "
+                "the SA-CORE-2026-020 releases core emits it only when the "
+                "jsonapi.debug parameter is on, and ships it false with the "
+                "comment 'Do not enable on production sites: it discloses "
+                "information about inaccessible resources.' So this host is "
+                "either running JSON:API from before those releases or has "
+                "debug on. This is posture, not a vulnerability verdict: "
+                "verify patch level (12.0.1 / 11.5.1 / 11.4.15 / 10.6.24) "
+                "and the jsonapi.debug setting. The omitted entries "
+                "themselves are not logged.",
+    }
+    return [make_finding("HTTP-134", ev, flow=flow_id)]
+
+
+# ---------------------------------------------------------------------------
 # WordPress core tier (HTTP-120..123)
 # ---------------------------------------------------------------------------
 # Every rule inverts a condition read from the WordPress source and measured
@@ -13981,6 +14309,17 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
             msg, d_body, drupal_armory, host_hint, req_path_hint,
             server_key, cfg=cfg, now=now, stats=stats, flow_id=None))
 
+    # Drupal JSON:API tier (HTTP-134), response side. Outside the armory
+    # block for the same reason as D7: a vnd.api+json response is already
+    # Drupal-specific. The media type is checked before the body is read so
+    # an ordinary response costs nothing.
+    if msg.kind == "response":
+        _ja_ctype = (msg.get(b"content-type") or b"").strip().lower()
+        if _ja_ctype.startswith(JSONAPI_CTYPE):
+            _ja_body, _ = request_body(msg, raw, cfg.body_cap)
+            findings.extend(check_drupal_jsonapi_omitted(
+                msg, _ja_body, flow_id=None))
+
     if msg.kind == "request":
         findings.extend(check_host(msg))
         findings.extend(check_range_overflow(msg))
@@ -14046,6 +14385,14 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
             findings.extend(check_drupal_placeholder_keys(
                 msg, decoded, php_ctype or b"", struts_parts,
                 msg.target or b"", d_armed, d_major, flow_id=None))
+        # --- Drupal JSON:API tier (HTTP-133), request side ----------------
+        # Outside the armory block on purpose: D7 arms on the JSON:API base
+        # path plus the filter/sort grammar, which is already Drupal-
+        # specific, so a decoupled frontend whose API calls are the only
+        # Drupal traffic on the tap is covered. Same reasoning as the
+        # WordPress tier immediately below.
+        findings.extend(check_drupal_jsonapi_paths(
+            msg.target or b"", base=cfg.jsonapi_base_path, flow_id=None))
         # --- WordPress core tier (HTTP-120..123) -------------------------
         # These arm on path and field grammar, not on a WordPress
         # fingerprint: every trigger is already specific to WordPress, which
@@ -15074,6 +15421,13 @@ class H2ConnectionState:
                 path, list(headers), flow_id=self.flow_id))
             findings.extend(check_wp_fields(
                 path, hmap.get(b":method", b""), flow_id=self.flow_id))
+            # D7 h2c leg: the filter/sort path rides the :path query, so h2c
+            # coverage is the same rule reading the same bytes. D8 is
+            # response-side and needs a body sink, which DATA frames do not
+            # reach - the gap the README already records for Tier F.
+            findings.extend(check_drupal_jsonapi_paths(
+                path, base=self.cfg.jsonapi_base_path,
+                flow_id=self.flow_id, transport="h2c"))
             cookies = [v for n, v in headers if n.lower() == b"cookie"]
             authority = hmap.get(b":authority") or hmap.get(b"host") or b"host"
             method = hmap.get(b":method", b"")

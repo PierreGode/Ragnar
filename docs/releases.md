@@ -4,6 +4,34 @@
 
 ### 2026-12-17
 
+#### feat(net): HTTP Watch v24 — Drupal JSON:API access bypass (SA-CORE-2026-020); matrix counts updated
+*branch `feature/http-watch-v24-drupal-jsonapi`*
+
+- **Drupal JSON:API access bypass** (`CVE-2026-154269`, SA-CORE-2026-020, published 16 December). Drupal's advisory says it **is being exploited**. Core's JSON:API module did not check access to restricted data, so an anonymous caller could filter or sort on fields it cannot read and infer their values. Fixed in 12.0.1, 11.5.1, 11.4.15 and 10.6.24; the advisory's stopgap is to uninstall JSON:API. Drupal rates it 17/25 Critical on its own scale, and NVD had not scored it, so the engine records no CVSS figure. Not on CISA KEV (catalog 2026.12.16). The engine goes from 86 to 88 codes:
+  - **HTTP-133** (high; critical when the path reaches the user's `mail`, `pass` or `init`): a JSON:API filter or sort path that goes on past `target_id` or `target_revision_id`, which 11.5.1 answers with a 400. Query keys are decoded as PHP does, and where a path lands follows Drupal's own expansion, so an explicit `path` that wins over the filter id stays silent. Read over HTTP/1.1 and h2c under core's `/jsonapi` path, on any watched port, with no need for Drupal's own headers. The filter value is never kept. Other columns (`value`, `format` …) are covered by the fix but not flagged, because telling a column from a relationship there needs the site's field definitions.
+  - **HTTP-134** (warn, posture, no CVE): a JSON:API response whose top-level `meta` lists the resources withheld from the caller (`omitted`). The fixed releases send it only with `jsonapi.debug` on, so the site is unpatched or has debug on. One per server; HTTP/1.1 only.
+- **Ragnar:**
+  - New result block `drupal_jsonapi` (HTTP-133 counts: total, reaching a sensitive field, by filter / sort, over h2c; and each server that sent `meta.omitted`).
+  - Card lines and per-row notes; the JSON:API path in the evidence line is shown the bidi-safe way the IIS targets are.
+  - Drupal JSON:API in the attack verdict text, the withheld-resources list in the posture one; the card now names 88 codes.
+  - The engine gives the critical form its own rate-limit slot, and Ragnar's row fold already keeps severities apart, so a critical request after a high one from the same client keeps its own row.
+- **Not fixed upstream in v24** (reported with v23, still open): a connect descriptor over 230 bytes still hides the Oracle listener leg, the cross-check's python-oracledb test still crashes when the CONNECT and DATA packets arrive separately (it did here again on the first run), and the engine's catalog still records IIS2Bleed as not KEV (Ragnar takes the flag from its own snapshot).
+- **Module visibility matrix:** header 456 → **457 CVEs detected** · 74 KEV; HTTP Watch card 70 → **71 CVEs** · 36 KEV. Edited in place in the graphic's own font; only the header and the L7 band changed; token `20261217-http-v24-matrix`.
+- **CVE index:** 563 named / 456 detected → **564 / 457**; KEV-detected stays 74 (catalog 2026.12.16, unchanged). HTTP Watch: 114 named, 71 detected, 36 on KEV.
+- **Validation:**
+  - **Engine drop tiers** on this Pi, with Drupal core 11.5.0 and 11.5.1 cloned from the `drupal/core` GitHub mirror (the fix confirmed in `FieldResolver.php`; `Filter.php` and `Sort.php` byte-identical across it):
+    - self-test 4694/4694;
+    - conformance 1378/1378 (README 1284), the source contract against Drupal's own files included;
+    - dual-stack parity 1078/1078;
+    - cross-check 1754/1754 with 21 oracles skipped, the 19 path vectors run through Drupal's own expansion code and the 12 key shapes through PHP 8.4's `parse_str` included (README 759 with 37 skipped, in a container with fewer oracles). The unmodified tier crashed again in the Oracle check above;
+    - README verifier 1251/1253 (the conformance count and the cross-check crash).
+  - **Bite** (the drop's 490 mutations) is still running: 42 of 490 caught so far, 0 escaped. The result goes in the next release entry.
+  - **HTTP Watch v23's bite** (owed from PR #1155) finished: **469/469 caught**, none escaped.
+  - **Ragnar:** HTTP Watch's adapter self-test 220 → 232 scenarios, all passing, including pcap legs over IPv4 and over IPv6 behind a Hop-by-Hop header. 13/13 mutations caught (5 in the adapter, 8 in the engine paths it relies on); a first run missed two, one a weak test (fixed) and one a mutation the engine's duplicate media-type check makes harmless (rewritten to remove both checks). Detector Self-Test 63/63 suites. pytest: 2,200 passed; the two failures main also has (`test_env_manager`, `test_zap_target_resolve`) are unchanged.
+  - **Live** on loopback, in a fresh process through Ragnar's capture helper, against a JSON:API stand-in (not Drupal): curl requests past `target_id` over IPv4 and IPv6 and as a percent-encoded condition path gave HTTP-133 high; sorts reaching `mail` (IPv6) and `init` (h2c) gave HTTP-133 critical; the stand-in's `meta.omitted` answer gave HTTP-134; the column-last, explicit-path and plain-sort requests stayed silent; neither canary (the filter value, the omitted link) was in the result.
+  - **Rendered** in Chromium at 1000 px and 390 px from the live result: no horizontal overflow.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 #### feat(net): HTTP Watch v23 — Oracle24Shell (Oracle XML DB); the \*Shell graphic and the matrix counts updated
 *branch `feature/http-watch-v23-oracle24shell`*
 

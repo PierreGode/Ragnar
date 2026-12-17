@@ -845,7 +845,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v23). **86 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v24). **88 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -971,7 +971,7 @@ name-matched field) or `posture`:
     ciphertext, which leaves only the CONNECT readable. Two limits measured on this box: a client
     whose connect descriptor is **longer than 230 bytes** sends it in a separate DATA packet after a
     short CONNECT (python-oracledb 26.2 did so here with its default program, host and user fields:
-    a 284-byte descriptor), and v23 reads the descriptor only from inside the
+    a 284-byte descriptor), and the engine (v23, and still v24) reads the descriptor only from inside the
     CONNECT, so neither `HTTP-132` nor the listener-leg `HTTP-131` fires on such a session; XDB's
     plain-HTTP port is not affected. And the leg buffers an ordinary database session's client DATA
     up to 1 MiB per flow while it looks for an HTTP header, which costs about 1 ms per packet on a
@@ -1227,6 +1227,44 @@ name-matched field) or `posture`:
   (`CVE-2016-5385`): a `Proxy` request header, which no standard client sends and which becomes
   `HTTP_PROXY` under CGI / FastCGI. `drupal_safe_keys` mirrors a site's own
   `sanitize_input_safe_keys` setting (empty by default).
+- **Drupal JSON:API access bypass** (*v24*; `HTTP-133`, `HTTP-134`, Tier F; `CVE-2026-154269`,
+  SA-CORE-2026-020, published 16 December 2026). Drupal said in the advisory that it **is being
+  exploited**. Core's JSON:API module did not check access to restricted data: an anonymous caller
+  could filter or sort on fields it cannot read and infer their values (information disclosure; no
+  data change or code execution is claimed). Only sites with JSON:API installed are affected; fixed in
+  **12.0.1, 11.5.1, 11.4.15 and 10.6.24**, and the advisory's own stopgap is to uninstall the module.
+  Drupal scores on its own scale (**17/25, Critical**) and NVD had not scored it, so the engine records
+  no CVSS figure rather than inventing one; it is admitted on Drupal's Critical rating plus the stated
+  exploitation. Not on CISA KEV as of catalog 2026.12.16. Unlike the v14 tier, these two rules do not
+  wait for Drupal's own headers: the `/jsonapi` path plus the filter / sort grammar is already
+  Drupal-specific, so a decoupled frontend whose API calls are the only Drupal traffic on the tap is
+  covered.
+  - `HTTP-133` (**high**, shape; **critical** when the path reaches the user's `mail`, `pass` or
+    `init`) — a JSON:API filter or sort path that **goes on past `target_id` or
+    `target_revision_id`**, e.g. `filter[uid.target_id.entity.name]` or
+    `sort=uid.target_id.entity.mail`. 11.5.1 added a guard that a property which is not a reference
+    "must be the last part of the path" and answers such a path with a 400; before it, the entity query
+    followed a relationship after the column without the resolver's field-access checks. Those two are
+    columns on every entity-reference field, so a path past one has no legitimate form on any site.
+    Other scalar columns (`value`, `format`, `uri` …) are covered by the same fix but are **not
+    flagged**: telling a column from a relationship there needs the site's own field definitions.
+    Query keys are decoded the way PHP's `parse_str` does (`%5B`, `%2E`, `%5F` included), and where a
+    path lands follows Drupal's own expansion code, which the drop's cross-check runs: with a top-level
+    `value`, an explicit `path` wins over the filter id, so
+    `filter[uid.target_id.x][value]=v&filter[uid.target_id.x][path]=created` stays silent. Segment
+    match is exact (`target_idx` is untouched) and `uid.target_id` with the column last is legitimate.
+    The **filter value is never kept** — only the path, the column and what follows it. Read over
+    HTTP/1.1 and h2c, on any watched port, under core's default base path `/jsonapi` (case-sensitive,
+    as Symfony routes it). The critical form from a client is never rate-limited away by an earlier
+    high one, and keeps its own row.
+  - `HTTP-134` (**warn**, posture, **no CVE claim**) — a JSON:API response
+    (`application/vnd.api+json`) whose **top-level** `meta` carries `omitted`, the list of resources
+    withheld from the caller. The fixed releases emit it only when the `jsonapi.debug` parameter is
+    on, which core ships off with the comment "Do not enable on production sites". So the site either
+    runs JSON:API from before the fix or has debug on: check its version and turn debug off. One per
+    server; an `omitted` nested inside `data` or `included` is not the signal. HTTP/1.1 only (h2c DATA
+    frames reach no body reader here), and a JSON:API document over 1 MiB is not parsed, so this stays
+    silent rather than guessing.
 - **WordPress core tier** (*v16*; `HTTP-120..124`, five CVEs, four on CISA KEV). Armed by path and field
   grammar — each trigger is already WordPress-specific, so sites that strip `X-Generator` are covered;
   REST rules match both `/wp-json/<route>` and `?rest_route=/<route>`, and parameters are read in
@@ -1377,10 +1415,12 @@ Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement 
 AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, cPanel session injection or a
 control byte in a Basic credential, reopened Drupal installer, ScreenConnect SetupWizard bypass,
 NemesIIS or IIS path-equivalence request, a range response leaking memory (IIS2Bleed), an
-Oracle24Shell Authorization header, Brotli or h2c / gRPC finding) ·
+Oracle24Shell Authorization header, a Drupal JSON:API path past `target_id`, Brotli or h2c / gRPC
+finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, or ConnectWise Automate agents talking to their server over HTTP, with no
-attack request seen) · `anomaly` (warn posture) · `observed`
+attack request seen) · `anomaly` (warn posture, including a Drupal site listing the resources it
+withheld) · `observed`
 (info only — h2c in use, TRACE, bare LF, an Oracle listener handing HTTP to XDB) · `clean` ·
 `no-traffic`. The same finding on the same
 client → server pair is folded into one row with a count; a different severity, a different CVE
@@ -1461,7 +1501,17 @@ over HTTP, by SID and with spaced lower-case keys; an ordinary CONNECT and `PRES
 silent; the shape inside TNS DATA after a CONNECT, with a Shellshock header there not re-read; one
 `HTTP-132` per listener; 1521 in the default ports), with pcap legs for a CONNECT and the shape inside
 TNS on 1521 plus an ordinary CONNECT to the same listener over IPv4, and the Basic form on XDB's port
-8080 and an XDB SID CONNECT over IPv6 behind a Hop-by-Hop header.
+8080 and an XDB SID CONNECT over IPv6 behind a Hop-by-Hop header. v24 adds Drupal JSON:API cases (a
+filter past `target_id`, the filter value never in the finding; a sort reaching `mail`, a condition
+path reaching `pass` and a sort past `target_revision_id`; percent-encoded brackets and underscore;
+the column last, `target_idx`, a plain relationship, another column, an explicit `path` that wins, a
+path outside `/jsonapi` and an upper-case base silent; IPv6; h2c; a critical request after a high one
+from the same client on its own row while a second high one is rate-limited; `meta.omitted` in a
+JSON:API response, with a charset parameter too, the omitted entries never in the finding; a nested
+`omitted`, plain `application/json` and an ordinary `meta` silent; one `HTTP-134` per server), with
+pcap legs for a sort reaching `mail` and, from a second client, a filter past `target_revision_id`
+over IPv4, and a filter past `target_id` answered with `meta.omitted` plus an ordinary JSON:API
+request over IPv6 behind a Hop-by-Hop header on 8080.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1488,7 +1538,10 @@ TNS on 1521 plus an ordinary CONNECT to the same listener over IPv4, and the Bas
   `unterminated_quoted`, `over_tns` (those carried inside TNS on the listener), `tns_flows` (flows
   framed as Oracle TNS) and `exposed_listener_count` / `exposed_listeners` (each listener a CONNECT
   asked for XDB over HTTP, with the service name or SID, capped at 64 characters, and whether
-  `PRESENTATION=HTTP` was named)
+  `PRESENTATION=HTTP` was named), and `drupal_jsonapi` — `column_traversal` (HTTP-133 findings),
+  `sensitive_leaf` (those reaching `mail` / `pass` / `init`), `filter` / `sort` (by carrier),
+  `over_h2c`, and `omitted_meta_server_count` / `omitted_meta_servers` (each server that answered with
+  `meta.omitted`)
 
 ### RMM Watch
 A **passive** detector for remote-access and RMM tools that nobody sanctioned —

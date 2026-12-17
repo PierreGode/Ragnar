@@ -14,7 +14,7 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **456 CVEs detected from the wire**, out of **563** distinct CVE IDs named in Ragnar's
+- **457 CVEs detected from the wire**, out of **564** distinct CVE IDs named in Ragnar's
   code. The other 107 are named but not detected: 98 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
@@ -23,9 +23,10 @@ behind them is Solarflere's work.
   20 of them with known ransomware use. 20 more KEV CVEs are named as context.
   [CISA KEV coverage](#cisa-kev-coverage) lists them by detector.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
-  **CVE-2026-145705** (IIS2Bleed, an HTTP.sys range response that ends before it starts).
-- **Weighted to the current threat wave:** just over half of the named IDs (293 of 563) are
-  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 103 from 2026. Another 134 are
+  **CVE-2026-154269** (Drupal's JSON:API access bypass, a filter or sort path that goes on past
+  `target_id`).
+- **Weighted to the current threat wave:** just over half of the named IDs (294 of 564) are
+  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 104 from 2026. Another 134 are
   from 2020–2022 (38 / 53 / 43).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
@@ -34,7 +35,7 @@ behind them is Solarflere's work.
 - **63 self-test suites** check every detector offline; see the end of this page.
 
 _Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 17 December 2026
-(after HTTP Watch v23; KEV catalog 2026.12.16). The index is regenerated with every detector
+(after HTTP Watch v24; KEV catalog 2026.12.16). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
@@ -336,7 +337,12 @@ end to end is not evidence of safety.
   CVE-2026-132165, and CVE-2026-136716), the `.htaccess` PATH_INFO PHP-execution bypass,
   **Drupalgeddon** render-array keys (CVE-2018-7600, CVE-2018-7602) and SQL-placeholder key
   injection (CVE-2026-9082, and the original Drupageddon CVE-2014-3704). **httpoxy**
-  (CVE-2016-5385) is caught on any site.
+  (CVE-2016-5385) is caught on any site. On any site too, from the request alone: the
+  **JSON:API access bypass** (CVE-2026-154269, SA-CORE-2026-020, which Drupal says is being
+  exploited), a filter or sort path that goes on past `target_id` or `target_revision_id` and lets
+  an anonymous caller infer fields it cannot read (critical when it reaches a user's mail or password
+  hash; the filter value is never kept). A JSON:API response listing the resources it withheld is
+  reported as posture, with no CVE claim.
 - **WordPress core,** each rule WordPress's own fix inverted: a double-encoded `pagename`
   traversal into the page-template include (CVE-2026-87902), a REST batch member PHP cannot
   parse that shifts later requests onto the wrong handler (CVE-2026-63030), a non-integer

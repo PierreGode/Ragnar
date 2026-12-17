@@ -2235,17 +2235,18 @@ def test_struts_attack_dedup():
                               "HTTP-104", "HTTP-105", "HTTP-106",
                               "HTTP-108",
                               "HTTP-107", "HTTP-129", "HTTP-023",
-                              "HTTP-025", "HTTP-026", "HTTP-131"})
+                              "HTTP-025", "HTTP-026", "HTTP-131",
+                              "HTTP-133"})
     check("attack dedup: and no posture code is",
           not (hw.ATTACK_CODES & {"HTTP-045", "HTTP-048", "HTTP-060",
                                   "HTTP-102", "HTTP-103", "HTTP-130",
-                                  "HTTP-024", "HTTP-132"}))
+                                  "HTTP-024", "HTTP-132", "HTTP-134"}))
     # HTTP-102 is server-scoped posture: it belongs to the per-server
     # dedup, not the per-client attack dedup, or one CA would emit a
     # finding for every host that enrolls against it.
     check("posture dedup: the server-scoped codes and no others",
           hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102", "HTTP-103",
-                                     "HTTP-132"})
+                                     "HTTP-132", "HTTP-134"})
     check("posture dedup: disjoint from the attack codes",
           not (hw.POSTURE_DEDUP_CODES & hw.ATTACK_CODES))
 
@@ -2268,7 +2269,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 86 codes", len(hw.FINDING_REGISTRY) == 86)
+    check("registry: 88 codes", len(hw.FINDING_REGISTRY) == 88)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -2294,8 +2295,25 @@ def test_registry():
     detected_cves = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     for cve in sorted(detected_cves):
         meta = hw.CVE_CATALOG[cve]
-        check(f"catalog: {cve} has a pinned score",
-              isinstance(meta.get("score"), float))
+        # A CVE its issuing authority scored carries a float. One that
+        # NOBODY has scored yet is recorded as explicitly unscored instead
+        # of being given a number this module made up: Drupal does not use
+        # CVSS at all, so converting its own 25-point scale into a CVSS
+        # figure would be a fabrication. Such an entry has to say so, carry
+        # the vendor's own rating, and name what admitted it, so the 6.5
+        # bar below is never bypassed silently.
+        if meta.get("score_unpublished"):
+            check(f"catalog: {cve} unpublished score is recorded as null",
+                  meta.get("score") is None)
+            check(f"catalog: {cve} carries the vendor's own rating",
+                  bool(meta.get("drupal_rating") or meta.get("vendor_rating")))
+            check(f"catalog: {cve} names the basis it was admitted on",
+                  bool(meta.get("bar_basis")))
+            check(f"catalog: {cve} explains the unscored admission",
+                  len(meta.get("note", "")) > 40)
+        else:
+            check(f"catalog: {cve} has a pinned score",
+                  isinstance(meta.get("score"), float))
         # 3.1 or 4.0: the figure of record is whatever the issuing
         # authority actually published. The PHP2Shell pair was scored only
         # under CVSS 4.0, and inventing a 3.1 vector to match the others
@@ -2321,6 +2339,10 @@ def test_registry():
                   hw.CVE_CATALOG.get(chained, {}).get("score", 0) >= 6.5)
             check(f"catalog: {cve} explains the exemption",
                   len(meta.get("note", "")) > 40)
+        elif meta.get("score_unpublished"):
+            # Admitted on the vendor's own Critical rating plus stated
+            # exploitation, not on a number. Checked above, not here.
+            pass
         else:
             check(f"catalog: {cve} score is at or above the 6.5 bar",
                   meta["score"] >= 6.5)
@@ -6365,7 +6387,7 @@ def test_adcs_posture_dedup():
     # HTTP-048 must not share HTTP-102's bucket.
     check("102: the posture codes are keyed apart",
           hw.POSTURE_DEDUP_CODES == {"HTTP-048", "HTTP-102", "HTTP-103",
-                                     "HTTP-132"})
+                                     "HTTP-132", "HTTP-134"})
 
 
 def test_adcs_end_to_end():
@@ -9990,8 +10012,8 @@ def test_proxylogon_stage_outer_and_anon():
     # one finding, never two
     got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS1"][0]))
     check("stage: one HTTP-086 per cookie, no extra finding", len(got) == 1)
-    check("stage: code count unchanged at 86",
-          len(hw.FINDING_REGISTRY) == 86)
+    check("stage: code count unchanged at 88",
+          len(hw.FINDING_REGISTRY) == 88)
     # IPv6 endpoints, same verdicts
     for name, (val, parent, ann) in PL_FIXTURES.items():
         got = _pl_fire(_pl_req(b"X-BEResource=" + val),
@@ -11258,7 +11280,7 @@ def test_y1_critical_survives_dedup():
           not send(crit, "p4", 4.0))
     check("Y1 dedup: both split codes are named in one place",
           hw.SEVERITY_SPLIT_CODES
-          == frozenset({"HTTP-023", "HTTP-026", "HTTP-129"}))
+          == frozenset({"HTTP-023", "HTTP-026", "HTTP-129", "HTTP-133"}))
     # the split touches no other code
     w2 = hw.HttpWatch()
     sh = (b"GET / HTTP/1.1\r\nHost: v\r\n"
@@ -11963,6 +11985,278 @@ def test_z1_survives_dedup():
     other = w.feed("b", "10.0.0.9", "10.0.0.2", 8080, rq, True, now=2.0)
     check("Z1 dedup: a different client is a fresh key",
           "HTTP-131" in codes(other))
+
+
+# ---------------------------------------------------------------------------
+# Drupal JSON:API tier (D7 HTTP-133, D8 HTTP-134) - SA-CORE-2026-020.
+# Every path-position expectation here was measured by executing Drupal's own
+# Query/Filter.php and Query/Sort.php (oracles/drupal_jsonapi/path_positions.php).
+# ---------------------------------------------------------------------------
+
+# (query string, expected (carrier, path) pairs) - the oracle's own answers.
+D7_POSITIONS = [
+    ("filter[uid.target_id.entity.name]=x",
+     [("filter", "uid.target_id.entity.name")]),
+    ("filter[0][condition][path]=uid.target_id.entity.mail"
+     "&filter[0][condition][value]=a",
+     [("filter", "uid.target_id.entity.mail")]),
+    ("sort=uid.target_id.entity.mail",
+     [("sort", "uid.target_id.entity.mail")]),
+    ("sort[s1][path]=field_tags.target_revision_id.foo",
+     [("sort", "field_tags.target_revision_id.foo")]),
+    ("sort=uid.target_id.entity.name,-created",
+     [("sort", "uid.target_id.entity.name"), ("sort", "created")]),
+    ("filter[uid.target_id]=5", [("filter", "uid.target_id")]),
+    ("filter[uid.entity.name]=x", [("filter", "uid.entity.name")]),
+    ("sort=-created", [("sort", "created")]),
+    # groups carry no path at all
+    ("filter[label][group][conjunction]=OR", []),
+    # an explicit top-level path WINS over the filter id
+    ("filter[uid.target_id.entity.name][value]=x"
+     "&filter[uid.target_id.entity.name][path]=created",
+     [("filter", "created")]),
+    # ... but a nested condition path does NOT, when a top-level value is set
+    ("filter[K.target_id.x][value]=v&filter[K.target_id.x][condition][path]=safe",
+     [("filter", "K.target_id.x")]),
+    # without a value the resolver is never reached
+    ("filter[K.target_id.x][path]=safe", []),
+    ("filter[K.target_id.x][operator]=%3D", []),
+    ("filter[K.target_id.x][condition][value]=x", []),
+]
+
+
+def test_d7_path_positions():
+    for qs, want in D7_POSITIONS:
+        got = hw.jsonapi_query_paths(("/jsonapi/node/a?" + qs).encode())
+        check(f"D7 positions: {qs[:52]}", sorted(got) == sorted(want))
+
+
+def test_d7_continuation_grammar():
+    # fires: the column is not the last part
+    for p in ("uid.target_id.entity.name", "a.target_revision_id.b",
+              "a.b.target_id.c.d", "uid.target_id.entity"):
+        check(f"D7 grammar: {p} continues past a column",
+              hw.jsonapi_column_continuation(p) is not None)
+    # silent: the column is last, absent, or only a prefix of a real field
+    for p in ("uid.target_id", "uid.entity.name", "created", "title",
+              "a.target_idx.b", "a.target_id_x.b", "target_id",
+              "a.b.target_revision_idx"):
+        check(f"D7 grammar: {p} is legitimate",
+              hw.jsonapi_column_continuation(p) is None)
+
+
+def test_d7_severity_annotation():
+    hit = hw.jsonapi_column_continuation("uid.target_id.entity.mail")
+    check("D7 severity: entity + mail is sensitive",
+          hw._jsonapi_sensitive_leaf(hit["tail"]) == "mail")
+    for p, leaf in (("uid.target_id.entity.pass", "pass"),
+                    ("uid.target_id.entity.init", "init")):
+        h = hw.jsonapi_column_continuation(p)
+        check(f"D7 severity: {leaf} is sensitive",
+              hw._jsonapi_sensitive_leaf(h["tail"]) == leaf)
+    # the entity hop is required: a bare column continuation is not critical
+    h = hw.jsonapi_column_continuation("uid.target_id.mail")
+    check("D7 severity: no entity hop is not critical",
+          hw._jsonapi_sensitive_leaf(h["tail"]) is None)
+    h = hw.jsonapi_column_continuation("uid.target_id.entity.name")
+    check("D7 severity: an ordinary leaf is not critical",
+          hw._jsonapi_sensitive_leaf(h["tail"]) is None)
+
+
+def test_d7_base_path_gate():
+    for t in (b"/jsonapi", b"/jsonapi/", b"/jsonapi/node/article",
+              b"/jsonapi?filter[a]=1"):
+        check(f"D7 gate: {t.decode()} is under the base",
+              hw.jsonapi_under_base(t))
+    for t in (b"/jsonapix/node", b"/api/jsonapi/node", b"/node",
+              b"/?x=/jsonapi", b"/JSONAPI/node", b""):
+        check(f"D7 gate: {t.decode()!r} is not under the base",
+              not hw.jsonapi_under_base(t))
+    # a site that moved jsonapi.base_path is covered by config
+    check("D7 gate: a configured base is honoured",
+          hw.jsonapi_under_base(b"/api/node", base=b"/api"))
+
+
+def test_d7_over_http():
+    w = hw.HttpWatch()
+    out = _d_req(w, b"/jsonapi/node/article?filter[uid.target_id.entity.name]=x",
+                 fid="d7a")
+    f = _only(out, "HTTP-133")
+    check("D7 http: fires", len(f) == 1)
+    check("D7 http: high by default", f and f[0].severity == hw.HIGH)
+    check("D7 http: records the carrier and column",
+          f and f[0].evidence["carrier"] == "filter"
+          and f[0].evidence["column"] == "target_id")
+    check("D7 http: does not log the filter value",
+          f and "x" not in f[0].evidence.get("continues_with", "")
+          and "value" not in f[0].evidence)
+    # the legitimate traversal stays silent on the same host
+    w2 = hw.HttpWatch()
+    out2 = _d_req(w2, b"/jsonapi/node/article?filter[uid.entity.name]=x",
+                  fid="d7b")
+    check("D7 http: the legitimate entity traversal is silent",
+          "HTTP-133" not in codes(out2))
+
+
+def test_d7_critical_escalation():
+    w = hw.HttpWatch()
+    out = _d_req(w, b"/jsonapi/node/article?sort=uid.target_id.entity.mail",
+                 fid="d7c")
+    f = _only(out, "HTTP-133")
+    check("D7 critical: a user-sensitive leaf escalates",
+          f and f[0].severity == hw.CRITICAL)
+    check("D7 critical: the leaf is recorded",
+          f and f[0].evidence.get("sensitive_leaf") == "mail")
+
+
+def test_d7_needs_no_drupal_fingerprint():
+    # No arming response: D7 must still fire, like the WordPress tier.
+    w = hw.HttpWatch()
+    out = _d_req(w, b"/jsonapi/node/a?filter[uid.target_id.entity.name]=x",
+                 fid="d7nofp")
+    check("D7: fires with no installed-Drupal evidence at all",
+          "HTTP-133" in codes(out))
+
+
+def _d7_h2(target, peer=("198.51.100.5", "203.0.113.5", 80)):
+    """Drive a real HEADERS frame through H2ConnectionState, as Y3 does."""
+    st = hw.H2ConnectionState("d7h2", synced=True, peer=peer)
+    blk = b"".join(_hpack_literal(n, v) for n, v in [
+        (b":method", b"GET"), (b":path", target), (b":scheme", b"http"),
+        (b":authority", b"drupal.lab")])
+    return st.feed([hw.H2Frame(len(blk), hw.FRAME_HEADERS,
+                               hw.FLAG_END_HEADERS, 1, blk)],
+                   from_client=True, now=1.0)
+
+
+def test_d7_over_h2c():
+    # The filter/sort path rides :path, so the h2c leg is the same rule
+    # reading the same bytes.
+    fire = _d7_h2(b"/jsonapi/node/a?filter[uid.target_id.entity.name]=x")
+    check("D7 h2c: fires over h2c", "HTTP-133" in codes(fire))
+    crit = _d7_h2(b"/jsonapi/node/a?sort=uid.target_id.entity.mail")
+    f = _only(crit, "HTTP-133")
+    check("D7 h2c: the severity annotation works over h2c too",
+          f and f[0].severity == hw.CRITICAL)
+    check("D7 h2c: the transport is recorded",
+          f and f[0].evidence["transport"] == "h2c")
+    quiet = _d7_h2(b"/jsonapi/node/a?filter[uid.target_id]=5")
+    check("D7 h2c: the legitimate path is silent over h2c",
+          "HTTP-133" not in codes(quiet))
+    off = _d7_h2(b"/node/a?filter[uid.target_id.entity.name]=x")
+    check("D7 h2c: the base-path gate holds over h2c",
+          "HTTP-133" not in codes(off))
+
+
+def test_d7_survives_dedup():
+    # D7 is attack-class AND severity-split: a Critical must not be lost
+    # behind a High already counted for the same client/server pair.
+    w = hw.HttpWatch()
+    high = b"GET /jsonapi/n?filter[uid.target_id.entity.name]=x HTTP/1.1\r\nHost: d\r\n\r\n"
+    crit = b"GET /jsonapi/n?sort=uid.target_id.entity.mail HTTP/1.1\r\nHost: d\r\n\r\n"
+    f1 = w.feed("p1", "10.0.0.1", "10.0.0.2", 80, high, True, now=1.0)
+    check("D7 dedup: the High fires", "HTTP-133" in codes(f1))
+    f2 = w.feed("p2", "10.0.0.1", "10.0.0.2", 80, high, True, now=2.0)
+    check("D7 dedup: a repeated High is rate-limited",
+          "HTTP-133" not in codes(f2))
+    f3 = w.feed("p3", "10.0.0.1", "10.0.0.2", 80, crit, True, now=3.0)
+    check("D7 dedup: the Critical still gets through",
+          "HTTP-133" in codes(f3)
+          and _only(f3, "HTTP-133")[0].severity == hw.CRITICAL)
+
+
+def test_d8_meta_omitted_grammar():
+    import json as _j
+    yes = _j.dumps({"data": [], "meta": {"omitted": {"links": {}}}}).encode()
+    check("D8 grammar: top-level meta.omitted", hw.jsonapi_meta_omitted(yes))
+    for body in (_j.dumps({"data": [], "meta": {"count": 1}}).encode(),
+                 _j.dumps({"data": []}).encode(),
+                 _j.dumps({"data": [{"meta": {"omitted": {}}}]}).encode(),
+                 _j.dumps([{"meta": {"omitted": {}}}]).encode(),
+                 b'{"data":[],"meta":{"omitted"',
+                 b"<html>meta omitted</html>",
+                 b""):
+        check("D8 grammar: not a top-level omitted",
+              not hw.jsonapi_meta_omitted(body))
+    # the cap is a stated blind spot, not a silent one
+    big = b'{"data":[],"meta":{"omitted":{}}}' + b" " * hw.JSONAPI_META_SCAN_MAX
+    check("D8 grammar: a document past the scan cap is not claimed",
+          not hw.jsonapi_meta_omitted(big))
+
+
+def test_d8_over_http():
+    import json as _j
+    w = hw.HttpWatch()
+    body = _j.dumps({"data": [], "meta": {"omitted": {"links": {}}}}).encode()
+    out = _d_resp(w, 200, [(b"Content-Type", b"application/vnd.api+json")],
+                  body, path=b"/jsonapi/node/article", fid="d8a")
+    f = _only(out, "HTTP-134")
+    check("D8 http: fires", len(f) == 1)
+    check("D8 http: warn posture", f and f[0].severity == hw.WARN)
+    check("D8 http: carries no CVE claim",
+          not hw.FINDING_REGISTRY["HTTP-134"].cves)
+    check("D8 http: says unpatched OR debug, never a verdict",
+          f and "either running JSON:API from before" in f[0].evidence["note"])
+    # a patched site without the member
+    w2 = hw.HttpWatch()
+    out2 = _d_resp(w2, 200, [(b"Content-Type", b"application/vnd.api+json")],
+                   _j.dumps({"data": [], "meta": {"count": 0}}).encode(),
+                   path=b"/jsonapi/node/article", fid="d8b")
+    check("D8 http: silent without the omitted member",
+          "HTTP-134" not in codes(out2))
+    # the media type gates it
+    w3 = hw.HttpWatch()
+    out3 = _d_resp(w3, 200, [(b"Content-Type", b"application/json")],
+                   body, path=b"/jsonapi/node/article", fid="d8c")
+    check("D8 http: a plain JSON content-type is not JSON:API",
+          "HTTP-134" not in codes(out3))
+
+
+def test_d8_is_server_scoped():
+    import json as _j
+    body = _j.dumps({"data": [], "meta": {"omitted": {}}}).encode()
+    w = hw.HttpWatch()
+    one = _d_resp(w, 200, [(b"Content-Type", b"application/vnd.api+json")],
+                  body, path=b"/jsonapi/a", fid="d8d", now=1.0)
+    check("D8 dedup: the first fires", "HTTP-134" in codes(one))
+    two = _d_resp(w, 200, [(b"Content-Type", b"application/vnd.api+json")],
+                  body, path=b"/jsonapi/b", fid="d8e", now=2.0)
+    check("D8 dedup: a second path on the same server is suppressed",
+          "HTTP-134" not in codes(two))
+
+
+def test_d78_registry_and_catalog():
+    d7 = hw.FINDING_REGISTRY["HTTP-133"]
+    d8 = hw.FINDING_REGISTRY["HTTP-134"]
+    check("D7 registry: tier F, high, shape",
+          d7.tier == "F" and d7.severity == hw.HIGH
+          and d7.confidence == hw.SHAPE)
+    check("D7 registry: carries the CVE",
+          d7.cves == ("CVE-2026-154269",))
+    check("D8 registry: tier F, warn, posture",
+          d8.tier == "F" and d8.severity == hw.WARN
+          and d8.confidence == hw.POSTURE)
+    c = hw.CVE_CATALOG["CVE-2026-154269"]
+    check("CVE-2026-154269: recorded as explicitly unscored",
+          c["score"] is None and c["score_unpublished"] is True
+          and c["vector"] is None)
+    check("CVE-2026-154269: carries Drupal's own rating",
+          c["drupal_rating"] == "17/25")
+    check("CVE-2026-154269: names the admission basis",
+          c["bar_basis"] == "vendor_critical_exploited")
+    check("CVE-2026-154269: not in KEV, decided",
+          c["kev"] is False)
+    check("CVE-2026-154269: the note records exploitation in the wild",
+          "EXPLOITED IN THE WILD" in c["note"])
+    check("CVE-2026-154269: the note names all four fixed releases",
+          all(v in c["note"]
+              for v in ("10.6.24", "11.4.15", "11.5.1", "12.0.1")))
+    check("CVE-2026-154269: the note records the live KEV read",
+          "catalogVersion 2026.12.16" in c["note"])
+    check("CVE-2026-154269: the note refuses to guess the exploited leg",
+          "is NOT published" in c["note"])
+    check("CVE-2026-154269: the note records no PoC was sought",
+          "none was sought" in c["note"])
 
 
 if __name__ == "__main__":
