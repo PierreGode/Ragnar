@@ -17014,7 +17014,8 @@ def _http_kev_set():
     catalog was checked. So a finding counts as KEV when either source says so. An
     empty set if the file is missing (the engine's flag still applies). v22's engine
     catalog still records NemesIIS as not KEV; v23's records IIS2Bleed
-    (CVE-2026-145705) as not KEV, and CISA added it in catalog 2026.12.16."""
+    (CVE-2026-145705) as not KEV, and CISA added it in catalog 2026.12.16 (v24's
+    catalog still does)."""
     global _HTTP_KEV
     if _HTTP_KEV is None:
         try:
@@ -17075,7 +17076,8 @@ def _http_default_ports(hw):
 
     v23 needs nothing here: the engine's own defaults now include the Oracle listener
     port 1521 for the Oracle XDB tier, and XDB's plain-HTTP port is 8080 by default,
-    which was already in."""
+    which was already in. v24 needs nothing either: the Drupal JSON:API tier rides
+    whatever port the site's HTTP is on."""
     hints = tuple(getattr(getattr(hw, 'WATCH_DEFAULTS', None),
                           'docker_port_hints', ()) or ())
     cpanel = tuple(getattr(hw, 'CPANEL_PORTS', ()) or ())
@@ -17174,7 +17176,10 @@ def _http_row_key(f, src, dst, port):
         server answering both ways must not show one row with the wrong attribution;
       * v22: an IIS path-equivalence request (HTTP-025/026) sent after the server
         answered with ASP.NET's stale-path error page carries stale_path_error, and
-        HTTP-026 is critical on an Exchange server and high elsewhere.
+        HTTP-026 is critical on an Exchange server and high elsewhere;
+      * v24: a Drupal JSON:API column traversal (HTTP-133) is high, and critical when
+        it reaches the user's mail / pass / init - the engine gives each its own dedup
+        slot, and the severity in this key keeps them apart.
     Folding on the code alone would show the first, routine one with a count and
     drop the material one."""
     ev = getattr(f, 'evidence', None) or {}
@@ -17303,6 +17308,17 @@ def _http_analyze(packets, ports):
             return (' — this listener hands HTTP to Oracle XML DB (XDB), the way '
                     'Oracle24Shell is reached; check the database has the December 2026 '
                     'patch')
+        if f.get('code') == 'HTTP-133':
+            leaf = ev.get('sensitive_leaf')
+            return (' — Drupal JSON:API (SA-CORE-2026-020): a %s path goes on past the '
+                    '%s column%s, which a patched site answers with a 400%s'
+                    % (ev.get('carrier') or 'filter', ev.get('column') or 'target_id',
+                       (' to the user\'s %s field' % leaf) if leaf else '',
+                       '; over h2c' if ev.get('transport') == 'h2c' else ''))
+        if f.get('code') == 'HTTP-134':
+            return (' — this Drupal site lists the resources it withheld from the caller '
+                    '(meta.omitted): its JSON:API is from before the December 2026 fix, '
+                    'or jsonapi.debug is on')
         if _stage(f):
             return (' — webshell write stage: OAB virtual-directory reset through the '
                     'SSRF (CVE-2021-26858 / CVE-2021-27065)')
@@ -17442,6 +17458,25 @@ def _http_analyze(packets, ports):
                   'exposed_listener_count': len(xdb_listeners),
                   'exposed_listeners': sorted(xdb_listeners.values(),
                                               key=lambda x: x['server'])[:20]}
+    # v24 Drupal JSON:API tier (SA-CORE-2026-020, CVE-2026-154269). HTTP-133 is a
+    # JSON:API filter or sort path that goes on past target_id / target_revision_id,
+    # high, critical when it reaches the user's mail / pass / init. HTTP-134 is a
+    # JSON:API response whose top-level meta lists withheld resources (posture, no CVE:
+    # a patched site with jsonapi.debug on sends it too), one per server. The filter
+    # value is never in the evidence; the path is, capped, and the card escapes it.
+    def _ja(pred):
+        return sum(f['count'] for f in findings if f['code'] == 'HTTP-133' and pred(
+            f.get('evidence') or {}))
+    ja_omit = sorted({_http_server_label('%s:%s' % (f['server'], f['port']))
+                      for f in findings if f['code'] == 'HTTP-134'})
+    drupal_jsonapi = {
+        'column_traversal': _ja(lambda ev: True),
+        'sensitive_leaf': _ja(lambda ev: bool(ev.get('sensitive_leaf'))),
+        'filter': _ja(lambda ev: ev.get('carrier') == 'filter'),
+        'sort': _ja(lambda ev: ev.get('carrier') == 'sort'),
+        'over_h2c': _ja(lambda ev: ev.get('transport') == 'h2c'),
+        'omitted_meta_server_count': len(ja_omit),
+        'omitted_meta_servers': ja_omit[:20]}
     bk_grants = getattr(getattr(watch, 'buildkit_armory', None), 'grants', None) or {}
     buildkit = {'builds_seen': len(bk_grants),
                 'builds': [{'server': _http_server_label(k[0]),
@@ -17469,6 +17504,7 @@ def _http_analyze(packets, ports):
             'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
             'docker': docker, 'buildkit': buildkit, 'drupal': drupal,
             'connectwise': connectwise, 'iis': iis, 'oracle_xdb': oracle_xdb,
+            'drupal_jsonapi': drupal_jsonapi,
             # v19: HTTP-086 findings marked as the ProxyLogon webshell write stage (the OAB
             # virtual-directory reset sent through the SSRF), over all rows. The engine
             # reports a repeat on one client -> server pair at most once per 5 minutes.
@@ -17555,7 +17591,11 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     v23 Oracle XDB tier (Oracle24Shell CVE-2026-127507: an aws or Basic Authorization
     header whose quoted user name has no closing quote before the ':', on any watched
     port and inside TNS on the 1521 listener, plus a TNS CONNECT asking for XDB over
-    HTTP as posture; see result['oracle_xdb']), Brotli
+    HTTP as posture; see result['oracle_xdb']), the v24 Drupal JSON:API tier
+    (SA-CORE-2026-020, CVE-2026-154269: a filter or sort path that goes on past
+    target_id / target_revision_id, critical when it reaches the user's mail / pass /
+    init, plus a JSON:API response listing withheld resources as posture; see
+    result['drupal_jsonapi']), Brotli
     block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
@@ -18993,6 +19033,105 @@ def _http_selftest():
        1521 in _http_default_ports(hw) and 1521 in _http_ports()
        and 1521 in _http_ports('80,1521') and hw.SERVICE_PORTS.get(1521) == 'oracle-tns')
 
+    # v24 Drupal JSON:API tier (SA-CORE-2026-020, CVE-2026-154269). HTTP-133: a JSON:API
+    # filter or sort path that goes on past target_id / target_revision_id (high;
+    # critical when it reaches the user's mail / pass / init). The filter value must
+    # never reach a finding. HTTP-134: a JSON:API response whose top-level meta lists
+    # withheld resources (warn, posture, no CVE), one per server.
+    def ja_req(target):
+        return b'GET ' + target + b' HTTP/1.1\r\nHost: site\r\n\r\n'
+
+    def ja_resp(body, ctype=b'application/vnd.api+json'):
+        return (b'HTTP/1.1 200 OK\r\nContent-Type: ' + ctype
+                + b'\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+
+    def ja(data, src='10.0.0.9', dst='10.0.0.6', w=None, fid='ja', client=True, now=1.0):
+        w = w or hw.HttpWatch()
+        return [f for f in w.feed(fid, src, dst, 80, data, client, now=now)
+                if f.code in ('HTTP-133', 'HTTP-134')]
+
+    def ja_rt(body, ctype=b'application/vnd.api+json', w=None, fid='jr', src='10.0.0.9'):
+        w = w or hw.HttpWatch()
+        ja(ja_req(b'/jsonapi/node/article'), src=src, w=w, fid=fid)
+        return ja(ja_resp(body, ctype), src=src, w=w, fid=fid, client=False, now=1.1)
+    _ja_f = ja(ja_req(b'/jsonapi/node/article?filter[uid.target_id.entity.name]='
+                      b'ragnarJaCanary'))
+    ck('http133_filter_past_column',
+       [(f.code, f.severity, tuple(f.cves), f.evidence.get('carrier'),
+         f.evidence.get('column'), f.evidence.get('continues_with'),
+         f.evidence.get('transport')) for f in _ja_f]
+       == [('HTTP-133', 'high', ('CVE-2026-154269',), 'filter', 'target_id',
+            'entity.name', 'http')]
+       and 'ragnarJaCanary' not in json.dumps([f.to_dict() for f in _ja_f], default=str))
+    ck('http133_sensitive_leaf_critical',
+       [(f.severity, f.evidence.get('carrier'), f.evidence.get('sensitive_leaf'))
+        for f in ja(ja_req(b'/jsonapi/user/user?sort=uid.target_id.entity.mail'))]
+       == [('critical', 'sort', 'mail')]
+       and [(f.severity, f.evidence.get('sensitive_leaf')) for f in ja(ja_req(
+           b'/jsonapi/node/a?filter[0][condition][path]=uid.target_id.entity.pass'
+           b'&filter[0][condition][value]=x'))] == [('critical', 'pass')]
+       and [(f.severity, f.evidence.get('column')) for f in ja(ja_req(
+           b'/jsonapi/node/a?sort[s1][path]=field_tags.target_revision_id.foo'))]
+       == [('high', 'target_revision_id')])
+    ck('http133_percent_encoded_key',
+       [f.code for f in ja(ja_req(
+           b'/jsonapi/node/a?filter%5Buid.target%5Fid.entity.name%5D=x'))] == ['HTTP-133'])
+    ck('http133_legitimate_paths_silent',
+       not ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id]=5'))         # column last
+       and not ja(ja_req(b'/jsonapi/node/a?filter[uid.target_idx.entity.name]=5'))
+       and not ja(ja_req(b'/jsonapi/node/a?filter[uid.entity.name]=x'))   # relationship
+       and not ja(ja_req(b'/jsonapi/node/a?filter[uid.value.entity.name]=x'))
+       # with a top-level value, an explicit path wins over the filter id (Drupal's
+       # own expansion decides this; the drop's cross-check runs it)
+       and not ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.name][value]=x'
+                         b'&filter[uid.target_id.entity.name][path]=created'))
+       and not ja(ja_req(b'/api/node/a?filter[uid.target_id.entity.name]=x'))
+       and not ja(ja_req(b'/JSONAPI/node/a?filter[uid.target_id.entity.name]=x')))
+    ck('http133_ipv6_parity',
+       [f.code for f in ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.name]=x'),
+                           src='fd00::9', dst='fd00::6')] == ['HTTP-133'])
+    _ja_h2 = [f for f in hw.HttpWatch().feed(
+        'jh', '10.0.0.9', '10.0.0.6', 80,
+        hw.H2_PREFACE + bk_frame(hw.FRAME_SETTINGS, 0, 0, b'')
+        + bk_frame(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS | hw.FLAG_END_STREAM, 1,
+                   bk_hl(b':method', b'GET') + bk_hl(b':scheme', b'http')
+                   + bk_hl(b':path', b'/jsonapi/user/user?sort=uid.target_id.entity.init')
+                   + bk_hl(b':authority', b'site')), True, now=1.0)
+        if f.code == 'HTTP-133']
+    ck('http133_h2c_path',
+       [(f.severity, f.evidence.get('transport'), f.evidence.get('sensitive_leaf'))
+        for f in _ja_h2] == [('critical', 'h2c', 'init')])
+    # the critical form from the same client is never rate-limited away by an earlier
+    # high one (a second high within the window is), and the fold keeps them apart
+    _ja_w = hw.HttpWatch()
+    _ja_s = (ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.name]=x'),
+                w=_ja_w, fid='s1')
+             + ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.mail]=x'),
+                  w=_ja_w, fid='s2')
+             + ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.name]=y'),
+                  w=_ja_w, fid='s3'))
+    ck('http133_critical_own_slot_and_row',
+       [f.severity for f in _ja_s] == ['high', 'critical']
+       and _http_row_key(_ja_s[0], 'c', 's', 80) != _http_row_key(_ja_s[1], 'c', 's', 80))
+    _ja_omit = (b'{"data":[],"meta":{"omitted":{"detail":"x","links":{"help":'
+                b'{"href":"ragnarJaOmitCanary"}}}}}')
+    _ja_o = ja_rt(_ja_omit)
+    ck('http134_omitted_meta_posture',
+       [(f.code, f.severity, f.confidence, tuple(f.cves)) for f in _ja_o]
+       == [('HTTP-134', 'warn', 'posture', ())]
+       and 'ragnarJaOmitCanary' not in json.dumps([f.to_dict() for f in _ja_o],
+                                                  default=str)
+       and [f.code for f in ja_rt(_ja_omit, b'application/vnd.api+json; charset=utf-8')]
+       == ['HTTP-134'])
+    ck('http134_not_the_signal_silent',
+       not ja_rt(b'{"data":[{"meta":{"omitted":1}}]}')        # nested, not top-level
+       and not ja_rt(_ja_omit, b'application/json')           # not the JSON:API type
+       and not ja_rt(b'{"data":[],"meta":{"count":1}}'))
+    _ja_w2 = hw.HttpWatch()
+    ck('http134_once_per_server',
+       len(ja_rt(_ja_omit, w=_ja_w2, fid='o1')
+           + ja_rt(_ja_omit, w=_ja_w2, fid='o2', src='10.0.0.10')) == 1)
+
 
     _probe, _bst = _http_brotli()
     ck('http090_arming_reported',
@@ -19037,26 +19176,38 @@ def _http_selftest():
        and _http_verdict([mk('HTTP-026', 'high')]) == 'attack'
        and _http_verdict([mk('HTTP-131', 'high')]) == 'attack'
        and _http_verdict([mk('HTTP-132', 'info')]) == 'observed'
+       and _http_verdict([mk('HTTP-133', 'high')]) == 'attack'
+       and _http_verdict([mk('HTTP-133', 'critical')]) == 'attack'
+       and _http_verdict([mk('HTTP-134', 'warn')]) == 'anomaly'
        and _http_verdict([mk('HTTP-001', 'warn')]) == 'anomaly'
        and _http_verdict([mk('HTTP-060', 'info')]) == 'observed'
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 86 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # catalog shape: 88 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
     # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E, the v20
     # ScreenConnect rule in E and the Automate one in C, the v21 and v22 IIS rules in
-    # B, the v23 Oracle XDB trigger in E and its listener posture in C); every
-    # attributed CVE is pinned in the catalog with a score; nothing deferred is also
-    # attributed.
+    # B, the v23 Oracle XDB trigger in E and its listener posture in C, both v24 Drupal
+    # JSON:API rules in F); every attributed CVE is pinned in the catalog with a score,
+    # except where none was published: v24's CVE-2026-154269 (Drupal scores on its own
+    # 25-point scale, NVD had not scored it) is admitted on the vendor's Critical rating
+    # plus stated exploitation, and says so; nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
+    _unscored = {c for c in attributed if not hw.CVE_CATALOG.get(c, {}).get('score')}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 86
+       len(hw.FINDING_REGISTRY) == 88
        and hw.FINDING_REGISTRY['HTTP-131'].tier == 'E'
        and hw.FINDING_REGISTRY['HTTP-132'].tier == 'C'
        and not hw.FINDING_REGISTRY['HTTP-132'].cves
+       and hw.FINDING_REGISTRY['HTTP-133'].tier == 'F'
+       and hw.FINDING_REGISTRY['HTTP-134'].tier == 'F'
+       and not hw.FINDING_REGISTRY['HTTP-134'].cves
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
-       and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
+       and _unscored == {'CVE-2026-154269'}
+       and hw.CVE_CATALOG['CVE-2026-154269'].get('score_unpublished') is True
+       and hw.CVE_CATALOG['CVE-2026-154269'].get('bar_basis')
+       == 'vendor_critical_exploited'
        and not (attributed & set(hw.DEFERRED_CVES)))
 
     # Watchtower normalizer shape.
@@ -19080,6 +19231,10 @@ def _http_selftest():
        and _http_normalize({'code': 'HTTP-131', 'severity': 'high',
                             'confidence': 'shape'})['klass'] == 'ATTACK'
        and _http_normalize({'code': 'HTTP-132', 'severity': 'info',
+                            'confidence': 'posture'})['klass'] == 'POSTURE'
+       and _http_normalize({'code': 'HTTP-133', 'severity': 'critical',
+                            'confidence': 'shape'})['klass'] == 'ATTACK'
+       and _http_normalize({'code': 'HTTP-134', 'severity': 'warn',
                             'confidence': 'posture'})['klass'] == 'POSTURE')
 
     # the vendored engine's own full suite. Its counters are module
@@ -19327,6 +19482,28 @@ def _http_selftest():
             Ether(**em) / IPv6(src='fd00::d2', dst='fd00::d1') / IPv6ExtHdrHopByHop()
             / TCP(sport=40133, dport=1521, flags='PA')
             / Raw(load=tns_connect(b'(CONNECT_DATA=(SID=ORCLXDB))')),
+            # v24 Drupal JSON:API: over IPv4, a sort path reaching the user's mail
+            # (HTTP-133 critical) and, from a second client, a filter path past
+            # target_revision_id (high); over IPv6 behind a Hop-by-Hop header on 8080, a
+            # filter path past target_id (HTTP-133 high) whose response lists withheld
+            # resources (HTTP-134), and an ordinary JSON:API request that stays silent.
+            Ether(**em) / IP(src='192.168.1.74', dst='192.168.1.75')
+            / TCP(sport=40140, dport=80, flags='PA')
+            / Raw(load=ja_req(b'/jsonapi/user/user?sort=uid.target_id.entity.mail')),
+            Ether(**em) / IP(src='192.168.1.76', dst='192.168.1.75')
+            / TCP(sport=40143, dport=80, flags='PA')
+            / Raw(load=ja_req(b'/jsonapi/node/article?filter[field_tags.target_revision_id'
+                              b'.name]=x')),
+            Ether(**em) / IPv6(src='fd00::e0', dst='fd00::e1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40141, dport=8080, flags='PA')
+            / Raw(load=ja_req(b'/jsonapi/node/article?filter[uid.target_id.entity.name]='
+                              b'ragnarJaCanary')),
+            Ether(**em) / IPv6(src='fd00::e1', dst='fd00::e0') / IPv6ExtHdrHopByHop()
+            / TCP(sport=8080, dport=40141, flags='PA') / Raw(load=ja_resp(_ja_omit)),
+            Ether(**em) / IPv6(src='fd00::e2', dst='fd00::e1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40142, dport=8080, flags='PA')
+            / Raw(load=ja_req(b'/jsonapi/node/article?filter[uid.target_id]=5'
+                              b'&sort=-created')),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -19485,6 +19662,25 @@ def _http_selftest():
                     'service': 'FREEXDB'},
                    {'server': '[fd00::d1]:1521', 'presentation_http': False,
                     'service': 'ORCLXDB'}]})
+        _ja_rows = sorted((f['code'], f['af'], f['port'], f['severity'], f['kev'],
+                           (f.get('evidence') or {}).get('carrier'),
+                           (f.get('evidence') or {}).get('sensitive_leaf'))
+                          for f in rr.get('findings', [])
+                          if f['code'] in ('HTTP-133', 'HTTP-134'))
+        _ja_kev = 'CVE-2026-154269' in _http_kev_set()
+        ck('pcap_http133_http134_rows',
+           _ja_rows == [('HTTP-133', 'ipv4', 80, 'critical', _ja_kev, 'sort', 'mail'),
+                        ('HTTP-133', 'ipv4', 80, 'high', _ja_kev, 'filter', None),
+                        ('HTTP-133', 'ipv6', 8080, 'high', _ja_kev, 'filter', None),
+                        ('HTTP-134', 'ipv6', 8080, 'warn', False, None, None)]
+           and not any(f.get('client') == 'fd00::e2' for f in rr.get('findings', []))
+           and 'ragnarJaCanary' not in json.dumps(rr.get('findings', []), default=str)
+           and 'ragnarJaOmitCanary' not in json.dumps(rr, default=str))
+        ck('pcap_drupal_jsonapi_reported',
+           rr.get('drupal_jsonapi') == {
+               'column_traversal': 3, 'sensitive_leaf': 1, 'filter': 2, 'sort': 1,
+               'over_h2c': 0, 'omitted_meta_server_count': 1,
+               'omitted_meta_servers': ['[fd00::e1]:8080']})
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')
            == [{'site': 'drupal.example', 'server': '[fd00::61]:80', 'major': 11}])
