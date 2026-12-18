@@ -983,7 +983,7 @@ CARD_ZERO = (160, 166, 176)  # brighter for TN off-axis; was (110,116,126)
 CARD_PAD = 6
 CARD_RADIUS = 8
 PORTRAIT_STAT_ROW_H = 34   # condensed portrait stat rows (was ~47, stretched to fill)
-PORTRAIT_AVATAR_COL_W = 140  # wider than 128 so the avatar grows into the taller band
+PORTRAIT_AVATAR_COL_W = 186  # avatar fills the hero band height (horns just under the status bar)
 PORTRAIT_BUBBLE_H = 104      # speech bubble height above the pills
 
 
@@ -1142,20 +1142,33 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     draw.text((x1 - pad, y0 + h / 2), short_stat(val), font=num_f, fill=ink, anchor="rm")
 
 
-def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12)):
+def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12, 11, 10, 9)):
     """Largest font whose wrapped text fits max_lines/max_h; else truncate with '…'.
 
     Returns (font, lines)."""
     text = str(text or "").strip() or "…"
     lines, f = [], None
+
+    def fits_w(font, ls):
+        return all(font.getlength(ln) <= max_w for ln in ls)
+
+    # Pass 1: shrink the font until the text fits with whole words only.
     for sz in sizes:
         f = _font(disp, name, sz)
         lh = sz + 4
         lines = wrap_words(f, text, max_w)
-        if len(lines) <= max_lines and len(lines) * lh <= max_h:
+        if len(lines) <= max_lines and len(lines) * lh <= max_h and fits_w(f, lines):
             return f, lines
+    # Pass 2: a single word is wider than the bubble even at the smallest
+    # size; hard-break such words, preferring the largest size that fits.
+    for sz in sizes:
+        f = _font(disp, name, sz)
+        lh = sz + 4
+        lines = wrap_words(f, text, max_w, break_long=True)
+        if len(lines) <= max_lines and len(lines) * lh <= max_h and fits_w(f, lines):
+            return f, lines
+    lines = wrap_words(f, text, max_w, break_long=True)
     cap = max(1, min(max_lines, max_h // (f.size + 4)))
-    lines = wrap_words(f, text, max_w)
     if len(lines) > cap:
         lines = lines[:cap]
         lines[-1] = clip_text(f, lines[-1] + " …", max_w) if f.getlength(lines[-1] + " …") > max_w else lines[-1] + " …"
@@ -1189,8 +1202,26 @@ def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2):
         y += lh
 
 
-def wrap_words(font, text, max_w):
+def _break_long_word(font, word, max_w):
+    """Split a single word wider than max_w into chunks that fit (hard break)."""
+    if font.getlength(word) <= max_w:
+        return [word]
+    chunks, cur = [], ""
+    for ch in word:
+        if cur and font.getlength(cur + ch) > max_w:
+            chunks.append(cur)
+            cur = ch
+        else:
+            cur += ch
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def wrap_words(font, text, max_w, break_long=False):
     words = str(text or "").split()
+    if break_long:
+        words = [c for w in words for c in _break_long_word(font, w, max_w)]
     lines, cur = [], ""
     for w in words:
         trial = (cur + " " + w).strip()
@@ -1306,7 +1337,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     # Keep the bubble at its usual height, sitting just above the pills; the
     # extra band height shows as breathing room above it, not a stretched box.
     bub_bot = band_bot - pills_h - 12
-    bub_top = max(body_top + 2, bub_bot - PORTRAIT_BUBBLE_H)
+    bub_top = body_top + 4
     _draw_bubble(disp, draw, (rx0, bub_top, W - inset, bub_bot),
                  rgb, tail="left", max_lines=4 if stacked else 5)
     top = band_bot + 8

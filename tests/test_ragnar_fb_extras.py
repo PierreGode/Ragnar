@@ -531,5 +531,59 @@ class PortraitLayoutBounds(unittest.TestCase):
                 self.assertLessEqual(y1, size[1] - 12, (size, title))
 
 
+class PortraitBubbleAndAvatar(unittest.TestCase):
+    """Portrait hero: bigger avatar fills the band; bubble text never clips."""
+
+    def _dash(self, says, status="IDLE"):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        sh.ragnarorch_status = status
+        sh.manual_mode = True
+        sh.ragnarsays = says
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+        return img
+
+    @staticmethod
+    def _bubble_box(img):
+        px = img.load()
+        pts = [(x, y) for y in range(42, 260) for x in range(120, 320)
+               if px[x, y] == fx.BUBBLE_BG]
+        return min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts)
+
+    def test_long_words_stay_inside_bubble(self):
+        for says in ("Scanning for vulnerabilities",
+                     "Looking for vulnerabilities everywhere",
+                     "Supercalifragilisticexpialidocious antidisestablishmentarianism",
+                     "Time to hack the Planet!"):
+            img = self._dash(says)
+            bx0, by0, bx1, by1 = self._bubble_box(img)
+            px = img.load()
+            ink = [(x, y) for y in range(by0, by1 + 1) for x in range(bx0 - 14, 320)
+                   if px[x, y] == fx.BUBBLE_INK]
+            self.assertTrue(ink, f"no bubble text drawn for {says!r}")
+            self.assertGreaterEqual(min(x for x, y in ink), bx0 + 4, says)
+            self.assertLessEqual(max(x for x, y in ink), bx1 - 4, f"text clips bubble right edge: {says}")
+            self.assertGreaterEqual(min(y for x, y in ink), by0 + 3, says)
+            self.assertLessEqual(max(y for x, y in ink), by1 - 3, f"text clips bubble bottom: {says}")
+            self.assertLess(bx1, 320 - fx.PP_AVATAR_INSET + 1, says)
+
+    def test_wrap_breaks_only_when_needed(self):
+        d = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
+        f, lines = fx.fit_wrapped(d, "Scanning for vulnerabilities", 78, 150, 6)
+        self.assertIn("Scanning for", " ".join(lines))
+        self.assertTrue(all(f.getlength(ln) <= 78 for ln in lines), lines)
+        self.assertIn("vulnerabilities", lines)
+
+    def test_avatar_fills_top_of_hero_band(self):
+        img = self._dash("Time to hack the Planet!")
+        px = img.load()
+        # Status bar ends at STATUS_H_PORTRAIT; the avatar/bubble hero starts below.
+        top = fx.STATUS_H_PORTRAIT + 7
+        rows = [y for y in range(top, 200) for x in range(0, 150)
+                if sum(px[x, y]) > 40]
+        self.assertTrue(rows)
+        self.assertLessEqual(min(rows) - top, 24, "wasted black gap above the avatar")
+
+
 if __name__ == "__main__":
     unittest.main()
