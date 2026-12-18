@@ -557,7 +557,17 @@
    "mode": "mixed",
    "what": "Lists devices Ragnar has found on your network, using both passive listening (mDNS, DHCP) and optional active scans.",
    "when": "Use it to see what is connected and find unknown devices.",
-   "doc": "scanning-and-attacks"
+   "doc": "scanning-and-attacks",
+   "details": [
+    {
+     "label": "Host Status Detection",
+     "text": "Every known host is ARP-probed every 2 seconds while this page is open. A host turns Offline (red dot) within about 10 seconds of going silent, and Online again within seconds of answering. Dashboard target counts still follow the slower Max Failed Pings rule."
+    },
+    {
+     "label": "Without live presence",
+     "text": "ARP scans run every 60 seconds. A host shows as offline (red dot) after the configured number of consecutive failed pings (default 15, about 15 minutes). Change Max Failed Pings Before Offline in Config."
+    }
+   ]
   },
   {
    "id": "ip-range",

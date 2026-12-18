@@ -16765,6 +16765,8 @@ async function runThreatSweep() {
     btn.innerHTML = `<svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>Scanning airspace…</span>`;
 
     panel.classList.remove('hidden');
+    const sweepDrawer = document.getElementById('threat-sweep-drawer');
+    if (sweepDrawer) sweepDrawer.open = true;
     panel.className = 'mb-4 rounded-lg border border-slate-700 bg-slate-900/50 p-4';
     panel.innerHTML = `<div class="flex items-center space-x-2 text-gray-300 text-sm"><svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>Scanning WiFi airspace for rogue APs, evil twins, and suspicious devices… (~10s)</span></div>`;
 
@@ -17580,6 +17582,30 @@ async function loadVulnerabilityIntel() {
     }
 }
 
+// Friendly local/relative time for scan timestamps like "2026-12-18T16:57:20".
+// Keeps the raw value in the title attribute.
+function formatFriendlyScanDate(raw) {
+    if (raw == null || raw === '') return '';
+    const rawStr = String(raw);
+    const esc = rawStr.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    let d = new Date(rawStr);
+    if (isNaN(d.getTime()) && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(rawStr)) d = new Date(rawStr.replace(' ', 'T'));
+    if (isNaN(d.getTime())) return '<span class="text-xs text-gray-500" title="' + esc + '">' + esc + '</span>';
+    const diffMs = Date.now() - d.getTime();
+    const mins = Math.round(diffMs / 60000);
+    let text;
+    if (diffMs >= 0 && mins < 1) text = 'just now';
+    else if (diffMs >= 0 && mins < 60) text = mins + 'm ago';
+    else if (diffMs >= 0 && mins < 24 * 60) text = Math.floor(mins / 60) + 'h ago';
+    else {
+        const sameYear = d.getFullYear() === new Date().getFullYear();
+        const opts = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+        if (!sameYear) opts.year = 'numeric';
+        text = d.toLocaleString(undefined, opts);
+    }
+    return '<span class="text-xs text-gray-500" title="' + esc + '">' + text + '</span>';
+}
+
 function displayVulnerabilityIntel(scans) {
     const container = document.getElementById('vulnerability-intel-container');
     
@@ -17617,7 +17643,7 @@ function displayVulnerabilityIntel(scans) {
                     <div class="flex items-center space-x-4">
                         ${scan.download_url ? `
                             <a href="${scan.download_url}" target="_blank" rel="noopener noreferrer"
-                               class="text-xs px-3 py-1 rounded-full bg-cyan-900/60 text-cyan-200 border border-cyan-500/40 hover:bg-cyan-800/80 transition">
+                               class="text-xs px-3 py-1 rounded-full bg-Ragnar-600 hover:bg-Ragnar-700 text-white font-semibold transition">
                                 ${scan.scan_type === 'lynis' ? 'Download full report' : 'View full report'}
                             </a>
                         ` : ''}
@@ -17627,9 +17653,9 @@ function displayVulnerabilityIntel(scans) {
                                 View audit log
                             </a>
                         ` : ''}
-                        <span class="text-sm text-cyan-400">📡 ${serviceCount} services</span>
-                        ${scriptCount > 0 ? `<span class="text-sm text-purple-400">📜 ${scriptCount} scripts</span>` : ''}
-                        <span class="text-xs text-gray-500">${scan.scan_date}</span>
+                        <span class="text-sm text-cyan-400">${serviceCount} ${serviceCount === 1 ? 'service' : 'services'}</span>
+                        ${scriptCount > 0 ? `<span class="text-sm text-purple-400">${scriptCount} ${scriptCount === 1 ? 'script' : 'scripts'}</span>` : ''}
+                        ${formatFriendlyScanDate(scan.scan_date)}
                         <svg id="vuln-chevron-${scan.ip.replace(/\./g, '-')}" class="w-5 h-5 text-gray-400 transform transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                         </svg>
@@ -20522,6 +20548,42 @@ function markSharedSeen(peerCount) {
     _applyFilesFlag();
 }
 
+
+// Inline two-step confirmation for the Config > Power & Danger Zone buttons.
+// First click arms the button ("Click again to confirm", auto-resets after 5 s);
+// the second click runs the existing handler. The handler's own confirm() dialog
+// is skipped only for that confirmed second click, so other callers keep it.
+let _dangerInlineConfirmed = false;
+const _dangerArmTimers = new WeakMap();
+function resetDangerButton(btn) {
+    if (!btn) return;
+    const t = _dangerArmTimers.get(btn);
+    if (t) clearTimeout(t);
+    _dangerArmTimers.delete(btn);
+    if (btn.dataset.armed === '1') {
+        btn.dataset.armed = '0';
+        btn.classList.remove('is-armed');
+        if (btn.dataset.origHtml != null) btn.innerHTML = btn.dataset.origHtml;
+    }
+}
+function confirmDangerClick(btn, fnName) {
+    if (!btn) return;
+    if (btn.dataset.armed === '1') {
+        resetDangerButton(btn);
+        const fn = window[fnName];
+        if (typeof fn !== 'function') return;
+        _dangerInlineConfirmed = true;
+        try { return fn(); } finally { _dangerInlineConfirmed = false; }
+    }
+    document.querySelectorAll('.btn-danger-outline[data-armed="1"]').forEach(resetDangerButton);
+    if (btn.dataset.origHtml == null) btn.dataset.origHtml = btn.innerHTML;
+    btn.dataset.armed = '1';
+    btn.classList.add('is-armed');
+    btn.innerHTML = '<span aria-live="polite">Click again to confirm</span>';
+    _dangerArmTimers.set(btn, setTimeout(() => resetDangerButton(btn), 5000));
+}
+window.confirmDangerClick = confirmDangerClick;
+
 async function restartService() {
     if (!confirm('This will restart the Ragnar service. The web interface may be temporarily unavailable. Continue?')) {
         return;
@@ -20982,7 +21044,7 @@ function meshMaybeLoadOsUpdates(meshData) {
 }
 
 async function rebootSystem() {
-    if (!confirm('This will reboot the entire system. The device will be offline for several minutes. Continue?')) {
+    if (!_dangerInlineConfirmed && !confirm('This will reboot the entire system. The device will be offline for several minutes. Continue?')) {
         return;
     }
     
@@ -21008,7 +21070,7 @@ async function rebootSystem() {
 }
 
 async function shutdownSystem() {
-    if (!confirm('⚠️ This will SHUT DOWN the system completely.\n\nYou will need physical access to power the device back on.\n\nContinue?')) {
+    if (!_dangerInlineConfirmed && !confirm('⚠️ This will SHUT DOWN the system completely.\n\nYou will need physical access to power the device back on.\n\nContinue?')) {
         return;
     }
     
@@ -21040,7 +21102,7 @@ async function shutdownSystem() {
 // ============================================================================
 
 async function resetVulnerabilities() {
-    if (!confirm('⚠️ Reset All Vulnerabilities?\n\nThis will permanently delete:\n• All discovered vulnerabilities\n• Vulnerability scan results\n• Network intelligence vulnerability data\n\nThis action cannot be undone. Continue?')) {
+    if (!_dangerInlineConfirmed && !confirm('⚠️ Reset All Vulnerabilities?\n\nThis will permanently delete:\n• All discovered vulnerabilities\n• Vulnerability scan results\n• Network intelligence vulnerability data\n\nThis action cannot be undone. Continue?')) {
         return;
     }
     
@@ -21054,7 +21116,7 @@ async function resetVulnerabilities() {
             
             // Update vulnerability count display
             updateElement('vuln-count', '0');
-            updateElement('config-vuln-count', '0');
+            updateElement('config-vuln-count', '0 stored');
             updateElement('vulnerability-count', '0');
             
             // Refresh current tab if we're on network or discovered tabs
@@ -21074,7 +21136,7 @@ async function resetVulnerabilities() {
 }
 
 async function resetThreatIntelligence() {
-    if (!confirm('⚠️ Reset Threat Intelligence?\n\nThis will permanently delete:\n• All threat intelligence findings\n• Enriched threat data\n• Threat cache\n\nThis action cannot be undone. Continue?')) {
+    if (!_dangerInlineConfirmed && !confirm('⚠️ Reset Threat Intelligence?\n\nThis will permanently delete:\n• All threat intelligence findings\n• Enriched threat data\n• Threat cache\n\nThis action cannot be undone. Continue?')) {
         return;
     }
     
@@ -21108,7 +21170,7 @@ async function updateVulnerabilityCount() {
         const stats = await fetchAPI('/api/stats');
         const count = stats.vulnerability_count || 0;
         updateElement('vuln-count', count.toString());
-        updateElement('config-vuln-count', count.toString());
+        updateElement('config-vuln-count', `${count} stored`);
     } catch (error) {
         console.error('Error updating vulnerability count:', error);
         updateElement('vuln-count', '?');
@@ -27584,14 +27646,25 @@ function displayNetworkTable(data) {
     cleanupOldDeepScanStates();
 }
 
+function setDiscoveredCardEmpty(cardId, empty) {
+    const card = document.getElementById(cardId);
+    if (!card) return;
+    card.classList.toggle('disc-card-empty', !!empty);
+    const note = card.querySelector('.disc-empty-note');
+    if (note) note.classList.toggle('hidden', !empty);
+}
+
 function displayCredentialsTable(data) {
     const container = document.getElementById('credentials-table');
     if (!container) return;
     
-    if (!data || Object.keys(data).length === 0) {
+    const credTotal = data ? Object.values(data).reduce((n, c) => n + (Array.isArray(c) ? c.length : 0), 0) : 0;
+    if (!data || Object.keys(data).length === 0 || credTotal === 0) {
         container.innerHTML = '<p class="text-gray-400">No credentials discovered yet</p>';
+        setDiscoveredCardEmpty('disc-credentials-card', true);
         return;
     }
+    setDiscoveredCardEmpty('disc-credentials-card', false);
     
     let html = '<div class="space-y-6">';
     
@@ -27635,6 +27708,7 @@ function displayCredentialsTable(data) {
     
     if (html === '<div class="space-y-6"></div>') {
         container.innerHTML = '<p class="text-gray-400">No credentials discovered yet</p>';
+        setDiscoveredCardEmpty('disc-credentials-card', true);
     } else {
         container.innerHTML = html;
     }
@@ -27646,8 +27720,10 @@ function displayLootTable(data) {
     
     if (!data || data.length === 0) {
         container.innerHTML = '<p class="text-gray-400">No loot data available</p>';
+        setDiscoveredCardEmpty('disc-loot-card', true);
         return;
     }
+    setDiscoveredCardEmpty('disc-loot-card', false);
     
     const previewCount = 6;
     const hasMoreItems = data.length > previewCount;
@@ -33629,15 +33705,108 @@ function toggleSuppressedVulns(hostId) {
 }
 
 // Display grouped vulnerabilities by host
+let threatIntelLastData = null;
+let threatIntelSeverityFilter = null;
+let threatIntelTextFilter = '';
+let threatIntelShowSuppressed = false;
+let threatIntelRerender = false;
+
+function toggleThreatIntelSeverity(sev) {
+    threatIntelSeverityFilter = (threatIntelSeverityFilter === sev) ? null : sev;
+    rerenderThreatIntel();
+}
+function setThreatIntelTextFilter(value) {
+    threatIntelTextFilter = String(value || '').trim().toLowerCase();
+    rerenderThreatIntel();
+}
+function toggleThreatIntelSuppressedAll() {
+    threatIntelShowSuppressed = !threatIntelShowSuppressed;
+    rerenderThreatIntel();
+}
+function rerenderThreatIntel() {
+    if (!threatIntelLastData) return;
+    threatIntelRerender = true;
+    try { displayGroupedVulnerabilities(threatIntelLastData); } finally { threatIntelRerender = false; }
+}
+window.toggleThreatIntelSeverity = toggleThreatIntelSeverity;
+window.setThreatIntelTextFilter = setThreatIntelTextFilter;
+window.toggleThreatIntelSuppressedAll = toggleThreatIntelSuppressedAll;
+
+function threatIntelVulnMatchesText(v, host, q) {
+    const hay = [host.ip, host.hostname, v.service, v.port, v.vulnerability, v.cve]
+        .map(x => String(x == null ? '' : x).toLowerCase()).join(' ');
+    return hay.includes(q);
+}
+
+// Build the filtered host list used for rendering; summary cards keep full totals.
+function buildThreatIntelView(src) {
+    const sev = threatIntelSeverityFilter;
+    const q = threatIntelTextFilter;
+    const showSup = threatIntelShowSuppressed;
+    const hosts = [];
+    (src.grouped_vulnerabilities || []).forEach(h => {
+        const all = Array.isArray(h.vulnerabilities) ? h.vulnerabilities : [];
+        const pool = showSup ? all.map(v => v.suppressed ? Object.assign({}, v, { suppressed: false, was_suppressed: true }) : v) : all;
+        let kept = pool;
+        const hostText = [h.ip, h.hostname].map(x => String(x == null ? '' : x).toLowerCase()).join(' ') + ' ' +
+            (h.affected_services || []).join(' ').toLowerCase() + ' ' + (h.affected_ports || []).join(' ');
+        if (q && !hostText.includes(q)) kept = kept.filter(v => threatIntelVulnMatchesText(v, h, q));
+        if (sev) kept = kept.filter(v => String(v.severity || '').toLowerCase() === sev);
+        const visible = kept.filter(v => !v.suppressed);
+        if ((sev || q) && visible.length === 0) return;
+        if (!(sev || q || showSup)) { hosts.push(h); return; }
+        const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+        visible.forEach(v => { const k = String(v.severity || '').toLowerCase(); if (k in counts) counts[k]++; });
+        const ports = new Set(), services = new Set();
+        visible.forEach(v => { if (v.port != null && v.port !== '') ports.add(v.port); if (v.service) services.add(v.service); });
+        const suppressedKept = kept.filter(v => v.suppressed);
+        hosts.push(Object.assign({}, h, {
+            vulnerabilities: kept,
+            severity_counts: counts,
+            total_vulnerabilities: visible.length,
+            suppressed_count: showSup ? 0 : ((sev || q) ? suppressedKept.length : (h.suppressed_count || 0)),
+            affected_ports: Array.from(ports),
+            affected_services: Array.from(services),
+        }));
+    });
+    return hosts;
+}
+
+function updateThreatIntelSeverityCards(src) {
+    const totals = { critical: 0, high: 0, medium: 0, low: 0 };
+    (src.grouped_vulnerabilities || []).forEach(h => {
+        (h.vulnerabilities || []).forEach(v => {
+            if (v.suppressed && !threatIntelShowSuppressed) return;
+            const k = String(v.severity || '').toLowerCase();
+            if (k in totals) totals[k]++;
+        });
+    });
+    Object.keys(totals).forEach(k => {
+        const el = document.getElementById('ti-sev-' + k);
+        if (el) el.textContent = totals[k];
+    });
+    document.querySelectorAll('.ti-sev-card').forEach(btn => {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-sev') === threatIntelSeverityFilter ? 'true' : 'false');
+    });
+}
+
 function displayGroupedVulnerabilities(data) {
     const container = document.getElementById('grouped-vulnerabilities-container');
+    if (!container) return;
+    if (!threatIntelRerender) threatIntelLastData = data || {};
+    data = threatIntelLastData || {};
+    updateThreatIntelSeverityCards(data);
     
     // Update summary cards
     const threatIntelVulnerableHosts = document.getElementById('threat-intel-vulnerable-hosts-count');
     if (threatIntelVulnerableHosts) {
         threatIntelVulnerableHosts.textContent = data.total_hosts || 0;
     }
-    document.getElementById('total-vulnerabilities-count').textContent = data.total_vulnerabilities || 0;
+    const totalVulnEl = document.getElementById('total-vulnerabilities-count');
+    if (totalVulnEl) totalVulnEl.textContent = data.total_vulnerabilities || 0;
+    const fullHosts = data.grouped_vulnerabilities || [];
+    const viewHosts = buildThreatIntelView(data);
+    const filterActive = !!(threatIntelSeverityFilter || threatIntelTextFilter);
     
     // Calculate severity totals
     let criticalTotal = 0, highTotal = 0;
@@ -33650,7 +33819,7 @@ function displayGroupedVulnerabilities(data) {
     document.getElementById('critical-vuln-count').textContent = criticalTotal;
     document.getElementById('high-vuln-count').textContent = highTotal;
     
-    if (!data.grouped_vulnerabilities || data.grouped_vulnerabilities.length === 0) {
+    if (!fullHosts.length) {
         const emptyMessages = {
             open:     { title: 'No Open Vulnerabilities',      sub: 'No unresolved vulnerabilities match the current filter.' },
             resolved: { title: 'No Resolved Vulnerabilities',  sub: 'None of the discovered vulnerabilities have been marked as resolved yet.' },
@@ -33673,16 +33842,18 @@ function displayGroupedVulnerabilities(data) {
     let html = '';
     const totalSuppressed = data.total_suppressed || 0;
     if (totalSuppressed > 0) {
-        html += `
-            <div class="glass rounded-lg p-4 text-sm text-slate-300" style="border-left:3px solid #22c55e">
-                <span class="font-semibold" style="color:#86efac">${totalSuppressed} finding${totalSuppressed === 1 ? '' : 's'} hidden</span>
-                — already fixed by the distro, not affecting its package, or exploit references that name no CVE.
-                They are tagged, not deleted: open a host's details to review them.
-            </div>
-        `;
+        const n = totalSuppressed;
+        const plural = n === 1 ? '' : 's';
+        html += '<div class="glass rounded-lg p-4 text-sm text-slate-300 flex flex-wrap items-center gap-y-2" style="border-left:3px solid #22c55e">' +
+            (threatIntelShowSuppressed
+                ? '<span><span class="font-semibold" style="color:#86efac">Showing ' + n + ' suppressed finding' + plural + '</span> &mdash; already fixed by the distro, not affecting its package, or exploit references that name no CVE. They are listed with each host\'s findings.</span>' +
+                  '<button type="button" class="ti-suppressed-toggle" onclick="toggleThreatIntelSuppressedAll()" aria-pressed="true">Hide suppressed (' + n + ')</button>'
+                : '<span><span class="font-semibold" style="color:#86efac">' + n + ' finding' + plural + ' hidden</span> &mdash; already fixed by the distro, not affecting its package, or exploit references that name no CVE. They are tagged, not deleted: open a host\'s details to review them.</span>' +
+                  '<button type="button" class="ti-suppressed-toggle" onclick="toggleThreatIntelSuppressedAll()" aria-pressed="false">Show suppressed (' + n + ')</button>') +
+            '</div>';
     }
-    data.grouped_vulnerabilities.forEach((hostData, index) => {
-        const severityCounts = hostData.severity_counts;
+    viewHosts.forEach((hostData, index) => {
+        const severityCounts = hostData.severity_counts || {};
         const vulnCount = hostData.total_vulnerabilities;
         const suppressedCount = hostData.suppressed_count || 0;
         const visibleVulns = hostData.vulnerabilities.filter(v => !v.suppressed);
@@ -33723,7 +33894,7 @@ function displayGroupedVulnerabilities(data) {
                         </div>
                     </div>
                     <button onclick="toggleHostDetails('host-${index}')" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
-                        <span id="host-${index}-toggle">Show Details</span>
+                        <span id="host-${index}-toggle">${filterActive || threatIntelShowSuppressed ? 'Hide Details' : 'Show Details'}</span>
                     </button>
                 </div>
                 
@@ -33761,7 +33932,7 @@ function displayGroupedVulnerabilities(data) {
                 </div>
                 
                 <!-- Detailed Vulnerabilities (Initially Hidden) -->
-                <div id="host-${index}-details" class="hidden mt-4">
+                <div id="host-${index}-details" class="${filterActive || threatIntelShowSuppressed ? '' : 'hidden'} mt-4">
                     <div class="border-t border-slate-700 pt-4">
                         <h4 class="text-lg font-semibold mb-3 text-white">${suppressedCount > 0 ? 'Open Findings' : 'All Vulnerabilities'} (${vulnCount})</h4>
                         <div class="space-y-2 max-h-96 overflow-y-auto scrollbar-thin">
@@ -45655,6 +45826,9 @@ if (typeof window !== 'undefined') {
             '<button type="button" class="text-slate-400 hover:text-white px-1" data-rgw-pop-close aria-label="Close help">✕</button></div>' +
             '<p class="rgw-pop-text mb-1.5"><span class="rgw-pop-label">What it does:</span> ' + esc(f.what) + '</p>' +
             '<p class="rgw-pop-text mb-2"><span class="rgw-pop-label">When to use it:</span> ' + esc(f.when) + '</p>' +
+            (Array.isArray(f.details) ? f.details.map((d) => '<p class="rgw-pop-text mb-2">' +
+                (d && d.label ? '<span class="rgw-pop-label">' + esc(d.label) + ':</span> ' : '') +
+                esc(d && d.text != null ? d.text : d) + '</p>').join('') : '') +
             (f.doc ? '<button type="button" class="rgw-link text-sm font-semibold" data-rgw-open-doc="' + esc(f.doc) + '">Open full guide →</button>' : '');
         pop.classList.remove('hidden');
         if (window.innerWidth < 640) $('rgw-pop-backdrop').classList.remove('hidden');

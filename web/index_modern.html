@@ -778,6 +778,57 @@
     <link rel="stylesheet" href="/web/vendor/leaflet/markercluster/MarkerCluster.css"/>
     <link rel="stylesheet" href="/web/vendor/leaflet/markercluster/MarkerCluster.Default.css"/>
     <script src="/web/vendor/leaflet/markercluster/leaflet.markercluster.js"></script>
+    <style>
+        /* ---- Pass-3 cross-tab usability (Critiquito) ---- */
+        /* Network: slim expandable scan drawers */
+        .net-scan-drawer > summary { list-style: none; }
+        .net-scan-drawer > summary::-webkit-details-marker { display: none; }
+        .net-scan-summary { display: flex; align-items: center; gap: 12px; padding: 10px 16px; cursor: pointer; border-radius: 12px; min-height: 44px; }
+        .net-scan-summary:hover { background: rgba(30, 41, 59, 0.45); }
+        .net-scan-summary:focus-visible { outline: 2px solid #38bdf8; outline-offset: -2px; }
+        .net-scan-title { font-weight: 600; color: #f1f5f9; white-space: nowrap; }
+        .net-scan-hint { font-size: 12.5px; color: #94a3b8; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .net-scan-state { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 9999px; background: rgba(245, 158, 11, 0.15); color: #fcd34d; white-space: nowrap; }
+        .net-scan-chevron { width: 18px; height: 18px; color: #94a3b8; flex-shrink: 0; transition: transform 0.15s ease; }
+        .net-scan-drawer[open] > summary .net-scan-chevron { transform: rotate(180deg); }
+        .net-scan-drawer[open] > summary { border-bottom: 1px solid rgba(51, 65, 85, 0.7); border-radius: 12px 12px 0 0; }
+        .net-scan-body { padding: 16px; }
+        @media (max-width: 640px) { .net-scan-hint { display: none; } .net-scan-title { flex: 1; } }
+        .threat-scan-btn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.55); color: #fcd34d; }
+        .threat-scan-btn:hover { background: rgba(245, 158, 11, 0.24); color: #fde68a; }
+
+        /* Cross-tab: quiet ghost Refresh buttons */
+        button.refresh-btn { background: transparent !important; border: 1px solid #334155 !important; color: #cbd5e1 !important; box-shadow: none !important; }
+        button.refresh-btn:hover { background: #1e293b !important; color: #f1f5f9 !important; border-color: #475569 !important; }
+
+        /* Config: outline danger / warning buttons */
+        .btn-danger-outline { background: transparent; border: 1px solid rgba(244, 63, 94, 0.4); color: #fda4af; font-weight: 500; }
+        .btn-danger-outline:hover { background: rgba(244, 63, 94, 0.15); color: #fecdd3; }
+        .btn-danger-outline.is-armed { background: rgba(244, 63, 94, 0.22); border-color: #fb7185; color: #fff1f2; font-weight: 600; }
+        .btn-warn-outline { background: transparent; border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; font-weight: 500; }
+        .btn-warn-outline:hover { background: rgba(245, 158, 11, 0.15); color: #fde68a; }
+        .danger-zone-divider { margin-top: 8px; padding-top: 4px; }
+        .pill-experimental { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.35); }
+
+        /* Discovered: empty credential / loot cards collapse to one-line bars */
+        .disc-card-empty { padding: 12px 16px !important; justify-content: center; }
+        .disc-card-empty .disc-card-head { margin-bottom: 0 !important; justify-content: flex-start !important; gap: 10px; }
+        .disc-card-empty .disc-card-head h2 { font-size: 1rem; line-height: 1.5rem; }
+        .disc-card-empty .disc-card-head .refresh-btn { display: none; }
+        .disc-card-empty #credentials-table, .disc-card-empty #loot-table { display: none; }
+        .disc-empty-note { font-size: 12px; color: #94a3b8; padding: 1px 8px; border-radius: 9999px; border: 1px solid #334155; white-space: nowrap; }
+        .disc-empty-note.hidden { display: none; }
+
+        /* Threat Intel: clickable severity KPI filters */
+        .ti-sev-card { display: flex; align-items: baseline; gap: 8px; padding: 8px 14px; border-radius: 10px; border: 1px solid #334155; background: rgba(15, 23, 42, 0.55); cursor: pointer; text-align: left; transition: border-color 0.15s, background 0.15s, box-shadow 0.15s; }
+        .ti-sev-card:hover { border-color: #64748b; background: rgba(30, 41, 59, 0.7); }
+        .ti-sev-card:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+        .ti-sev-card[aria-pressed="true"] { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45); background: rgba(14, 165, 233, 0.12); }
+        .ti-sev-count { font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+        .ti-sev-label { font-size: 0.8rem; color: #cbd5e1; font-weight: 500; }
+        .ti-suppressed-toggle { margin-left: 10px; vertical-align: middle; padding: 3px 10px; border-radius: 8px; border: 1px solid rgba(34, 197, 94, 0.5); color: #86efac; font-size: 12.5px; font-weight: 600; background: rgba(34, 197, 94, 0.08); white-space: nowrap; }
+        .ti-suppressed-toggle:hover { background: rgba(34, 197, 94, 0.18); }
+    </style>
 </head>
 
 <body class="bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white min-h-screen">
@@ -1533,25 +1584,6 @@
                     </div>
                 </div>
 
-                <!-- Offline Detection Info Banner -->
-                <div class="mt-4 bg-blue-950/30 border border-blue-800/50 rounded-lg p-4">
-                    <div class="flex items-start space-x-3">
-                        <svg class="w-5 h-5 text-blue-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                        </svg>
-                        <div class="flex-1 text-sm">
-                            <p class="text-blue-200 font-semibold mb-1">Host Status Detection</p>
-                            <p id="network-status-live" class="text-blue-300/80 hidden">
-                                Every known host is ARP-probed every 2 seconds while this page is open. A host turns Offline (🔴 red dot) within about 10 seconds of going silent, and Online again within seconds of answering. Dashboard target counts still follow the slower Max Failed Pings rule.
-                            </p>
-                            <p id="network-status-legacy" class="text-blue-300/80">
-                                ARP scans run every <strong>60 seconds</strong>. A host shows as offline (🔴 red dot) after <strong id="network-status-failed-pings">15</strong> consecutive failed pings 
-                                (~<strong id="network-status-offline-time">15 minutes</strong>). Configure <em>Max Failed Pings Before Offline</em> in <a href="#" onclick="showTab('config'); return false;" class="text-blue-400 hover:text-blue-300 underline">Config</a>.
-                            </p>
-                        </div>
-                    </div>
-                </div>
-
                 <!-- Custom Deep Scan Control -->
                 <div class="mt-4 border-t border-slate-800 pt-4">
                     <div class="flex flex-col lg:flex-row lg:items-center lg:space-x-4 gap-3">
@@ -1567,7 +1599,7 @@
                                    placeholder="192.168.1.192"
                                    class="w-full bg-slate-900/70 border border-slate-700 focus:border-Ragnar-500 rounded px-3 py-2 text-sm" />
                             <button id="custom-deep-scan-btn"
-                                    class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap">
+                                    class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap">
                                 Scan
                             </button>
                         </div>
@@ -1576,10 +1608,16 @@
                 </div>
             </div>
 
-            <!-- IP Range Scan (Host Discovery) Card -->
-            <div class="glass rounded-xl p-4 sm:p-6 mb-6">
+            <!-- IP Range Scan (Host Discovery) Card: collapsed by default so Discovered Hosts sits above the fold -->
+            <details class="net-scan-drawer glass rounded-xl mb-3" id="range-scan-drawer">
+                <summary class="net-scan-summary">
+                    <span class="net-scan-title">IP Range Scan</span>
+                    <span class="net-scan-hint">Sweep a whole range and list the live hosts (discovery only, no port scan)</span>
+                    <svg class="net-scan-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                </summary>
+                <div class="net-scan-body">
                 <div class="mb-4">
-                    <h2 class="text-lg sm:text-xl font-semibold mb-1">IP Range Scan</h2>
+                    <h2 class="sr-only">IP Range Scan</h2>
                     <p class="text-sm text-gray-400">Sweep a whole range and list the live hosts — like Angry IP Scanner or Advanced IP Scanner. Discovery only (no port scan); MAC &amp; vendor show for hosts on your local segment.</p>
                 </div>
 
@@ -1626,10 +1664,19 @@
                         <tbody id="range-scan-results"></tbody>
                     </table>
                 </div>
-            </div>
+                </div>
+            </details>
 
-            <!-- External Threat Detection Card -->
-            <div class="glass rounded-xl p-4 sm:p-6 mb-6">
+
+            <!-- External Threat Detection Card: collapsed by default -->
+            <details class="net-scan-drawer glass rounded-xl mb-4" id="threat-sweep-drawer">
+                <summary class="net-scan-summary">
+                    <span class="net-scan-title">External Threat Detection</span>
+                    <span class="net-scan-hint">Scan WiFi airspace for rogue APs, evil twins, deauth attacks, and suspicious devices</span>
+                    <span id="threat-sweep-drawer-state" class="net-scan-state hidden"></span>
+                    <svg class="net-scan-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                </summary>
+                <div class="net-scan-body">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
                     <div class="min-w-0">
                         <h2 class="inline-flex items-center gap-2 text-lg sm:text-xl font-semibold mb-1">External Threat Detection<button type="button" class="rgw-help-btn" data-ragnar-help="external-threat" aria-label="Help: External Threat Detection" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
@@ -1646,9 +1693,9 @@
                         </label>
                         <button id="threat-sweep-btn"
                                 onclick="runThreatSweep()"
-                                class="bg-red-700 hover:bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap flex items-center space-x-2">
+                                class="threat-scan-btn px-4 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap flex items-center space-x-2">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"></path>
                             </svg>
                             <span>Scan Now</span>
                         </button>
@@ -1683,7 +1730,9 @@
                 <!-- Threat Sweep Results Panel (hidden by default) -->
                 <div id="threat-sweep-results" class="hidden rounded-lg border p-4">
                 </div>
-            </div>
+                </div>
+            </details>
+
 
             <!-- Network Hosts Table -->
             <div class="glass rounded-xl p-6">
@@ -5908,10 +5957,10 @@
 
             <div id="disc-sub-main" class="disc-subview">
             <!-- Top section: Credentials and Loot -->
-            <div class="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6">
-                <div class="glass rounded-xl p-6 h-full flex flex-col">
-                    <div class="flex items-center justify-between mb-6">
-                        <h2 class="text-2xl font-bold">Discovered Credentials</h2>
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6" id="disc-creds-loot-grid">
+                <div class="glass rounded-xl p-6 h-full flex flex-col" id="disc-credentials-card">
+                    <div class="flex items-center justify-between mb-6 disc-card-head">
+                        <h2 class="text-2xl font-bold">Discovered Credentials</h2><span class="disc-empty-note hidden">None yet</span>
                         <button onclick="refreshCurrentTab()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
                             <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
@@ -5923,9 +5972,9 @@
                         <p class="text-gray-400">Loading credentials...</p>
                     </div>
                 </div>
-                <div class="glass rounded-xl p-6 h-full flex flex-col">
-                    <div class="flex items-center justify-between mb-6">
-                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Stolen Data<button type="button" class="rgw-help-btn" data-ragnar-help="stolen-data" aria-label="Help: Collected Files (Loot)" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
+                <div class="glass rounded-xl p-6 h-full flex flex-col" id="disc-loot-card">
+                    <div class="flex items-center justify-between mb-6 disc-card-head">
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Stolen Data<button type="button" class="rgw-help-btn" data-ragnar-help="stolen-data" aria-label="Help: Collected Files (Loot)" aria-expanded="false" aria-controls="rgw-pop">?</button></h2><span class="disc-empty-note hidden">None yet</span>
                         <button onclick="refreshCurrentTab()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
                             <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
@@ -5976,7 +6025,7 @@
             <div class="glass rounded-xl p-6 mb-6">
                 <div class="flex items-center justify-between mb-6">
                     <div>
-                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold mb-2">🔍 Service Intelligence<button type="button" class="rgw-help-btn" data-ragnar-help="service-intel" aria-label="Help: Service Intelligence" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold mb-2">Service Intelligence<button type="button" class="rgw-help-btn" data-ragnar-help="service-intel" aria-label="Help: Service Intelligence" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">Interesting reconnaissance data from service scans (MQTT topics, banners, etc.)</p>
                     </div>
                     <button onclick="refreshVulnerabilityIntel()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
@@ -6038,7 +6087,7 @@
                         <button onclick="filterAttackLogs('timeout')" class="attack-filter-btn bg-yellow-600 hover:bg-yellow-700 text-white px-3 py-2 rounded-lg transition-colors text-sm" data-filter="timeout">
                             ⏱ Timeout
                         </button>
-                        <button onclick="refreshAttackLogs()" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-3 py-2 rounded-lg transition-colors text-sm">
+                        <button onclick="refreshAttackLogs()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-3 py-2 rounded-lg transition-colors text-sm">
                             <svg class="w-4 h-4 inline mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
                             </svg>
@@ -6308,7 +6357,7 @@
             <div id="ti-sub-vulns">
             <div class="mb-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                 <div>
-                    <h1 class="text-3xl font-bold text-white mb-2">🛡️ Vulnerabilities by Host</h1>
+                    <h1 class="text-3xl font-bold text-white mb-2">Vulnerabilities by Host</h1>
                     <p class="text-slate-400">Grouped vulnerability analysis showing threats organized by IP address</p>
                 </div>
                 <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
@@ -6323,7 +6372,7 @@
                             All
                         </button>
                     </div>
-                    <button onclick="refreshThreatIntel()" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
+                    <button onclick="refreshThreatIntel()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
                         <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
                         </svg>
@@ -6388,6 +6437,31 @@
                             </svg>
                         </div>
                     </div>
+                </div>
+            </div>
+
+            <!-- Severity filter + search -->
+            <div class="flex flex-col lg:flex-row lg:items-center gap-3 mb-5" id="ti-filter-bar">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-1" role="group" aria-label="Filter by severity">
+                    <button type="button" class="ti-sev-card" data-sev="critical" onclick="toggleThreatIntelSeverity('critical')" aria-pressed="false" title="Show only hosts with critical findings">
+                        <span class="ti-sev-count text-red-400" id="ti-sev-critical">0</span><span class="ti-sev-label">Critical</span>
+                    </button>
+                    <button type="button" class="ti-sev-card" data-sev="high" onclick="toggleThreatIntelSeverity('high')" aria-pressed="false" title="Show only hosts with high findings">
+                        <span class="ti-sev-count text-orange-400" id="ti-sev-high">0</span><span class="ti-sev-label">High</span>
+                    </button>
+                    <button type="button" class="ti-sev-card" data-sev="medium" onclick="toggleThreatIntelSeverity('medium')" aria-pressed="false" title="Show only hosts with medium findings">
+                        <span class="ti-sev-count text-yellow-400" id="ti-sev-medium">0</span><span class="ti-sev-label">Medium</span>
+                    </button>
+                    <button type="button" class="ti-sev-card" data-sev="low" onclick="toggleThreatIntelSeverity('low')" aria-pressed="false" title="Show only hosts with low findings">
+                        <span class="ti-sev-count text-blue-400" id="ti-sev-low">0</span><span class="ti-sev-label">Low</span>
+                    </button>
+                </div>
+                <div class="relative lg:w-80">
+                    <svg class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" style="position:absolute;left:12px;top:50%;transform:translateY(-50%)" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                    <label for="ti-text-filter" class="sr-only">Filter findings</label>
+                    <input id="ti-text-filter" type="search" autocomplete="off" placeholder="Filter by IP, service, or port..."
+                           oninput="setThreatIntelTextFilter(this.value)"
+                           class="w-full bg-slate-900/70 border border-slate-700 focus:border-Ragnar-500 rounded-lg py-2 pr-3 text-sm text-slate-200" style="padding-left:2.25rem" />
                 </div>
             </div>
 
@@ -8678,68 +8752,10 @@
                             </details>
                         </div>
 
-                        <!-- Service Control Card -->
-                        <div class="glass rounded-lg p-4">
-                            <div class="flex items-center justify-between mb-3">
-                                <h4 class="font-medium">Service Control</h4>
-                                <span id="service-status" class="text-sm px-2 py-1 rounded bg-green-700 text-green-300">Running</span>
-                            </div>
-                            <div class="text-sm text-gray-400 mb-3">
-                                Manage the Ragnar system service
-                            </div>
-                            <button onclick="restartService()" 
-                                    class="w-full bg-orange-600 hover:bg-orange-700 text-white py-2 px-4 rounded transition-colors mb-2">
-                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-                                </svg>
-                                Restart Service
-                            </button>
-                            <button onclick="rebootSystem()" 
-                                    class="w-full bg-red-600 hover:bg-red-700 text-white py-2 px-4 rounded transition-colors mb-2">
-                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-                                </svg>
-                                Reboot System
-                            </button>
-                            <button onclick="shutdownSystem()" 
-                                    class="w-full bg-red-900 hover:bg-red-950 text-white py-2 px-4 rounded transition-colors">
-                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 5.636a9 9 0 010 12.728M5.636 5.636a9 9 0 000 12.728M12 3v9"></path>
-                                </svg>
-                                Shutdown System
-                            </button>
-                        </div>
-                        
-                        <!-- Data Management Card -->
-                        <div class="glass rounded-lg p-4">
-                            <div class="flex items-center justify-between mb-3">
-                                <h4 class="inline-flex items-center gap-2 font-medium">Data Management<button type="button" class="rgw-help-btn" data-ragnar-help="data-management" aria-label="Help: Data Management" aria-expanded="false" aria-controls="rgw-pop">?</button></h4>
-                                <span id="config-vuln-count" class="text-sm px-2 py-1 rounded bg-gray-700 text-gray-300">Loading...</span>
-                            </div>
-                            <div class="text-sm text-gray-400 mb-3">
-                                Reset vulnerability and intelligence data
-                            </div>
-                            <button onclick="resetVulnerabilities()" 
-                                    class="w-full bg-red-600 hover:bg-red-700 text-white py-2 px-4 rounded transition-colors mb-2">
-                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
-                                </svg>
-                                Reset Vulnerabilities
-                            </button>
-                            <button onclick="resetThreatIntelligence()" 
-                                    class="w-full bg-orange-600 hover:bg-orange-700 text-white py-2 px-4 rounded transition-colors">
-                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
-                                </svg>
-                                Reset Threat Intel
-                            </button>
-                        </div>
-                        
                         <!-- Fleet Config Card (export / import settings) -->
                         <div class="glass rounded-lg p-4">
                             <div class="flex items-center justify-between mb-3">
                                 <h4 class="inline-flex items-center gap-2 font-medium">Fleet Config<button type="button" class="rgw-help-btn" data-ragnar-help="fleet-config" aria-label="Help: Fleet Config" aria-expanded="false" aria-controls="rgw-pop">?</button></h4>
-                                <span class="text-sm px-2 py-1 rounded bg-gray-700 text-gray-300">Deploy</span>
                             </div>
                             <div class="text-sm text-gray-400 mb-3">
                                 Export this unit's settings to a file, then import it on other Ragnars so the same switches and options are turned on across the fleet.
@@ -8771,14 +8787,14 @@
                         <!-- Pwnagotchi Toggle Card -->
                         <div class="glass rounded-lg p-4">
                             <div class="flex items-center justify-between mb-3">
-                                <h4 class="font-medium">Pwnagotchi Features</h4>
+                                <div class="min-w-0 mr-2"><h4 class="font-medium">Pwnagotchi Features</h4><span class="inline-block mt-1 text-[11px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full pill-experimental whitespace-nowrap">Experimental</span></div>
                                 <label id="pwn-toggle-wrapper" class="relative inline-flex items-center cursor-pointer">
                                     <input type="checkbox" id="pwnagotchi-enabled" class="sr-only peer" onchange="togglePwnagotchiVisibility()">
                                     <div class="w-11 h-6 bg-gray-700 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600 peer-disabled:bg-gray-600 peer-disabled:after:bg-gray-300 peer-disabled:opacity-60"></div>
                                 </label>
                             </div>
                             <div class="text-sm text-gray-400 mb-3">
-                                Experimental!: Enable Pwnagotchi integration and display settings
+                                Enable Pwnagotchi integration and display settings
                             </div>
                             <div class="text-xs text-gray-500">
                                 Toggle to show/hide Pwnagotchi Bridge configuration options below
@@ -8961,6 +8977,72 @@
 
                         <!-- Wardriving on Boot Card -->
                         <!-- MOVED to Wardriving section below -->
+
+                        <!-- Power & Danger Zone divider -->
+                        <div class="col-span-full danger-zone-divider" id="power-danger-zone">
+                            <div class="flex items-center gap-3">
+                                <span class="text-sm font-semibold uppercase tracking-wider text-rose-300/90">Power &amp; Danger Zone</span>
+                                <span class="flex-1 border-t border-rose-500/30" style="border-top:1px solid rgba(244,63,94,0.3)"></span>
+                            </div>
+                            <p class="text-xs text-gray-500 mt-1">Restart, reboot, shut down, or wipe stored findings. Destructive actions ask for a second click to confirm.</p>
+                        </div>
+
+                        <!-- Service Control Card -->
+                        <div class="glass rounded-lg p-4">
+                            <div class="flex items-center justify-between mb-3">
+                                <h4 class="font-medium">Service Control</h4>
+                                <span id="service-status" class="text-sm px-2 py-1 rounded bg-green-700 text-green-300">Running</span>
+                            </div>
+                            <div class="text-sm text-gray-400 mb-3">
+                                Manage the Ragnar system service
+                            </div>
+                            <button onclick="restartService()" 
+                                    class="w-full btn-warn-outline py-2 px-4 rounded transition-colors mb-2">
+                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                                </svg>
+                                Restart Service
+                            </button>
+                            <button onclick="confirmDangerClick(this, 'rebootSystem')" data-danger-label="Reboot System"
+                                    class="w-full btn-danger-outline py-2 px-4 rounded transition-colors mb-2">
+                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                                </svg>
+                                Reboot System
+                            </button>
+                            <button onclick="confirmDangerClick(this, 'shutdownSystem')" data-danger-label="Shutdown System"
+                                    class="w-full btn-danger-outline py-2 px-4 rounded transition-colors">
+                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 5.636a9 9 0 010 12.728M5.636 5.636a9 9 0 000 12.728M12 3v9"></path>
+                                </svg>
+                                Shutdown System
+                            </button>
+                        </div>
+                        
+                        <!-- Data Management Card -->
+                        <div class="glass rounded-lg p-4">
+                            <div class="flex items-center justify-between mb-3">
+                                <h4 class="inline-flex items-center gap-2 font-medium">Data Management<button type="button" class="rgw-help-btn" data-ragnar-help="data-management" aria-label="Help: Data Management" aria-expanded="false" aria-controls="rgw-pop">?</button></h4>
+                                <span id="config-vuln-count" class="text-xs px-2 py-1 rounded bg-gray-700 text-gray-300" title="Vulnerability records stored on this unit">Loading...</span>
+                            </div>
+                            <div class="text-sm text-gray-400 mb-3">
+                                Reset vulnerability and intelligence data
+                            </div>
+                            <button onclick="confirmDangerClick(this, 'resetVulnerabilities')" data-danger-label="Reset Vulnerabilities"
+                                    class="w-full btn-danger-outline py-2 px-4 rounded transition-colors mb-2">
+                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                                </svg>
+                                Reset Vulnerabilities
+                            </button>
+                            <button onclick="confirmDangerClick(this, 'resetThreatIntelligence')" data-danger-label="Reset Threat Intel"
+                                    class="w-full btn-danger-outline py-2 px-4 rounded transition-colors">
+                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+                                </svg>
+                                Reset Threat Intel
+                            </button>
+                        </div>
 
                     </div>
                 </div>
@@ -10365,7 +10447,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261218-ui-polish-v30"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261218-usability-v31"></script>
 
 
 
