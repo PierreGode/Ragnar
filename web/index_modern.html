@@ -5471,16 +5471,32 @@
                                 class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400">
                             <option value="">All categories</option>
                         </select>
-                        <button onclick="rubberDuckyLoadHak5(true)" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Refresh the Hak5 library">↺</button>
+                        <button id="rubber-ducky-hak5-refresh" onclick="rubberDuckyLoadHak5(true)" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Refresh the Hak5 library"><span class="inline-block">↺</span></button>
                     </div>
-                    <div id="rubber-ducky-hak5" class="space-y-2 max-h-64 overflow-y-auto text-xs">
+                    <div id="rubber-ducky-hak5-filters" class="flex flex-wrap items-center gap-1.5 mb-2" role="group" aria-label="Compatibility filter">
+                        <div class="inline-flex rounded border border-slate-700 overflow-hidden">
+                            <button type="button" data-hak5-compat="runnable" onclick="rubberDuckyHak5SetCompat('runnable')" aria-pressed="true"
+                                    class="text-[11px] px-2 py-0.5 bg-yellow-500 text-slate-900 font-semibold">Runnable (<span data-hak5-count="runnable">0</span>)</button>
+                            <button type="button" data-hak5-compat="all" onclick="rubberDuckyHak5SetCompat('all')" aria-pressed="false"
+                                    class="text-[11px] px-2 py-0.5 bg-slate-800 text-gray-300 hover:bg-slate-700 border-l border-slate-700">All (<span data-hak5-count="all">0</span>)</button>
+                            <button type="button" data-hak5-compat="unsupported" onclick="rubberDuckyHak5SetCompat('unsupported')" aria-pressed="false"
+                                    class="text-[11px] px-2 py-0.5 bg-slate-800 text-gray-300 hover:bg-slate-700 border-l border-slate-700">Unsupported (<span data-hak5-count="unsupported">0</span>)</button>
+                        </div>
+                        <button type="button" id="rubber-ducky-hak5-installed-toggle" onclick="rubberDuckyHak5ToggleInstalled()" aria-pressed="false"
+                                class="text-[11px] px-2 py-0.5 rounded-full border border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700"
+                                title="Only show payloads already copied into files/rubber-ducky/">Installed (<span data-hak5-count="installed">0</span>)</button>
+                    </div>
+                    <div id="rubber-ducky-hak5" class="space-y-2 max-h-96 overflow-y-auto text-xs">
                         <p class="text-gray-500">Loading…</p>
                     </div>
+                    <p id="rubber-ducky-hak5-status" class="hidden text-[11px] mt-2" role="status" aria-live="polite"></p>
                     <p class="text-[11px] text-gray-500 mt-2">
                         From the cloned <span class="text-gray-400">hak5/usbrubberducky-payloads</span> library. Install copies one payload into
                         <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code> as <code class="bg-slate-800 px-1 rounded">hak5_&lt;name&gt;.ducky</code>.
-                        Payloads badged <span class="text-amber-300">3.0</span> use DuckyScript 3.0 control flow that this executor does not implement yet,
-                        so they install but will not run.
+                        Ragnar runs the supported DuckyScript subset, including part of DuckyScript 3.0. Payloads badged
+                        <span class="text-amber-300">Unsupported</span> use control flow it does not implement (such as
+                        <code class="bg-slate-800 px-1 rounded">IF</code>, <code class="bg-slate-800 px-1 rounded">WHILE</code> or
+                        <code class="bg-slate-800 px-1 rounded">FUNCTION</code>), so they install but will not run.
                     </p>
                 </div>
 
@@ -10368,7 +10384,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261217-http-v24-drupal-jsonapi-lcd3"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261218-hak5-library-ui-v25"></script>
 
 
 

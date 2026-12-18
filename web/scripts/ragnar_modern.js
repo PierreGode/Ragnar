@@ -24785,7 +24785,102 @@ async function rubberDuckyInstallRagnar(name) {
 
 // Hak5 library cache, keyed by the unit it was fetched from: the list belongs
 // to whichever unit is selected in "Run on", so switching units must refetch.
-const hak5State = { unit: null, available: false, payloads: [], repo: '', compatible: 0, loading: false };
+// Hak5 library cache, keyed by the unit it was fetched from: the list belongs
+// to whichever unit is selected in "Run on", so switching units must refetch.
+// compatFilter: 'runnable' (default) | 'all' | 'unsupported'. installedOnly is a
+// separate toggle. installedScripts holds the file names currently in
+// files/rubber-ducky/ (filled by rubberDuckyRefreshScripts). confirmRel is the
+// payload whose row is showing the inline "Install anyway?" confirmation.
+const hak5State = {
+    unit: null, available: false, payloads: [], repo: '', compatible: 0, loading: false,
+    compatFilter: 'runnable', installedOnly: false, installedScripts: new Set(), confirmRel: null,
+    statusTimer: null,
+};
+
+function _hak5IsRunnable(p) {
+    return p.compat === 'ok';
+}
+
+function _hak5InstallName(p) {
+    /**Installed file name for a payload: the backend's install_name when present,
+       otherwise rebuilt from rel the same way (_hak5_install_name): the path
+       below the category, joined with '_', cleaned, prefixed hak5_.*/
+    if (p.install_name) return p.install_name;
+    const parts = String(p.rel || '').split('/').slice(1);
+    const cleaned = parts.join('_').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._-]+|[._-]+$/g, '');
+    return `hak5_${cleaned || 'payload'}.ducky`;
+}
+
+function _hak5IsInstalled(p) {
+    return hak5State.installedScripts.has(_hak5InstallName(p));
+}
+
+function _hak5MatchesSearch(p, q, cat) {
+    if (cat && p.category !== cat) return false;
+    if (!q) return true;
+    return ((p.label || p.name) + ' ' + (p.description || '') + ' ' + p.category).toLowerCase().includes(q);
+}
+
+function rubberDuckyHak5SetCompat(mode) {
+    if (!['runnable', 'all', 'unsupported'].includes(mode)) return;
+    hak5State.compatFilter = mode;
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+}
+
+function rubberDuckyHak5ToggleInstalled() {
+    hak5State.installedOnly = !hak5State.installedOnly;
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+}
+
+function rubberDuckyHak5ResetFilters() {
+    const search = document.getElementById('rubber-ducky-hak5-search');
+    const sel = document.getElementById('rubber-ducky-hak5-category');
+    if (search) search.value = '';
+    if (sel) sel.value = '';
+    hak5State.installedOnly = false;
+    hak5State.compatFilter = hak5State.payloads.some(_hak5IsRunnable) ? 'runnable' : 'all';
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+}
+
+function rubberDuckyHak5ShowAll() {
+    rubberDuckyHak5SetCompat('all');
+}
+
+function rubberDuckyHak5Status(message, kind) {
+    /**Inline status line under the list (replaces alert()). Auto-clears.*/
+    const el = document.getElementById('rubber-ducky-hak5-status');
+    if (!el) return;
+    if (hak5State.statusTimer) { clearTimeout(hak5State.statusTimer); hak5State.statusTimer = null; }
+    if (!message) {
+        el.textContent = '';
+        el.className = 'hidden text-[11px] mt-2';
+        return;
+    }
+    el.textContent = message;
+    el.className = 'text-[11px] mt-2 ' + (kind === 'error' ? 'text-red-400' : kind === 'warn' ? 'text-amber-300' : 'text-emerald-300');
+    hak5State.statusTimer = setTimeout(() => rubberDuckyHak5Status(''), kind === 'error' ? 10000 : 6000);
+}
+
+function rubberDuckyHak5ClearStatus() {
+    const el = document.getElementById('rubber-ducky-hak5-status');
+    if (el && !el.classList.contains('hidden')) rubberDuckyHak5Status('');
+}
+
+function _hak5SetRefreshBusy(busy) {
+    const btn = document.getElementById('rubber-ducky-hak5-refresh');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.classList.toggle('opacity-50', !!busy);
+    btn.classList.toggle('cursor-not-allowed', !!busy);
+    const icon = btn.querySelector('span') || btn;
+    icon.classList.toggle('animate-spin', !!busy);
+}
 
 async function rubberDuckyLoadHak5(force) {
     /**Fetch the cloned Hak5 payload library for the selected unit, then render.*/
@@ -24797,6 +24892,7 @@ async function rubberDuckyLoadHak5(force) {
     }
     if (hak5State.loading) return;
     hak5State.loading = true;
+    _hak5SetRefreshBusy(true);
     box.innerHTML = '<p class="text-gray-500">Loading…</p>';
     try {
         const r = await rdFetch('/api/rubber-ducky/hak5');
@@ -24812,23 +24908,60 @@ async function rubberDuckyLoadHak5(force) {
         hak5State.payloads = [];
         box.innerHTML = `<p class="text-red-400">Error: ${escapeHtml(e.message)}</p>`;
         hak5State.loading = false;
+        _hak5SetRefreshBusy(false);
         return;
     }
     hak5State.loading = false;
+    _hak5SetRefreshBusy(false);
+    hak5State.confirmRel = null;
     rubberDuckyHak5Render();
 }
 
+function _hak5UpdatePills(base) {
+    /**Pill counts follow the current search + category so they match the list.*/
+    const runnable = base.filter(_hak5IsRunnable).length;
+    const counts = {
+        runnable,
+        all: base.length,
+        unsupported: base.length - runnable,
+        installed: base.filter(_hak5IsInstalled).length,
+    };
+    document.querySelectorAll('#rubber-ducky-hak5-filters [data-hak5-count]').forEach(el => {
+        el.textContent = counts[el.getAttribute('data-hak5-count')] ?? 0;
+    });
+    document.querySelectorAll('#rubber-ducky-hak5-filters [data-hak5-compat]').forEach(btn => {
+        const active = btn.getAttribute('data-hak5-compat') === hak5State.compatFilter;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = btn.className
+            .replace(/\b(bg-yellow-500|text-slate-900|font-semibold|bg-slate-800|text-gray-300|hover:bg-slate-700)\b/g, '')
+            .replace(/\s+/g, ' ').trim()
+            + (active ? ' bg-yellow-500 text-slate-900 font-semibold' : ' bg-slate-800 text-gray-300 hover:bg-slate-700');
+    });
+    const toggle = document.getElementById('rubber-ducky-hak5-installed-toggle');
+    if (toggle) {
+        toggle.setAttribute('aria-pressed', hak5State.installedOnly ? 'true' : 'false');
+        toggle.className = 'text-[11px] px-2 py-0.5 rounded-full border '
+            + (hak5State.installedOnly
+                ? 'border-emerald-700 bg-emerald-900/60 text-emerald-300'
+                : 'border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700');
+    }
+}
+
 function rubberDuckyHak5Render() {
-    /**Filter + draw the Hak5 list (search box and category picker drive it).*/
+    /**Filter + draw the Hak5 list (search, category, compatibility pills and
+       the Installed toggle drive it).*/
     const box = document.getElementById('rubber-ducky-hak5');
     if (!box) return;
     const countEl = document.getElementById('rubber-ducky-hak5-count');
+    const filtersEl = document.getElementById('rubber-ducky-hak5-filters');
     if (!hak5State.available) {
         if (countEl) countEl.textContent = '';
+        if (filtersEl) filtersEl.classList.add('hidden');
         box.innerHTML = '<p class="text-gray-500">No Hak5 library clone found on this unit. '
             + 'Clone <span class="text-gray-400">hak5/usbrubberducky-payloads</span> into <code class="bg-slate-800 px-1 rounded">~/usbrubberducky-payloads</code>.</p>';
         return;
     }
+    if (filtersEl) filtersEl.classList.remove('hidden');
     const sel = document.getElementById('rubber-ducky-hak5-category');
     if (sel) {
         const cats = [...new Set(hak5State.payloads.map(p => p.category))].sort();
@@ -24839,47 +24972,146 @@ function rubberDuckyHak5Render() {
     }
     const q = ((document.getElementById('rubber-ducky-hak5-search') || {}).value || '').trim().toLowerCase();
     const cat = ((document.getElementById('rubber-ducky-hak5-category') || {}).value || '');
-    const rows = hak5State.payloads.filter(p => {
-        if (cat && p.category !== cat) return false;
-        if (!q) return true;
-        return ((p.label || p.name) + ' ' + (p.description || '') + ' ' + p.category).toLowerCase().includes(q);
-    });
+    // Payloads matching search + category, before the compatibility/installed pills.
+    const base = hak5State.payloads.filter(p => _hak5MatchesSearch(p, q, cat));
+    _hak5UpdatePills(base);
+
+    const mode = hak5State.compatFilter;
+    let pool = base;
+    if (mode === 'runnable') pool = base.filter(_hak5IsRunnable);
+    else if (mode === 'unsupported') pool = base.filter(p => !_hak5IsRunnable(p));
+    let rows = hak5State.installedOnly ? pool.filter(_hak5IsInstalled) : pool.slice();
+    if (mode === 'all') {
+        // Runnable first, keeping the library order within each group.
+        rows = rows.map((p, i) => [p, i]).sort((a, b) =>
+            ((_hak5IsRunnable(b[0]) ? 1 : 0) - (_hak5IsRunnable(a[0]) ? 1 : 0)) || (a[1] - b[1])
+        ).map(x => x[0]);
+    }
+
     if (countEl) {
-        countEl.textContent = `${rows.length} of ${hak5State.payloads.length} · ${hak5State.compatible} runnable`;
+        const noun = mode === 'runnable' ? ' runnable' : mode === 'unsupported' ? ' unsupported' : '';
+        let text = `Showing ${rows.length} of ${pool.length}${noun}${hak5State.installedOnly ? ' installed' : ''}`;
+        if (mode === 'runnable') {
+            const hidden = base.length - pool.length;
+            if (hidden > 0) {
+                text += ` · ${hidden} unsupported hidden`;
+            }
+        }
+        countEl.textContent = text;
+        if (mode === 'runnable' && base.length - pool.length > 0) {
+            countEl.appendChild(document.createTextNode(' '));
+            const link = document.createElement('button');
+            link.type = 'button';
+            link.className = 'underline hover:text-gray-300';
+            link.textContent = 'show all';
+            link.onclick = rubberDuckyHak5ShowAll;
+            countEl.appendChild(link);
+        }
     }
     if (!rows.length) {
-        box.innerHTML = '<p class="text-gray-500">No payloads match that filter.</p>';
+        box.innerHTML = '<div class="text-gray-500 flex items-center gap-2 flex-wrap"><span>No payloads match these filters.</span>'
+            + '<button type="button" onclick="rubberDuckyHak5ResetFilters()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-0.5 rounded">Reset filters</button></div>';
         return;
     }
     box.innerHTML = '';
-    rows.forEach(p => {
-        const row = document.createElement('div');
-        row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-2';
-        const ok = p.compat === 'ok';
-        const badge = ok
-            ? '<span class="text-[10px] uppercase tracking-wide bg-emerald-900/60 text-emerald-300 px-1.5 py-0.5 rounded shrink-0" title="Runs on this executor">runs</span>'
-            : `<span class="text-[10px] uppercase tracking-wide bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded shrink-0" title="${escapeHtml(p.first_error || 'DuckyScript 3.0')}">3.0</span>`;
-        const catTag = `<span class="text-[10px] uppercase tracking-wide bg-slate-700 text-gray-400 px-1.5 py-0.5 rounded shrink-0">${escapeHtml(p.category)}</span>`;
-        const extra = (p.extra_files && p.extra_files.length)
-            ? `<span class="text-[10px] bg-slate-800 text-gray-400 px-1.5 py-0.5 rounded shrink-0" title="Expects ${escapeHtml(p.extra_files.join(', '))} beside payload.txt — not copied">+${p.extra_files.length} file${p.extra_files.length > 1 ? 's' : ''}</span>`
-            : '';
-        row.innerHTML = `<div class="min-w-0"><div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(p.label || p.name)}</span>${badge}${catTag}${extra}</div>`
-            + `<div class="text-gray-500 truncate">${escapeHtml(p.description || '')}</div></div>`;
-        const btn = document.createElement('button');
-        btn.className = 'text-xs px-2 py-1 rounded shrink-0 bg-slate-700 hover:bg-slate-600 text-white';
-        btn.textContent = 'Install';
-        btn.onclick = () => rubberDuckyInstallHak5(p.rel, ok);
-        row.appendChild(btn);
-        box.appendChild(row);
-    });
+    rows.forEach(p => box.appendChild(_hak5BuildRow(p)));
 }
 
-async function rubberDuckyInstallHak5(rel, runnable) {
-    /**Copy one Hak5 payload in, select it, and say plainly when it cannot run.*/
-    if (!runnable && !confirm('This payload uses DuckyScript 3.0 control flow that Ragnar does not implement yet.\n\n'
-        + 'It will be copied into files/rubber-ducky/ but running it will fail with parse errors. Install anyway?')) {
+function _hak5BuildRow(p) {
+    const ok = _hak5IsRunnable(p);
+    const installed = _hak5IsInstalled(p);
+    const row = document.createElement('div');
+    row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-2'
+        + (ok ? '' : ' opacity-80');
+
+    const unsupportedBadge = ok ? ''
+        : '<span class="text-[10px] uppercase tracking-wide bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded shrink-0" title="Uses DuckyScript this executor does not implement, so it will not run">Unsupported</span>';
+    const installedBadge = installed
+        ? '<span class="text-[10px] uppercase tracking-wide bg-slate-700 text-emerald-300 px-1.5 py-0.5 rounded shrink-0" title="Already copied into files/rubber-ducky/">Installed</span>'
+        : '';
+    const errorNote = ok ? ''
+        : `<div class="text-amber-300/80 truncate" title="${escapeHtml(p.first_error || 'Uses unsupported DuckyScript 3.0 control flow')}">${escapeHtml(p.first_error ? 'Unsupported syntax: ' + p.first_error : 'Uses unsupported DuckyScript 3.0 control flow')}</div>`;
+    const metaBits = [`<span>${escapeHtml(p.category || '')}</span>`];
+    if (p.extra_files && p.extra_files.length) {
+        metaBits.push(`<span title="Expects ${escapeHtml(p.extra_files.join(', '))} beside payload.txt — not copied">+${p.extra_files.length} file${p.extra_files.length > 1 ? 's' : ''}</span>`);
+    }
+
+    const info = document.createElement('div');
+    info.className = 'min-w-0';
+    info.innerHTML = `<div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(p.label || p.name)}</span>${unsupportedBadge}${installedBadge}</div>`
+        + `<div class="text-gray-500 truncate">${escapeHtml(p.description || '')}</div>`
+        + errorNote
+        + `<div class="text-[10px] text-gray-600 flex items-center gap-1.5 flex-wrap">${metaBits.join('<span>·</span>')}</div>`;
+    row.appendChild(info);
+
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center gap-1 shrink-0';
+    const mkBtn = (label, cls, fn, title) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'text-xs px-2 py-1 rounded shrink-0 ' + cls;
+        b.textContent = label;
+        if (title) b.title = title;
+        b.onclick = fn;
+        return b;
+    };
+
+    if (!ok && hak5State.confirmRel === p.rel) {
+        const ask = document.createElement('span');
+        ask.className = 'text-[11px] text-amber-300';
+        ask.textContent = 'Install anyway?';
+        actions.appendChild(ask);
+        actions.appendChild(mkBtn('Confirm', 'bg-amber-700 hover:bg-amber-600 text-white',
+            () => { hak5State.confirmRel = null; rubberDuckyInstallHak5(p.rel); }));
+        actions.appendChild(mkBtn('Cancel', 'bg-slate-800 hover:bg-slate-700 text-gray-300 border border-slate-600',
+            () => { hak5State.confirmRel = null; rubberDuckyHak5Render(); }));
+    } else if (installed) {
+        actions.appendChild(mkBtn('Select', 'bg-slate-700 hover:bg-slate-600 text-white',
+            () => rubberDuckyHak5SelectInstalled(p), 'Select this script in the runner'));
+        actions.appendChild(mkBtn('Reinstall', 'bg-slate-800 hover:bg-slate-700 text-gray-400 border border-slate-700',
+            () => rubberDuckyHak5RequestInstall(p), 'Copy it from the Hak5 library again'));
+    } else if (ok) {
+        actions.appendChild(mkBtn('Install', 'bg-slate-700 hover:bg-slate-600 text-white',
+            () => rubberDuckyInstallHak5(p.rel)));
+    } else {
+        actions.appendChild(mkBtn('Install anyway', 'bg-transparent hover:bg-slate-800 text-amber-300 border border-amber-700/60',
+            () => rubberDuckyHak5RequestInstall(p), 'Copies it, but it will not run on this executor'));
+    }
+    row.appendChild(actions);
+    return row;
+}
+
+function rubberDuckyHak5RequestInstall(p) {
+    /**Unsupported payloads get an inline two-step confirmation instead of window.confirm().*/
+    rubberDuckyHak5ClearStatus();
+    if (!_hak5IsRunnable(p)) {
+        hak5State.confirmRel = p.rel;
+        rubberDuckyHak5Render();
         return;
     }
+    rubberDuckyInstallHak5(p.rel);
+}
+
+function rubberDuckyHak5SelectInstalled(p) {
+    /**Pick the installed copy in the runner's script dropdown.*/
+    const sel = document.getElementById('rubber-ducky-script-select');
+    const name = _hak5InstallName(p);
+    if (!sel) return;
+    if (![...sel.options].some(o => o.value === name)) {
+        rubberDuckyHak5Status(`${name} is not in the script list any more.`, 'error');
+        rubberDuckyRefreshScripts();
+        return;
+    }
+    sel.value = name;
+    rubberDuckyOnScriptSelect();
+    rubberDuckyHak5Status(`Selected ${name}.`, 'ok');
+}
+
+async function rubberDuckyInstallHak5(rel) {
+    /**Copy one Hak5 payload in, select it, and report inline (no popups).
+       Unsupported payloads reach here only after the inline confirmation.*/
+    const p = hak5State.payloads.find(x => x.rel === rel);
+    rubberDuckyHak5ClearStatus();
     try {
         const r = await rdFetch('/api/rubber-ducky/hak5/install', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -24890,8 +25122,15 @@ async function rubberDuckyInstallHak5(rel, runnable) {
         await rubberDuckyRefreshScripts();
         const sel = document.getElementById('rubber-ducky-script-select');
         if (sel) { sel.value = data.name; rubberDuckyOnScriptSelect(); }
+        if (p && !_hak5IsRunnable(p)) {
+            rubberDuckyHak5Status(`Installed ${data.name} and selected it. It is unsupported, so running it will fail.`, 'warn');
+        } else {
+            rubberDuckyHak5Status(`Installed ${data.name} and selected it.`, 'ok');
+        }
     } catch (e) {
-        alert('Install failed: ' + e.message);
+        hak5State.confirmRel = null;
+        rubberDuckyHak5Render();
+        rubberDuckyHak5Status('Install failed: ' + e.message, 'error');
     }
 }
 
@@ -25008,10 +25247,16 @@ async function rubberDuckyRefreshScripts() {
         }
 
         const select = document.getElementById('rubber-ducky-script-select');
+        const keepSelected = select.value;
         select.innerHTML = '<option value="">Select a script...</option>';
+
+        // Keep the Hak5 library's Installed badges/filter in sync with the scripts folder.
+        hak5State.installedScripts = new Set((data.scripts || []).map(sc => sc.name));
+        const hak5Sync = () => { if (document.getElementById('rubber-ducky-hak5') && hak5State.available) rubberDuckyHak5Render(); };
 
         if (data.scripts.length === 0) {
             select.innerHTML += '<option disabled>No scripts found in files/rubber-ducky/</option>';
+            hak5Sync();
             return;
         }
 
@@ -25021,6 +25266,9 @@ async function rubberDuckyRefreshScripts() {
             option.textContent = `${script.name} (${script.size} bytes)`;
             select.appendChild(option);
         });
+        // Rebuilding the options drops the selection; keep it if still present.
+        if (keepSelected && [...select.options].some(o => o.value === keepSelected)) select.value = keepSelected;
+        hak5Sync();
     } catch (error) {
         console.error('Error loading scripts:', error);
     }
