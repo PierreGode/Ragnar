@@ -893,6 +893,7 @@
                     <button onclick="showTab('config')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="config">
                         Config
                     </button>
+                    <button type="button" id="rgw-nav-btn" class="nav-btn rgw-nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" aria-haspopup="dialog" aria-controls="rgw-drawer" title="Guide, Wiki &amp; Glossary (press ?)">? Help</button>
                     <button id="logout-btn" onclick="handleLogout()" class="hidden nav-btn px-3 py-1.5 rounded-lg hover:bg-red-700 bg-red-600/50 transition-colors text-[15px] whitespace-nowrap text-red-200">
                         Logout
                     </button>
@@ -934,6 +935,7 @@
                 <button onclick="showTab('mesh')" class="mesh-nav block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700">Ragnar Mesh</button>
                 <button onclick="showTab('terminal')" class="terminal-nav hidden block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700" data-tab="terminal">Terminal</button>
                 <button onclick="showTab('config')" class="block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700">Config</button>
+                <button type="button" id="rgw-mobile-nav-btn" class="rgw-nav-btn block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700" aria-haspopup="dialog" aria-controls="rgw-drawer">? Help — Guide, Wiki &amp; Glossary</button>
                 <button id="mobile-logout-btn" onclick="handleLogout()" class="hidden block w-full text-left px-3 py-2 rounded-lg hover:bg-red-700 bg-red-600/30 text-red-300">Logout</button>
             </div>
         </div>
@@ -10415,7 +10417,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261218-ducky-workspace-v26"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261218-offline-wiki-v27"></script>
 
 
 
@@ -10469,6 +10471,117 @@ function changeI2CAddress(val) {
 runBatteryTelemetry();
 setInterval(runBatteryTelemetry, 60000);
 </script>
+
+    <!-- Offline Wiki / Glossary drawer + contextual help (styles local to this feature) -->
+    <style>
+        #rgw-backdrop { position: fixed; inset: 0; z-index: 70; background: rgba(2, 6, 23, 0.6); }
+        #rgw-drawer { position: fixed; top: 0; bottom: 0; right: 0; z-index: 71; width: 100%; max-width: 42rem; height: 100vh; height: 100dvh;
+            background: #0f172a; border-left: 1px solid rgba(51, 65, 85, 0.8); display: flex; flex-direction: column;
+            transform: translateX(100%); transition: transform 200ms ease; box-shadow: -12px 0 32px rgba(0,0,0,0.45); }
+        #rgw-drawer.rgw-open { transform: translateX(0); }
+        #rgw-backdrop.hidden, #rgw-drawer.hidden, #rgw-pop.hidden { display: none; }
+        .rgw-header { flex: none; background: #0f172a; border-bottom: 1px solid #1e293b; padding: 0.75rem 1rem 0.5rem; }
+        .rgw-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0.75rem 1rem 2rem; }
+        .rgw-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 0.5rem; color: #cbd5e1; }
+        .rgw-icon-btn:hover { background: #1e293b; color: #fff; }
+        .rgw-tab { padding: 0.4rem 0.8rem; border-radius: 0.5rem; font-size: 0.875rem; font-weight: 600; color: #94a3b8; }
+        .rgw-tab[aria-selected="true"] { background: #1e293b; color: #f8fafc; }
+        .rgw-input { width: 100%; background: #020617; border: 1px solid #334155; border-radius: 0.5rem; padding: 0.55rem 0.75rem; color: #e2e8f0; font-size: 15px; }
+        .rgw-input:focus { outline: none; border-color: #38bdf8; }
+        .rgw-input::placeholder { color: #64748b; }
+        .rgw-pill { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.2rem 0.6rem; border-radius: 9999px; font-size: 0.75rem; border: 1px solid #334155; color: #cbd5e1; background: #1e293b; white-space: nowrap; }
+        .rgw-pill:hover { border-color: #64748b; color: #fff; }
+        .rgw-pill-guide { border-color: #0369a1; color: #7dd3fc; background: rgba(12, 74, 110, 0.35); }
+        .rgw-pill-term { border-color: #6d28d9; color: #c4b5fd; background: rgba(76, 29, 149, 0.3); }
+        .rgw-cat { border: 1px solid #1e293b; border-radius: 0.6rem; margin-bottom: 0.5rem; background: rgba(15, 23, 42, 0.6); }
+        .rgw-cat > summary { cursor: pointer; list-style: none; padding: 0.55rem 0.75rem; font-weight: 600; color: #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+        .rgw-cat > summary::-webkit-details-marker { display: none; }
+        .rgw-cat > summary::after { content: "▸"; color: #64748b; }
+        .rgw-cat[open] > summary::after { content: "▾"; }
+        .rgw-row { display: block; width: 100%; text-align: left; padding: 0.55rem 0.75rem; border-top: 1px solid #1e293b; }
+        .rgw-row:hover, .rgw-row:focus-visible { background: #1e293b; }
+        .rgw-az { position: sticky; top: 0; z-index: 2; background: #0f172a; display: flex; flex-wrap: wrap; gap: 2px; padding: 0.35rem 0; border-bottom: 1px solid #1e293b; margin-bottom: 0.5rem; }
+        .rgw-az button { min-width: 26px; height: 28px; font-size: 0.75rem; border-radius: 0.35rem; color: #94a3b8; }
+        .rgw-az button:hover:not(:disabled) { background: #1e293b; color: #fff; }
+        .rgw-az button:disabled { opacity: 0.3; cursor: default; }
+        .rgw-letter { font-size: 0.75rem; font-weight: 700; color: #64748b; letter-spacing: 0.08em; margin: 0.75rem 0 0.25rem; }
+        .rgw-term { padding: 0.5rem 0.25rem; border-bottom: 1px solid #1e293b; }
+        .rgw-used { font-size: 0.7rem; color: #94a3b8; border: 1px solid #334155; border-radius: 9999px; padding: 0.05rem 0.45rem; }
+        .rgw-link { color: #38bdf8; text-decoration: underline; }
+        .rgw-link:hover { color: #7dd3fc; }
+        /* Markdown reading typography */
+        .rgw-md { color: #e2e8f0; font-size: 15px; line-height: 1.75rem; max-width: 65ch; }
+        .rgw-md h1, .rgw-md h2, .rgw-md h3, .rgw-md h4, .rgw-md h5, .rgw-md h6 { color: #f8fafc; font-weight: 700; line-height: 1.35; margin: 1.4rem 0 0.5rem; }
+        .rgw-md h1 { font-size: 1.5rem; margin-top: 0.25rem; }
+        .rgw-md h2 { font-size: 1.25rem; border-top: 1px solid #1e293b; padding-top: 0.9rem; }
+        .rgw-md h3 { font-size: 1.1rem; }
+        .rgw-md h4 { font-size: 1rem; }
+        .rgw-md p { margin: 0.6rem 0; }
+        .rgw-md a { color: #38bdf8; text-decoration: underline; }
+        .rgw-md strong { color: #f8fafc; font-weight: 600; }
+        .rgw-md code { background: #1e293b; color: #fde68a; padding: 0.1rem 0.35rem; border-radius: 0.3rem; font-size: 0.875em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+        .rgw-md .rgw-code { position: relative; margin: 0.8rem 0; }
+        .rgw-md pre { background: #020617; border: 1px solid #1e293b; border-radius: 0.5rem; padding: 0.75rem; overflow-x: auto; font-size: 0.8125rem; line-height: 1.4; }
+        .rgw-md pre code { background: transparent; color: #e2e8f0; padding: 0; }
+        .rgw-copy { position: absolute; top: 0.4rem; right: 0.4rem; font-size: 0.7rem; padding: 0.15rem 0.5rem; border-radius: 0.35rem; background: #1e293b; color: #cbd5e1; border: 1px solid #334155; }
+        .rgw-copy:hover { color: #fff; }
+        .rgw-md ul, .rgw-md ol { margin: 0.5rem 0 0.5rem 1.25rem; }
+        .rgw-md ul { list-style: disc; }
+        .rgw-md ol { list-style: decimal; }
+        .rgw-md li { margin: 0.2rem 0; }
+        .rgw-md li > ul, .rgw-md li > ol { margin-top: 0.2rem; margin-bottom: 0.2rem; }
+        .rgw-md blockquote { border-left: 4px solid #f59e0b; padding: 0.1rem 0 0.1rem 0.8rem; margin: 0.8rem 0; color: #cbd5e1; }
+        .rgw-md hr { border: 0; border-top: 1px solid #1e293b; margin: 1.2rem 0; }
+        .rgw-md .rgw-table { overflow-x: auto; margin: 0.8rem 0; }
+        .rgw-md table { border-collapse: collapse; font-size: 0.875rem; min-width: 100%; }
+        .rgw-md th, .rgw-md td { border: 1px solid #334155; padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }
+        .rgw-md th { background: #1e293b; color: #f8fafc; }
+        .rgw-md img { max-width: 100%; height: auto; border-radius: 0.4rem; margin: 0.5rem 0; }
+        .rgw-md input[type="checkbox"] { margin-right: 0.35rem; }
+        /* Contextual ? buttons */
+        .rgw-help-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin-left: 0.35rem; border-radius: 9999px;
+            border: 1px solid #475569; color: #94a3b8; font-size: 0.8rem; font-weight: 700; line-height: 1; vertical-align: middle; flex: none; background: rgba(30, 41, 59, 0.6); }
+        .rgw-help-btn:hover, .rgw-help-btn[aria-expanded="true"] { color: #fff; border-color: #38bdf8; background: #1e293b; }
+        @media (pointer: coarse), (max-width: 639px) {
+            .rgw-help-btn { width: 44px; height: 44px; font-size: 0.95rem; }
+        }
+        #rgw-pop { position: fixed; z-index: 72; width: 320px; max-width: calc(100vw - 16px); background: #0f172a; border: 1px solid #334155; border-radius: 0.75rem;
+            box-shadow: 0 16px 40px rgba(0,0,0,0.5); padding: 0.85rem 0.95rem; color: #e2e8f0; font-size: 0.875rem; }
+        @media (max-width: 639px) {
+            #rgw-pop { left: 0 !important; right: 0; bottom: 0; top: auto !important; width: 100%; max-width: 100%; border-radius: 1rem 1rem 0 0; padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom)); }
+            #rgw-pop-backdrop { position: fixed; inset: 0; z-index: 71; background: rgba(2, 6, 23, 0.5); }
+        }
+        #rgw-pop-backdrop.hidden { display: none; }
+        .rgw-mode { display: inline-flex; align-items: center; font-size: 0.7rem; font-weight: 600; padding: 0.1rem 0.5rem; border-radius: 9999px; border: 1px solid; white-space: nowrap; }
+        .rgw-mode-passive { color: #6ee7b7; border-color: #047857; background: rgba(6, 78, 59, 0.4); }
+        .rgw-mode-active { color: #fcd34d; border-color: #b45309; background: rgba(120, 53, 15, 0.4); }
+        .rgw-mode-mixed { color: #fcd34d; border-color: #b45309; background: rgba(120, 53, 15, 0.3); }
+        .rgw-mode-intrusive { color: #fda4af; border-color: #be123c; background: rgba(136, 19, 55, 0.4); }
+        .rgw-mode-utility { color: #cbd5e1; border-color: #475569; background: rgba(30, 41, 59, 0.7); }
+        .rgw-nav-btn { display: inline-flex; align-items: center; gap: 0.3rem; }
+    </style>
+
+    <div id="rgw-backdrop" class="hidden" aria-hidden="true"></div>
+    <aside id="rgw-drawer" class="hidden" role="dialog" aria-modal="true" aria-labelledby="rgw-title" aria-hidden="true">
+        <div class="rgw-header">
+            <div class="flex items-center justify-between gap-2">
+                <h2 id="rgw-title" class="text-lg font-bold text-slate-50">Guide &amp; Wiki</h2>
+                <button type="button" id="rgw-close" class="rgw-icon-btn" aria-label="Close guide">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+            <label for="rgw-search" class="sr-only">Search guides and glossary</label>
+            <input type="search" id="rgw-search" class="rgw-input mt-2" placeholder="Search guides and glossary…" autocomplete="off" spellcheck="false">
+            <div class="flex items-center gap-1 mt-2" role="tablist" aria-label="Wiki sections">
+                <button type="button" id="rgw-tab-guides" class="rgw-tab" role="tab" aria-selected="true" aria-controls="rgw-body">Guides</button>
+                <button type="button" id="rgw-tab-glossary" class="rgw-tab" role="tab" aria-selected="false" aria-controls="rgw-body">Glossary</button>
+                <span id="rgw-count" class="ml-auto text-xs text-slate-400"></span>
+            </div>
+        </div>
+        <div id="rgw-body" class="rgw-body" role="tabpanel"></div>
+    </aside>
+    <div id="rgw-pop-backdrop" class="hidden" aria-hidden="true"></div>
+    <div id="rgw-pop" class="hidden" role="dialog" aria-labelledby="rgw-pop-title"></div>
 
     <script src="/web/scripts/kiosk_keyboard.js?v=20261203-osk"></script>
 </body>

@@ -11063,6 +11063,37 @@ def serve_static(filename):
     return resp
 
 
+# ============================================================================
+# OFFLINE WIKI (docs/*.md) — read-only
+# ============================================================================
+import docs_service
+
+
+@app.route('/api/docs', methods=['GET'])
+def api_docs_list():
+    """List Ragnar's bundled Markdown guides (slug, title, summary, category)."""
+    try:
+        docs = docs_service.list_docs()
+        return jsonify({'success': True, 'count': len(docs),
+                        'categories': docs_service.CATEGORIES, 'docs': docs})
+    except Exception as exc:
+        logger.error(f"Failed to list docs: {exc}")
+        return jsonify({'success': False, 'error': 'Could not list guides'}), 500
+
+
+@app.route('/api/docs/<slug>', methods=['GET'])
+def api_docs_get(slug):
+    """Return one bundled guide's raw Markdown."""
+    try:
+        doc = docs_service.get_doc(slug)
+    except docs_service.DocError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), exc.status
+    except Exception as exc:
+        logger.error(f"Failed to read doc {slug!r}: {exc}")
+        return jsonify({'success': False, 'error': 'Could not read guide'}), 500
+    return jsonify({'success': True, **doc})
+
+
 @app.route('/api/system/headless')
 def get_system_headless():
     """Expose headless mode flag for UI to hide display-only features."""

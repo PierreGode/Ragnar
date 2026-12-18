@@ -45079,3 +45079,572 @@ if (typeof window !== 'undefined') {
     window.siemTestAll = siemTestAll;
     window.siemTestOne = siemTestOne;
 }
+
+// ============================================================================
+// Offline Wiki, Plain-English Glossary & contextual ? feature help
+// Data: GET /api/docs, GET /api/docs/<slug>, /web/glossary.json (all local).
+// ============================================================================
+(function () {
+    'use strict';
+
+    const state = {
+        docs: null, docsPromise: null, categories: [],
+        glossary: null, glossaryPromise: null,
+        tab: 'guides', query: '', view: 'list', currentSlug: null,
+        lastFocus: null, popBtn: null, docCache: new Map(),
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v == null ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+    const MODES = {
+        passive: ['passive', 'Passive · Read-only'],
+        active: ['active', 'Active · Sends packets'],
+        mixed: ['mixed', 'Mixed · Passive + active'],
+        intrusive: ['intrusive', 'Intrusive · Runs payload'],
+        utility: ['utility', 'Utility'],
+    };
+
+    // Where the ? buttons go: feature id -> heading matcher (first match in DOM order wins).
+    const HELP_TARGETS = [
+        ['watchtower', '#dash-watchtower h3'],
+        ['dashboard', '#dashboard-tab h2'],
+        ['network', '#network-tab h2'],
+        ['ip-range', '#network-tab h2'],
+        ['asset-inventory', '#network-tab h2'],
+        ['signal-intel', '#net-sub-wifi h3'],
+        ['wifi-defense', '#wifidef-tab h2'],
+        ['discovered', '#discovered-tab h2'],
+        ['threat-intel', '#threat-intel-tab h1'],
+        ['traffic', '#traffic-tab h2'],
+        ['adv-scan', '#adv-vuln-tab h2'],
+        ['wardriving', '#wardriving-tab h2'],
+        ['rusense', '#rusense-tab h2'],
+        ['mesh', '#mesh-tab h2'],
+        ['rubber-ducky', '#pentest-tab h3'],
+    ];
+    const HELP_TITLES = {
+        watchtower: 'Watchtower', dashboard: 'Current Status', network: 'Network Discovery',
+        'ip-range': 'IP Range Scan', 'asset-inventory': 'Asset Inventory', 'signal-intel': 'Signal Intelligence',
+        'wifi-defense': 'WiFi Defense', discovered: 'Discovered Credentials', 'threat-intel': 'Vulnerabilities by Host',
+        traffic: 'Traffic Analysis', 'adv-scan': 'Advanced Vulnerability Scanning', wardriving: 'Wardriving',
+        rusense: 'RuSense', mesh: 'Ragnar Mesh', 'rubber-ducky': 'Rubber Ducky Script Executor',
+    };
+
+    // ---------------------------------------------------------------- data
+    async function loadDocs() {
+        if (state.docs) return state.docs;
+        if (!state.docsPromise) {
+            state.docsPromise = fetch('/api/docs', { credentials: 'same-origin' })
+                .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .then((d) => { state.docs = Array.isArray(d.docs) ? d.docs : []; state.categories = d.categories || []; return state.docs; })
+                .catch((e) => { state.docsPromise = null; throw e; });
+        }
+        return state.docsPromise;
+    }
+    async function loadGlossary() {
+        if (state.glossary) return state.glossary;
+        if (!state.glossaryPromise) {
+            state.glossaryPromise = fetch('/web/glossary.json', { credentials: 'same-origin' })
+                .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .then((g) => { state.glossary = { terms: g.terms || [], features: g.features || [], startHere: g.startHere || [] }; return state.glossary; })
+                .catch((e) => { state.glossaryPromise = null; throw e; });
+        }
+        return state.glossaryPromise;
+    }
+    async function loadDoc(slug) {
+        if (state.docCache.has(slug)) return state.docCache.get(slug);
+        const r = await fetch('/api/docs/' + encodeURIComponent(slug), { credentials: 'same-origin' });
+        if (!r.ok) { const err = new Error('HTTP ' + r.status); err.status = r.status; throw err; }
+        const d = await r.json();
+        state.docCache.set(slug, d);
+        return d;
+    }
+    const docBySlug = (slug) => (state.docs || []).find((d) => d.slug === slug);
+
+    // ---------------------------------------------------- markdown renderer
+    function safeUrl(url) {
+        const u = String(url || '').trim();
+        if (/^(https?:|mailto:)/i.test(u)) return u;
+        if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return null; // javascript:, data:, etc.
+        return u; // relative
+    }
+
+    function inline(src) {
+        // Tokenise code spans first so their contents are never re-parsed.
+        const codes = [];
+        let s = String(src).replace(/(`+)([\s\S]*?)\1/g, (m, t, c) => {
+            codes.push('<code>' + esc(c.trim()) + '</code>');
+            return '\u0000' + (codes.length - 1) + '\u0000';
+        });
+        s = esc(s);
+        // images -> alt text (docs may reference remote images; stay offline)
+        s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (m, alt) =>
+            alt ? '<span class="text-slate-400">[' + alt + ']</span>' : '');
+        s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (m, text, href) => {
+            const raw = href.replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+            const md = raw.match(/^(?:\.\/|\.\.\/|docs\/|\.\.\/docs\/)?([A-Za-z0-9._-]+)\.md(#.*)?$/);
+            if (md) return '<a href="#" class="rgw-link" data-rgw-doc="' + esc(md[1]) + '">' + text + '</a>';
+            const safe = safeUrl(raw);
+            if (safe == null) return text;
+            const ext = /^https?:/i.test(safe) ? ' target="_blank" rel="noopener noreferrer"' : '';
+            return '<a href="' + esc(safe) + '"' + ext + '>' + text + '</a>';
+        });
+        s = s.replace(/&lt;(https?:\/\/[^\s&]+)&gt;/g, (m, u) => '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + '</a>');
+        s = s.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '<strong>$2</strong>');
+        s = s.replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?![\w*])/g, '$1<em>$2</em>');
+        s = s.replace(/(^|[^\w_])_(?=\S)([^_]*?\S)_(?![\w_])/g, '$1<em>$2</em>');
+        s = s.replace(/~~(?=\S)([\s\S]*?\S)~~/g, '<del>$1</del>');
+        s = s.replace(/\u0000(\d+)\u0000/g, (m, i) => codes[Number(i)]);
+        return s;
+    }
+
+    function splitRow(line) {
+        let l = line.trim();
+        if (l.startsWith('|')) l = l.slice(1);
+        if (l.endsWith('|') && !l.endsWith('\\|')) l = l.slice(0, -1);
+        return l.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+    }
+
+    function renderMarkdown(md) {
+        const lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
+        const out = [];
+        let i = 0;
+        const isTableSep = (l) => /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?\s*$/.test(l);
+        const isBlockStart = (l, next) =>
+            /^\s*$/.test(l) || /^\s*(```|~~~)/.test(l) || /^\s{0,3}#{1,6}\s/.test(l) ||
+            /^\s{0,3}>/.test(l) || /^\s*([-*+]|\d+[.)])\s+/.test(l) ||
+            /^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(l) ||
+            (l.includes('|') && next != null && isTableSep(next));
+
+        function listBlock(startIndent) {
+            // Build nested lists from indentation.
+            const stack = [];
+            let html = '';
+            const closeTo = (indent) => {
+                while (stack.length && stack[stack.length - 1].indent > indent) {
+                    html += '</li></' + stack.pop().tag + '>';
+                }
+            };
+            while (i < lines.length) {
+                const line = lines[i];
+                const m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+                if (!m) {
+                    if (/^\s*$/.test(line)) {
+                        const nxt = lines[i + 1] || '';
+                        if (/^(\s*)([-*+]|\d+[.)])\s+/.test(nxt) || /^\s{2,}\S/.test(nxt)) { i++; continue; }
+                    } else if (/^\s{2,}\S/.test(line) && stack.length) {
+                        html += ' ' + inline(line.trim());
+                        i++; continue;
+                    }
+                    break;
+                }
+                const indent = m[1].replace(/\t/g, '    ').length;
+                const tag = /\d/.test(m[2]) ? 'ol' : 'ul';
+                if (!stack.length || indent > stack[stack.length - 1].indent + 1) {
+                    html += '<' + tag + '>';
+                    stack.push({ indent, tag });
+                } else {
+                    closeTo(indent);
+                    html += '</li>';
+                }
+                let item = m[3];
+                const task = item.match(/^\[( |x|X)\]\s+(.*)$/);
+                if (task) item = '<input type="checkbox" disabled' + (task[1] === ' ' ? '' : ' checked') + '>' + task[2];
+                html += '<li>' + (task ? item.replace(/^(<input[^>]*>)(.*)$/, (mm, a, b) => a + inline(b)) : inline(item));
+                i++;
+            }
+            while (stack.length) html += '</li></' + stack.pop().tag + '>';
+            return html;
+        }
+
+        while (i < lines.length) {
+            const line = lines[i];
+            const fence = line.match(/^\s*(```|~~~)\s*([\w+-]*)/);
+            if (fence) {
+                const buf = [];
+                i++;
+                while (i < lines.length && !lines[i].trim().startsWith(fence[1])) { buf.push(lines[i]); i++; }
+                i++;
+                out.push('<div class="rgw-code"><button type="button" class="rgw-copy" data-rgw-copy>Copy</button><pre><code' +
+                    (fence[2] ? ' class="language-' + esc(fence[2]) + '"' : '') + '>' + esc(buf.join('\n')) + '</code></pre></div>');
+                continue;
+            }
+            if (/^\s*$/.test(line)) { i++; continue; }
+            const h = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+            if (h) { const n = h[1].length; out.push('<h' + n + '>' + inline(h[2]) + '</h' + n + '>'); i++; continue; }
+            if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+            if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+                const head = splitRow(line);
+                i += 2;
+                const rows = [];
+                while (i < lines.length && lines[i].includes('|') && !/^\s*$/.test(lines[i])) { rows.push(splitRow(lines[i])); i++; }
+                out.push('<div class="rgw-table"><table><thead><tr>' + head.map((c) => '<th>' + inline(c) + '</th>').join('') +
+                    '</tr></thead><tbody>' + rows.map((r) => '<tr>' + head.map((_, k) => '<td>' + inline(r[k] || '') + '</td>').join('') + '</tr>').join('') +
+                    '</tbody></table></div>');
+                continue;
+            }
+            if (/^\s{0,3}>/.test(line)) {
+                const buf = [];
+                while (i < lines.length && (/^\s{0,3}>/.test(lines[i]) || (buf.length && !/^\s*$/.test(lines[i]) && !isBlockStart(lines[i], lines[i + 1])))) {
+                    buf.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+                    i++;
+                }
+                out.push('<blockquote>' + renderMarkdown(buf.join('\n')) + '</blockquote>');
+                continue;
+            }
+            if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) { out.push(listBlock()); continue; }
+            // paragraph (raw HTML is escaped by inline())
+            const buf = [line.trim()];
+            i++;
+            while (i < lines.length && !isBlockStart(lines[i], lines[i + 1])) { buf.push(lines[i].trim()); i++; }
+            const text = buf.join(' ');
+            if (/^<(p|div|img|br|!--)/i.test(text) && !inline(text).replace(/<[^>]+>/g, '').trim() && !/<img/i.test(text)) continue;
+            out.push('<p>' + inline(text) + '</p>');
+        }
+        return out.join('\n');
+    }
+
+    // ------------------------------------------------------------- drawer
+    function isOpen() { const d = $('rgw-drawer'); return d && !d.classList.contains('hidden'); }
+
+    async function openDrawer(opts) {
+        opts = opts || {};
+        closePopover();
+        const drawer = $('rgw-drawer');
+        if (!drawer) return;
+        if (!isOpen()) state.lastFocus = document.activeElement;
+        drawer.classList.remove('hidden');
+        $('rgw-backdrop').classList.remove('hidden');
+        drawer.setAttribute('aria-hidden', 'false');
+        requestAnimationFrame(() => drawer.classList.add('rgw-open'));
+        document.body.style.overflow = 'hidden';
+        if (opts.query != null) { $('rgw-search').value = opts.query; state.query = opts.query; }
+        if (opts.tab) state.tab = opts.tab;
+        state.view = 'list';
+        if (opts.slug) {
+            await render();
+            await showDoc(opts.slug);
+        } else {
+            await render();
+        }
+        if (opts.focusSearch !== false) setTimeout(() => { const s = $('rgw-search'); if (s) s.focus(); }, 60);
+    }
+
+    function closeDrawer() {
+        const drawer = $('rgw-drawer');
+        if (!drawer || !isOpen()) return;
+        drawer.classList.remove('rgw-open');
+        drawer.setAttribute('aria-hidden', 'true');
+        $('rgw-backdrop').classList.add('hidden');
+        document.body.style.overflow = '';
+        setTimeout(() => { if (!drawer.classList.contains('rgw-open')) drawer.classList.add('hidden'); }, 200);
+        if (state.lastFocus && state.lastFocus.focus) { try { state.lastFocus.focus(); } catch (e) {} }
+    }
+
+    function setTabs() {
+        $('rgw-tab-guides').setAttribute('aria-selected', state.tab === 'guides' ? 'true' : 'false');
+        $('rgw-tab-glossary').setAttribute('aria-selected', state.tab === 'glossary' ? 'true' : 'false');
+    }
+
+    function matches(q, fields) {
+        const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+        const hay = fields.join(' ').toLowerCase();
+        return words.every((w) => hay.includes(w));
+    }
+
+    function docRow(d, pill) {
+        return '<button type="button" class="rgw-row" data-rgw-doc="' + esc(d.slug) + '">' +
+            '<div class="flex items-center gap-2 flex-wrap"><span class="font-semibold text-slate-100">' + esc(d.title) + '</span>' +
+            (pill ? '<span class="rgw-pill rgw-pill-guide">Guide</span>' : '') +
+            '<span class="text-[11px] text-slate-400 ml-auto">' + esc(d.category) + '</span></div>' +
+            (d.summary ? '<div class="text-sm text-slate-400 mt-0.5">' + esc(d.summary) + '</div>' : '') +
+            '</button>';
+    }
+
+    function featureForDoc(slug) {
+        const f = ((state.glossary && state.glossary.features) || []).find((x) => x.doc === slug);
+        return f ? f.title : null;
+    }
+
+    function termRow(t, pill) {
+        const used = t.doc ? featureForDoc(t.doc) : null;
+        return '<div class="rgw-term">' +
+            '<div class="flex items-center gap-2 flex-wrap"><span class="font-semibold text-slate-100">' + esc(t.term) + '</span>' +
+            (pill ? '<span class="rgw-pill rgw-pill-term">Glossary</span>' : '') +
+            (used ? '<span class="rgw-used">Used in: ' + esc(used) + '</span>' : '<span class="rgw-used">' + esc(t.category) + '</span>') +
+            '</div>' +
+            '<div class="text-sm text-slate-300 mt-0.5">' + esc(t.short) + '</div>' +
+            (t.doc ? '<button type="button" class="rgw-link text-xs mt-0.5" data-rgw-doc="' + esc(t.doc) + '">Read guide →</button>' : '') +
+            '</div>';
+    }
+
+    function emptyState(q) {
+        return '<div class="text-center py-10">' +
+            '<p class="text-slate-200 mb-3">No guides or terms match \'<span class="font-semibold">' + esc(q) + '</span>\'</p>' +
+            '<button type="button" class="rgw-pill mb-4" data-rgw-clear>Clear search</button>' +
+            '<div class="flex justify-center gap-2 flex-wrap">' +
+            '<button type="button" class="rgw-pill" data-rgw-suggest="Watchtower">Watchtower</button>' +
+            '<button type="button" class="rgw-pill" data-rgw-suggest="Nuclei">Nuclei</button>' +
+            '<button type="button" class="rgw-pill" data-rgw-suggest="Glossary" data-rgw-glossary>Glossary</button>' +
+            '</div></div>';
+    }
+
+    function letterOf(term) {
+        const c = term.replace(/^[^A-Za-z0-9]+/, '').charAt(0).toUpperCase();
+        return /[A-Z]/.test(c) ? c : (/[0-9]/.test(c) ? '#' : c || '#');
+    }
+
+    function glossaryHtml(terms) {
+        const sorted = terms.slice().sort((a, b) => a.term.localeCompare(b.term, undefined, { sensitivity: 'base' }));
+        const present = new Set(sorted.map((t) => letterOf(t.term)));
+        const letters = ['#'].concat('ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''));
+        let html = '<nav class="rgw-az" aria-label="Jump to letter">' + letters.map((l) =>
+            '<button type="button" data-rgw-letter="' + l + '"' + (present.has(l) ? '' : ' disabled') + '>' + l + '</button>').join('') + '</nav>';
+        let cur = null;
+        for (const t of sorted) {
+            const l = letterOf(t.term);
+            if (l !== cur) { cur = l; html += '<div class="rgw-letter" id="rgw-letter-' + esc(l === '#' ? 'num' : l) + '">' + esc(l) + '</div>'; }
+            html += termRow(t, false);
+        }
+        return html;
+    }
+
+    async function render() {
+        const body = $('rgw-body');
+        setTabs();
+        body.innerHTML = '<p class="text-slate-400 text-sm py-6 text-center">Loading…</p>';
+        try {
+            await Promise.all([loadDocs().catch(() => null), loadGlossary().catch(() => null)]);
+        } catch (e) { /* handled below */ }
+        const docs = state.docs || [];
+        const terms = (state.glossary && state.glossary.terms) || [];
+        $('rgw-tab-guides').textContent = 'Guides' + (docs.length ? ' (' + docs.length + ')' : '');
+        $('rgw-tab-glossary').textContent = 'Glossary' + (terms.length ? ' (' + terms.length + ')' : '');
+        const q = state.query.trim();
+        const count = $('rgw-count');
+
+        if (q) {
+            // Unified search across guides and glossary terms.
+            const dm = docs.filter((d) => matches(q, [d.title, d.summary, d.slug, d.category]));
+            const tm = terms.filter((t) => matches(q, [t.term, t.short, t.category]));
+            count.textContent = (dm.length + tm.length) + ' result' + (dm.length + tm.length === 1 ? '' : 's');
+            if (!dm.length && !tm.length) { body.innerHTML = emptyState(q); return; }
+            let html = '';
+            if (tm.length) html += '<div class="rgw-letter">Glossary</div>' + tm.map((t) => termRow(t, true)).join('');
+            if (dm.length) html += '<div class="rgw-letter">Guides</div>' + dm.map((d) => docRow(d, true)).join('');
+            body.innerHTML = html;
+            return;
+        }
+
+        if (state.tab === 'glossary') {
+            count.textContent = terms.length + ' terms';
+            body.innerHTML = terms.length ? glossaryHtml(terms) : '<p class="text-slate-400 text-sm">Glossary unavailable offline.</p>';
+            return;
+        }
+
+        // Guides: Start Here + collapsible categories
+        count.textContent = docs.length ? docs.length + ' guides' : '';
+        if (!docs.length) {
+            body.innerHTML = '<p class="text-slate-300 text-sm py-6 text-center">Guides unavailable offline. <button type="button" class="rgw-link" data-rgw-retry>Try again</button></p>';
+            return;
+        }
+        let html = '';
+        const start = ((state.glossary && state.glossary.startHere) || []).map(docBySlug).filter(Boolean);
+        if (start.length) {
+            html += '<div class="rgw-letter">Start here</div><div class="flex flex-wrap gap-2 mb-3">' +
+                start.map((d) => '<button type="button" class="rgw-pill rgw-pill-guide" data-rgw-doc="' + esc(d.slug) + '">' + esc(d.title) + '</button>').join('') + '</div>';
+        }
+        const cats = (state.categories && state.categories.length) ? state.categories : Array.from(new Set(docs.map((d) => d.category)));
+        cats.forEach((c, idx) => {
+            const items = docs.filter((d) => d.category === c);
+            if (!items.length) return;
+            html += '<details class="rgw-cat"' + (idx === 0 ? ' open' : '') + '><summary><span>' + esc(c) + '</span><span class="text-xs text-slate-400 mr-4">' + items.length + '</span></summary>' +
+                items.map((d) => docRow(d, false)).join('') + '</details>';
+        });
+        const other = docs.filter((d) => !cats.includes(d.category));
+        if (other.length) html += '<details class="rgw-cat"><summary><span>Other</span></summary>' + other.map((d) => docRow(d, false)).join('') + '</details>';
+        body.innerHTML = html;
+    }
+
+    async function showDoc(slug) {
+        const body = $('rgw-body');
+        state.view = 'doc';
+        state.currentSlug = slug;
+        state.tab = 'guides';
+        setTabs();
+        body.innerHTML = '<p class="text-slate-400 text-sm py-6 text-center">Loading guide…</p>';
+        try { await loadDocs().catch(() => null); } catch (e) {}
+        const back = '<button type="button" class="rgw-pill mb-3" data-rgw-back>← Back</button>';
+        try {
+            const d = await loadDoc(slug);
+            const meta = docBySlug(slug);
+            body.innerHTML = back +
+                '<div class="text-xs text-slate-400 mb-2">' + esc(d.category || '') +
+                (meta && meta.updated ? ' · updated ' + esc(String(meta.updated).slice(0, 10)) : '') +
+                ' · ' + esc(slug) + '.md</div>' +
+                '<article class="rgw-md">' + renderMarkdown(d.markdown) + '</article>';
+        } catch (e) {
+            body.innerHTML = back +
+                '<div class="text-center py-10"><p class="text-slate-200 mb-3">Guide unavailable offline (' + esc(slug) + '.md)</p>' +
+                '<button type="button" class="rgw-pill" data-rgw-browse>Browse all guides</button></div>';
+        }
+        body.scrollTop = 0;
+    }
+
+    function backToList() {
+        state.view = 'list';
+        state.currentSlug = null;
+        render();
+    }
+
+    async function copyCode(btn) {
+        const code = btn.parentElement.querySelector('code');
+        const text = code ? code.textContent : '';
+        try {
+            if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+            else {
+                const ta = document.createElement('textarea');
+                ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+            }
+            btn.textContent = 'Copied';
+        } catch (e) { btn.textContent = 'Copy failed'; }
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+    }
+
+    // ------------------------------------------------------------ popover
+    function closePopover() {
+        const pop = $('rgw-pop');
+        if (!pop || pop.classList.contains('hidden')) return;
+        pop.classList.add('hidden');
+        $('rgw-pop-backdrop').classList.add('hidden');
+        if (state.popBtn) { state.popBtn.setAttribute('aria-expanded', 'false'); }
+        state.popBtn = null;
+    }
+
+    async function togglePopover(btn) {
+        if (state.popBtn === btn) { closePopover(); return; }
+        closePopover();
+        let g;
+        try { g = await loadGlossary(); } catch (e) { return; }
+        const f = g.features.find((x) => x.id === btn.getAttribute('data-ragnar-help'));
+        if (!f) return;
+        const [cls, label] = MODES[f.mode] || MODES.utility;
+        const pop = $('rgw-pop');
+        pop.innerHTML =
+            '<div class="flex items-start justify-between gap-2 mb-2">' +
+            '<div class="flex items-center gap-2 flex-wrap min-w-0"><span id="rgw-pop-title" class="font-semibold text-slate-50">' + esc(f.title) + '</span>' +
+            '<span class="rgw-mode rgw-mode-' + cls + '">' + esc(label) + '</span></div>' +
+            '<button type="button" class="text-slate-400 hover:text-white px-1" data-rgw-pop-close aria-label="Close help">✕</button></div>' +
+            '<p class="mb-1.5"><span class="text-slate-400">What it does: </span>' + esc(f.what) + '</p>' +
+            '<p class="mb-2"><span class="text-slate-400">When to use it: </span>' + esc(f.when) + '</p>' +
+            (f.doc ? '<button type="button" class="rgw-link text-sm font-semibold" data-rgw-open-doc="' + esc(f.doc) + '">Open full guide →</button>' : '');
+        pop.classList.remove('hidden');
+        if (window.innerWidth < 640) $('rgw-pop-backdrop').classList.remove('hidden');
+        else {
+            const r = btn.getBoundingClientRect();
+            const w = pop.offsetWidth || 320;
+            let left = Math.min(Math.max(8, r.left), window.innerWidth - w - 8);
+            let top = r.bottom + 6;
+            if (top + pop.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - pop.offsetHeight - 6);
+            pop.style.left = left + 'px';
+            pop.style.top = top + 'px';
+        }
+        btn.setAttribute('aria-expanded', 'true');
+        state.popBtn = btn;
+    }
+
+    function installHelpButtons() {
+        for (const [id, sel] of HELP_TARGETS) {
+            if (document.querySelector('[data-ragnar-help="' + id + '"]')) continue;
+            const want = HELP_TITLES[id];
+            const heading = Array.from(document.querySelectorAll(sel)).find((h) =>
+                (h.textContent || '').replace(/\s+/g, ' ').trim().includes(want));
+            if (!heading) continue;
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'rgw-help-btn';
+            b.setAttribute('data-ragnar-help', id);
+            b.setAttribute('aria-label', 'Help: ' + want);
+            b.setAttribute('aria-expanded', 'false');
+            b.setAttribute('aria-controls', 'rgw-pop');
+            b.textContent = '?';
+            heading.appendChild(b);
+        }
+    }
+
+    // -------------------------------------------------------------- events
+    function init() {
+        if (!$('rgw-drawer')) return;
+        installHelpButtons();
+        const nav = $('rgw-nav-btn');
+        const mnav = $('rgw-mobile-nav-btn');
+        if (nav) nav.addEventListener('click', () => openDrawer({}));
+        if (mnav) mnav.addEventListener('click', () => { const mm = $('mobile-menu'); if (mm) mm.classList.add('hidden'); openDrawer({}); });
+        $('rgw-close').addEventListener('click', closeDrawer);
+        $('rgw-backdrop').addEventListener('click', closeDrawer);
+        $('rgw-tab-guides').addEventListener('click', () => { state.tab = 'guides'; state.view = 'list'; render(); });
+        $('rgw-tab-glossary').addEventListener('click', () => { state.tab = 'glossary'; state.view = 'list'; render(); });
+        $('rgw-search').addEventListener('input', (e) => {
+            state.query = e.target.value;
+            state.view = 'list';
+            render();
+        });
+
+        $('rgw-body').addEventListener('click', (e) => {
+            const t = e.target.closest('[data-rgw-doc],[data-rgw-back],[data-rgw-clear],[data-rgw-suggest],[data-rgw-browse],[data-rgw-retry],[data-rgw-copy],[data-rgw-letter]');
+            if (!t) return;
+            if (t.hasAttribute('data-rgw-doc')) { e.preventDefault(); showDoc(t.getAttribute('data-rgw-doc')); return; }
+            if (t.hasAttribute('data-rgw-back')) { backToList(); return; }
+            if (t.hasAttribute('data-rgw-browse')) { state.query = ''; $('rgw-search').value = ''; state.tab = 'guides'; backToList(); return; }
+            if (t.hasAttribute('data-rgw-clear')) { state.query = ''; $('rgw-search').value = ''; render(); $('rgw-search').focus(); return; }
+            if (t.hasAttribute('data-rgw-suggest')) {
+                if (t.hasAttribute('data-rgw-glossary')) { state.query = ''; $('rgw-search').value = ''; state.tab = 'glossary'; render(); return; }
+                const v = t.getAttribute('data-rgw-suggest');
+                state.query = v; $('rgw-search').value = v; render(); return;
+            }
+            if (t.hasAttribute('data-rgw-retry')) { state.docs = null; render(); return; }
+            if (t.hasAttribute('data-rgw-copy')) { copyCode(t); return; }
+            if (t.hasAttribute('data-rgw-letter')) {
+                const l = t.getAttribute('data-rgw-letter');
+                const el = $('rgw-letter-' + (l === '#' ? 'num' : l));
+                if (el) $('rgw-body').scrollTop = el.offsetTop - $('rgw-body').offsetTop - 40;
+            }
+        });
+
+        document.addEventListener('click', (e) => {
+            const help = e.target.closest('[data-ragnar-help]');
+            if (help && help.classList.contains('rgw-help-btn')) { e.preventDefault(); e.stopPropagation(); togglePopover(help); return; }
+            const pop = $('rgw-pop');
+            if (pop && !pop.classList.contains('hidden')) {
+                const openDoc = e.target.closest('[data-rgw-open-doc]');
+                if (openDoc) { const slug = openDoc.getAttribute('data-rgw-open-doc'); closePopover(); openDrawer({ slug, focusSearch: false }); return; }
+                if (e.target.closest('[data-rgw-pop-close]') || !pop.contains(e.target)) closePopover();
+            }
+        }, true);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (state.popBtn) { const b = state.popBtn; closePopover(); b.focus(); return; }
+                if (isOpen()) { closeDrawer(); return; }
+            }
+            if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                const a = document.activeElement;
+                const typing = a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable);
+                if (typing || isOpen()) return;
+                e.preventDefault();
+                openDrawer({});
+            }
+        });
+        window.addEventListener('resize', () => { if (state.popBtn) closePopover(); });
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+
+    // Exposed for tests / debugging.
+    window.RagnarWiki = { open: openDrawer, close: closeDrawer, openDoc: (s) => openDrawer({ slug: s, focusSearch: false }), renderMarkdown };
+})();

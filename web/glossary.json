@@ -1,0 +1,402 @@
+{
+ "version": 1,
+ "terms": [
+  {
+   "term": "mDNS",
+   "short": "Multicast DNS: lets devices on a local network announce and find each other by name (like a printer) without a central DNS server.",
+   "category": "Networking",
+   "doc": "asset-inventory"
+  },
+  {
+   "term": "DHCP",
+   "short": "Dynamic Host Configuration Protocol: the service that automatically hands out IP addresses to devices joining a network.",
+   "category": "Networking",
+   "doc": "asset-inventory"
+  },
+  {
+   "term": "ARP",
+   "short": "Address Resolution Protocol: how a device finds which hardware (MAC) address belongs to an IP address on the local network. Attackers can fake these answers.",
+   "category": "Networking",
+   "doc": "arp_guard"
+  },
+  {
+   "term": "MAC address",
+   "short": "A device's built-in hardware network ID, like AA:BB:CC:11:22:33. The first half hints at the manufacturer.",
+   "category": "Networking",
+   "doc": "asset-inventory"
+  },
+  {
+   "term": "OUI",
+   "short": "Organizationally Unique Identifier: the first half of a MAC address, which identifies the device's manufacturer.",
+   "category": "Networking",
+   "doc": "asset-inventory"
+  },
+  {
+   "term": "CIDR",
+   "short": "A short way to write an IP range, like 192.168.1.0/24 (the /24 means 256 addresses).",
+   "category": "Networking",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "term": "DNS",
+   "short": "Domain Name System: translates names like example.com into IP addresses.",
+   "category": "Networking",
+   "doc": "nettools"
+  },
+  {
+   "term": "LLMNR / NBT-NS",
+   "short": "Older Windows name-lookup fallbacks on local networks. Attackers sometimes abuse them to capture logins.",
+   "category": "Networking",
+   "doc": "watchtower"
+  },
+  {
+   "term": "IPv6 / NDP",
+   "short": "The newer internet addressing system. Neighbor Discovery (NDP) is IPv6's version of ARP.",
+   "category": "Networking",
+   "doc": "ndpwatch"
+  },
+  {
+   "term": "CVE",
+   "short": "Common Vulnerabilities and Exposures: a public ID for a known security flaw, like CVE-2024-1234.",
+   "category": "Vulnerabilities",
+   "doc": "CVE"
+  },
+  {
+   "term": "CVSS",
+   "short": "Common Vulnerability Scoring System: a 0–10 severity score for a vulnerability. 9–10 is critical.",
+   "category": "Vulnerabilities",
+   "doc": "adv-scan"
+  },
+  {
+   "term": "CISA KEV",
+   "short": "The US CISA's Known Exploited Vulnerabilities list: flaws attackers are actively using in the wild.",
+   "category": "Vulnerabilities",
+   "doc": "CVE"
+  },
+  {
+   "term": "Nmap",
+   "short": "A widely used tool that checks which hosts are up, which ports are open, and what services run on them.",
+   "category": "Scanning",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "term": "Nuclei",
+   "short": "A scanner that checks targets against a large library of templates, each looking for a specific known issue.",
+   "category": "Scanning",
+   "doc": "adv-scan"
+  },
+  {
+   "term": "Passive vs Active Scan",
+   "short": "Passive scanning only listens to traffic already on the network. Active scanning sends its own requests to devices, which can show up in logs.",
+   "category": "Scanning",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "term": "SMB",
+   "short": "Server Message Block: the Windows file and printer sharing protocol.",
+   "category": "Services",
+   "doc": "watchtower"
+  },
+  {
+   "term": "SSH",
+   "short": "Secure Shell: encrypted remote login to another computer's command line.",
+   "category": "Services",
+   "doc": "watchtower"
+  },
+  {
+   "term": "SNMP",
+   "short": "Simple Network Management Protocol: used to monitor routers and switches. Old versions use plain-text 'community strings' as passwords.",
+   "category": "Services",
+   "doc": "snmpwatch"
+  },
+  {
+   "term": "TLS",
+   "short": "Transport Layer Security: the encryption behind HTTPS. Certificates prove a server's identity.",
+   "category": "Services",
+   "doc": "certwatch"
+  },
+  {
+   "term": "RTSP",
+   "short": "Real Time Streaming Protocol: commonly used by IP cameras to stream video.",
+   "category": "Services"
+  },
+  {
+   "term": "SSID",
+   "short": "The name of a Wi-Fi network as it appears in your Wi-Fi list.",
+   "category": "Wi-Fi",
+   "doc": "wardriving"
+  },
+  {
+   "term": "BSSID",
+   "short": "The MAC address of a specific Wi-Fi access point radio.",
+   "category": "Wi-Fi",
+   "doc": "wardriving"
+  },
+  {
+   "term": "Monitor mode",
+   "short": "A Wi-Fi adapter mode that listens to all nearby wireless traffic instead of joining one network.",
+   "category": "Wi-Fi",
+   "doc": "wifi-rtl8812au"
+  },
+  {
+   "term": "WIDS",
+   "short": "Wireless Intrusion Detection System: watches Wi-Fi traffic for signs of attacks.",
+   "category": "Wi-Fi",
+   "doc": "wifi-defense"
+  },
+  {
+   "term": "Deauth",
+   "short": "A Wi-Fi frame that disconnects a device from its network. Attackers misuse it to kick people off or capture handshakes.",
+   "category": "Wi-Fi",
+   "doc": "wifi-defense"
+  },
+  {
+   "term": "Evil Twin",
+   "short": "A fake Wi-Fi network that copies a real one's name to trick devices into connecting to it.",
+   "category": "Wi-Fi",
+   "doc": "forseti"
+  },
+  {
+   "term": "PMKID / Handshake",
+   "short": "Pieces of the Wi-Fi login exchange. If captured, weak Wi-Fi passwords can sometimes be guessed offline.",
+   "category": "Wi-Fi",
+   "doc": "PWNAGOTCHI"
+  },
+  {
+   "term": "WPS",
+   "short": "Wi-Fi Protected Setup: an easy pairing feature that can be weak if left enabled.",
+   "category": "Wi-Fi",
+   "doc": "wpswatch"
+  },
+  {
+   "term": "BLE",
+   "short": "Bluetooth Low Energy: short-range wireless used by fitness trackers, beacons, locks and more.",
+   "category": "Wireless",
+   "doc": "blewatch"
+  },
+  {
+   "term": "RTL-SDR",
+   "short": "A cheap USB radio receiver that can listen to many radio frequencies.",
+   "category": "Radio",
+   "doc": "sdr-subghz"
+  },
+  {
+   "term": "Waterfall / FFT",
+   "short": "A scrolling picture of radio signals over time and frequency. FFT is the math that turns radio samples into that frequency view.",
+   "category": "Radio",
+   "doc": "rf-waterfall-guide"
+  },
+  {
+   "term": "SigMF",
+   "short": "Signal Metadata Format: a standard way to save recorded radio samples with details about how they were captured.",
+   "category": "Radio",
+   "doc": "rf-analyzer-roadmap"
+  },
+  {
+   "term": "Meshtastic",
+   "short": "Open-source firmware for small LoRa radios that pass text messages device-to-device without internet or cell service.",
+   "category": "Mesh",
+   "doc": "mesh"
+  },
+  {
+   "term": "Ragnar Mesh",
+   "short": "Lets several Ragnar units share reports, files and status with each other over your private network.",
+   "category": "Mesh",
+   "doc": "mesh"
+  },
+  {
+   "term": "RuSense / WiFi CSI",
+   "short": "RuSense senses presence and movement in a room using Wi-Fi signal changes (Channel State Information) instead of a camera.",
+   "category": "Sensing",
+   "doc": "rusense"
+  },
+  {
+   "term": "Tailscale",
+   "short": "A service that builds a private, encrypted network (a 'tailnet') between your devices over the internet.",
+   "category": "Remote access",
+   "doc": "mesh"
+  },
+  {
+   "term": "DERP",
+   "short": "Tailscale's relay servers, used when two devices can't connect to each other directly.",
+   "category": "Remote access",
+   "doc": "mesh"
+  },
+  {
+   "term": "Pushover",
+   "short": "A phone notification service Ragnar can send alerts to.",
+   "category": "Alerts",
+   "doc": "push-notifications"
+  },
+  {
+   "term": "ntfy",
+   "short": "A simple, free push-notification service that delivers alerts to a topic you subscribe to.",
+   "category": "Alerts",
+   "doc": "NOTIFY_SINKS"
+  },
+  {
+   "term": "Webhook",
+   "short": "A URL that another app gives you; Ragnar can send alert messages to it automatically.",
+   "category": "Alerts",
+   "doc": "NOTIFY_SINKS"
+  },
+  {
+   "term": "SIEM",
+   "short": "Security Information and Event Management: a central system (like Splunk or Elasticsearch) that collects and searches security logs.",
+   "category": "Alerts",
+   "doc": "siem"
+  },
+  {
+   "term": "AP Mode / Captive Portal",
+   "short": "When Ragnar creates its own Wi-Fi hotspot; the captive portal is the setup page that pops up when you join it.",
+   "category": "Setup",
+   "doc": "RagnarAP"
+  },
+  {
+   "term": "USB HID / DuckyScript",
+   "short": "USB HID is how keyboards talk to a computer. DuckyScript is a script language that types keystrokes automatically.",
+   "category": "Hardware",
+   "doc": "rubber-ducky"
+  },
+  {
+   "term": "Loot",
+   "short": "Data Ragnar has collected during scans or tests, such as found credentials or files, stored on the device.",
+   "category": "General"
+  },
+  {
+   "term": "Watchtower",
+   "short": "Ragnar's single dashboard view that gathers alerts from all of its passive watcher modules.",
+   "category": "Defense",
+   "doc": "watchtower"
+  }
+ ],
+ "features": [
+  {
+   "id": "dashboard",
+   "title": "Dashboard",
+   "mode": "utility",
+   "what": "Your home screen: connection status, power health, and a live Watchtower feed of alerts from Ragnar's passive watchers.",
+   "when": "Check here first to see if anything needs attention.",
+   "doc": "README"
+  },
+  {
+   "id": "watchtower",
+   "title": "Watchtower",
+   "mode": "passive",
+   "what": "Collects findings from Ragnar's always-on passive watcher daemons (ARP, Wi-Fi, TLS, SNMP and more) into one list. It only listens; it does not send attack traffic.",
+   "when": "Use it to spot spoofing, rogue devices, or suspicious traffic on a network you manage.",
+   "doc": "watchtower"
+  },
+  {
+   "id": "network",
+   "title": "Network Discovery",
+   "mode": "mixed",
+   "what": "Lists devices Ragnar has found on your network, using both passive listening (mDNS, DHCP) and optional active scans.",
+   "when": "Use it to see what is connected and find unknown devices.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "ip-range",
+   "title": "IP Range Scan",
+   "mode": "active",
+   "what": "Checks every address in a range to see which hosts are alive. It sends probes but does not scan ports.",
+   "when": "Use it to quickly map the devices on a network you are allowed to test.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "asset-inventory",
+   "title": "Asset Inventory",
+   "mode": "passive",
+   "what": "Keeps a change-aware list of every device seen: new, moved, spoofed or offline devices raise events.",
+   "when": "Use it to notice new or changed devices over time.",
+   "doc": "asset-inventory"
+  },
+  {
+   "id": "wifi-defense",
+   "title": "WiFi Defense",
+   "mode": "passive",
+   "what": "A wireless intrusion-detection monitor that listens on a monitor-mode adapter for attack signs like deauth floods and evil twins.",
+   "when": "Use it to watch your Wi-Fi for attacks without transmitting anything.",
+   "doc": "wifi-defense"
+  },
+  {
+   "id": "signal-intel",
+   "title": "Signal Intelligence",
+   "mode": "passive",
+   "what": "A passive Wi-Fi spectrum view showing nearby networks, channels and signal strength.",
+   "when": "Use it to find crowded channels or unexpected wireless devices.",
+   "doc": "wifi-analyzer"
+  },
+  {
+   "id": "discovered",
+   "title": "Discovered Data",
+   "mode": "mixed",
+   "what": "Shows credentials, files and captures Ragnar collected during scans and tests ('loot').",
+   "when": "Review it after scans; handle anything found as sensitive.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "threat-intel",
+   "title": "Threat Intel",
+   "mode": "mixed",
+   "what": "Groups the vulnerabilities Ragnar found by host, with severity scores and known-exploited flags.",
+   "when": "Use it to decide which problems to fix first.",
+   "doc": "CVE"
+  },
+  {
+   "id": "traffic",
+   "title": "Traffic Analysis",
+   "mode": "passive",
+   "what": "Captures and summarizes live network traffic passing the Ragnar, without changing it.",
+   "when": "Use it to see which devices and protocols are talking.",
+   "doc": "traffic-analysis"
+  },
+  {
+   "id": "adv-scan",
+   "title": "Advanced Vulnerability Scanning",
+   "mode": "active",
+   "what": "Runs deeper web and vulnerability scanners, including Nuclei templates, against targets you choose.",
+   "when": "Only scan systems you own or have written permission to test.",
+   "doc": "adv-scan"
+  },
+  {
+   "id": "wardriving",
+   "title": "Wardriving",
+   "mode": "passive",
+   "what": "Logs nearby Wi-Fi, Bluetooth and other wireless networks, with GPS location when available.",
+   "when": "Use it to survey wireless coverage in an area.",
+   "doc": "wardriving"
+  },
+  {
+   "id": "rusense",
+   "title": "RuSense",
+   "mode": "passive",
+   "what": "Detects presence, movement and breathing-like patterns using Wi-Fi signal changes instead of a camera.",
+   "when": "Use it for private, camera-free room monitoring.",
+   "doc": "rusense"
+  },
+  {
+   "id": "mesh",
+   "title": "Ragnar Mesh",
+   "mode": "mixed",
+   "what": "Connects several Ragnar units so they can share reports, files and status.",
+   "when": "Use it when you run more than one Ragnar.",
+   "doc": "mesh"
+  },
+  {
+   "id": "rubber-ducky",
+   "title": "Rubber Ducky Script Executor",
+   "mode": "intrusive",
+   "what": "Turns the Pi into a USB keyboard that types a script into the computer it is plugged into.",
+   "when": "Only use it on computers you own or are authorized to test.",
+   "doc": "rubber-ducky"
+  }
+ ],
+ "startHere": [
+  "README",
+  "INSTALL",
+  "scanning-and-attacks",
+  "watchtower",
+  "wifi-defense"
+ ]
+}
