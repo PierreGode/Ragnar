@@ -1283,6 +1283,18 @@ def start_display():
             _start_page_inputs()
         except Exception as exc:
             logger.warning(f"page inputs unavailable: {exc}")
+    if layout == LAYOUT_PHOTOPAINTER:
+        # Start-up frame: the display loop waits for deferred init (fonts,
+        # images) before its first dashboard frame, so until then the glass
+        # would keep the previous "Ragnar stopped" frame or a blank fb.
+        try:
+            img = fx.render_stopped_frame(
+                (shared_data.width, shared_data.height),
+                fontdir=getattr(shared_data, "fontdir", None),
+                title="Starting Ragnar", note="Loading, please wait…")
+            shared_data.epd_helper.display_full(img)
+        except Exception as exc:
+            logger.warning(f"start-up frame not drawn: {exc}")
     logger.info(
         f"{layout} Display → fb0 started (rotation {rotation}, "
         f"canvas {shared_data.width}x{shared_data.height} → fb {fb_w}x{fb_h})"

@@ -482,5 +482,54 @@ class ChromeSwap(unittest.TestCase):
         self.assertTrue(all(y >= 320 - fx.TITLE_H - 2 for y in gold))
 
 
+class PortraitLayoutBounds(unittest.TestCase):
+    """Portrait 320x480 (MPI3501, screen_reversed=90): pills and status frames fit."""
+
+    STATUSES = ["IDLE", "Scanning", "Learning", "Attacking", "ALERT", "SSHBruteforce",
+                "SMBBruteforce", "StealFilesSSH", "LynisPentestSSH", "NmapVulnScanner",
+                "NetworkScanner", "AirSnitch", "SomeExtremelyLongUnknownStatusName"]
+
+    def _dash(self, status, manual):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        sh.ragnarorch_status = status
+        sh.manual_mode = manual
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+        return img
+
+    def test_mode_pill_stays_inside_right_margin(self):
+        inset = fx.PP_AVATAR_INSET
+        for status in self.STATUSES:
+            for manual in (True, False):
+                img = self._dash(status, manual)
+                tint = fx.COLORS["warn" if manual else "b5"]
+                px = img.load()
+                # Mode pill fill colour, within the avatar/bubble band only.
+                xs = [x for y in range(45, 185) for x in range(150, 320) if px[x, y] == tint]
+                self.assertTrue(xs, f"mode pill missing for {status} manual={manual}")
+                self.assertLessEqual(max(xs), 320 - inset - 1,
+                                     f"mode pill runs into the edge for {status} manual={manual}")
+
+    def test_idle_keeps_pills_side_by_side(self):
+        d = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
+        self.assertFalse(fx._portrait_chip_layout(d, "Idle", "MANUAL", 152)[0])
+        self.assertTrue(fx._portrait_chip_layout(d, "Brute-forcing SSH", "MANUAL", 152)[0])
+
+    def test_status_frames_fit_portrait_and_landscape(self):
+        from PIL import ImageChops
+        fontdir = os.path.join(HERE, "..", "resources", "fonts")
+        for size in (fx.PORTRAIT, fx.LANDSCAPE):
+            for title, note in (("Ragnar stopped", None),
+                                ("Starting Ragnar", "Loading, please wait…"),
+                                ("Ragnar stopped", "restarting after an update, or Pwnagotchi mode (:8080) please wait")):
+                img = fx.render_stopped_frame(size, fontdir=fontdir, note=note, title=title).convert("RGB")
+                bg = Image.new("RGB", size, fx.COLORS["bg"])
+                x0, y0, x1, y1 = ImageChops.difference(img, bg).getbbox()
+                self.assertGreaterEqual(x0, 12, (size, title))
+                self.assertLessEqual(x1, size[0] - 12, (size, title))
+                self.assertGreaterEqual(y0, 12, (size, title))
+                self.assertLessEqual(y1, size[1] - 12, (size, title))
+
+
 if __name__ == "__main__":
     unittest.main()

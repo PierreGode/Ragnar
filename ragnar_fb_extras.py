@@ -917,6 +917,32 @@ def _draw_chip_left(disp, draw, label, tint, x0, top, max_w, rgb):
     return cw
 
 
+def _chip_width(disp, label, max_w):
+    """Pixel width _draw_chip_left gives the label within max_w."""
+    h = _chip_height(disp, label, max_w)
+    chip_f = _font(disp, "ArialB.TTF", h - 10)
+    return min(max_w - 4, int(chip_f.getlength(label) + 16))
+
+
+def _portrait_chip_layout(disp, label, mode_label, avail):
+    """How the portrait dashboard places the status and AUTO/MANUAL pills.
+
+    Returns (stacked, status_label). Side by side while both fit in avail
+    (Idle + MANUAL does); otherwise stacked, one pill per line, each using
+    the full column width, so a long status such as "Brute-forcing SSH"
+    never squeezes the mode pill off the right edge. A status wider than the
+    column even alone is shortened with an ellipsis.
+    """
+    gap = 8
+    if (_chip_width(disp, label, avail) + gap + _chip_width(disp, mode_label, avail)
+            <= avail):
+        return False, label
+    if _chip_width(disp, label, avail) >= avail - 4:
+        f = _font(disp, "ArialB.TTF", 10)
+        label = clip_text(f, label, avail - 4 - 16)
+    return True, label
+
+
 def _chip_height(disp, label, max_w):
     chip_f = _font(disp, "ArialB.TTF", 13)
     for sz in range(13, 9, -1):
@@ -1223,18 +1249,30 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
     _draw_avatar(image, sd, (inset, body_top, inset + col_w, band_bot), rgb, align="bottom")
     rx0 = inset + col_w + 16
-    chip_h = _chip_height(disp, label, W - inset - rx0)
-    # Status + mode pills side by side (mirrors the landscape dashboard) so the
-    # mode badge rides beside Idle instead of crowding the name in the header.
-    chip_top = band_bot - 6 - chip_h
-    idle_w = _draw_chip_left(disp, draw, label, tint, rx0, chip_top, W - inset - rx0, rgb)
+    avail = W - inset - rx0
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"
     mode_tint = "warn" if mode_manual else "b5"
-    mode_x = rx0 + idle_w + 8
-    _draw_chip_left(disp, draw, mode_label, mode_tint, mode_x, chip_top, W - inset - mode_x, rgb)
-    _draw_bubble(disp, draw, (rx0, body_top + 2, W - inset, band_bot - chip_h - 12),
-                 rgb, tail="left", max_lines=4)
+    stacked, label = _portrait_chip_layout(disp, label, mode_label, avail)
+    chip_h = _chip_height(disp, label, avail)
+    if not stacked:
+        # Status + mode pills side by side (mirrors the landscape dashboard) so the
+        # mode badge rides beside Idle instead of crowding the name in the header.
+        chip_top = band_bot - 6 - chip_h
+        idle_w = _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb)
+        mode_x = rx0 + idle_w + 8
+        _draw_chip_left(disp, draw, mode_label, mode_tint, mode_x, chip_top, W - inset - mode_x, rgb)
+        pills_h = chip_h
+    else:
+        # Long status: status pill on its own line, mode pill underneath.
+        mode_h = _chip_height(disp, mode_label, avail)
+        mode_top = band_bot - 6 - mode_h
+        chip_top = mode_top - 4 - chip_h
+        _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb)
+        _draw_chip_left(disp, draw, mode_label, mode_tint, rx0, mode_top, avail, rgb)
+        pills_h = chip_h + 4 + mode_h
+    _draw_bubble(disp, draw, (rx0, body_top + 2, W - inset, band_bot - pills_h - 12),
+                 rgb, tail="left", max_lines=3 if stacked else 4)
     gap = 4
     top = body_top + band_h + 8
     rows = 5
@@ -1514,8 +1552,13 @@ def render_page(disp, page, image, draw, W, H, facts_cache=None):
     return render_dashboard(disp, image, draw, W, H, facts_cache)
 
 
-def render_stopped_frame(size=LANDSCAPE, fontdir=None, note=None):
-    """Clean last frame for shutdown: says Ragnar stopped, and when."""
+def render_stopped_frame(size=LANDSCAPE, fontdir=None, note=None, title="Ragnar stopped"):
+    """Clean last frame for shutdown: says Ragnar stopped, and when.
+
+    Also used for the start-up frame (title="Starting Ragnar"), which stays
+    on the glass while Ragnar loads. Text is fitted to the canvas width, so
+    portrait 320x480 and landscape 480x320 both show it whole and centred.
+    """
     W, H = size
     img = Image.new("RGB", (W, H), COLORS["bg"])
     d = ImageDraw.Draw(img)
@@ -1529,12 +1572,40 @@ def render_stopped_frame(size=LANDSCAPE, fontdir=None, note=None):
             except TypeError:
                 return ImageFont.load_default()
 
+    margin = 16
+    max_w = W - 2 * margin
+    stamp = _local_now().strftime("%I:%M %p  %a %d %b").lstrip("0")
+    note = note or "restarting, or Pwnagotchi mode (:8080)"
+
+    # Title: shrink until it fits the width (Viking 30 "RAGNAR STOPPED" is
+    # ~380 px, wider than the 320 px portrait canvas).
     big = font("Viking.TTF", 30)
+    for sz in range(30, 13, -1):
+        big = font("Viking.TTF", sz)
+        if big.getlength(title) <= max_w:
+            break
     small = font("Arial.ttf", 15)
-    d.text((W / 2, H / 2 - 26), "Ragnar stopped", font=big, fill=COLORS["title"], anchor="mm")
-    d.text((W / 2, H / 2 + 12), _local_now().strftime("%I:%M %p  %a %d %b").lstrip("0"), font=small, fill=COLORS["ink"], anchor="mm")
-    d.text((W / 2, H / 2 + 36), note or "restarting, or Pwnagotchi mode (:8080)",
-           font=small, fill=COLORS["dim"], anchor="mm")
+    for sz in range(15, 10, -1):
+        small = font("Arial.ttf", sz)
+        if small.getlength(stamp) <= max_w:
+            break
+    note_lines = wrap_words(small, note, max_w) or [""]
+    if len(note_lines) > 3:
+        note_lines = note_lines[:3]
+        note_lines[-1] = clip_text(small, note_lines[-1] + " …", max_w)
+
+    title_h = big.size + 8
+    stamp_h = small.size + 10
+    note_lh = small.size + 5
+    block_h = title_h + 14 + stamp_h + 8 + note_lh * len(note_lines)
+    y = max(margin, (H - block_h) / 2)
+    d.text((W / 2, y + title_h / 2), title, font=big, fill=COLORS["title"], anchor="mm")
+    y += title_h + 14
+    d.text((W / 2, y + stamp_h / 2), stamp, font=small, fill=COLORS["ink"], anchor="mm")
+    y += stamp_h + 8
+    for line in note_lines:
+        d.text((W / 2, y + note_lh / 2), line, font=small, fill=COLORS["dim"], anchor="mm")
+        y += note_lh
     return img
 
 
