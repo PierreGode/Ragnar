@@ -505,7 +505,7 @@ class PortraitLayoutBounds(unittest.TestCase):
                 tint = fx.COLORS["warn" if manual else "b5"]
                 px = img.load()
                 # Mode pill fill colour, within the avatar/bubble band only.
-                xs = [x for y in range(45, 185) for x in range(150, 320) if px[x, y] == tint]
+                xs = [x for y in range(45, 250) for x in range(150, 320) if px[x, y] == tint]
                 self.assertTrue(xs, f"mode pill missing for {status} manual={manual}")
                 self.assertLessEqual(max(xs), 320 - inset - 1,
                                      f"mode pill runs into the edge for {status} manual={manual}")

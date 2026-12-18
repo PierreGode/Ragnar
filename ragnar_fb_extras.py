@@ -982,6 +982,9 @@ CARD_LABEL = (178, 184, 194)
 CARD_ZERO = (160, 166, 176)  # brighter for TN off-axis; was (110,116,126)
 CARD_PAD = 6
 CARD_RADIUS = 8
+PORTRAIT_STAT_ROW_H = 34   # condensed portrait stat rows (was ~47, stretched to fill)
+PORTRAIT_AVATAR_COL_W = 140  # wider than 128 so the avatar grows into the taller band
+PORTRAIT_BUBBLE_H = 104      # speech bubble height above the pills
 
 
 _ICON_MASK_CACHE = {}
@@ -1117,7 +1120,8 @@ def _draw_tile(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=
     draw.text((x0 + w / 2, (area_top + area_bot) / 2), short_stat(val), font=num_f, fill=ink, anchor="mm")
 
 
-def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=None, isz=20, pad=10):
+def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=None, isz=20, pad=10,
+                   radius=None):
     """Wide card for portrait: icon + label left, number right, one line."""
     sd = disp.shared_data
     x0, y0, x1, y1 = box
@@ -1128,9 +1132,9 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
         val = 0
     accent = _c(disp, draw, tint) if rgb else 0
     if rgb:
-        _rrect(draw, box, CARD_RADIUS, fill=CARD_FILL, outline=CARD_BORDER, width=1)
+        _rrect(draw, box, radius or CARD_RADIUS, fill=CARD_FILL, outline=CARD_BORDER, width=1)
     else:
-        _rrect(draw, box, CARD_RADIUS, outline=0, width=1)
+        _rrect(draw, box, radius or CARD_RADIUS, outline=0, width=1)
     label_f, num_f = shared
     draw_icon(image, icon_name, x0 + pad + isz / 2, y0 + h / 2, isz, accent)
     draw.text((x0 + pad + isz + pad * 0.7, y0 + h / 2), label, font=label_f, fill=CARD_LABEL if rgb else 0, anchor="lm")
@@ -1263,12 +1267,19 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
 
     # Portrait 320x480: avatar standing on a rule under the band, bubble and
     # status chip beside it, then 5 rows x 2 wide cards.
-    col_w = 128
-    band_h = 132
-    band_bot = body_top + band_h
+    # Condensed stat rows (Arron 2026-12-18: "i want these more condensed"):
+    # fixed compact row height instead of stretching to fill; the space saved
+    # goes to the avatar + speech bubble band above.
+    rows = 5
+    gap = 3
+    row_h = PORTRAIT_STAT_ROW_H
+    grid_h = rows * row_h + gap * (rows - 1)
+    col_w = PORTRAIT_AVATAR_COL_W
+    band_bot = body_bot - grid_h - 8
+    band_h = band_bot - body_top
     draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
     _draw_avatar(image, sd, (inset, body_top, inset + col_w, band_bot), rgb, align="bottom")
-    rx0 = inset + col_w + 16
+    rx0 = inset + col_w + 12
     avail = W - inset - rx0
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"
@@ -1292,20 +1303,22 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
         _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb, m)
         _draw_chip_left(disp, draw, mode_label, mode_tint, rx0, mode_top, avail, rgb, m)
         pills_h = chip_h + PORTRAIT_STACK_GAP + mode_h
-    _draw_bubble(disp, draw, (rx0, body_top + 2, W - inset, band_bot - pills_h - 12),
-                 rgb, tail="left", max_lines=3 if stacked else 4)
-    gap = 4
-    top = body_top + band_h + 8
-    rows = 5
-    row_h = (body_bot - top - gap * (rows - 1)) // rows
+    # Keep the bubble at its usual height, sitting just above the pills; the
+    # extra band height shows as breathing room above it, not a stretched box.
+    bub_bot = band_bot - pills_h - 12
+    bub_top = max(body_top + 2, bub_bot - PORTRAIT_BUBBLE_H)
+    _draw_bubble(disp, draw, (rx0, bub_top, W - inset, bub_bot),
+                 rgb, tail="left", max_lines=4 if stacked else 5)
+    top = band_bot + 8
     cw = ((W - 2 * inset) - gap) // 2
-    label_f = _fit_font(disp, "ArialB.TTF", 14, 10, lambda f: all(f.getlength(t[1]) <= cw - 90 for t in TILES))
-    num_f = _fit_font(disp, "ArialB.TTF", 26, 12, lambda f: all(f.getlength(v) <= 64 for v in values))
+    label_f = _fit_font(disp, "ArialB.TTF", 13, 10, lambda f: all(f.getlength(t[1]) <= cw - 80 for t in TILES))
+    num_f = _fit_font(disp, "ArialB.TTF", 22, 12, lambda f: all(f.getlength(v) <= 60 for v in values))
     for i, (key, lab, icon, tnt) in enumerate(TILES):
         r, c = divmod(i, 2)
         bx = inset + c * (cw + gap)
         by = top + r * (row_h + gap)
-        _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, lab, icon, tnt, rgb, (label_f, num_f))
+        _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, lab, icon, tnt, rgb, (label_f, num_f),
+                        isz=17, pad=8, radius=6)
 
 
 def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f):
