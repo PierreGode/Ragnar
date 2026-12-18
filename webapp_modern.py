@@ -23409,7 +23409,14 @@ def rubber_ducky_script_get():
 
 @app.route('/api/rubber-ducky/save', methods=['POST'])
 def rubber_ducky_save():
-    """Revision-checked atomic save from the payload workspace editor."""
+    """Save from the payload workspace editor.
+
+    Workspace clients send ``{name, source, revision}`` and get
+    revision-checked atomic saves. Older cached clients send ``{name,
+    content}`` with no revision key at all; keep those working with the
+    previous unconditional (now atomic) save instead of breaking the editor
+    until every browser refreshes.
+    """
     try:
         guard = _ducky_mesh_write_guard()
         if guard:
@@ -23418,9 +23425,15 @@ def rubber_ducky_save():
         name = data.get('name') or ''
         if not name:
             return jsonify({'success': False, 'error': 'Script name required'}), 400
-        from python.rubber_ducky import save_workspace_script
-        result = save_workspace_script(
-            name, data.get('source'), revision=data.get('revision'))
+        source = data.get('source', data.get('content'))
+        if 'revision' in data:
+            from python.rubber_ducky import save_workspace_script
+            result = save_workspace_script(
+                name, source, revision=data.get('revision'))
+        else:
+            from python.rubber_ducky import save_script
+            result = save_script(name, source or '')
+            result['status'] = 200 if result.get('success') else 400
         return jsonify(result), int(result.get('status', 200))
     except Exception as e:
         logger.error(f"Error saving script: {e}")

@@ -5449,9 +5449,42 @@
                                 <button onclick="rubberDuckyEditLoad()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">Edit selected</button>
                             </div>
                         </div>
+                        <details class="mb-2 text-[11px] text-gray-400">
+                            <summary class="cursor-pointer text-gray-300">Payload workspace guide</summary>
+                            <div class="mt-1 space-y-1">
+                                <p><strong>Check</strong> is a dry run: it parses and simulates the payload with no HID hardware attached, showing the exact text that would be typed, an estimated duration, and runtime errors (undefined <code class="bg-slate-800 px-1 rounded">$VAR</code>s, division by zero, runaway loops).</p>
+                                <p>Full DuckyScript 3.0 is supported: <code class="bg-slate-800 px-1 rounded">VAR $X = 1</code>, arithmetic and comparisons, <code class="bg-slate-800 px-1 rounded">IF … ELSE … END_IF</code>, <code class="bg-slate-800 px-1 rounded">WHILE … END_WHILE</code>, <code class="bg-slate-800 px-1 rounded">FUNCTION name($a) … RETURN … END_FUNCTION</code>. Saves carry the loaded revision, so a script changed on disk (Files tab, git) is never silently overwritten — reload it first.</p>
+                                <p>Every real run freezes a snapshot of the exact source that executed; see Run history below.</p>
+                            </div>
+                        </details>
                         <input id="rubber-ducky-edit-name" type="text" placeholder="name.ducky" class="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs mb-2 focus:outline-none focus:border-yellow-400">
-                        <textarea id="rubber-ducky-edit-content" rows="6" placeholder="REM New payload&#10;DELAY 500&#10;STRING hello&#10;ENTER" class="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs font-mono focus:outline-none focus:border-yellow-400" spellcheck="false"></textarea>
-                        <button onclick="rubberDuckyEditSave()" class="mt-2 w-full bg-yellow-600 hover:bg-yellow-700 text-white py-1.5 rounded text-sm font-semibold">Save Script</button>
+                        <textarea id="rubber-ducky-edit-content" rows="10" placeholder="REM New payload&#10;DELAY 500&#10;STRING hello&#10;ENTER" class="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs font-mono focus:outline-none focus:border-yellow-400" spellcheck="false" oninput="rubberDuckyEditDirty()"></textarea>
+                        <div class="flex items-center gap-2 mt-2">
+                            <select id="rubber-ducky-edit-template" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs text-gray-300" title="Starter templates">
+                                <option value="">Template…</option>
+                                <option value="hello">Hello world</option>
+                                <option value="countdown">Countdown loop (WHILE)</option>
+                                <option value="function">Function + RETURN</option>
+                                <option value="gui-run">Open Run dialog</option>
+                            </select>
+                            <button onclick="rubberDuckyEditTemplate()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">Load template</button>
+                        </div>
+                        <div class="flex gap-2 mt-2">
+                            <button onclick="rubberDuckyEditSave()" class="flex-1 bg-yellow-600 hover:bg-yellow-700 text-white py-1.5 rounded text-sm font-semibold">Save Script</button>
+                            <button onclick="rubberDuckyEditCheck()" class="flex-1 bg-slate-700 hover:bg-slate-600 text-white py-1.5 rounded text-sm font-semibold" title="Parse and simulate without touching the HID gadget">Check (dry-run)</button>
+                            <button onclick="rubberDuckyEditDelete()" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-red-300 py-1.5 px-3 rounded text-sm font-semibold" title="Delete the saved script (run history is kept)">Delete</button>
+                        </div>
+                        <p id="rubber-ducky-edit-status" class="text-[11px] text-gray-400 mt-2" role="status" aria-live="polite"></p>
+                        <div id="rubber-ducky-edit-check" class="hidden mt-2 bg-slate-900/60 border border-slate-700 rounded p-3 text-[11px] font-mono text-gray-300 whitespace-pre-wrap max-h-64 overflow-y-auto"></div>
+                    </div>
+                    <div class="bg-slate-900/40 border border-slate-700 rounded p-3 mt-4">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-xs uppercase tracking-wide text-gray-400">Run history</span>
+                            <button onclick="rubberDuckyLoadHistory()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Refresh run history">↺</button>
+                        </div>
+                        <div id="rubber-ducky-history" class="space-y-2 text-xs">
+                            <p class="text-gray-500">No runs recorded yet.</p>
+                        </div>
                     </div>
                 </div>
 
@@ -10382,7 +10415,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261218-hak5-library-ui-v25"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261218-ducky-workspace-v26"></script>
 
 
 

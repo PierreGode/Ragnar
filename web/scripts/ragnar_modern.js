@@ -24601,6 +24601,7 @@ async function rubberDuckyInit() {
     await rubberDuckyRefreshDevices();
     await rubberDuckyGadgetStatus();
     rubberDuckyLoadLibrary();
+    rubberDuckyLoadHistory();
     revshellInit();
 }
 
@@ -25134,32 +25135,59 @@ async function rubberDuckyInstallHak5(rel) {
     }
 }
 
+// Payload workspace editor state: the revision loaded from disk, so a save
+// can refuse to clobber changes made underneath the editor (Files tab, git).
+let _rdEditRevision = null;
+
+function _rdEditStatus(message, kind) {
+    const el = document.getElementById('rubber-ducky-edit-status');
+    if (!el) return;
+    el.textContent = message || '';
+    el.className = 'text-[11px] mt-2 ' + (kind === 'error' ? 'text-red-300'
+        : kind === 'ok' ? 'text-green-300' : 'text-gray-400');
+}
+
+function rubberDuckyEditDirty() {
+    _rdEditStatus('Unsaved changes');
+}
+
+function _rdEditHideCheck() {
+    const box = document.getElementById('rubber-ducky-edit-check');
+    if (box) { box.classList.add('hidden'); box.textContent = ''; }
+}
+
 function rubberDuckyEditNew() {
     /**Clear the editor for a new script*/
     const n = document.getElementById('rubber-ducky-edit-name');
     const c = document.getElementById('rubber-ducky-edit-content');
     if (n) n.value = '';
     if (c) c.value = '';
+    _rdEditRevision = null;
+    _rdEditHideCheck();
+    _rdEditStatus('New script. Save before running.');
     if (n) n.focus();
 }
 
 async function rubberDuckyEditLoad() {
-    /**Load the selected script's contents into the editor*/
+    /**Load the selected script (with its revision) into the editor*/
     const name = document.getElementById('rubber-ducky-script-select').value;
     if (!name) { alert('Select a script first'); return; }
     try {
-        const r = await rdFetch(`/api/files/preview?path=${encodeURIComponent('/rubber-ducky/' + name)}`);
-        const data = await r.json();
-        if (data.type !== 'text') throw new Error('not a text file');
-        document.getElementById('rubber-ducky-edit-name').value = name;
-        document.getElementById('rubber-ducky-edit-content').value = data.content || '';
+        const r = await rdFetch(`/api/rubber-ducky/script?name=${encodeURIComponent(name)}`);
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'load failed');
+        document.getElementById('rubber-ducky-edit-name').value = data.name;
+        document.getElementById('rubber-ducky-edit-content').value = data.source || '';
+        _rdEditRevision = data.revision || null;
+        _rdEditHideCheck();
+        _rdEditStatus(`Loaded ${data.name}`);
     } catch (e) {
-        alert('Could not load: ' + e.message);
+        _rdEditStatus('Could not load: ' + e.message, 'error');
     }
 }
 
 async function rubberDuckyEditSave() {
-    /**Save the editor contents as a script in files/rubber-ducky/*/
+    /**Revision-checked save of the editor contents to files/rubber-ducky/*/
     const name = document.getElementById('rubber-ducky-edit-name').value.trim();
     const content = document.getElementById('rubber-ducky-edit-content').value;
     const statusDiv = document.getElementById('rubber-ducky-status');
@@ -25167,10 +25195,12 @@ async function rubberDuckyEditSave() {
     try {
         const r = await rdFetch('/api/rubber-ducky/save', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, content })
+            body: JSON.stringify({ name, source: content, revision: _rdEditRevision })
         });
         const data = await _rdJson(r);
         if (!r.ok || !data.success) throw new Error(data.error || 'save failed');
+        _rdEditRevision = data.revision || _rdEditRevision;
+        _rdEditStatus(`✅ Saved ${data.name}`, 'ok');
         await rubberDuckyRefreshScripts();
         const sel = document.getElementById('rubber-ducky-script-select');
         if (sel) { sel.value = data.name; rubberDuckyOnScriptSelect(); }
@@ -25180,11 +25210,129 @@ async function rubberDuckyEditSave() {
             statusDiv.classList.remove('hidden');
         }
     } catch (e) {
+        _rdEditStatus('❌ Save failed: ' + e.message, 'error');
         if (statusMsg) {
             statusMsg.textContent = `❌ Save failed: ${e.message}`;
             statusMsg.className = 'rounded-lg border border-red-700 bg-red-900/70 px-4 py-3 text-sm text-red-200';
             statusDiv.classList.remove('hidden');
         }
+    }
+}
+
+async function rubberDuckyEditCheck() {
+    /**Dry-run the editor source: parse + simulate, no HID hardware touched.*/
+    const content = document.getElementById('rubber-ducky-edit-content').value;
+    const box = document.getElementById('rubber-ducky-edit-check');
+    if (box) { box.classList.remove('hidden'); box.textContent = 'Checking (dry-run)…'; }
+    try {
+        const r = await rdFetch('/api/rubber-ducky/check', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: content })
+        });
+        const data = await _rdJson(r);
+        const lines = [];
+        if (data.success) {
+            lines.push('✓ Parses and simulates cleanly (no hardware touched).');
+        } else {
+            lines.push('✗ Check failed:');
+            (data.errors || []).forEach(err => lines.push('  - ' + err));
+        }
+        (data.warnings || []).forEach(w => lines.push('⚠ ' + w));
+        const sim = data.simulation;
+        if (sim) {
+            lines.push(`Commands: ${data.command_count} · Simulated executions: ${sim.executed}`
+                + ` · Estimated duration: ${sim.estimated_seconds}s`);
+            if (sim.typed_text) lines.push('Would type: ' + JSON.stringify(sim.typed_text.slice(0, 500)));
+            const vars = Object.entries(sim.variables || {});
+            if (vars.length) lines.push('Final variables: ' + vars.map(([k, v]) => `${k}=${v}`).join(', '));
+        }
+        if (box) box.textContent = lines.join('\n');
+        _rdEditStatus(data.success ? 'Dry-run clean.' : 'Dry-run failed — see details below.',
+                      data.success ? 'ok' : 'error');
+    } catch (e) {
+        if (box) box.textContent = 'Check failed: ' + e.message;
+        _rdEditStatus('❌ Check failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyEditDelete() {
+    /**Delete the saved script named in the editor (run history is kept).*/
+    const name = document.getElementById('rubber-ducky-edit-name').value.trim();
+    if (!name) { _rdEditStatus('Name a saved script first.', 'error'); return; }
+    if (!confirm(`Delete saved script ${name}? Run history snapshots are kept.`)) return;
+    try {
+        const r = await rdFetch('/api/rubber-ducky/script', {
+            method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, revision: _rdEditRevision })
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'delete failed');
+        _rdEditStatus(`Deleted ${data.name}. Run history kept.`, 'ok');
+        rubberDuckyEditNew();
+        _rdEditStatus(`Deleted ${data.name}. Run history kept.`, 'ok');
+        await rubberDuckyRefreshScripts();
+    } catch (e) {
+        _rdEditStatus('❌ Delete failed: ' + e.message, 'error');
+    }
+}
+
+const _RD_TEMPLATES = {
+    hello: {
+        name: 'hello.ducky',
+        source: 'REM Hello world — the safe first payload\nDELAY 1000\nSTRINGLN Hello from Ragnar!\n',
+    },
+    countdown: {
+        name: 'countdown.ducky',
+        source: 'REM WHILE loop + variables: counts down from 5\nVAR $N = 5\nWHILE ($N > 0)\n    STRINGLN Countdown: $N\n    $N = ($N - 1)\n    DELAY 500\nEND_WHILE\nSTRINGLN Liftoff!\n',
+    },
+    function: {
+        name: 'function_demo.ducky',
+        source: 'REM FUNCTION with a parameter and RETURN value\nFUNCTION DOUBLE($N)\n    RETURN ($N * 2)\nEND_FUNCTION\n\nVAR $RESULT = DOUBLE(21)\nSTRINGLN The answer is $RESULT\n',
+    },
+    'gui-run': {
+        name: 'gui_run.ducky',
+        source: 'REM Open the Windows Run dialog and launch notepad\nGUI r\nDELAY 500\nSTRINGLN notepad\n',
+    },
+};
+
+function rubberDuckyEditTemplate() {
+    /**Load a starter template into the editor (replacing its contents).*/
+    const sel = document.getElementById('rubber-ducky-edit-template');
+    const tpl = _RD_TEMPLATES[sel && sel.value];
+    if (!tpl) { alert('Choose a template first'); return; }
+    const c = document.getElementById('rubber-ducky-edit-content');
+    if (c && c.value.trim() && !confirm('Replace the editor contents with this template?')) return;
+    document.getElementById('rubber-ducky-edit-name').value = tpl.name;
+    if (c) c.value = tpl.source;
+    _rdEditRevision = null;
+    _rdEditHideCheck();
+    _rdEditStatus(`Template loaded as ${tpl.name}. Check it, then Save.`);
+}
+
+async function rubberDuckyLoadHistory() {
+    /**Render recent run snapshots: exact source + outcome per execution.*/
+    const box = document.getElementById('rubber-ducky-history');
+    if (!box) return;
+    try {
+        const r = await rdFetch('/api/rubber-ducky/history?limit=10');
+        const data = await _rdJson(r);
+        const runs = (data && data.runs) || [];
+        if (!runs.length) { box.innerHTML = '<p class="text-gray-500">No runs recorded yet.</p>'; return; }
+        box.innerHTML = '';
+        runs.forEach(run => {
+            const result = run.result || {};
+            const when = run.finished_at ? new Date(run.finished_at).toLocaleString() : '';
+            const row = document.createElement('div');
+            row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-2';
+            const badge = result.success
+                ? '<span class="text-[10px] uppercase tracking-wide bg-emerald-900/60 text-emerald-300 px-1.5 py-0.5 rounded shrink-0">ok</span>'
+                : '<span class="text-[10px] uppercase tracking-wide bg-red-900/60 text-red-300 px-1.5 py-0.5 rounded shrink-0">failed</span>';
+            row.innerHTML = `<div class="min-w-0"><div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(run.name || '')}</span>${badge}</div>`
+                + `<div class="text-gray-500 truncate">${escapeHtml(when)} · ${escapeHtml(String(result.executed ?? ''))}/${escapeHtml(String(result.total ?? ''))} commands${result.error ? ' · ' + escapeHtml(result.error) : ''}</div></div>`;
+            box.appendChild(row);
+        });
+    } catch (e) {
+        box.innerHTML = '<p class="text-red-400">Run history unavailable: ' + escapeHtml(e.message) + '</p>';
     }
 }
 
@@ -25417,6 +25565,9 @@ async function rubberDuckyExecute() {
             statusMsg.innerHTML = `❌ <strong>Execution failed:</strong><br>${result.error || 'Unknown error'}`;
             statusMsg.className = 'rounded-lg border border-red-700 bg-red-900/70 px-4 py-3 text-sm text-red-200';
         }
+
+        // Refresh run history so the new snapshot shows up without a reload.
+        if (typeof rubberDuckyLoadHistory === 'function') rubberDuckyLoadHistory();
 
         // Re-enable button
         executeBtn.disabled = false;
