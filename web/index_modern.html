@@ -1149,12 +1149,12 @@
                 
                 <!-- Connection Status -->
                 <div class="glass rounded-xl p-6">
-                    <h2 class="text-xl font-bold mb-4 flex items-center">
+                    <h2 class="text-xl font-bold mb-4 flex items-center gap-2 flex-wrap">
                         <svg class="w-6 h-6 mr-2 text-Ragnar-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"></path>
                         </svg>
                         Connectivity
-                    </h2>
+                    <button type="button" class="rgw-help-btn" data-ragnar-help="connectivity" aria-label="Help: Connectivity" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                     <!-- Primary Connection Display (LAN or WiFi) -->
                     <div id="primary-connection-card" class="p-4 bg-gradient-to-r from-slate-800/60 to-slate-700/40 rounded-lg border border-slate-600/30 mb-3">
                         <div class="flex items-center justify-between mb-2">
@@ -1213,7 +1213,7 @@
             
             <!-- AI Insights Section -->
             <div id="ai-insights-section" class="glass rounded-xl p-6 mb-8" style="display:none;">
-                <h2 class="text-xl font-bold mb-4 stackable-row">
+                <h2 class="inline-flex items-center gap-2 text-xl font-bold mb-4 stackable-row">
                     <span class="flex items-center">
                         <svg class="w-6 h-6 mr-2 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path>
@@ -1226,7 +1226,7 @@
                         </svg>
                         Refresh
                     </button>
-                </h2>
+                <button type="button" class="rgw-help-btn" data-ragnar-help="ai-insights" aria-label="Help: AI Insights" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                 
                 <div id="ai-insights-content" class="space-y-4">
                     <!-- Network Summary -->
@@ -1380,7 +1380,7 @@
             
             <!-- Console Log -->
             <div class="glass rounded-xl p-6">
-                <h2 class="text-xl font-bold mb-4 stackable-row">
+                <h2 class="inline-flex items-center gap-2 text-xl font-bold mb-4 stackable-row">
                     <span class="flex items-center">
                         <svg class="w-6 h-6 mr-2 text-Ragnar-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
@@ -1398,7 +1398,7 @@
                             Clear
                         </button>
                     </div>
-                </h2>
+                <button type="button" class="rgw-help-btn" data-ragnar-help="activity-log" aria-label="Help: Activity Log" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                 <div id="console-output" style="height:32rem" class="bg-black bg-opacity-50 rounded-lg p-4 overflow-y-auto font-mono text-sm scrollbar-thin">
                     <div class="text-green-400">Loading activity log…</div>
                 </div>
@@ -1410,7 +1410,7 @@
                     <svg class="w-6 h-6 text-Ragnar-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2h-2a2 2 0 00-2 2"></path></svg>
                     Device Console
                     <span id="sc-badge" class="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-900/60 text-emerald-300 border border-emerald-800">READ-ONLY</span>
-                </h2>
+                <button type="button" class="rgw-help-btn" data-ragnar-help="device-console" aria-label="Help: Device Console" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                 <p class="text-xs text-gray-400 mb-3">Plug a USB console cable (FTDI / CP210x rollover) into a Ragnar and the RJ45 end into a switch, router or firewall console port to watch what the device prints: boot and POST output, ROMMON, crash dumps, and any syslog it sends to console. Read-only by default; enable <strong>Allow write</strong> to send commands. Pick another <strong>mesh unit</strong> to view a console cabled to a Ragnar elsewhere.</p>
                 <div class="flex flex-wrap items-center gap-2 mb-2">
                     <select id="sc-unit" onchange="scUnitChanged()" title="Which Ragnar's console to view" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
@@ -1684,7 +1684,7 @@
             <div class="glass rounded-xl p-4 sm:p-6 mb-6">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
                     <div class="min-w-0">
-                        <h2 class="text-lg sm:text-xl font-semibold mb-1">External Threat Detection</h2>
+                        <h2 class="inline-flex items-center gap-2 text-lg sm:text-xl font-semibold mb-1">External Threat Detection<button type="button" class="rgw-help-btn" data-ragnar-help="external-threat" aria-label="Help: External Threat Detection" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">Scan WiFi airspace for rogue access points, evil twins, deauth attacks, and suspicious devices</p>
                         <span id="monitor-mode-badge" class="hidden inline-flex items-center mt-1 text-xs font-medium px-2 py-0.5 rounded-full"></span>
                     </div>
@@ -1740,7 +1740,7 @@
             <!-- Network Hosts Table -->
             <div class="glass rounded-xl p-6">
                 <div class="stackable-row mb-4">
-                    <h3 class="text-lg font-semibold">Discovered Hosts</h3>
+                    <h3 class="inline-flex items-center gap-2 text-lg font-semibold">Discovered Hosts<button type="button" class="rgw-help-btn" data-ragnar-help="discovered-hosts" aria-label="Help: Discovered Hosts" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     <div class="flex flex-wrap items-center gap-2">
                         <span id="host-count" class="text-sm text-gray-300">0 hosts</span>
                         <button id="clear-hosts-btn" type="button" onclick="clearDiscoveredHosts()"
@@ -1781,7 +1781,7 @@
             <div class="glass rounded-xl p-6">
                 <div class="flex items-center justify-between mb-6">
                     <div>
-                        <h2 class="text-2xl font-bold">AP Archive</h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold">AP Archive<button type="button" class="rgw-help-btn" data-ragnar-help="ap-archive" aria-label="Help: AP Archive" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400 mt-1">Every access point Ragnar has collected data on — click one to browse its files</p>
                     </div>
                     <button onclick="loadAllNetworksData()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors flex items-center gap-2">
@@ -1920,7 +1920,7 @@
             <div class="glass rounded-xl p-6">
                 <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
                     <div>
-                        <h2 class="text-2xl font-bold">SIEM &amp; Outbound Forwarding</h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold">SIEM &amp; Outbound Forwarding<button type="button" class="rgw-help-btn" data-ragnar-help="siem-forwarding" aria-label="Help: SIEM & Outbound Forwarding" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-gray-400 text-sm">Ship every detector alert to syslog (CEF/LEEF), Splunk HEC, Elasticsearch, or a webhook. Egress runs through Watchtower — keep it enabled.</p>
                     </div>
                     <div class="flex items-center gap-3 flex-wrap">
@@ -1976,7 +1976,7 @@
                 <!-- Header row: title left, controls right -->
                 <div class="flex items-center justify-between mb-3">
                     <div>
-                        <h2 class="text-2xl font-bold">Network Map</h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Network Map<button type="button" class="rgw-help-btn" data-ragnar-help="network-map" aria-label="Help: Network Map" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">Interactive topology map with device classification</p>
                     </div>
                     <div class="flex items-center gap-3 shrink-0">
@@ -2083,7 +2083,7 @@
                         <div id="netint-card" class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
                             <div class="flex items-center justify-between gap-4">
                                 <div class="min-w-0">
-                                    <h3 class="text-lg font-semibold">Network Integrity Monitor</h3>
+                                    <h3 class="inline-flex items-center gap-2 text-lg font-semibold">Network Integrity Monitor<button type="button" class="rgw-help-btn" data-ragnar-help="diagnostics" aria-label="Help: Network Integrity Monitor &amp; Diagnostics" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                                     <p class="text-sm text-gray-400">Periodically checks for <strong>DNS poisoning</strong>, <strong>ARP spoofing</strong> (gateway-MAC watch incl. HSRP/VRRP virtual-MAC awareness + subnet impersonation), <strong>MAC spoof/clone</strong>, <strong>rogue &amp; starvation DHCP</strong> and <strong>IPv6 RA-Guard</strong> posture every cycle in the background, and sends a Pushover alert if the verdict goes bad. With <strong>extended monitoring</strong> it also rotates the full passive-scanner suite — STP root-hijack, DTP VLAN-hop, CDP (incl. <strong>CDPwn</strong> CVE screening)/VTP, FHRP/OSPF/EIGRP/IS-IS/BGP routing hijack &amp; injection, SMB poisoning, NTLM relay/coercion, LDAP, and NDP/IGMP/IPv6/ICMP/NTP/SNMP/Cert/TLS — a few per cycle so each stays light. Makes outbound DNS/DoH calls each cycle — off by default.</p>
                                 </div>
                                 <label class="toggle-switch relative inline-flex items-center cursor-pointer shrink-0">
@@ -2115,7 +2115,7 @@
                         <div id="watchtower-card" class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
                             <div class="flex items-center justify-between gap-4">
                                 <div class="min-w-0">
-                                    <h3 class="text-lg font-semibold">Watchtower <span class="text-xs font-normal text-gray-500">— unified watcher alerts</span></h3>
+                                    <h3 class="inline-flex items-center gap-2 text-lg font-semibold">Watchtower <span class="text-xs font-normal text-gray-500">— unified watcher alerts</span><button type="button" class="rgw-help-btn" data-ragnar-help="diag-watchtower" aria-label="Help: Watchtower (Diagnostics)" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                                     <p class="text-sm text-gray-400">One pane for the deep standalone watchers that each run as their own daemon — <strong>ARP&nbsp;Guard</strong>, <strong>NDP&nbsp;Watch</strong> (IPv6), <strong>Wi-Fi&nbsp;Watch</strong>, <strong>Legacy&nbsp;Wi-Fi</strong>, <strong>WPS&nbsp;Watch</strong>, <strong>Cert&nbsp;Watch</strong>, <strong>SNMP</strong>, <strong>IS-IS</strong>, <strong>IGMP</strong> and <strong>Dell&nbsp;Guard</strong> (OS10 SSRF-egress, <code>CVE-2025-22474</code>) — <strong>plus the in-app vendor CVE guards</strong> (<strong>Cisco</strong>, <strong>Juniper</strong>, <strong>Arista</strong>, <strong>Comware/VRF-hop</strong>, <strong>MikroTik/RouterOS</strong>, <strong>Aruba/PAPI</strong>, <strong>APC&nbsp;NMC/Ripple20</strong> and <strong>Liebert/RomPager</strong> — whose continuous <span class="font-mono">apcguard@</span> and <span class="font-mono">liebert_guard@</span> daemons stream here too), which now stream their findings into the same feed (any other watcher dropping a JSONL log in the watched dir is picked up automatically too). Watchtower tails each one's JSON-lines log, normalizes them into a single feed, and pages new <strong>high/critical</strong> findings through one deduped Pushover path. Read-only over the logs — it captures nothing itself. The standalone watchers each need their systemd unit running to appear here; the in-app guards feed it automatically whenever Extended Monitoring is on.</p>
                                 </div>
                                 <label class="toggle-switch relative inline-flex items-center cursor-pointer shrink-0">
@@ -2157,7 +2157,7 @@
                         </div>
                         <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
                             <div class="mb-3">
-                                <h3 class="text-lg font-semibold">PCAP Analyzer</h3>
+                                <h3 class="inline-flex items-center gap-2 text-lg font-semibold">PCAP Analyzer<button type="button" class="rgw-help-btn" data-ragnar-help="pcap-analyzer" aria-label="Help: PCAP Analyzer" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                                 <p class="text-sm text-gray-400">Upload a <span class="font-mono">.pcap</span> / <span class="font-mono">.pcapng</span> capture (from Wireshark, tcpdump, the L2 scan, etc.) for instant triage — summary, protocol breakdown, top talkers, and tshark's expert findings (retransmissions, resets, dup-ACKs, malformed). Read-only; the file is deleted after analysis. Max 100&nbsp;MB.</p>
                             </div>
                             <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
@@ -2188,7 +2188,7 @@
                         <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
                             <div class="flex items-center justify-between gap-4">
                                 <div class="min-w-0">
-                                    <h3 class="text-lg font-semibold">On-Screen Network Diagnostic Mode</h3>
+                                    <h3 class="inline-flex items-center gap-2 text-lg font-semibold">On-Screen Network Diagnostic Mode<button type="button" class="rgw-help-btn" data-ragnar-help="onscreen-diag" aria-label="Help: On-Screen Network Diagnostic Mode" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                                     <p class="text-sm text-gray-400">Turns the on-board display (e-Paper or LCD HAT) into an Ethernet-focused field tool — link speed/duplex, addressing, and the switch port you're plugged into (LLDP/CDP + PoE). Works with no internet and auto-cycles pages every 5&nbsp;seconds. Ideal for diagnosing a switch on-site. On the 1.44" LCD HAT, KEY1 toggles this mode directly.</p>
                                 </div>
                                 <label class="toggle-switch relative inline-flex items-center cursor-pointer shrink-0">
@@ -2215,7 +2215,7 @@
                         <h3 class="md:col-span-2 text-xs font-semibold uppercase tracking-wider text-gray-400">Passive · network services</h3>
                         <!-- DHCP Guardian -->
                         <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
-                            <h3 class="text-lg font-semibold mb-1">DHCP Guardian</h3>
+                            <h3 class="inline-flex items-center gap-2 text-lg font-semibold mb-1">DHCP Guardian<button type="button" class="rgw-help-btn" data-ragnar-help="dhcp-guardian" aria-label="Help: DHCP Guardian" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             <p class="text-xs text-amber-300/90 mb-2">DHCP-snooping-style monitor — detection-only, never runs a DHCP server. Detects <strong>rogue / fake DHCP servers</strong> (a second server, or one handing out the wrong gateway/DNS — a turnkey MITM) and <strong>DHCP starvation</strong> (pool-exhaustion floods). Cross-checks the offered gateway against the ARP baseline for a combined DHCP+ARP MITM signal. A full scan also reads the raw DHCPv4 and DHCPv6 options for <strong>TunnelVision</strong> (<code>CVE-2024-3661</code> — classless routes that cover the default route and pull traffic around a VPN), <strong>DynoRoot</strong>-class command injection (<code>CVE-2018-1111</code>) and <strong>Shellshock via DHCP</strong> (<code>CVE-2014-6271</code> and its five siblings): the bash function-import prefix <span class="font-mono">() {</span> at the start of any field a DHCP hook exports to a shell — every option, options moved into <span class="font-mono">sname</span>/<span class="font-mono">file</span>, relay-agent and vendor sub-options, decoded domain names, and DHCPv6 options inside relay and address containers. From a server it is a rogue server; from a client it is an <strong>attack</strong> on the DHCP server's script hooks. It reports the attempt, not whether a host ran the hook, and never logs the payload.</p>
                             <p class="text-sm text-gray-400 mb-3">Provokes every DHCP server on the segment to reply (<span class="font-mono">broadcast-dhcp-discover</span>) and passively watches for a DISCOVER flood. The first scan learns the current server as the trusted baseline (<span class="font-mono">data/dhcp_baseline.json</span>); after a legitimate DHCP/router change, click "Trust current server".</p>
                             <div class="flex flex-wrap items-center gap-2">
@@ -2229,7 +2229,7 @@
                         </div>
                         <!-- DNS Watch (passive DNS-response threat detector) -->
                         <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
-                            <h3 class="text-lg font-semibold mb-1">DNS Watch <span class="text-xs font-normal text-gray-500">(passive · DNS 53 / mDNS 5353 / LLMNR 5355 / NBT-NS 137 / DoT-DoQ 853)</span></h3>
+                            <h3 class="inline-flex items-center gap-2 text-lg font-semibold mb-1">DNS Watch <span class="text-xs font-normal text-gray-500">(passive · DNS 53 / mDNS 5353 / LLMNR 5355 / NBT-NS 137 / DoT-DoQ 853)</span><button type="button" class="rgw-help-btn" data-ragnar-help="dns-watch" aria-label="Help: DNS Watch" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             <p class="text-xs text-amber-300/90 mb-2">Passive DNS-response threat detector — <strong>detection-only</strong>, never transmits (unlike the active <strong>DNS Doctor</strong> under this layer's active tools, which queries resolvers). Observes DNS answers on port 53 and flags weaknesses in the record structure: <strong>KeyTrap</strong> (<code>CVE-2023-50387</code> — colliding DNSKEY key-tags / RRSIG bursts that force a validator into quadratic crypto), <strong>NSEC3</strong> over-iteration (<code>CVE-2023-50868</code>), <strong>NXNSAttack</strong> referral amplification (<code>CVE-2020-8616</code>), <strong>MaginotDNS</strong> out-of-bailiwick cache-poisoning (<code>CVE-2021-25220</code>), <strong>DNSBomb</strong> pulsing DoS (<code>CVE-2024-33655</code>), and <strong>SAD&nbsp;DNS</strong> off-path race / low source-port entropy (<code>CVE-2020-25705</code> / weak-PRNG <code>CVE-2025-40780</code>). It also catches <strong>malformed records aimed at resolver parsers</strong> — compression-pointer loops (Unbound/dnsmasq <code>CVE-2026-81642</code>), malformed DNSKEY rdata (<code>CVE-2025-8677</code>), RRSIG label overrun, NSEC/NSEC3 chain escape and NSEC+NSEC3 coexistence (BIND/PowerDNS DNSSEC-validation CVEs) — plus <strong>protocol abuse</strong> (SVCB AliasMode fan-out, duplicated EDNS options, duplicate-RR floods, TKEY queries) and an <strong>unsigned multi-message zone transfer</strong> (TSIG absent, <code>CVE-2026-19033</code>). <strong>v6</strong> adds an <strong>mDNS tier</strong> on UDP/5353: a <strong>Matter/Thread service census</strong> (informational — the only plane that names those fabrics on the wire, never an alarm) and the RFC&nbsp;6762 / CERT&nbsp;VU#550620 <strong>scope family</strong> — a hop-limit&nbsp;≠&nbsp;255 violation, and off-link mDNS source / open-reflector detection (<code>CVE-2015-2809</code> / <code>CVE-2017-6520</code> / <code>CVE-2015-1892</code>), armed from the capture interface's own subnets. <strong>v7</strong> adds <strong>SIGRed</strong> (<code>CVE-2020-1350</code>, CVSS&nbsp;10.0, CISA&nbsp;KEV — an oversized SIG/KEY record), a <strong>DDNS</strong> tier (RFC&nbsp;2136 dynamic updates: an unsigned or TSIG-<em>bypassed</em> update the zone <em>accepted</em> — a completed auth bypass, <code>CVE-2017-3143</code> — plus the BIND GSS-TSIG overflows <code>CVE-2020-8622</code> / <code>CVE-2020-8625</code> / <code>CVE-2021-25216</code>), and an <strong>rDNS</strong> posture tier (private reverse-lookups leaking to a public resolver, and <code>ip6.arpa</code> reverse-tree enumeration). <strong>v8</strong> adds BIND <strong>IXFR</strong> SOA-owner-not-apex (<code>CVE-2021-25214</code>) and five link-local / transport <strong>posture</strong> tiers — it captures <strong>LLMNR</strong> (5355), <strong>NBT-NS</strong> (137), <strong>encrypted DNS</strong> (DoT/DoQ 853) and unicast <strong>DNS-SD</strong>, flagging the vulnerable <em>query</em> (the <strong>WPAD</strong> MS16-077 fallback over NBT-NS, <code>CVE-2016-3213</code> / <code>CVE-2016-3236</code>; LLMNR/NBT-NS enabled at all; DNS-SD service enumeration; DoT/DoQ sessions that bypass your own resolver; DoH-endpoint resolution) while the poisoned <em>answer</em> stays with <strong>SMB&nbsp;Watch</strong>, plus <strong>TSIG/SIG(0)</strong> posture (weak HMAC, excessive fudge). <strong>v9</strong> adds the <strong>SPF / libspf2 parser</strong> tier — SPF TXT-record shapes that reach the libspf2 compile bugs (uppercase macro <code>url_encode</code> <code>CVE-2021-33912</code> / reverse <code>CVE-2021-33913</code>, an oversized <code>exp=</code> explanation literal <code>CVE-2021-20314</code>, and a macro-budget underflow <code>CVE-2023-42118</code>) — and <strong>TCP stream reassembly</strong> that de-truncates large/zone-transfer streams and flags a <strong>segment-overlap mismatch</strong> (two TCP segments giving different bytes for one sequence range — the classic Ptacek-Newsham passive-tap evasion). <strong>v10</strong> extends the mDNS census to <strong>Z-Wave</strong> — a Silicon Labs <strong>Z/IP Gateway</strong> advertising <code>_z-wave._udp</code> (IANA UDP&nbsp;4123) is radio-free evidence of a Z-Wave mesh on the IP side, like the Matter/Thread census (informational, no CVE). <strong>v11</strong> enriches that Z-Wave census with the fingerprint the gateway publishes — device type, Z-Wave <strong>home&nbsp;ID</strong>, endpoint, product&nbsp;ID and raw security-class hex — but reads <strong>no device name</strong> (Z-Wave names live inside the encrypted Z/IP tunnel, off the wire). <strong>v12</strong> fixes a <strong>MaginotDNS false positive on reverse zones</strong>: out-of-bailiwick records that the response itself accounts for — glue for a properly delegated name server, or a CNAME/DNAME chain into another domain, both everyday traffic for ISP reverse DNS — are now a notice (<code>DNSD-170</code>) instead of a critical alert, while a forged NS that tries to excuse its own glue stays critical; the CVEs on <code>DNSD-006</code> are shown as an <em>attack class</em>, not a claim that the server is unpatched. <strong>v13</strong> adds a <strong>name watch</strong> that judges only which name a host asked for: a query for <span class="font-mono">&lt;id&gt;.oast.pro</span>-style callback names of the public out-of-band (OAST) services is the moment a blind SQL-injection, SSRF, XXE or command-injection payload actually executed on that host, whoever sent it (critical, <code>DNSD-181</code>); a bare OAST service name is informational (<code>DNSD-182</code>); and PentAGI's default update / support hosts reveal an autonomous AI pentest agent on or behind the source (<code>DNSD-180</code>). Exact names from a short register checked against each tool's own source; one finding per host and service per hour, with the rest counted. A scan Ragnar itself runs with Nuclei can raise <code>DNSD-181</code> on the hosts it scans when an out-of-band check succeeds. <strong>Dual-stack</strong> (A + AAAA, byte-identical logic). Pure-Python parser; the rate/baseline-gated detectors (DNSBomb, NXNS burst, NSEC3-encloser) accumulate best over a longer capture. AST-enforced no-transmit.</p>
                             <div class="flex flex-wrap items-center gap-2">
                                 <select id="dnswatch-iface" title="Interface for the capture — a segment carrying DNS, or a SPAN/mirror of one" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
@@ -2741,7 +2741,7 @@
                         </div>
                         <!-- RDAP (the structured successor to WHOIS) -->
                         <div id="rdap-card" class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
-                            <h3 class="text-lg font-semibold mb-1">RDAP <span class="text-xs font-normal text-gray-500">(registration data · the structured successor to WHOIS · RFC 9082/9083)</span></h3>
+                            <h3 class="inline-flex items-center gap-2 text-lg font-semibold mb-1">RDAP <span class="text-xs font-normal text-gray-500">(registration data · the structured successor to WHOIS · RFC 9082/9083)</span><button type="button" class="rgw-help-btn" data-ragnar-help="ip-intel" aria-label="Help: IP & Domain Intelligence" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             <p class="text-sm text-gray-400 mb-3">Registration data for a <strong>domain, IP address, CIDR prefix or ASN</strong> — registrar, dates, status, nameservers, DNSSEC, the owning network and the <strong>abuse contact to report it to</strong>. Queries <strong>RDAP</strong> first (the registries' JSON API that is replacing WHOIS), and automatically falls back to <strong>WHOIS</strong> for the TLDs that have no RDAP service yet, so one lookup covers both. For an IP it also pulls the origin AS where the registry publishes it. The classic <a href="#whois-card" onclick="revealNetCard('whois-card'); return false;" class="text-cyan-400 underline">Whois</a> raw-text lookup is still below.</p>
                             <div class="flex flex-col sm:flex-row gap-2">
                                 <input id="rdap-target" type="text" inputmode="url" autocomplete="off" placeholder="domain, IP, CIDR or ASN (e.g. example.com · 8.8.8.8 · 192.0.2.0/24 · AS15169)" class="w-full flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm" onkeydown="if(event.key==='Enter')runRdap()">
@@ -2842,7 +2842,7 @@
                         <h3 class="md:col-span-2 text-xs font-semibold uppercase tracking-wider text-gray-400">Active tools</h3>
                         <!-- Cert Watch (certificate & TLS hygiene) -->
                         <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
-                            <h3 class="text-lg font-semibold mb-1">Cert Watch <span class="text-xs font-normal text-gray-500">(certificate &amp; TLS hygiene)</span></h3>
+                            <h3 class="inline-flex items-center gap-2 text-lg font-semibold mb-1">Cert Watch <span class="text-xs font-normal text-gray-500">(certificate &amp; TLS hygiene)</span><button type="button" class="rgw-help-btn" data-ragnar-help="cert-watch" aria-label="Help: Cert Watch" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             <p class="text-xs text-amber-300/90 mb-2">Internal networks are full of TLS services — router/switch admin UIs, NAS boxes, hypervisors, printers, IoT — with certificates <strong>nobody audits</strong>: long expired, self-signed, hostname-mismatched, or signed with weak crypto. A certificate checker is inherently <strong>active</strong> — it must complete a TLS handshake to read the cert (TLS 1.3 encrypts it, so passive sniffing can't). It fetches the cert <strong>even when validation fails</strong>, so it can tell you exactly <em>why</em> it's invalid.</p>
                             <p class="text-sm text-gray-400 mb-3">Grades each target for <strong>expired</strong> / not-yet-valid / <strong>self-signed</strong> / untrusted (not in the system CA store) / <strong>hostname-mismatch</strong> / <strong>weak-crypto</strong> (SHA-1/MD5, RSA&lt;2048, weak cipher) / <strong>deprecated-tls</strong> (TLS 1.0/1.1) / <strong>expiring</strong> (&lt;21 days). Type targets as <span class="font-mono">host</span> or <span class="font-mono">host:port</span>, and/or tick <strong>Discover</strong> to passively find the TLS servers on the segment first (server IP:port + SNI). A learned fingerprint baseline (<span class="font-mono">data/cert_watch.json</span>) flags a cert that <strong>changed</strong> between scans (rotation or possible MITM); "Trust current" re-learns. It also reads <strong>certificate-content CVEs</strong> straight from the presented leaf's DER — <strong>CurveBall</strong> (<code>CVE-2020-0601</code>, explicit EC params matching a standard curve except the base point G), a <strong>non-prime EC field</strong> (<code>CVE-2022-0778</code>, the OpenSSL <span class="font-mono">BN_mod_sqrt</span> loop), the Infineon <strong>ROCA</strong> RSA fingerprint (<code>CVE-2017-15361</code>) and a <strong>DSA key</strong> that panics Go's <span class="font-mono">crypto/x509</span> (<code>CVE-2025-58188</code>) — raised as a <strong>certificate&nbsp;CVE</strong> verdict (the same four the passive <span class="font-mono">certwatch</span> daemon catches off a tap).</p>
                             <div class="flex flex-col gap-2">
@@ -3565,7 +3565,7 @@
                 <div class="glass rounded-xl p-4 sm:p-6 mb-6">
                     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-2">
                         <div class="min-w-0">
-                            <h3 class="text-lg font-semibold">Cellular Uplink Fallback</h3>
+                            <h3 class="inline-flex items-center gap-2 text-lg font-semibold">Cellular Uplink Fallback<button type="button" class="rgw-help-btn" data-ragnar-help="cellular-uplink" aria-label="Help: Cellular Uplink Fallback" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             <p class="text-sm text-gray-400">A USB-tethered hotspot (Orbic Speed, MiFi, Nighthawk…), a phone in USB-tethering mode or an LTE modem becomes a <strong>backup</strong> internet path. It only carries traffic when Ethernet and Wi-Fi are down or their internet is dead upstream (checked by heartbeats), and is never scanned.</p>
                         </div>
                         <div class="flex gap-2 w-full sm:w-auto"><button onclick="loadCellularUplink()" class="flex-1 bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Refresh</button></div>
@@ -3592,7 +3592,7 @@
                 <div class="glass rounded-xl p-4 sm:p-6 mb-6">
                     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-2">
                         <div class="min-w-0">
-                            <h3 class="text-lg font-semibold">Network Identity</h3>
+                            <h3 class="inline-flex items-center gap-2 text-lg font-semibold">Network Identity<button type="button" class="rgw-help-btn" data-ragnar-help="network-identity" aria-label="Help: Network Identity" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             <p class="text-sm text-gray-400">DNS domain &amp; search suffix, nameservers, this host&#39;s name/FQDN, and the default gateway. Pick an <strong>interface</strong> to see the network <em>that NIC</em> is attached to (its own gateway + DHCP nameservers) instead of the default-route view — e.g. a second dongle on a test LAN.</p>
                         </div>
                         <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -3605,7 +3605,7 @@
                 <div class="glass rounded-xl p-4 sm:p-6">
                     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-2">
                         <div class="min-w-0">
-                            <h3 class="text-lg font-semibold">Interfaces</h3>
+                            <h3 class="inline-flex items-center gap-2 text-lg font-semibold">Interfaces<button type="button" class="rgw-help-btn" data-ragnar-help="interfaces" aria-label="Help: Interfaces" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             <p class="text-sm text-gray-400">Link speed &amp; duplex, auto-negotiation, static/DHCP, addressing and VLAN.</p>
                         </div>
                         <div class="flex gap-2 w-full sm:w-auto"><button onclick="loadInterfaces()" class="flex-1 bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Refresh</button><button onclick="exportInterfacesCsv()" class="w-full sm:w-auto bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-2 rounded text-sm whitespace-nowrap">Export CSV</button></div>
@@ -3680,7 +3680,7 @@
                     </div>
                     <!-- Other RF tools: each opens its own page (all link back to Signal Intelligence). RF Waterfall is always shown (its page collapses absent radios); the rest appear as their radio is detected, or with the RF Waterfall demo toggle on. -->
                     <div class="flex flex-wrap items-center gap-4 mt-4 pt-3 border-t border-slate-700">
-                        <span class="text-xs uppercase tracking-wider text-gray-500 mr-1 self-center">🧰 RF tools</span>
+                        <span class="inline-flex items-center gap-2 text-xs uppercase tracking-wider text-gray-500 mr-1 self-center">🧰 RF tools<button type="button" class="rgw-help-btn" data-ragnar-help="rf-tools" aria-label="Help: RF Tools & Waterfall" aria-expanded="false" aria-controls="rgw-pop">?</button></span>
                         <a href="/rf-waterfall" id="wifi-rfwf-btn" title="Open the full-screen RF Waterfall page — RTL-SDR, HackRF and ESP-SDR panels, stacked" class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded text-sm font-semibold">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
                             RF Waterfall page
@@ -3745,7 +3745,7 @@
                 <!-- Bluetooth / BLE 2.4 GHz overlay (hidden until toggled) -->
                 <div id="wifi-bt-panel" class="hidden glass rounded-xl p-4 mb-4">
                     <div class="flex flex-wrap items-center gap-3 mb-3">
-                        <h3 class="text-sm font-semibold text-sky-300">📶 Bluetooth / BLE on 2.4 GHz</h3>
+                        <h3 class="inline-flex items-center gap-2 text-sm font-semibold text-sky-300">📶 Bluetooth / BLE on 2.4 GHz<button type="button" class="rgw-help-btn" data-ragnar-help="ble-signal" aria-label="Help: Bluetooth / BLE on 2.4 GHz" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                         <span id="wifi-bt-summary" class="text-xs text-gray-400"></span>
                         <span id="wifi-bt-pressure" class="flex flex-wrap gap-2 text-xs ml-auto"></span>
                     </div>
@@ -3767,7 +3767,7 @@
                 <!-- Zigbee / 802.15.4 overlay (hidden until toggled) -->
                 <div id="wifi-zb-panel" class="hidden glass rounded-xl p-4 mb-4">
                     <div class="flex flex-wrap items-center gap-3 mb-3">
-                        <h3 class="text-sm font-semibold text-amber-300">🐝 Zigbee / 802.15.4 on 2.4 GHz</h3>
+                        <h3 class="inline-flex items-center gap-2 text-sm font-semibold text-amber-300">🐝 Zigbee / 802.15.4 on 2.4 GHz<button type="button" class="rgw-help-btn" data-ragnar-help="zigbee" aria-label="Help: Zigbee / 802.15.4 on 2.4 GHz" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                         <span id="wifi-zb-summary" class="text-xs text-gray-400"></span>
                         <span id="wifi-zb-pressure" class="flex flex-wrap gap-2 text-xs ml-auto"></span>
                     </div>
@@ -3937,7 +3937,7 @@
                     </div>
                     <!-- RoomScan touchscreen device (Waveshare ESP32-S3 4B over USB serial) -->
                     <div class="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-slate-800">
-                        <span class="text-[11px] text-gray-400 font-medium" title="Sketch the room on a Waveshare ESP32-S3 touchscreen on-site, place scanned APs by tapping, and sync over USB serial.">📐 RoomScan device</span>
+                        <span class="inline-flex items-center gap-2 text-[11px] text-gray-400 font-medium" title="Sketch the room on a Waveshare ESP32-S3 touchscreen on-site, place scanned APs by tapping, and sync over USB serial.">📐 RoomScan device<button type="button" class="rgw-help-btn" data-ragnar-help="roomscan" aria-label="Help: RoomScan" aria-expanded="false" aria-controls="rgw-pop">?</button></span>
                         <button onclick="roomscanStatus()" class="wifi-hm-btn" title="Check if a RoomScan touchscreen device is connected over USB serial">🔌 Detect</button>
                         <button onclick="roomscanPushAps()" class="wifi-hm-btn" title="Push the Wi-Fi scan you see here to the device, so you can place those real APs on the sketched plan">▲ Push APs → device</button>
                         <button onclick="roomscanImport()" class="wifi-hm-btn" title="Pull the sketched room outline + placed AP positions from the device into this heatmap (Design/Predict)">▼ Import map ← device</button>
@@ -4242,7 +4242,7 @@
         <div id="connect-tab" class="tab-content hidden">
             <div class="glass rounded-xl p-6">
                 <div class="stackable-row mb-6">
-                    <h2 class="text-2xl font-bold">Network Connection</h2>
+                    <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Network Connection<button type="button" class="rgw-help-btn" data-ragnar-help="connect" aria-label="Help: Network Connection" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                     <button onclick="refreshCurrentTab()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
                         <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
@@ -4319,7 +4319,7 @@
                         <div class="glass rounded-lg p-4">
                             <div class="flex items-start justify-between mb-3">
                                 <div>
-                                    <h4 class="font-medium">Multi-Interface Scanner</h4>
+                                    <h4 class="inline-flex items-center gap-2 font-medium">Multi-Interface Scanner<button type="button" class="rgw-help-btn" data-ragnar-help="multi-interface" aria-label="Help: Multi-Interface Scanner" aria-expanded="false" aria-controls="rgw-pop">?</button></h4>
                                     <p class="text-xs text-gray-400 mt-1">Ragnar can monitor one internal radio and one external 5 GHz adapter.</p>
                                 </div>
                                 <span id="wifi-multi-global-pill" class="text-xs px-2 py-1 rounded bg-gray-700 text-gray-300">Loading…</span>
@@ -4525,7 +4525,7 @@
 
             <!-- Install step: shown when Tailscale is not on this unit yet. -->
             <div id="mesh-install" class="glass rounded-xl p-6 mb-6 hidden">
-                <h3 class="text-xl font-semibold mb-2 text-Ragnar-400">Install Tailscale</h3>
+                <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-2 text-Ragnar-400">Install Tailscale<button type="button" class="rgw-help-btn" data-ragnar-help="mesh-tailscale" aria-label="Help: Tailscale for Mesh" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                 <p class="text-sm text-gray-400 mb-4">
                     Ragnar Mesh runs over Tailscale, which isn't installed on this unit yet. A stock
                     Ragnar doesn't install it — the mesh is opt-in — so add it here to get started.
@@ -4664,7 +4664,7 @@
                  glance even at thousands of nodes. Sits above the node list. -->
             <div id="mesh-summary" class="glass rounded-xl p-4 mb-4 hidden">
                 <div class="flex items-center justify-between gap-3 mb-3 flex-wrap">
-                    <h3 class="text-sm uppercase tracking-wider text-gray-400">Mesh Health</h3>
+                    <h3 class="inline-flex items-center gap-2 text-sm uppercase tracking-wider text-gray-400">Mesh Health<button type="button" class="rgw-help-btn" data-ragnar-help="mesh-health" aria-label="Help: Mesh Health" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     <span id="mesh-health-headline" class="text-xs px-2.5 py-1 rounded"></span>
                 </div>
                 <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -4856,7 +4856,7 @@
                     <div class="flex items-center justify-between gap-2 mb-1 flex-wrap">
                         <div class="flex items-center gap-2">
                             <svg class="w-5 h-5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
-                            <h3 class="text-xl font-bold">CYD Hybrid Nodes</h3>
+                            <h3 class="inline-flex items-center gap-2 text-xl font-bold">CYD Hybrid Nodes<button type="button" class="rgw-help-btn" data-ragnar-help="cyd-nodes" aria-label="Help: CYD Hybrid Nodes" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                         </div>
                         <button onclick="loadCydNodes()" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-sm transition-colors">Refresh</button>
                     </div>
@@ -4901,7 +4901,7 @@
                 <div class="glass rounded-xl p-6">
                     <div class="flex items-center gap-2 mb-1">
                         <svg class="w-5 h-5 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path></svg>
-                        <h3 class="text-xl font-bold">File Transfer</h3>
+                        <h3 class="inline-flex items-center gap-2 text-xl font-bold">File Transfer<button type="button" class="rgw-help-btn" data-ragnar-help="mesh-files" aria-label="Help: Mesh File Transfer" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     </div>
                     <p class="text-sm text-gray-400 mb-5">Move files across your Viking mesh over Tailscale — every byte is WireGuard-encrypted in transit. Received files land in this unit's Inbox for you to file.</p>
 
@@ -4973,7 +4973,7 @@
                     <div class="flex items-center justify-between gap-2 mb-1 flex-wrap">
                         <div class="flex items-center gap-2">
                             <svg class="w-5 h-5 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-5l-2-2H5a2 2 0 00-2 2z"></path></svg>
-                            <h3 class="text-xl font-bold">Mesh Share</h3>
+                            <h3 class="inline-flex items-center gap-2 text-xl font-bold">Mesh Share<button type="button" class="rgw-help-btn" data-ragnar-help="mesh-share" aria-label="Help: Mesh Share" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                         </div>
                         <div class="flex gap-2">
                             <button onclick="shareUploadFiles()" class="bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 rounded-lg text-sm transition-colors">⬆ Share files</button>
@@ -5171,7 +5171,7 @@
                             <svg class="w-6 h-6 text-red-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M5.455 19h13.09a1 1 0 00.894-1.447L12.894 5.553a1 1 0 00-1.788 0L4.561 17.553A1 1 0 005.455 19z"></path>
                             </svg>
-                            <h2 class="text-2xl font-bold text-red-200">Manual Pentest Operations</h2>
+                            <h2 class="inline-flex items-center gap-2 text-2xl font-bold text-red-200">Manual Pentest Operations<button type="button" class="rgw-help-btn" data-ragnar-help="pentest" aria-label="Help: Manual Pentest Operations" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         </div>
                         <p class="text-sm text-red-100/80">Pentest Mode is active. Tools inside this tab can disrupt remote systems. Only proceed on targets you own or have explicit authorization to test.</p>
                     </div>
@@ -5264,12 +5264,12 @@
             <div class="glass rounded-xl p-6 mb-6">
                 <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-4">
                     <div>
-                        <h3 class="text-xl font-semibold text-red-200 flex items-center gap-2">
+                        <h3 class="text-xl font-semibold text-red-200 flex items-center gap-2 flex-wrap">
                             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
                             </svg>
                             On-Demand Lynis Audit
-                        </h3>
+                        <button type="button" class="rgw-help-btn" data-ragnar-help="lynis-audit" aria-label="Help: On-Demand Lynis Audit" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                         <p class="text-sm text-gray-400">Run a privileged Lynis assessment over SSH and ingest the results into Service & Threat Intelligence.</p>
                     </div>
                     <span class="text-xs text-red-200 bg-red-900/50 px-3 py-1 rounded-full">Requires SSH credentials</span>
@@ -5719,7 +5719,7 @@
             </div>
 
             <div class="mb-8">
-                <h3 class="text-xl font-semibold mb-4 text-Ragnar-400">Bluetooth Operations</h3>
+                <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-4 text-Ragnar-400">Bluetooth Operations<button type="button" class="rgw-help-btn" data-ragnar-help="bluetooth-ops" aria-label="Help: Bluetooth Operations" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                     <div class="glass rounded-lg p-4">
                         <div class="flex items-center justify-between mb-3">
@@ -5977,7 +5977,7 @@
                 </div>
                 <div class="glass rounded-xl p-6 h-full flex flex-col">
                     <div class="flex items-center justify-between mb-6">
-                        <h2 class="text-2xl font-bold">Stolen Data</h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Stolen Data<button type="button" class="rgw-help-btn" data-ragnar-help="stolen-data" aria-label="Help: Collected Files (Loot)" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <button onclick="refreshCurrentTab()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
                             <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
@@ -5995,7 +5995,7 @@
             <div id="pwn-discovered-card" class="glass rounded-xl p-4 md:p-6 mb-6 hidden">
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
                     <div>
-                        <h2 class="text-xl md:text-2xl font-bold">Pwnagotchi Captures</h2>
+                        <h2 class="inline-flex items-center gap-2 text-xl md:text-2xl font-bold">Pwnagotchi Captures<button type="button" class="rgw-help-btn" data-ragnar-help="pwn-captures" aria-label="Help: Pwnagotchi Captures" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-xs md:text-sm text-gray-400">WiFi networks discovered by Pwnagotchi with captured handshakes and GPS data.</p>
                     </div>
                     <span id="pwn-card-badge" class="self-start sm:self-auto text-xs font-semibold uppercase tracking-wide px-3 py-1 rounded-full bg-slate-700 text-slate-200">Status Pending</span>
@@ -6028,7 +6028,7 @@
             <div class="glass rounded-xl p-6 mb-6">
                 <div class="flex items-center justify-between mb-6">
                     <div>
-                        <h2 class="text-2xl font-bold mb-2">🔍 Service Intelligence</h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold mb-2">🔍 Service Intelligence<button type="button" class="rgw-help-btn" data-ragnar-help="service-intel" aria-label="Help: Service Intelligence" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">Interesting reconnaissance data from service scans (MQTT topics, banners, etc.)</p>
                     </div>
                     <button onclick="refreshVulnerabilityIntel()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
@@ -6074,7 +6074,7 @@
             <div class="glass rounded-xl p-6">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-4">
                     <div>
-                        <h2 class="text-2xl font-bold mb-2">Attack Logs</h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold mb-2">Attack Logs<button type="button" class="rgw-help-btn" data-ragnar-help="attack-logs" aria-label="Help: Activity Logs per Host" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">Detailed attack activity per host</p>
                     </div>
                     <div class="flex flex-wrap gap-2 mt-4 sm:mt-0">
@@ -6166,7 +6166,7 @@
             <div class="glass rounded-xl p-6">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-6">
                     <div>
-                        <h2 class="text-2xl font-bold mb-1">Credentials</h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold mb-1">Credentials<button type="button" class="rgw-help-btn" data-ragnar-help="credentials" aria-label="Help: Credentials" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">All discovered credentials across all services</p>
                     </div>
                     <div class="flex gap-2 mt-4 sm:mt-0">
@@ -6234,7 +6234,7 @@
         <div id="engagements-tab" class="tab-content hidden">
             <div class="glass rounded-xl p-4 sm:p-6">
                 <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
-                    <h2 class="text-xl sm:text-2xl font-bold flex items-center gap-2"><span class="text-red-400">⚔️</span> Engagements</h2>
+                    <h2 class="text-xl sm:text-2xl font-bold flex items-center gap-2 flex-wrap"><span class="text-red-400">⚔️</span> Engagements<button type="button" class="rgw-help-btn" data-ragnar-help="engagements" aria-label="Help: Engagements" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                     <span class="text-xs text-gray-400">Ulfberht · coordinated workflows</span>
                 </div>
                 <p class="text-sm text-gray-400 mb-4">Run a methodology-aligned engagement (NIST SP 800-115): <b>discovery → diagnostics → assessment → reporting</b>, over one scope, into one report. For authorized testing only.</p>
@@ -6473,7 +6473,7 @@
             <!-- Top Threats -->
             <div class="glass rounded-lg p-6 mb-8">
                 <div class="flex items-center justify-between mb-4">
-                    <h3 class="text-lg font-semibold text-white">Top Threats</h3>
+                    <h3 class="inline-flex items-center gap-2 text-lg font-semibold text-white">Top Threats<button type="button" class="rgw-help-btn" data-ragnar-help="top-threats" aria-label="Help: Top Threats" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     <span class="text-sm text-slate-400" id="top-threats-updated">Last updated: N/A</span>
                 </div>
                 <ul id="top-threats-list" class="space-y-3 text-slate-300">
@@ -6484,7 +6484,7 @@
             <!-- Control Panel -->
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
                 <div class="glass rounded-lg p-6">
-                    <h3 class="text-lg font-semibold text-white mb-4">Intelligence Sources</h3>
+                    <h3 class="inline-flex items-center gap-2 text-lg font-semibold text-white mb-4">Intelligence Sources<button type="button" class="rgw-help-btn" data-ragnar-help="intel-sources" aria-label="Help: Intelligence Sources" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     <div class="space-y-3">
                         <div class="flex items-center justify-between">
                             <span class="text-slate-300">CISA KEV</span>
@@ -6581,7 +6581,7 @@
             <div id="ti-sub-compliance" class="hidden">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-4 gap-3">
                     <div>
-                        <h2 class="text-2xl font-bold text-white">Compliance</h2>
+                        <h2 class="inline-flex items-center gap-2 text-2xl font-bold text-white">Compliance<button type="button" class="rgw-help-btn" data-ragnar-help="compliance" aria-label="Help: Compliance" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">CIS hardening &amp; PCI DSS mapping from Lynis audits + scan findings</p>
                     </div>
                     <div class="flex items-center gap-2 flex-wrap">
@@ -6609,7 +6609,7 @@
         <div id="files-tab" class="tab-content hidden">
             <div class="glass rounded-xl p-4 sm:p-6 lg:h-[calc(100vh-7rem)] lg:flex lg:flex-col lg:overflow-hidden">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6 lg:flex-shrink-0">
-                    <h2 class="text-xl sm:text-2xl font-bold">File Management</h2>
+                    <h2 class="inline-flex items-center gap-2 text-xl sm:text-2xl font-bold">File Management<button type="button" class="rgw-help-btn" data-ragnar-help="files" aria-label="Help: File Management" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                     <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
                         <button onclick="uploadFile()" class="flex items-center justify-center bg-green-600 hover:bg-green-700 text-white px-3 sm:px-4 py-2 rounded-lg text-sm sm:text-base transition-colors">
                             <svg class="w-4 h-4 inline mr-1.5 sm:mr-2 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -6819,7 +6819,7 @@
         <div id="system-tab" class="tab-content hidden">
             <div class="glass rounded-xl p-4 sm:p-6">
                 <div class="flex items-center justify-between mb-4 sm:mb-6">
-                    <h2 class="text-xl sm:text-2xl font-bold">System</h2>
+                    <h2 class="inline-flex items-center gap-2 text-xl sm:text-2xl font-bold">System<button type="button" class="rgw-help-btn" data-ragnar-help="system" aria-label="Help: System" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                     <button onclick="refreshSystemStatus()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-3 sm:px-4 py-2 rounded-lg transition-colors">
                         <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
@@ -6919,7 +6919,7 @@
 
                 <!-- Power & Supply -->
                 <div id="power-detail-panel" class="glass-card sys-panel mb-4 sm:mb-6 hidden">
-                    <h3 class="font-semibold mb-3">Power &amp; Supply</h3>
+                    <h3 class="inline-flex items-center gap-2 font-semibold mb-3">Power &amp; Supply<button type="button" class="rgw-help-btn" data-ragnar-help="power-supply" aria-label="Help: Power & Supply" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     <div id="power-detail-body" class="text-sm text-gray-300">Loading…</div>
                 </div>
 
@@ -6987,7 +6987,7 @@
                 <!-- Cooling fan -->
                 <div id="fan-panel" class="glass-card sys-panel mb-4 sm:mb-6 hidden">
                     <div class="flex items-center justify-between gap-3 mb-3">
-                        <h3 class="font-semibold">Cooling fan</h3>
+                        <h3 class="inline-flex items-center gap-2 font-semibold">Cooling fan<button type="button" class="rgw-help-btn" data-ragnar-help="cooling-fan" aria-label="Help: Cooling Fan" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                         <span class="pw-muted" id="fan-driver"></span>
                     </div>
                     <div id="fan-live"></div>
@@ -7054,7 +7054,7 @@
         <div id="netkb-tab" class="tab-content hidden">
             <div class="glass rounded-xl p-6">
                 <div class="flex items-center justify-between mb-6">
-                    <h2 class="text-2xl font-bold">Network Knowledge Base</h2>
+                    <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Network Knowledge Base<button type="button" class="rgw-help-btn" data-ragnar-help="netkb" aria-label="Help: Network Knowledge Base" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                     <div class="flex space-x-3">
                         <button onclick="exportNetkbData()" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg transition-colors">
                             <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -7196,7 +7196,7 @@
         <div id="epaper-tab" class="tab-content hidden requires-display">
             <div class="glass rounded-xl p-6">
                 <div class="flex items-center justify-between mb-6">
-                    <h2 class="text-2xl font-bold">Display</h2>
+                    <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Display<button type="button" class="rgw-help-btn" data-ragnar-help="display" aria-label="Help: Display" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                     <button onclick="refreshEpaperDisplay()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
                         <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
@@ -7740,10 +7740,10 @@
                 <!-- OWASP ZAP Control Panel -->
                 <div class="glass-card p-3 sm:p-4 mb-6" id="zap-control-panel">
                     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-                        <h3 class="font-semibold flex items-center text-sm sm:text-base">
+                        <h3 class="font-semibold flex items-center text-sm sm:text-base gap-2 flex-wrap">
                             <span class="text-lg sm:text-xl mr-2">⚡</span>
                             OWASP ZAP Web Scanner
-                        </h3>
+                        <button type="button" class="rgw-help-btn" data-ragnar-help="zap-scanner" aria-label="Help: OWASP ZAP Web Scanner" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                         <div class="flex items-center gap-2">
                             <span class="text-xs px-2 py-1 rounded-full" id="zap-daemon-status">
                                 Checking...
@@ -8541,7 +8541,7 @@
                 <!-- Session History -->
                 <div class="mt-8">
                     <div class="flex items-center justify-between mb-3">
-                        <h3 class="text-md font-semibold text-gray-300">Session History</h3>
+                        <h3 class="inline-flex items-center gap-2 text-md font-semibold text-gray-300">Session History<button type="button" class="rgw-help-btn" data-ragnar-help="wardrive-history" aria-label="Help: Wardriving Session History" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                         <button id="wd-back-live-btn" class="hidden text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1 rounded-lg transition-colors" onclick="selectWardrivingSession(_wdSelectedSessionId)">
                             &#9654; Back to Live
                         </button>
@@ -8573,7 +8573,7 @@
         <!-- Config Tab -->
         <div id="controls-tab" class="tab-content hidden">
             <div class="flex items-center justify-between mb-6">
-                <h2 class="text-2xl font-bold">Controls</h2>
+                <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Controls<button type="button" class="rgw-help-btn" data-ragnar-help="controls" aria-label="Help: Controls" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                 <span id="controls-status" class="text-xs text-gray-400"></span>
             </div>
             <div class="grid grid-cols-1 gap-6 max-w-2xl">
@@ -8590,7 +8590,7 @@
         <div id="config-tab" class="tab-content hidden">
             <div class="glass rounded-xl p-6">
                 <div class="flex items-center justify-between mb-6">
-                    <h2 class="text-2xl font-bold">Configuration</h2>
+                    <h2 class="inline-flex items-center gap-2 text-2xl font-bold">Configuration<button type="button" class="rgw-help-btn" data-ragnar-help="config" aria-label="Help: Configuration" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                     <button onclick="refreshCurrentTab()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
                         <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
@@ -8639,7 +8639,7 @@
                         <!-- Update Status Card -->
                         <div class="glass rounded-lg p-4">
                             <div class="flex items-center justify-between mb-3">
-                                <h4 class="font-medium">Ragnar Updates</h4>
+                                <h4 class="inline-flex items-center gap-2 font-medium">Ragnar Updates<button type="button" class="rgw-help-btn" data-ragnar-help="updates" aria-label="Help: Ragnar Updates" aria-expanded="false" aria-controls="rgw-pop">?</button></h4>
                                 <span id="update-status" class="text-sm px-2 py-1 rounded bg-gray-700 text-gray-300">Checking...</span>
                             </div>
                             <div id="update-info" class="text-sm text-gray-400 mb-3">
@@ -8765,7 +8765,7 @@
                         <!-- Data Management Card -->
                         <div class="glass rounded-lg p-4">
                             <div class="flex items-center justify-between mb-3">
-                                <h4 class="font-medium">Data Management</h4>
+                                <h4 class="inline-flex items-center gap-2 font-medium">Data Management<button type="button" class="rgw-help-btn" data-ragnar-help="data-management" aria-label="Help: Data Management" aria-expanded="false" aria-controls="rgw-pop">?</button></h4>
                                 <span id="config-vuln-count" class="text-sm px-2 py-1 rounded bg-gray-700 text-gray-300">Loading...</span>
                             </div>
                             <div class="text-sm text-gray-400 mb-3">
@@ -8790,7 +8790,7 @@
                         <!-- Fleet Config Card (export / import settings) -->
                         <div class="glass rounded-lg p-4">
                             <div class="flex items-center justify-between mb-3">
-                                <h4 class="font-medium">Fleet Config</h4>
+                                <h4 class="inline-flex items-center gap-2 font-medium">Fleet Config<button type="button" class="rgw-help-btn" data-ragnar-help="fleet-config" aria-label="Help: Fleet Config" aria-expanded="false" aria-controls="rgw-pop">?</button></h4>
                                 <span class="text-sm px-2 py-1 rounded bg-gray-700 text-gray-300">Deploy</span>
                             </div>
                             <div class="text-sm text-gray-400 mb-3">
@@ -9025,7 +9025,7 @@
                     <h3 class="text-xl font-semibold mb-4 text-Ragnar-400">Network Scanning</h3>
                     <div class="glass rounded-lg p-4">
                         <div class="flex items-center justify-between mb-3">
-                            <h4 class="font-medium">Scan Intensity</h4>
+                            <h4 class="inline-flex items-center gap-2 font-medium">Scan Intensity<button type="button" class="rgw-help-btn" data-ragnar-help="scan-intensity" aria-label="Help: Scan Intensity" aria-expanded="false" aria-controls="rgw-pop">?</button></h4>
                             <span id="scan-intensity-current" class="text-xs px-2 py-0.5 rounded bg-gray-700 text-gray-300">loading…</span>
                         </div>
                         <p class="text-xs text-gray-500 mb-3">
@@ -9051,7 +9051,7 @@
                      over BLE and talks to it over BLE (ble_peripheral.py owns
                      the radio, ble_link.py the protocol). -->
                 <div id="ble-section" class="mb-8">
-                    <h3 class="text-xl font-semibold mb-4 text-Ragnar-400">Ragnar Mobile over Bluetooth</h3>
+                    <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-4 text-Ragnar-400">Ragnar Mobile over Bluetooth<button type="button" class="rgw-help-btn" data-ragnar-help="mobile-bluetooth" aria-label="Help: Ragnar Mobile over Bluetooth" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
 
                     <div class="glass rounded-lg p-4 mb-4">
                         <div class="flex items-center justify-between">
@@ -9091,7 +9091,7 @@
                 <div id="cfg-sub-wardriving" class="cfg-subview hidden">
                 <!-- Wardriving Section -->
                 <div id="wardriving-config-section" class="mb-8">
-                    <h3 class="text-xl font-semibold mb-4 text-Ragnar-400">Wardriving</h3>
+                    <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-4 text-Ragnar-400">Wardriving<button type="button" class="rgw-help-btn" data-ragnar-help="wardriving-config" aria-label="Help: Wardriving Settings" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
 
                     <!-- Always-visible Enable toggle: gates the rest of the section -->
                     <div class="glass rounded-lg p-4 mb-4">
@@ -9436,15 +9436,15 @@
                 <!-- Security Section (collapsible) -->
                 <div class="mb-8">
                     <div class="glass rounded-lg overflow-hidden">
-                        <button onclick="toggleSecuritySection()" class="w-full flex items-center justify-between p-4 hover:bg-slate-700/30 transition-colors cursor-pointer">
+                        <div role="button" tabindex="0" onclick="toggleSecuritySection()" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();toggleSecuritySection()}" class="w-full flex items-center justify-between p-4 hover:bg-slate-700/30 transition-colors cursor-pointer text-left">
                             <div class="flex items-center gap-3">
                                 <svg id="security-chevron" class="w-5 h-5 text-gray-400 transition-transform duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
                                 </svg>
-                                <h3 class="text-xl font-semibold text-Ragnar-400">Security</h3>
+                                <h3 class="inline-flex items-center gap-2 text-xl font-semibold text-Ragnar-400">Security<button type="button" class="rgw-help-btn" data-ragnar-help="security-auth" aria-label="Help: Security & Authentication" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             </div>
                             <span id="security-badge" class="hidden text-xs font-semibold uppercase tracking-wide px-3 py-1 rounded-full bg-green-900/40 text-green-400 border border-green-700">Enabled</span>
-                        </button>
+                        </div>
                         <div id="security-summary" class="px-4 pb-4">
                             <p class="text-sm text-red-400">Set up authentication to protect your Ragnar instance. Once enabled, all access will require login. The database will be encrypted and bound to this hardware.</p>
                         </div>
@@ -9457,7 +9457,7 @@
                 <div id="pwnagotchi-section" class="mb-8" style="display: none;">
                     <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                         <div>
-                            <h3 class="text-xl font-semibold text-Ragnar-400">Pwnagotchi Bridge</h3>
+                            <h3 class="inline-flex items-center gap-2 text-xl font-semibold text-Ragnar-400">Pwnagotchi Bridge<button type="button" class="rgw-help-btn" data-ragnar-help="pwnagotchi-bridge" aria-label="Help: Pwnagotchi Bridge" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                             <p class="text-sm text-gray-400 mt-1">Install Pwnagotchi alongside Ragnar and swap which service owns the display without reflashing the SD card.</p>
                         </div>
                         <div class="flex items-center gap-3">
@@ -9838,7 +9838,7 @@
                 <div id="cfg-sub-integrations" class="cfg-subview hidden">
                 <!-- AI Configuration Section -->
                 <div class="mb-8">
-                    <h3 class="text-xl font-semibold mb-4 text-Ragnar-400">AI Integration</h3>
+                    <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-4 text-Ragnar-400">AI Integration<button type="button" class="rgw-help-btn" data-ragnar-help="ai-integration" aria-label="Help: AI Integration" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     <div class="glass rounded-lg p-4">
                         <div class="flex flex-col gap-4 sm:flex-row sm:items-start mb-4">
                             <svg class="w-10 h-10 text-purple-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -9934,7 +9934,7 @@
 
                 <!-- Push Notifications Section (Pushover + Slack) -->
                 <div class="mb-8">
-                    <h3 class="text-xl font-semibold mb-4 text-Ragnar-400">Push Notifications</h3>
+                    <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-4 text-Ragnar-400">Push Notifications<button type="button" class="rgw-help-btn" data-ragnar-help="push-notifications" aria-label="Help: Push Notifications" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     <div class="glass rounded-lg p-4">
                         <div class="flex flex-col gap-4 sm:flex-row sm:items-start mb-4">
                             <svg class="w-10 h-10 text-cyan-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -10075,7 +10075,7 @@
                 <div id="cfg-sub-advanced" class="cfg-subview hidden">
                 <!-- Hardware Profile Configuration Section -->
                 <div class="mb-8">
-                    <h3 class="text-xl font-semibold mb-4 text-Ragnar-400">Hardware Resource Configuration</h3>
+                    <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-4 text-Ragnar-400">Hardware Resource Configuration<button type="button" class="rgw-help-btn" data-ragnar-help="hardware-profiles" aria-label="Help: Hardware Profiles" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     
                     <!-- Auto-detect Card -->
                     <div class="glass rounded-lg p-4 mb-4 border-2 border-Ragnar-600">
@@ -10161,7 +10161,7 @@
                 
                 <!-- Configuration Form -->
                 <div>
-                    <h3 class="text-xl font-semibold mb-4 text-Ragnar-400">Advanced Settings</h3>
+                    <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-4 text-Ragnar-400">Advanced Settings<button type="button" class="rgw-help-btn" data-ragnar-help="advanced-settings" aria-label="Help: Advanced Settings" aria-expanded="false" aria-controls="rgw-pop">?</button></h3>
                     <div class="glass rounded-lg p-4">
                         <p class="text-sm text-gray-400 mb-4">Fine-tune individual settings (changes will override hardware profile)</p>
                         <div id="attack-warning" class="hidden mb-4 p-4 rounded-lg border border-red-500 bg-red-900 bg-opacity-30 text-sm text-red-100">
@@ -10182,7 +10182,7 @@
             <div class="max-w-6xl mx-auto">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
                     <div class="min-w-0">
-                        <h2 class="text-xl font-bold">Terminal</h2>
+                        <h2 class="inline-flex items-center gap-2 text-xl font-bold">Terminal<button type="button" class="rgw-help-btn" data-ragnar-help="terminal" aria-label="Help: Web Terminal" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">Interactive shell on this Pi as the <span class="font-mono">ragnar</span> user, in <span class="font-mono">/home/ragnar/Ragnar</span>. Use <span class="font-mono">sudo</span> for privileged commands.</p>
                     </div>
                     <button onclick="initTerminal()" class="bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-1.5 rounded text-sm whitespace-nowrap">Reconnect</button>
@@ -10417,7 +10417,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261218-ui-polish-v28"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261218-tab-help-v29"></script>
 
 
 

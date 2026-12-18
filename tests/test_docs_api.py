@@ -184,3 +184,35 @@ def test_route_requires_auth_when_configured(monkeypatch):
     assert r.status_code == 401
     r = c.get("/api/docs/watchtower")
     assert r.status_code == 401
+
+# ------------------------------------------------------- glossary / ? help
+def _glossary():
+    import json
+    with open(os.path.join(ds.REPO_ROOT if hasattr(ds, "REPO_ROOT") else os.path.join(os.path.dirname(__file__), ".."),
+                          "web", "glossary.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def test_glossary_guide_slugs_exist():
+    g = _glossary()
+    slugs = {d["slug"] for d in ds.list_docs()}
+    missing = [f["id"] for f in g["features"] if f.get("doc") and f["doc"] not in slugs]
+    missing += [t["term"] for t in g["terms"] if t.get("doc") and t["doc"] not in slugs]
+    assert not missing, missing
+
+
+def test_help_buttons_have_features():
+    import re
+    g = _glossary()
+    ids = [f["id"] for f in g["features"]]
+    assert len(ids) == len(set(ids)), "duplicate feature ids"
+    root = os.path.join(os.path.dirname(__file__), "..")
+    html = open(os.path.join(root, "web", "index_modern.html"), encoding="utf-8").read()
+    js = open(os.path.join(root, "web", "scripts", "ragnar_modern.js"), encoding="utf-8").read()
+    keys = set(re.findall(r'data-ragnar-help="([^"]+)"', html))
+    block = js[js.index("const HELP_TARGETS"):js.index("];", js.index("const HELP_TARGETS"))]
+    keys |= set(re.findall(r"\['([^']+)',", block))
+    assert keys, "no help buttons found"
+    assert not (keys - set(ids)), sorted(keys - set(ids))
+    assert not (set(ids) - keys), sorted(set(ids) - keys)
+    assert all(f["mode"] in {"passive", "active", "mixed", "intrusive", "utility"} for f in g["features"])

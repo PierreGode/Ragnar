@@ -268,6 +268,270 @@
    "short": "Ragnar's single dashboard view that gathers alerts from all of its passive watcher modules.",
    "category": "Defense",
    "doc": "watchtower"
+  },
+  {
+   "term": "PCAP",
+   "short": "A packet capture file (.pcap or .pcapng) that stores network traffic recorded by tools like Wireshark or tcpdump, so it can be analyzed later.",
+   "category": "Traffic",
+   "doc": "traffic-analysis"
+  },
+  {
+   "term": "Syslog",
+   "short": "A standard way for devices and programs to send log messages to a central log collector.",
+   "category": "Logging",
+   "doc": "ragnar_syslog"
+  },
+  {
+   "term": "CEF / LEEF",
+   "short": "Common Event Format and Log Event Extended Format: structured log layouts that SIEM products such as Splunk and QRadar understand.",
+   "category": "Logging",
+   "doc": "siem"
+  },
+  {
+   "term": "Splunk HEC",
+   "short": "HTTP Event Collector: a Splunk web endpoint that accepts log events sent over HTTP.",
+   "category": "Logging",
+   "doc": "siem"
+  },
+  {
+   "term": "Banner Grabbing",
+   "short": "Reading the greeting text a network service sends when you connect, which often reveals the software name and version.",
+   "category": "Scanning",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "term": "Port",
+   "short": "A numbered door (0–65535) on a device that a specific network service listens on, such as 22 for SSH or 443 for HTTPS.",
+   "category": "Networking",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "term": "Gateway",
+   "short": "The router a device sends traffic to when the destination is outside its own local network.",
+   "category": "Networking",
+   "doc": "nettools"
+  },
+  {
+   "term": "Subnet",
+   "short": "A range of IP addresses that share the same local network, often written in CIDR form like 192.168.1.0/24.",
+   "category": "Networking",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "term": "VLAN",
+   "short": "Virtual LAN: a way to split one physical network into separate logical networks on managed switches.",
+   "category": "Networking",
+   "doc": "watchtower"
+  },
+  {
+   "term": "STP / BPDU",
+   "short": "Spanning Tree Protocol prevents loops between switches by exchanging messages called BPDUs. A rogue device can try to become the root switch.",
+   "category": "Networking",
+   "doc": "watchtower"
+  },
+  {
+   "term": "LLDP / CDP",
+   "short": "Neighbor discovery protocols that switches and routers use to announce their name, model and port. CDP is Cisco's version.",
+   "category": "Networking",
+   "doc": "diagnostics"
+  },
+  {
+   "term": "PoE",
+   "short": "Power over Ethernet: delivering electrical power to a device through the same network cable that carries data.",
+   "category": "Networking",
+   "doc": "diagnostics"
+  },
+  {
+   "term": "Rogue DHCP",
+   "short": "A DHCP server that should not be on the network and hands out wrong addresses or gateways, which can redirect traffic.",
+   "category": "Defense",
+   "doc": "watchtower"
+  },
+  {
+   "term": "DNS Poisoning",
+   "short": "Feeding false DNS answers so a name points to the wrong address.",
+   "category": "Defense",
+   "doc": "watchtower"
+  },
+  {
+   "term": "Sub-GHz",
+   "short": "Radio frequencies below 1 GHz, such as 315, 433, 868 or 915 MHz, used by sensors, remotes, meters and IoT devices.",
+   "category": "Radio",
+   "doc": "sdr-subghz"
+  },
+  {
+   "term": "SDR",
+   "short": "Software-Defined Radio: a radio receiver (or transmitter) whose tuning and decoding are done in software, such as RTL-SDR or HackRF.",
+   "category": "Radio",
+   "doc": "rf-waterfall"
+  },
+  {
+   "term": "HackRF",
+   "short": "A popular SDR that can receive a wide range of frequencies, roughly 1 MHz to 6 GHz.",
+   "category": "Radio",
+   "doc": "rf-waterfall"
+  },
+  {
+   "term": "GATT",
+   "short": "Generic Attribute Profile: how Bluetooth Low Energy devices organize their data into services and characteristics.",
+   "category": "Wireless",
+   "doc": "blewatch"
+  },
+  {
+   "term": "Zigbee / 802.15.4",
+   "short": "A low-power wireless standard used by many smart-home devices, sharing the 2.4 GHz band with Wi-Fi and Bluetooth.",
+   "category": "Wireless",
+   "doc": "wifi-analyzer"
+  },
+  {
+   "term": "Access Point (AP)",
+   "short": "The device that broadcasts a Wi-Fi network and connects wireless clients to the wired network.",
+   "category": "Wi-Fi",
+   "doc": "wardriving"
+  },
+  {
+   "term": "Channel (Wi-Fi)",
+   "short": "A slice of radio spectrum a Wi-Fi network uses. Overlapping channels cause interference and slower connections.",
+   "category": "Wi-Fi",
+   "doc": "wifi-analyzer"
+  },
+  {
+   "term": "RSSI",
+   "short": "Received Signal Strength Indicator: how strong a wireless signal is, in dBm. Closer to 0 is stronger; -80 dBm is weak.",
+   "category": "Wi-Fi",
+   "doc": "wifi-analyzer"
+  },
+  {
+   "term": "WPA2 / WPA3",
+   "short": "Wi-Fi security standards that encrypt wireless traffic. WPA3 is newer and stronger than WPA2.",
+   "category": "Wi-Fi",
+   "doc": "wardriving"
+  },
+  {
+   "term": "Rogue AP / Evil Twin",
+   "short": "An access point that should not be there, or one that copies a trusted network's name to trick devices into connecting.",
+   "category": "Wi-Fi",
+   "doc": "wifi-defense"
+  },
+  {
+   "term": "Lynis",
+   "short": "An open-source auditing tool that checks how well a Linux or Unix system is hardened and suggests improvements.",
+   "category": "Audit",
+   "doc": "grade"
+  },
+  {
+   "term": "OWASP ZAP",
+   "short": "Zed Attack Proxy: an open-source scanner that tests web applications for common security issues.",
+   "category": "Scanning",
+   "doc": "adv-scan"
+  },
+  {
+   "term": "CIS Benchmarks",
+   "short": "Best-practice configuration guides from the Center for Internet Security for hardening systems and devices.",
+   "category": "Audit",
+   "doc": "grade"
+  },
+  {
+   "term": "PCI DSS",
+   "short": "Payment Card Industry Data Security Standard: security requirements for organizations that handle card payments.",
+   "category": "Audit",
+   "doc": "grade"
+  },
+  {
+   "term": "NVD",
+   "short": "National Vulnerability Database: the US government's database of CVE details and severity scores.",
+   "category": "Vulnerabilities",
+   "doc": "CVE"
+  },
+  {
+   "term": "Topology",
+   "short": "The layout of a network: which devices exist and how they are connected.",
+   "category": "Networking",
+   "doc": "asset-inventory"
+  },
+  {
+   "term": "UPS HAT",
+   "short": "An add-on battery board for the Raspberry Pi that keeps it running during power loss and reports battery status.",
+   "category": "Hardware",
+   "doc": "ups-hat"
+  },
+  {
+   "term": "E-Paper / E-Ink",
+   "short": "A low-power display that looks like printed paper and keeps its image without power.",
+   "category": "Hardware",
+   "doc": "DISPLAY_CONTROLS"
+  },
+  {
+   "term": "Vault",
+   "short": "Ragnar's encrypted file store for keeping sensitive files protected on the device.",
+   "category": "General",
+   "doc": "vault"
+  },
+  {
+   "term": "Tailnet",
+   "short": "The private network Tailscale creates between your signed-in devices.",
+   "category": "Remote access",
+   "doc": "mesh"
+  },
+  {
+   "term": "Cellular Uplink",
+   "short": "Internet access through a mobile network, such as an LTE modem or phone hotspot, often used as a backup connection.",
+   "category": "Networking",
+   "doc": "cellular-uplink"
+  },
+  {
+   "term": "GPS",
+   "short": "Global Positioning System: satellite positioning that gives location and time, used to tag wardriving results.",
+   "category": "Wireless",
+   "doc": "wardriving"
+  },
+  {
+   "term": "Serial Console",
+   "short": "A text connection over a serial cable used to configure or watch network devices before they have network access.",
+   "category": "Hardware",
+   "doc": "serial-console"
+  },
+  {
+   "term": "MQTT",
+   "short": "A lightweight messaging protocol often used by IoT devices to publish and subscribe to topics.",
+   "category": "Services",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "term": "NTP",
+   "short": "Network Time Protocol: keeps device clocks in sync. A rogue time source can mislead logs and certificates.",
+   "category": "Services",
+   "doc": "watchtower"
+  },
+  {
+   "term": "TLS Certificate",
+   "short": "A digital document that proves a server's identity and enables HTTPS encryption.",
+   "category": "Services",
+   "doc": "certwatch"
+  },
+  {
+   "term": "RDAP / Whois",
+   "short": "Services that show who registered an IP address range or domain name. RDAP is the newer, structured replacement for Whois.",
+   "category": "Networking",
+   "doc": "ip-intel"
+  },
+  {
+   "term": "SPF / DKIM / DMARC",
+   "short": "Email authentication records that help receiving servers detect forged sender addresses.",
+   "category": "Services",
+   "doc": "ip-intel"
+  },
+  {
+   "term": "iperf3",
+   "short": "A tool that measures network throughput between two devices on a network.",
+   "category": "Networking",
+   "doc": "nettools"
+  },
+  {
+   "term": "Incident",
+   "short": "A group of related alerts that together suggest one security event.",
+   "category": "Defense",
+   "doc": "incident-correlation"
   }
  ],
  "features": [
@@ -390,6 +654,534 @@
    "what": "Turns the Pi into a USB keyboard that types a script into the computer it is plugged into.",
    "when": "Only use it on computers you own or are authorized to test.",
    "doc": "rubber-ducky"
+  },
+  {
+   "id": "connectivity",
+   "title": "Connectivity",
+   "mode": "utility",
+   "what": "Shows how this Ragnar is connected right now: Wi-Fi or Ethernet link, IP address, signal strength and internet reachability.",
+   "when": "Check here when the web UI feels slow or a scan finds nothing, to confirm the box is actually online.",
+   "doc": "uplink-stability"
+  },
+  {
+   "id": "ai-insights",
+   "title": "AI Insights",
+   "mode": "utility",
+   "what": "Asks the configured AI model to summarize Ragnar's recent findings in plain language and suggest what to look at next.",
+   "when": "Use it for a quick written overview after scans. It needs an AI provider set up under Config → Integrations.",
+   "doc": "AI_INTEGRATION"
+  },
+  {
+   "id": "activity-log",
+   "title": "Activity Log",
+   "mode": "utility",
+   "what": "A running list of what Ragnar has been doing: scans started, services found, alerts raised and settings changed.",
+   "when": "Use it to see what happened recently or to work out why something changed.",
+   "doc": "README"
+  },
+  {
+   "id": "device-console",
+   "title": "Device Console",
+   "mode": "passive",
+   "what": "Shows the text a switch, router or firewall prints over a USB serial console cable, such as boot messages and errors. It is read-only unless you turn on Allow write.",
+   "when": "Use it when setting up or troubleshooting network gear on site without a laptop terminal.",
+   "doc": "serial-console"
+  },
+  {
+   "id": "external-threat",
+   "title": "External Threat Detection",
+   "mode": "active",
+   "what": "Sweeps the nearby Wi-Fi airspace for rogue access points, look-alike (evil twin) networks, deauth attacks and suspicious wireless devices.",
+   "when": "Run it when you suspect a fake or hostile Wi-Fi network nearby.",
+   "doc": "wifi-defense"
+  },
+  {
+   "id": "discovered-hosts",
+   "title": "Discovered Hosts",
+   "mode": "mixed",
+   "what": "The table of devices Ragnar has found, with IP and MAC address, vendor, open ports and status.",
+   "when": "Use it to review what is on the network and open a host for more detail.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "ap-archive",
+   "title": "AP Archive",
+   "mode": "utility",
+   "what": "Every Wi-Fi access point Ragnar has collected data on over time, with the files linked to each one.",
+   "when": "Use it to look back at access points seen in earlier sessions.",
+   "doc": "wardriving"
+  },
+  {
+   "id": "siem-forwarding",
+   "title": "SIEM & Outbound Forwarding",
+   "mode": "utility",
+   "what": "Sends Ragnar's detector alerts to an outside logging system such as syslog (CEF/LEEF), Splunk, Elasticsearch or a webhook. Alerts pass through Watchtower, so keep Watchtower enabled.",
+   "when": "Use it when you collect logs from several devices in one central place.",
+   "doc": "siem"
+  },
+  {
+   "id": "network-map",
+   "title": "Network Map",
+   "mode": "mixed",
+   "what": "An interactive drawing of the network showing discovered devices, how they connect, and their guessed device type.",
+   "when": "Use it to understand the layout of a network at a glance.",
+   "doc": "asset-inventory"
+  },
+  {
+   "id": "diagnostics",
+   "title": "Network Integrity Monitor & Diagnostics",
+   "mode": "mixed",
+   "what": "A toolbox of mostly passive watchers grouped by network layer, plus a few active test tools. Together they look for spoofing, rogue services, weak settings and other problems.",
+   "when": "Use it to dig into a specific protocol or run a focused network check.",
+   "doc": "watchtower"
+  },
+  {
+   "id": "diag-watchtower",
+   "title": "Watchtower (Diagnostics)",
+   "mode": "passive",
+   "what": "The Diagnostics view of Watchtower: one list of alerts from the standalone watcher daemons, each of which only listens to traffic.",
+   "when": "Use it to review all passive watcher findings in one place.",
+   "doc": "watchtower"
+  },
+  {
+   "id": "pcap-analyzer",
+   "title": "PCAP Analyzer",
+   "mode": "utility",
+   "what": "Reads a saved packet capture (.pcap or .pcapng) and summarizes it: protocols, top talkers and unusual events such as retransmissions or resets. It does not change the file, and deletes its copy after analysis.",
+   "when": "Use it to triage a capture made in Wireshark or tcpdump.",
+   "doc": "traffic-analysis"
+  },
+  {
+   "id": "onscreen-diag",
+   "title": "On-Screen Network Diagnostic Mode",
+   "mode": "passive",
+   "what": "Turns the Ragnar's small screen into a field tool that shows Ethernet link speed, addressing, and the switch port it is plugged into (via LLDP/CDP and PoE), without needing internet.",
+   "when": "Use it on site when checking a wall port or switch without a laptop.",
+   "doc": "diagnostics"
+  },
+  {
+   "id": "dhcp-guardian",
+   "title": "DHCP Guardian",
+   "mode": "passive",
+   "what": "Listens for DHCP traffic and flags rogue DHCP servers or attempts to exhaust the pool of available addresses.",
+   "when": "Use it to confirm only your own router or server is handing out IP addresses.",
+   "doc": "watchtower"
+  },
+  {
+   "id": "dns-watch",
+   "title": "DNS Watch",
+   "mode": "passive",
+   "what": "Listens to DNS and local name lookups (mDNS, LLMNR, NBT-NS) and flags suspicious patterns such as off-link sources or poisoning attempts.",
+   "when": "Use it to spot name-lookup abuse on networks you manage.",
+   "doc": "watchtower"
+  },
+  {
+   "id": "ip-intel",
+   "title": "IP & Domain Intelligence",
+   "mode": "active",
+   "what": "Looks up public registration and reputation information about IP addresses and domains (RDAP, Whois, attribution, email security records) and can run a speed test.",
+   "when": "Use it to learn who owns an address or domain and whether a mail domain is configured safely.",
+   "doc": "ip-intel"
+  },
+  {
+   "id": "cert-watch",
+   "title": "Cert Watch",
+   "mode": "active",
+   "what": "Checks TLS certificates on services you choose for expiry, weak settings and other hygiene problems.",
+   "when": "Use it to find certificates that are expired, self-signed or weakly configured.",
+   "doc": "certwatch"
+  },
+  {
+   "id": "cellular-uplink",
+   "title": "Cellular Uplink Fallback",
+   "mode": "utility",
+   "what": "Uses a USB hotspot, tethered phone or LTE modem as a backup internet connection when Ethernet and Wi-Fi lose internet.",
+   "when": "Use it to keep a remote Ragnar reachable if its main connection drops.",
+   "doc": "cellular-uplink"
+  },
+  {
+   "id": "network-identity",
+   "title": "Network Identity",
+   "mode": "utility",
+   "what": "Shows the DNS domain, nameservers, this device's hostname and the default gateway for the selected network interface.",
+   "when": "Use it to confirm which network an interface is attached to.",
+   "doc": "nettools"
+  },
+  {
+   "id": "interfaces",
+   "title": "Interfaces",
+   "mode": "utility",
+   "what": "Lists the Ragnar's network interfaces with their addresses, state and link details.",
+   "when": "Use it to check which adapters are up and what addresses they have.",
+   "doc": "cellular-uplink"
+  },
+  {
+   "id": "rf-tools",
+   "title": "RF Tools & Waterfall",
+   "mode": "passive",
+   "what": "Links to the full-screen RF Waterfall and Signal Analyzer pages, which show radio spectrum from attached SDR receivers such as RTL-SDR or HackRF.",
+   "when": "Use it to look at radio activity beyond Wi-Fi, such as sub-GHz signals.",
+   "doc": "rf-waterfall"
+  },
+  {
+   "id": "ble-signal",
+   "title": "Bluetooth / BLE on 2.4 GHz",
+   "mode": "passive",
+   "what": "Shows Bluetooth Low Energy devices seen around the Ragnar, which share the 2.4 GHz band with Wi-Fi.",
+   "when": "Use it to see nearby Bluetooth devices or possible sources of 2.4 GHz interference.",
+   "doc": "blewatch"
+  },
+  {
+   "id": "zigbee",
+   "title": "Zigbee / 802.15.4 on 2.4 GHz",
+   "mode": "passive",
+   "what": "Shows Zigbee and other 802.15.4 smart-home radio activity detected in the 2.4 GHz band.",
+   "when": "Use it to find smart-home networks or sources of interference near your Wi-Fi channels.",
+   "doc": "wifi-analyzer"
+  },
+  {
+   "id": "roomscan",
+   "title": "RoomScan",
+   "mode": "utility",
+   "what": "Works with a RoomScan touchscreen device to trace a floor plan and place Wi-Fi access points on it.",
+   "when": "Use it to map Wi-Fi coverage onto the rooms of a building.",
+   "doc": "roomscan"
+  },
+  {
+   "id": "connect",
+   "title": "Network Connection",
+   "mode": "utility",
+   "what": "Manages how the Ragnar itself connects: Wi-Fi status, wired LAN status, its own access point mode and which wireless adapters are available.",
+   "when": "Use it to join a Wi-Fi network, check the wired link, or start the setup access point.",
+   "doc": "RagnarAP"
+  },
+  {
+   "id": "multi-interface",
+   "title": "Multi-Interface Scanner",
+   "mode": "utility",
+   "what": "Shows the internal Wi-Fi radio and any external adapter Ragnar can use, and which one is used for monitoring.",
+   "when": "Use it to confirm an external USB Wi-Fi adapter was detected.",
+   "doc": "wifi-rtl8812au"
+  },
+  {
+   "id": "mesh-tailscale",
+   "title": "Tailscale for Mesh",
+   "mode": "utility",
+   "what": "Installs Tailscale, a private encrypted network (tailnet) that lets your Ragnar units reach each other from anywhere.",
+   "when": "Use it once per unit when setting up a mesh between Ragnars.",
+   "doc": "mesh"
+  },
+  {
+   "id": "mesh-health",
+   "title": "Mesh Health",
+   "mode": "utility",
+   "what": "Shows whether the mesh link is up and summarizes the state of connected Ragnar units.",
+   "when": "Check here if units stop seeing each other.",
+   "doc": "mesh"
+  },
+  {
+   "id": "cyd-nodes",
+   "title": "CYD Hybrid Nodes",
+   "mode": "mixed",
+   "what": "Manages small ESP32 display boards (Cheap Yellow Display) that act as extra sensor or display nodes for this Ragnar.",
+   "when": "Use it when you add CYD boards to extend coverage or show status.",
+   "doc": "cyd-hybrid-node"
+  },
+  {
+   "id": "mesh-files",
+   "title": "Mesh File Transfer",
+   "mode": "utility",
+   "what": "Sends files between Ragnar units in your mesh and lists transfers and received files.",
+   "when": "Use it to move reports or configs between your own units.",
+   "doc": "mesh-share"
+  },
+  {
+   "id": "mesh-share",
+   "title": "Mesh Share",
+   "mode": "utility",
+   "what": "Lets people outside your mesh send files to this Ragnar, or receive files from it, using share tokens.",
+   "when": "Use it to exchange files with someone who is not part of your mesh.",
+   "doc": "mesh-share"
+  },
+  {
+   "id": "pentest",
+   "title": "Manual Pentest Operations",
+   "mode": "intrusive",
+   "what": "A set of manual security-testing tools. Some can disrupt remote systems, so the tab warns that they are only for systems you own or are authorized to test.",
+   "when": "Review this tab only for authorized testing; results appear under Discovered and Threat Intel.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "lynis-audit",
+   "title": "On-Demand Lynis Audit",
+   "mode": "active",
+   "what": "Runs the Lynis hardening audit on a Linux host you choose and adds its findings to Service and Threat Intelligence.",
+   "when": "Use it to review how well a Linux server you manage is hardened.",
+   "doc": "grade"
+  },
+  {
+   "id": "bluetooth-ops",
+   "title": "Bluetooth Operations",
+   "mode": "mixed",
+   "what": "Shows the Ragnar's Bluetooth adapter status and lists nearby Bluetooth devices it can see.",
+   "when": "Use it to check Bluetooth hardware or see which devices are nearby.",
+   "doc": "bluetooth"
+  },
+  {
+   "id": "stolen-data",
+   "title": "Collected Files (Loot)",
+   "mode": "utility",
+   "what": "Lists files Ragnar stored during authorized tests, kept on the device.",
+   "when": "Review it after tests and treat everything in it as sensitive.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "pwn-captures",
+   "title": "Pwnagotchi Captures",
+   "mode": "passive",
+   "what": "Lists Wi-Fi networks recorded by Pwnagotchi, including whether a handshake was captured and GPS location when available.",
+   "when": "Use it to review what a Pwnagotchi session recorded.",
+   "doc": "PWNAGOTCHI"
+  },
+  {
+   "id": "service-intel",
+   "title": "Service Intelligence",
+   "mode": "mixed",
+   "what": "Shows details gathered from service scans, such as service banners and MQTT topics, that help identify what a device is running.",
+   "when": "Use it to understand which software and versions are exposed on your devices.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "attack-logs",
+   "title": "Activity Logs per Host",
+   "mode": "utility",
+   "what": "A per-host record of the security tests and actions Ragnar ran and their outcomes.",
+   "when": "Use it to review what was tested on a host and when.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "credentials",
+   "title": "Credentials",
+   "mode": "utility",
+   "what": "Lists logins that authorized tests found to be weak or exposed, across all services, stored on the device.",
+   "when": "Review it to find accounts that need stronger passwords; treat it as highly sensitive.",
+   "doc": "SECURITY"
+  },
+  {
+   "id": "engagements",
+   "title": "Engagements",
+   "mode": "mixed",
+   "what": "Runs a planned, step-by-step security assessment (discovery, diagnostics, assessment, reporting) over one scope and produces one report.",
+   "when": "Use it for structured, authorized assessments instead of running tools one by one.",
+   "doc": "ulfberht-workflows"
+  },
+  {
+   "id": "top-threats",
+   "title": "Top Threats",
+   "mode": "utility",
+   "what": "Ranks the most serious vulnerabilities Ragnar has found, using severity scores and known-exploited flags.",
+   "when": "Use it to decide which issues to fix first.",
+   "doc": "CVE"
+  },
+  {
+   "id": "intel-sources",
+   "title": "Intelligence Sources",
+   "mode": "utility",
+   "what": "Shows which public vulnerability sources, such as CISA KEV and the NVD CVE database, are used to enrich findings.",
+   "when": "Check here to see where severity and exploit information comes from.",
+   "doc": "CVE"
+  },
+  {
+   "id": "compliance",
+   "title": "Compliance",
+   "mode": "utility",
+   "what": "Maps Lynis audit results and scan findings to CIS hardening benchmarks and PCI DSS requirements.",
+   "when": "Use it to see how a system lines up against common security standards.",
+   "doc": "grade"
+  },
+  {
+   "id": "files",
+   "title": "File Management",
+   "mode": "utility",
+   "what": "Browse, upload, download, edit and delete files in Ragnar's data folders on the device.",
+   "when": "Use it to get reports or captures off the device, or to upload files it needs.",
+   "doc": "files"
+  },
+  {
+   "id": "system",
+   "title": "System",
+   "mode": "utility",
+   "what": "Shows the Ragnar's health: OS edition, CPU, memory, storage, temperature, power, fan and network interfaces.",
+   "when": "Check here when the device is slow, hot or running out of space.",
+   "doc": "power"
+  },
+  {
+   "id": "power-supply",
+   "title": "Power & Supply",
+   "mode": "utility",
+   "what": "Shows how the Ragnar is powered, battery or UPS HAT charge if fitted, and under-voltage warnings, with an optional power test.",
+   "when": "Check here if the device reboots randomly or reports low voltage.",
+   "doc": "power"
+  },
+  {
+   "id": "cooling-fan",
+   "title": "Cooling Fan",
+   "mode": "utility",
+   "what": "Shows the cooling fan's status and lets you control when it turns on.",
+   "when": "Use it if the device runs hot or the fan is noisy.",
+   "doc": "fan"
+  },
+  {
+   "id": "netkb",
+   "title": "Network Knowledge Base",
+   "mode": "utility",
+   "what": "A stored record of networks and hosts Ragnar has learned about across sessions, which can be exported.",
+   "when": "Use it to review what Ragnar remembers about previously seen networks.",
+   "doc": "knowledgebase"
+  },
+  {
+   "id": "display",
+   "title": "Display",
+   "mode": "utility",
+   "what": "Shows and controls the Ragnar's attached screen (e-Paper or LCD): what it displays and its current status, with a live preview.",
+   "when": "Use it to check or change what the small screen shows.",
+   "doc": "DISPLAY_CONTROLS"
+  },
+  {
+   "id": "zap-scanner",
+   "title": "OWASP ZAP Web Scanner",
+   "mode": "active",
+   "what": "Uses the OWASP ZAP web scanner to check a web application for common security issues and lists the findings.",
+   "when": "Only scan web apps you own or have written permission to test.",
+   "doc": "adv-scan"
+  },
+  {
+   "id": "wardrive-history",
+   "title": "Wardriving Session History",
+   "mode": "passive",
+   "what": "Lists earlier wardriving sessions so you can review the networks and locations they recorded.",
+   "when": "Use it to look back at a previous survey.",
+   "doc": "wardriving"
+  },
+  {
+   "id": "controls",
+   "title": "Controls",
+   "mode": "utility",
+   "what": "Adjusts hardware controls such as the orientation of the physical LCD screen.",
+   "when": "Use it if the attached screen is rotated the wrong way.",
+   "doc": "DISPLAY_CONTROLS"
+  },
+  {
+   "id": "config",
+   "title": "Configuration",
+   "mode": "utility",
+   "what": "All Ragnar settings, grouped into sub-tabs: System, Network, Bluetooth, Wardriving, Security, Integrations and Advanced.",
+   "when": "Come here to change how Ragnar behaves, updates, or connects to other services.",
+   "doc": "INSTALL"
+  },
+  {
+   "id": "updates",
+   "title": "Ragnar Updates",
+   "mode": "utility",
+   "what": "Checks for, downloads and installs new Ragnar versions.",
+   "when": "Use it to keep Ragnar up to date with fixes.",
+   "doc": "updates"
+  },
+  {
+   "id": "data-management",
+   "title": "Data Management",
+   "mode": "utility",
+   "what": "Lets you reset stored data such as vulnerability and intelligence results.",
+   "when": "Use it to start fresh before assessing a different network.",
+   "doc": "SECURITY"
+  },
+  {
+   "id": "fleet-config",
+   "title": "Fleet Config",
+   "mode": "utility",
+   "what": "Exports this unit's settings to a file so you can import the same settings on other Ragnars.",
+   "when": "Use it when you run several Ragnars and want them configured alike.",
+   "doc": "mesh"
+  },
+  {
+   "id": "scan-intensity",
+   "title": "Scan Intensity",
+   "mode": "active",
+   "what": "Controls how aggressive network scans are: timing, how many ports are checked, and whether the default gateway is scanned.",
+   "when": "Lower it on fragile or busy networks; raise it for faster, deeper scans on networks you manage.",
+   "doc": "scanning-and-attacks"
+  },
+  {
+   "id": "mobile-bluetooth",
+   "title": "Ragnar Mobile over Bluetooth",
+   "mode": "utility",
+   "what": "Lets the Ragnar mobile app connect over Bluetooth for status, wardriving, phone GPS and controls.",
+   "when": "Use it to control Ragnar from a phone when there is no Wi-Fi network to share.",
+   "doc": "bluetooth"
+  },
+  {
+   "id": "wardriving-config",
+   "title": "Wardriving Settings",
+   "mode": "passive",
+   "what": "Settings for wardriving: enabling it, starting on boot, speed units, GPS options, imports and uploads to mapping services.",
+   "when": "Use it to set up or tune wardriving sessions.",
+   "doc": "wardriving"
+  },
+  {
+   "id": "security-auth",
+   "title": "Security & Authentication",
+   "mode": "utility",
+   "what": "Turns on login protection for the web UI. When enabled, access requires a login and the database is encrypted and tied to this hardware.",
+   "when": "Enable it whenever the Ragnar can be reached by anyone other than you.",
+   "doc": "SECURITY"
+  },
+  {
+   "id": "pwnagotchi-bridge",
+   "title": "Pwnagotchi Bridge",
+   "mode": "utility",
+   "what": "Installs Pwnagotchi alongside Ragnar and switches which one controls the display, without reflashing the SD card.",
+   "when": "Use it if you want to run Pwnagotchi on the same device.",
+   "doc": "PWNAGOTCHI"
+  },
+  {
+   "id": "ai-integration",
+   "title": "AI Integration",
+   "mode": "utility",
+   "what": "Connects Ragnar to an AI provider (such as OpenAI or a self-hosted Ollama server) for analysis and summaries.",
+   "when": "Set this up before using AI Insights or AI analysis features.",
+   "doc": "AI_INTEGRATION"
+  },
+  {
+   "id": "push-notifications",
+   "title": "Push Notifications",
+   "mode": "utility",
+   "what": "Sends alerts to your phone or other services through Pushover, ntfy or webhooks, and lets you choose which events notify you.",
+   "when": "Use it to hear about important alerts without watching the dashboard.",
+   "doc": "push-notifications"
+  },
+  {
+   "id": "hardware-profiles",
+   "title": "Hardware Profiles",
+   "mode": "utility",
+   "what": "Detects the Raspberry Pi model and applies a matching performance profile, or lets you pick one manually.",
+   "when": "Use it to tune resource use for a Pi Zero versus a Pi 4 or 5.",
+   "doc": "hardware-gen2"
+  },
+  {
+   "id": "advanced-settings",
+   "title": "Advanced Settings",
+   "mode": "utility",
+   "what": "Fine-tunes individual settings, overriding the hardware profile. Some options enable active automated actions, so read each one carefully.",
+   "when": "Use it only when you need to change a specific setting.",
+   "doc": "SECURITY"
+  },
+  {
+   "id": "terminal",
+   "title": "Web Terminal",
+   "mode": "utility",
+   "what": "An interactive Linux shell on the Pi, running as the ragnar user, inside the browser.",
+   "when": "Use it for command-line checks or maintenance without a separate SSH client.",
+   "doc": "serial-console"
   }
  ],
  "startHere": [
