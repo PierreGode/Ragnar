@@ -23607,21 +23607,6 @@ def rubber_ducky_hak5_install():
         return jsonify({'error': str(e)}), 500
 
 
-@app.route('/api/rubber-ducky/save', methods=['POST'])
-def rubber_ducky_save():
-    """Create or overwrite a script in the editable scripts folder."""
-    try:
-        guard = _ducky_mesh_write_guard()
-        if guard:
-            return guard
-        from python.rubber_ducky import save_script
-        data = request.get_json() or {}
-        result = save_script(data.get('name'), data.get('content', ''))
-        return jsonify(result), (200 if result.get('success') else 400)
-    except Exception as e:
-        logger.error(f"Error saving script: {e}")
-        return jsonify({'error': str(e)}), 500
-
 
 # Reverse shell generator + catch listener (Pentest-tab tool)
 @app.route('/api/revshell/generate', methods=['POST'])
