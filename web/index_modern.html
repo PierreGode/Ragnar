@@ -802,101 +802,45 @@
                 </div>
                 
                 <!-- Navigation Links -->
-                <div id="desktop-nav" class="hidden flex-1 min-w-0 flex-wrap items-center justify-end gap-x-0.5 gap-y-1 ml-4">
-                    <button onclick="showTab('dashboard')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="dashboard">
-                        Dashboard
-                    </button>
-                    <button onclick="showTab('network')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="network">
-                        Network
-                    </button>
-                    <button onclick="showTab('wifidef')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="wifidef">
-                        WiFi Defense
-                    </button>
-                    <button onclick="showTab('discovered')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="discovered">
-                        Discovered
-                    </button>
-                    <button onclick="showTab('rusense')" class="rusense-nav nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="rusense">
-                        <span class="flex items-center space-x-1">
-                            <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M5.281 13.575a9.5 9.5 0 0113.438 0M2.45 10.745a13.5 13.5 0 0119.1 0M12 20h.01"></path>
-                            </svg>
-                            <span>RuSense</span>
-                        </span>
-                    </button>
-                    <button id="pentest-nav-btn" onclick="showTab('pentest')"
-                            class="nav-btn px-2.5 py-1.5 rounded-lg transition-colors text-sm whitespace-nowrap pentest-nav-btn hidden"
-                            data-tab="pentest">
-                        <span class="flex items-center space-x-1">
-                            <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M5.455 19h13.09a1 1 0 00.894-1.447L12.894 5.553a1 1 0 00-1.788 0L4.561 17.553A1 1 0 005.455 19z"></path>
-                            </svg>
-                            <span class="uppercase tracking-wide">Pentest</span>
-                        </span>
-                    </button>
-                    <button id="ulfberht-nav-btn" onclick="showTab('engagements')"
-                            class="nav-btn px-2.5 py-1.5 rounded-lg transition-colors text-sm whitespace-nowrap ulfberht-nav-btn hidden"
-                            data-tab="engagements">
-                        <span class="flex items-center space-x-1">
-                            <span class="text-red-400">⚔️</span>
-                            <span>Engagements</span>
-                        </span>
-                    </button>
-                    <button onclick="showTab('threat-intel')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="threat-intel">
-                        Threat Intel
-                    </button>
-                    <button onclick="showTab('traffic')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap traffic-feature hidden" data-tab="traffic">
-                        <span class="flex items-center space-x-1">
-                            <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
-                            </svg>
-                            <span>Traffic</span>
-                        </span>
-                    </button>
-                    <button onclick="showTab('adv-vuln')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="adv-vuln">
-                        <span class="flex items-center space-x-1">
-                            <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
-                            </svg>
-                            <span>Adv Scan</span>
-                        </span>
-                    </button>
-                    <button onclick="showTab('wardriving')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap wardriving-feature hidden" data-tab="wardriving">
-                        <span class="flex items-center space-x-1">
-                            <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
-                            </svg>
-                            <span>Wardriving</span>
-                        </span>
-                    </button>
-                    <button onclick="showTab('epaper')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap requires-display" data-tab="epaper">
-                        Display
-                    </button>
-                    <button onclick="showTab('files')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="files">
-                        Files
-                    </button>
-                    <button onclick="showTab('system')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="system">
-                        System
-                    </button>
-                    <button onclick="showTab('controls')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="controls">
-                        Controls
-                    </button>
-                    <button onclick="showTab('connect')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="connect">
-                        Connect
-                    </button>
-                    <button onclick="showTab('mesh')" class="mesh-nav nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="mesh">
-                        Ragnar Mesh
-                    </button>
-                    <button onclick="showTab('terminal')" class="terminal-nav hidden nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="terminal">
-                        Terminal
-                    </button>
-                    <button onclick="showTab('config')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="config">
-                        Config
-                    </button>
+                <!-- Navigation Links -->
+                <div id="desktop-nav" class="hidden flex-1 min-w-0 flex-nowrap items-center justify-end gap-x-0.5 ml-4">
+                    <button onclick="showTab('dashboard')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="dashboard">Dashboard</button>
+                    <button onclick="showTab('network')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="network">Network</button>
+                    <button onclick="showTab('wifidef')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="wifidef">WiFi Defense</button>
+                    <button onclick="showTab('discovered')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="discovered">Discovered</button>
+                    <button onclick="showTab('rusense')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap rusense-nav" data-tab="rusense">RuSense</button>
+                    <button onclick="showTab('threat-intel')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="threat-intel">Threat Intel</button>
+                    <button onclick="showTab('traffic')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap traffic-feature hidden" data-tab="traffic">Traffic</button>
+                    <div class="nav-dd relative" data-nav-dd="tools">
+                        <button type="button" id="nav-dd-tools-btn" class="nav-btn nav-dd-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" aria-haspopup="menu" aria-expanded="false" aria-controls="nav-dd-tools-menu" onclick="toggleNavDropdown('tools', event)">
+                            <span class="inline-flex items-center gap-1">Tools<svg class="nav-dd-chev w-3.5 h-3.5 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg></span>
+                        </button>
+                        <div id="nav-dd-tools-menu" class="nav-dd-menu hidden" role="menu" aria-labelledby="nav-dd-tools-btn">
+                            <button id="pentest-nav-btn" onclick="showTab('pentest')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap pentest-nav-btn hidden" data-tab="pentest">Pentest</button>
+                            <button id="ulfberht-nav-btn" onclick="showTab('engagements')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap ulfberht-nav-btn hidden" data-tab="engagements">Engagements</button>
+                            <button onclick="showTab('adv-vuln')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="adv-vuln">Adv Scan</button>
+                            <button onclick="showTab('wardriving')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap wardriving-feature hidden" data-tab="wardriving">Wardriving</button>
+                            <button onclick="showTab('mesh')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap mesh-nav" data-tab="mesh">Ragnar Mesh</button>
+                            <button onclick="showTab('terminal')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap terminal-nav hidden" data-tab="terminal">Terminal</button>
+                        </div>
+                    </div>
+                    <div class="nav-dd relative" data-nav-dd="system">
+                        <button type="button" id="nav-dd-system-btn" class="nav-btn nav-dd-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" aria-haspopup="menu" aria-expanded="false" aria-controls="nav-dd-system-menu" onclick="toggleNavDropdown('system', event)">
+                            <span class="inline-flex items-center gap-1">System<svg class="nav-dd-chev w-3.5 h-3.5 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg></span>
+                        </button>
+                        <div id="nav-dd-system-menu" class="nav-dd-menu hidden" role="menu" aria-labelledby="nav-dd-system-btn">
+                            <button onclick="showTab('epaper')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap requires-display" data-tab="epaper">Display</button>
+                            <button onclick="showTab('files')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="files">Files</button>
+                            <button onclick="showTab('system')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="system">System</button>
+                            <button onclick="showTab('controls')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="controls">Controls</button>
+                            <button onclick="showTab('connect')" role="menuitem" class="nav-btn nav-dd-item block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="connect">Connect</button>
+                        </div>
+                    </div>
+                    <div class="nav-utility flex items-center gap-x-0.5 ml-2 pl-3 border-l border-slate-800">
+                    <button onclick="showTab('config')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="config">Config</button>
                     <button type="button" id="rgw-nav-btn" class="nav-btn rgw-nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" aria-haspopup="dialog" aria-controls="rgw-drawer" title="Guide, Wiki &amp; Glossary (press ?)">? Help</button>
-                    <button id="logout-btn" onclick="handleLogout()" class="hidden nav-btn px-2.5 py-1.5 rounded-lg hover:bg-red-700 bg-red-600/50 transition-colors text-sm whitespace-nowrap text-red-200">
-                        Logout
-                    </button>
+                    <button id="logout-btn" onclick="handleLogout()" class="hidden nav-btn px-2.5 py-1.5 rounded-lg hover:bg-red-700 bg-red-600/50 transition-colors text-sm whitespace-nowrap text-red-200">Logout</button>
+                    </div>
                 </div>
                 
                 <!-- Mobile Menu Button -->
@@ -922,7 +866,7 @@
                         data-tab="pentest">
                     Pentest
                 </button>
-                <button onclick="showTab('engagements')" data-tab="engagements" class="ulfberht-nav-btn hidden block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700">⚔️ Engagements</button>
+                <button onclick="showTab('engagements')" data-tab="engagements" class="ulfberht-nav-btn hidden block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700">Engagements</button>
                 <button onclick="showTab('threat-intel')" class="block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700">Threat Intel</button>
                 <button onclick="showTab('traffic')" data-tab="traffic" class="block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700 traffic-feature hidden">Traffic Analysis</button>
                 <button onclick="showTab('adv-vuln')" data-tab="adv-vuln" class="block w-full text-left px-3 py-2 rounded-lg hover:bg-slate-700">Adv Scan</button>
@@ -942,19 +886,19 @@
     </nav>
 
     <!-- Main Content -->
-    <main class="max-w-7xl 2xl:max-w-[1664px] mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <main class="max-w-7xl 2xl:max-w-[1664px] mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-20">
         
         <!-- Dashboard Tab -->
         <div id="dashboard-tab" class="tab-content">
             <!-- Stats Grid -->
             <div id="dash-kpi-grid" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-8">
                 <!-- Targets Card -->
-                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('network')">
+                <div class="glass rounded-xl kpi-card px-4 py-3.5 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('network')">
                     <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Targets</p>
                             <div class="flex items-baseline space-x-2">
-                                <p id="target-count" class="text-3xl font-bold text-Ragnar-400">0</p>
+                                <p id="target-count" class="text-3xl font-bold text-Ragnar-400 tabular-nums">0</p>
                                 <span class="text-sm text-gray-400 whitespace-nowrap"></span>
                             </div>
                                 <div class="mt-3 grid grid-cols-2 gap-x-2 gap-y-1 text-xs text-gray-300">
@@ -985,11 +929,12 @@
                 </div>
                 
                 <!-- Ports Card -->
-                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('network')">
-                    <div class="flex items-center justify-between">
+                <div class="glass rounded-xl kpi-card px-4 py-3.5 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('network')">
+                    <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Open Ports</p>
-                            <p id="port-count" class="text-3xl font-bold text-green-400">0</p>
+                            <p id="port-count" class="text-3xl font-bold text-green-400 tabular-nums">0</p>
+                            <p class="text-gray-500 text-xs mt-1 whitespace-nowrap">Across discovered hosts</p>
                         </div>
                         <div class="w-12 h-12 bg-green-500 bg-opacity-20 rounded-full flex items-center justify-center">
                             <svg class="w-6 h-6 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1000,11 +945,11 @@
                 </div>
                 
                 <!-- Vulnerabilities Card -->
-                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('threat-intel')">
+                <div class="glass rounded-xl kpi-card px-4 py-3.5 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('threat-intel')">
                     <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Vulnerabilities</p>
-                            <p id="vuln-count" class="text-3xl font-bold text-red-400">0</p>
+                            <p id="vuln-count" class="text-3xl font-bold text-red-400 tabular-nums">0</p>
                             <p class="text-gray-400 text-xs mt-1 whitespace-nowrap">Vulnerable Hosts <span id="dashboard-vulnerable-hosts-count" class="text-red-300 font-semibold">0</span></p>
                         </div>
                         <div class="w-12 h-12 bg-red-500 bg-opacity-20 rounded-full flex items-center justify-center">
@@ -1016,11 +961,12 @@
                 </div>
                 
                 <!-- Credentials Card -->
-                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('discovered')">
-                    <div class="flex items-center justify-between">
+                <div class="glass rounded-xl kpi-card px-4 py-3.5 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('discovered')">
+                    <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Credentials</p>
-                            <p id="cred-count" class="text-3xl font-bold text-yellow-400">0</p>
+                            <p id="cred-count" class="text-3xl font-bold text-yellow-400 tabular-nums">0</p>
+                            <p class="text-gray-500 text-xs mt-1 whitespace-nowrap">Captured on engagements</p>
                         </div>
                         <div class="w-12 h-12 bg-yellow-500 bg-opacity-20 rounded-full flex items-center justify-center">
                             <svg class="w-6 h-6 text-yellow-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1031,12 +977,12 @@
                 </div>
 
                 <!-- Level Card -->
-                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform">
+                <div class="glass rounded-xl kpi-card px-4 py-3.5 sm:hover:scale-105 transition-transform">
                     <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Level</p>
-                            <p id="level-count" class="text-3xl font-bold text-purple-400">0</p>
-                            <p class="text-gray-400 text-xs mt-1 whitespace-nowrap">Points <span id="points-count" class="text-purple-300 font-semibold">0</span></p>
+                            <p id="level-count" class="text-3xl font-bold text-purple-400 tabular-nums">0</p>
+                            <p class="text-gray-400 text-xs mt-1 whitespace-nowrap">Points <span id="points-count" class="text-purple-300 font-semibold tabular-nums">0</span></p>
                         </div>
                         <div class="w-12 h-12 bg-purple-500 bg-opacity-20 rounded-full flex items-center justify-center">
                             <svg class="w-6 h-6 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1047,11 +993,12 @@
                 </div>
 
                 <!-- Scanned Networks Card -->
-                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('networks')">
+                <div class="glass rounded-xl kpi-card px-4 py-3.5 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('networks')">
                     <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Scanned Networks</p>
-                            <p id="dashboard-scanned-network-count" class="text-3xl font-bold text-cyan-400">0</p>
+                            <p id="dashboard-scanned-network-count" class="text-3xl font-bold text-cyan-400 tabular-nums">0</p>
+                            <p class="text-gray-500 text-xs mt-1 whitespace-nowrap">Wi-Fi &amp; LAN scans recorded</p>
                         </div>
                         <div class="w-12 aspect-square bg-cyan-500 bg-opacity-20 rounded-full flex items-center justify-center">
                             <svg class="w-6 h-6 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1067,17 +1014,17 @@
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
                     <div class="min-w-0">
                         <h3 class="text-lg font-semibold inline-flex items-center gap-2">Watchtower</h3>
-                        <p class="text-xs text-gray-400 line-clamp-2" title="Live findings from the passive watcher daemons — ARP Guard · NDP (IPv6) · Wi-Fi · Legacy Wi-Fi · WPS · Cert · SNMP · IS-IS · IGMP · Dell Guard (OS10 SSRF) · Cisco/Juniper/Arista/Comware/MikroTik/Aruba/APC/Liebert guards · IPsec/IKE Watch (plus any other watcher writing JSONL)">Live findings from the passive watcher daemons — ARP Guard · NDP (IPv6) · Wi-Fi · Legacy Wi-Fi · WPS · Cert · SNMP · IS-IS · IGMP · Dell Guard (OS10 SSRF) · Cisco/Juniper/Arista/Comware/MikroTik/Aruba/APC/Liebert guards · IPsec/IKE Watch (plus any other watcher writing JSONL)</p>
+                        <p class="text-xs text-gray-400">Live findings from passive watcher daemons.</p>
                     </div>
                     <div class="shrink-0 flex items-center gap-2">
-                        <button onclick="watchtowerClear()" title="Clear the alerts shown here. The watchers keep their place in each log, so only genuinely new findings re-appear." class="bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-1.5 rounded text-xs whitespace-nowrap">Clear</button>
-                        <button onclick="showTab('diagnostics')" class="bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-1.5 rounded text-xs whitespace-nowrap">Open pane</button>
+                        <button id="dash-watchtower-clear" disabled onclick="watchtowerClear()" title="Clear the alerts shown here. The watchers keep their place in each log, so only genuinely new findings re-appear." class="wt-btn-ghost border border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-800 px-3 py-1.5 rounded text-xs whitespace-nowrap transition-colors">Clear</button>
+                        <button onclick="showTab('diagnostics')" class="wt-btn-primary bg-sky-500/15 border border-sky-500 text-sky-300 hover:bg-slate-800 px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap transition-colors">Open pane</button>
                     </div>
                 </div>
                 <div id="dash-incidents" class="space-y-2 mb-3"></div>
                 <div id="dash-watchtower-chips" class="flex flex-wrap items-center gap-2 text-sm"></div>
                 <div id="dash-watchtower-list" class="mt-3 space-y-2"></div>
-                <p id="dash-watchtower-sources" class="text-xs text-gray-400 mt-3"></p>
+                <div id="dash-watchtower-sources" class="text-xs text-gray-400 mt-3"></div>
             </div>
 
             <div class="glass rounded-xl p-4 mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between text-xs text-gray-300">
@@ -1486,9 +1433,10 @@
                 <!-- Launcher bubble -->
                 <button id="ragnar-chat-fab" onclick="toggleRagnarChat()" title="Chat with Ragnar"
                         style="position:fixed; right:22px; bottom:22px; z-index:60; width:58px; height:58px;
-                               border-radius:50%; border:none; cursor:pointer; color:#fff;
-                               background:linear-gradient(135deg,#7c3aed,#4f46e5);
-                               box-shadow:0 8px 24px rgba(79,70,229,.45); display:flex;
+                               border-radius:50%; border:1px solid #334155; cursor:pointer; color:#38bdf8;
+                               background:#1e293b;
+                               box-shadow:0 8px 24px rgba(0,0,0,.45); display:flex;
+                               transition:background-color .15s ease, border-color .15s ease;
                                align-items:center; justify-content:center;">
                     <svg width="26" height="26" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -10417,7 +10365,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261218-tab-help-v29"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261218-ui-polish-v30"></script>
 
 
 
@@ -10596,6 +10544,56 @@ setInterval(runBatteryTelemetry, 60000);
         .rgw-cat-count { display: inline-flex; align-items: center; justify-content: center; min-width: 1.4rem; padding: 0 0.4rem; border-radius: 9999px; font-size: 0.7rem; font-weight: 600; color: #94a3b8; background: #1e293b; border: 1px solid #334155; }
         .rgw-cat > summary::after { margin-left: auto; }
         .rgw-start-pill { padding: 0.3rem 0.75rem; font-size: 0.8rem; font-weight: 500; }
+        /* ===== UI polish v30 (Critiquito second pass) ===== */
+        /* 2: single-row desktop nav with Tools / System dropdowns */
+        .nav-dd { position: relative; }
+        .nav-dd-btn[aria-expanded="true"] { background: rgba(51, 65, 85, 0.8); color: #fff; }
+        .nav-dd-btn[aria-expanded="true"] .nav-dd-chev { transform: rotate(180deg); }
+        .nav-dd-chev { transition: transform .15s ease; }
+        .nav-dd-menu { position: absolute; right: 0; top: calc(100% + 0.4rem); z-index: 60; min-width: 12rem; padding: 0.35rem; border-radius: 0.75rem; background: #0f172a; border: 1px solid #334155; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
+        .nav-dd-menu .nav-dd-item.bg-Ragnar-600 { background: rgba(2, 132, 199, 0.25); color: #7dd3fc; }
+        .nav-dd-btn.bg-Ragnar-600 { color: #fff; }
+        /* 1: Watchtower watcher summary */
+        .wt-src-toggle { padding: 0.1rem 0.5rem; border-radius: 0.375rem; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; line-height: 1.25rem; white-space: nowrap; }
+        .wt-src-toggle:hover { color: #e2e8f0; background: #1e293b; }
+        .wt-src-pill { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.05rem 0.5rem; border-radius: 9999px; border: 1px solid rgba(16, 185, 129, 0.35); background: rgba(6, 78, 59, 0.35); color: #6ee7b7; font-size: 0.7rem; line-height: 1.25rem; white-space: nowrap; }
+        .wt-src-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.375rem; margin-top: 0.5rem; }
+        @media (min-width: 768px) { .wt-src-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @media (min-width: 1024px) { .wt-src-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+        .wt-src-cell { display: flex; align-items: center; gap: 0.35rem; min-width: 0; padding: 0.2rem 0.45rem; border-radius: 0.375rem; background: rgba(2, 6, 23, 0.5); border: 1px solid rgba(30, 41, 59, 0.8); }
+        .wt-src-cell > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .wt-src-cell.is-off { color: #64748b; }
+        .wt-src-cell.is-on { color: #cbd5e1; }
+        .wt-src-grid.hidden { display: none !important; }
+        /* 3: Watchtower buttons */
+        .wt-btn-primary { border-color: rgba(14, 165, 233, 0.4); }
+        .wt-btn-primary:hover { background: rgba(14, 165, 233, 0.25); }
+        .wt-btn-ghost { border-color: rgba(51, 65, 85, 0.8); }
+        #dash-watchtower-clear:disabled, #dash-watchtower-clear.is-muted { opacity: 0.45; cursor: default; }
+        #dash-watchtower-clear:disabled:hover { background: transparent; color: #94a3b8; }
+        /* 4: KPI cards */
+        #dash-kpi-grid .kpi-card { padding: 0.875rem 1rem; }
+        #dash-kpi-grid > .kpi-card { min-width: 0; overflow: hidden; }
+        #dash-kpi-grid > .kpi-card > div > div:first-child { min-width: 0; }
+        #dash-kpi-grid > .kpi-card .rounded-full { flex-shrink: 0; }
+        /* xl shows 6 KPI columns: slightly smaller icon circles keep "Scanned Networks" on one line */
+        @media (min-width: 1280px) {
+            #dash-kpi-grid > .kpi-card { padding-left: 0.75rem; padding-right: 0.75rem; }
+            #dash-kpi-grid > .kpi-card .rounded-full { width: 2rem; height: 2rem; }
+            #dash-kpi-grid > .kpi-card .rounded-full svg { width: 1rem; height: 1rem; }
+        }
+        @media (max-width: 639px) {
+            #dash-kpi-grid > .kpi-card { padding: 0.75rem; }
+            #dash-kpi-grid > .kpi-card > div { gap: 0.375rem; }
+            #dash-kpi-grid > .kpi-card .rounded-full { width: 2rem; height: 2rem; }
+            #dash-kpi-grid > .kpi-card .rounded-full svg { width: 1rem; height: 1rem; }
+            #dash-kpi-grid > .kpi-card .whitespace-nowrap { white-space: normal; }
+        }
+        .tabular-nums { font-variant-numeric: tabular-nums; }
+        /* 5: chat FAB in the slate/sky palette, main padded so it never covers card controls */
+        main.pb-20 { padding-bottom: 5rem; }
+        #ragnar-chat-fab:hover { background: #334155 !important; border-color: #475569 !important; }
+        #ragnar-chat-fab:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
     </style>
 
     <div id="rgw-backdrop" class="hidden" aria-hidden="true"></div>

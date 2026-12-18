@@ -759,6 +759,7 @@ document.addEventListener('DOMContentLoaded', function() {
     initializeSocket();
     initializeTabs();
     initializeMobileMenu();
+    initializeNavDropdowns();
     loadInitialData();
     setupAutoRefresh();
     setupEpaperAutoRefresh();
@@ -1547,6 +1548,8 @@ function showTab(tabName) {
         selectedBtn.classList.add('bg-Ragnar-600');
         selectedBtn.classList.remove('text-gray-300', 'hover:text-white', 'hover:bg-gray-700');
     }
+    if (typeof syncNavDropdownActive === 'function') syncNavDropdownActive(tabName);
+    if (typeof closeNavDropdowns === 'function') closeNavDropdowns();
     
     loadTabData(tabName);
 
@@ -8506,7 +8509,11 @@ function renderIncidents(incidents, elId, max) {
     const el = document.getElementById(elId);
     if (!el) return;
     const list = (incidents || []).slice(0, max || 4);
-    if (!list.length) { el.innerHTML = ''; return; }
+    if (!list.length) {
+        el.innerHTML = '';
+        if (elId === 'dash-incidents' && typeof _syncDashWatchtowerClear === 'function') _syncDashWatchtowerClear(_dashWtAlertCount);
+        return;
+    }
     el.innerHTML = list.map(inc => {
         const [cls] = _WT_SEV_STYLE[inc.severity] || _WT_SEV_STYLE.info;
         const ents = Object.entries(inc.entities || {})
@@ -8527,6 +8534,7 @@ function renderIncidents(incidents, elId, max) {
             ).join('')}
         </div>`;
     }).join('');
+    if (elId === 'dash-incidents' && typeof _syncDashWatchtowerClear === 'function') _syncDashWatchtowerClear(_dashWtAlertCount);
 }
 async function refreshIncidents(elId, minSev) {
     const q = '/api/net/incidents?limit=6' + (minSev ? '&min_severity=' + encodeURIComponent(minSev) : '');
@@ -8638,7 +8646,8 @@ function renderDashWatchtower(d) {
     if (!d || d.success === false) return;
     if (!d.enabled) {
         chipsEl.innerHTML = '<span class="text-xs text-gray-500">Watchtower is off — enable it in Diagnostics to aggregate the watcher daemons here.</span>';
-        listEl.innerHTML = ''; if (srcEl) srcEl.textContent = '';
+        listEl.innerHTML = ''; if (srcEl) srcEl.innerHTML = '';
+        _syncDashWatchtowerClear(0);
         return;
     }
     const s = d.summary || {};
@@ -8657,13 +8666,62 @@ function renderDashWatchtower(d) {
             <span class="text-xs opacity-60 ml-1">· ${escapeHtml(t)}</span>
         </div>`;
     }).join('');
-    if (srcEl) {
-        const srcs = s.sources || [];
-        const on = srcs.filter(x => x.present).length;
-        srcEl.textContent = srcs.length
-            ? `${on}/${srcs.length} watchers logging: ` + srcs.map(x => (x.present ? '● ' : '○ ') + (x.label || x.name)).join('  ')
-            : '';
+    if (srcEl) _renderDashWatchtowerSources(srcEl, s.sources || []);
+    _syncDashWatchtowerClear(alerts.length);
+}
+
+// Compact watcher summary: "X/N watchers logging" + pills for the watchers that
+// are actually logging + a toggle that expands every watcher into a grid.
+let _dashWtSourcesExpanded = false;
+let _dashWtAlertCount = 0;
+function _renderDashWatchtowerSources(srcEl, rawSrcs) {
+    // De-duplicate by source name (a watcher listed twice is shown once).
+    const seen = new Set();
+    const srcs = [];
+    rawSrcs.forEach(x => {
+        const key = String(x.name || x.label || '');
+        if (seen.has(key)) return;
+        seen.add(key);
+        srcs.push(x);
+    });
+    if (!srcs.length) { srcEl.innerHTML = ''; return; }
+    const active = srcs.filter(x => x.present);
+    const label = x => escapeHtml(x.label || x.name);
+    const tip = x => x.present ? 'logging to ' + escapeHtml(x.path || '') : 'no log found — is the watcher running?';
+    const pills = active.map(x => `<span class="wt-src-pill" title="${tip(x)}">● ${label(x)}</span>`).join('');
+    const cells = srcs.map(x =>
+        `<div class="wt-src-cell ${x.present ? 'is-on' : 'is-off'}" title="${tip(x)}"><span aria-hidden="true">${x.present ? '●' : '○'}</span><span>${label(x)}</span></div>`
+    ).join('');
+    const open = _dashWtSourcesExpanded;
+    srcEl.innerHTML =
+        `<div class="flex flex-wrap items-center gap-2">` +
+            `<span class="whitespace-nowrap">${active.length}/${srcs.length} watchers logging</span>` +
+            pills +
+            `<button type="button" id="dash-watchtower-source-toggle" class="wt-src-toggle" aria-expanded="${open ? 'true' : 'false'}" aria-controls="dash-watchtower-source-grid" onclick="toggleDashWatchtowerSources()">${open ? 'Hide' : 'Show all ' + srcs.length} ${open ? '▴' : '▾'}</button>` +
+        `</div>` +
+        `<div id="dash-watchtower-source-grid" class="wt-src-grid${open ? '' : ' hidden'}">${cells}</div>`;
+}
+function toggleDashWatchtowerSources() {
+    _dashWtSourcesExpanded = !_dashWtSourcesExpanded;
+    const grid = document.getElementById('dash-watchtower-source-grid');
+    const btn = document.getElementById('dash-watchtower-source-toggle');
+    if (grid) grid.classList.toggle('hidden', !_dashWtSourcesExpanded);
+    if (btn) {
+        const n = grid ? grid.children.length : 0;
+        btn.setAttribute('aria-expanded', _dashWtSourcesExpanded ? 'true' : 'false');
+        btn.textContent = (_dashWtSourcesExpanded ? 'Hide' : 'Show all ' + n) + (_dashWtSourcesExpanded ? ' ▴' : ' ▾');
     }
+}
+// Clear is a quiet secondary action; mute it while there is nothing to clear.
+function _syncDashWatchtowerClear(alertCount) {
+    _dashWtAlertCount = alertCount || 0;
+    const btn = document.getElementById('dash-watchtower-clear');
+    if (!btn) return;
+    const inc = document.getElementById('dash-incidents');
+    const hasIncidents = !!(inc && inc.children.length);
+    const mute = !alertCount && !hasIncidents;
+    btn.disabled = mute;
+    btn.classList.toggle('is-muted', mute);
 }
 async function refreshDashWatchtower() {
     try { renderDashWatchtower(await fetchAPI('/api/net/watchtower?limit=5&min_severity=medium')); }
@@ -14221,6 +14279,55 @@ function setupAutoRefresh() {
     setPwnStatusPollInterval(PWN_STATUS_POLL_INTERVAL);
 }
 
+// ---- Desktop nav dropdowns (Tools / System) --------------------------------
+function closeNavDropdowns(exceptKey) {
+    document.querySelectorAll('.nav-dd').forEach(dd => {
+        if (exceptKey && dd.dataset.navDd === exceptKey) return;
+        const menu = dd.querySelector('.nav-dd-menu');
+        const btn = dd.querySelector('.nav-dd-btn');
+        if (menu) menu.classList.add('hidden');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+    });
+}
+function toggleNavDropdown(key, ev) {
+    if (ev) ev.stopPropagation();
+    const dd = document.querySelector(`.nav-dd[data-nav-dd="${key}"]`);
+    if (!dd) return;
+    const menu = dd.querySelector('.nav-dd-menu');
+    const btn = dd.querySelector('.nav-dd-btn');
+    const willOpen = menu && menu.classList.contains('hidden');
+    closeNavDropdowns(key);
+    if (menu) menu.classList.toggle('hidden', !willOpen);
+    if (btn) btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+}
+function syncNavDropdownActive(tabName) {
+    document.querySelectorAll('.nav-dd').forEach(dd => {
+        const btn = dd.querySelector('.nav-dd-btn');
+        if (!btn) return;
+        const childActive = [...dd.querySelectorAll('.nav-dd-item[data-tab]')]
+            .some(it => it.getAttribute('data-tab') === tabName);
+        btn.classList.toggle('bg-Ragnar-600', childActive);
+        if (childActive) btn.classList.remove('text-gray-300', 'hover:text-white', 'hover:bg-gray-700');
+        else btn.classList.add('text-gray-300', 'hover:text-white', 'hover:bg-gray-700');
+    });
+}
+function initializeNavDropdowns() {
+    if (!document.querySelector('.nav-dd')) return;
+    document.addEventListener('click', (e) => {
+        const item = e.target.closest && e.target.closest('.nav-dd-menu .nav-dd-item');
+        if (item) { closeNavDropdowns(); return; }
+        if (e.target.closest && e.target.closest('.nav-dd')) return;
+        closeNavDropdowns();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const openBtn = document.querySelector('.nav-dd-btn[aria-expanded="true"]');
+        if (!openBtn) return;
+        closeNavDropdowns();
+        openBtn.focus();
+    });
+}
+
 function initializeMobileMenu() {
     const menuBtn = document.getElementById('mobile-menu-btn');
     const mobileMenu = document.getElementById('mobile-menu');
@@ -14736,7 +14843,7 @@ function updateDashboardStats(stats) {
     scaleStatNumber('scanned-network-count', scannedNetworks);
     updateElement('dashboard-scanned-network-count', scannedNetworks);
     scaleStatNumber('dashboard-scanned-network-count', scannedNetworks);
-    updateElement('points-count', points);
+    updateElement('points-count', Number.isFinite(Number(points)) ? Number(points).toLocaleString() : points);
 
     const activeSummary = totalTargets > 0 ? `${activeTargets}/${totalTargets} active` : `${activeTargets} active`;
     const newSummary = newTargets > 0 ? `${newTargets} new` : 'No new targets';
