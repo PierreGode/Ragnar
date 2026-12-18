@@ -8,11 +8,11 @@ file with ``time.sleep`` patched, which is enough to assert DEFAULT_DELAY
 timing (the thing that decides whether keystrokes land in the wrong order)
 without a USB gadget attached.
 
-Every parser test asserts the exact command list rather than a truthy return
-value: a payload that parses but types the wrong text is worse than one that
-refuses to run. The 3.0 control-flow constructs the executor does not implement
-are tested as *rejections*, because silently dropping an ``IF`` would run half a
-payload — the failure mode that matters most here.
+Every parser test asserts the exact command list (or, for control flow, the
+exact keystrokes the interpreter emits) rather than a truthy return value: a
+payload that parses but types the wrong text is worse than one that refuses to
+run. Malformed control flow (an ``IF`` with no ``END_IF``, an undefined
+variable) must fail loudly instead of running half a payload.
 """
 
 import os
@@ -43,6 +43,27 @@ def parse(script):
     duck = rd.RubberDuckyScript()
     ok = duck.parse_ducky_format(textwrap.dedent(script).lstrip("\n"))
     return duck, ok
+
+
+def run(script, timeout=5):
+    """Parse and execute against a temp file, capturing typed text and keys."""
+    duck, ok = parse(script)
+    if not ok:
+        return duck, None, None
+    typed, keys = [], []
+
+    def fake_char(fh, ch):
+        typed.append(ch)
+
+    def fake_key(fh, key):
+        keys.append(key)
+
+    with tempfile.NamedTemporaryFile() as gadget, \
+            mock.patch.object(rd.time, "sleep"), \
+            mock.patch.object(duck, "_send_char", side_effect=fake_char), \
+            mock.patch.object(duck, "_send_key", side_effect=fake_key):
+        result = duck.execute_on_device(gadget.name, timeout=timeout)
+    return duck, result, ("".join(typed), keys)
 
 
 # ---------------------------------------------------------------------------
@@ -264,20 +285,272 @@ class Keys(unittest.TestCase):
         self.assertIn("Unknown command 'FRABJOUS'", duck.errors[0])
 
 
-class ControlFlowIsRejected(unittest.TestCase):
-    def test_var_if_while_fail_loudly(self):
-        duck, ok = parse("""
-            VAR $x = 1
-            IF ($x == 1)
-            STRING half
+class ControlFlow(unittest.TestCase):
+    def test_if_else_if_else_picks_exactly_one_branch(self):
+        duck, result, output = run("""
+            VAR $x = 2
+            IF ($x == 1) THEN
+                STRING one
+            ELSE IF ($x == 2) THEN
+                STRING two
+            ELSE
+                STRING other
             END_IF
-            WHILE ($x == 1)
+        """)
+        self.assertTrue(duck.errors == [] and result["success"], (duck.errors, result))
+        self.assertEqual(output, ("two", []))
+
+    def test_variables_and_arithmetic(self):
+        duck, result, output = run("""
+            VAR $N = 2
+            VAR $N = ($N * 3 + 1)
+            STRINGLN value=$N
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("value=7", ["ENTER"]))
+
+    def test_while_loop_counts_down(self):
+        duck, result, output = run("""
+            VAR $N = 3
+            WHILE ($N > 0)
+                STRING x
+                $N = ($N - 1)
             END_WHILE
         """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("xxx", []))
+
+    def test_functions_parameters_return_and_call_statement(self):
+        duck, result, output = run("""
+            FUNCTION DOUBLE($N)
+                RETURN ($N * 2)
+            END_FUNCTION
+            FUNCTION SAY($TEXT)
+                STRINGLN $TEXT
+            END_FUNCTION
+            VAR $R = DOUBLE(21)
+            STRING value=$R
+            SAY("hello")
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("value=42hello", ["ENTER"]))
+
+    def test_logical_and_comparison_operators(self):
+        duck, result, output = run("""
+            VAR $A = 2
+            VAR $B = 3
+            IF (($A < $B) && ($B == 3)) THEN
+                STRING yes
+            END_IF
+            IF (($A == 9) || ($B == 3)) THEN
+                STRING or
+            END_IF
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("yesor", []))
+
+    def test_define_does_not_rewrite_variable_references(self):
+        """A DEFINE named NAME must not clobber ``$NAME`` in the payload."""
+        duck, result, output = run("""
+            DEFINE NAME world
+            VAR $NAME = 7
+            STRING n=$NAME
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("n=7", []))
+
+    def test_unknown_dollar_names_are_typed_literally(self):
+        """Shell text like ``$env:HOME`` must not be eaten by interpolation."""
+        duck, result, output = run("""
+            STRING $nonexistent $env:HOME
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("$nonexistent $env:HOME", []))
+
+    def test_undefined_variable_fails_at_runtime(self):
+        duck, result, _output = run("""
+            VAR $A = ($NOPE + 1)
+        """)
+        self.assertTrue(duck.errors == [], duck.errors)
+        self.assertFalse(result["success"])
+        self.assertIn("Undefined variable '$NOPE'", result["error"])
+
+    def test_division_by_zero_fails_execution(self):
+        duck, result, _output = run("""
+            VAR $X = (10 / 0)
+        """)
+        self.assertTrue(duck.errors == [], duck.errors)
+        self.assertFalse(result["success"])
+        self.assertIn("Division by zero", result["error"])
+
+    def test_stop_payload_halts_further_commands(self):
+        duck, result, output = run("""
+            STRING before
+            STOP_PAYLOAD
+            STRING after
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("before", []))
+
+    def test_missing_end_if_is_a_parse_error(self):
+        duck, ok = parse("""
+            IF (1 == 1) THEN
+                STRING half
+        """)
         self.assertFalse(ok)
-        rejected = " ".join(duck.errors)
-        for keyword in ("VAR", "IF", "WHILE"):
-            self.assertIn(keyword, rejected)
+        self.assertIn("IF without END_IF", duck.errors[0])
+
+    def test_while_body_without_end_while_is_a_parse_error(self):
+        duck, ok = parse("""
+            WHILE (1)
+                STRING spin
+        """)
+        self.assertFalse(ok)
+        self.assertIn("WHILE without END_WHILE", duck.errors[0])
+
+    def test_define_inside_if_still_expands(self):
+        duck, result, output = run("""
+            DEFINE #TEXT hi
+            IF (1 == 1) THEN
+                STRINGLN #TEXT
+            END_IF
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("hi", ["ENTER"]))
+
+
+class DuckyScript30Extras(unittest.TestCase):
+    def test_platform_modifier_and_key_aliases(self):
+        duck, ok = parse("""
+            COMMAND SPACE
+            CONTROL ESCAPE
+            SHIFT WINDOWS S
+            LEFT_ARROW
+        """)
+        self.assertTrue(ok, duck.errors)
+        self.assertEqual(duck.commands, [
+            {"type": "key_with_modifier", "key": "SPACE",
+             "modifiers": MOD["GUI"]},
+            {"type": "key_with_modifier", "key": "ESCAPE",
+             "modifiers": MOD["CTRL"]},
+            {"type": "key_with_modifier", "key": "S",
+             "modifiers": MOD["SHIFT"] | MOD["GUI"]},
+            {"type": "key", "key": "LEFT"},
+        ])
+
+    def test_language_string_blocks_strip_common_indent(self):
+        duck, ok = parse("""
+            STRINGLN_BASH
+                if true; then
+                    echo hi
+                fi
+            END_STRINGLN
+        """)
+        self.assertTrue(ok, duck.errors)
+        self.assertEqual(duck.commands, [
+            {"type": "string", "text": "if true; then"},
+            {"type": "key", "key": "ENTER"},
+            {"type": "string", "text": "    echo hi"},
+            {"type": "key", "key": "ENTER"},
+            {"type": "string", "text": "fi"},
+            {"type": "key", "key": "ENTER"},
+        ])
+
+    def test_bare_stringln_opens_a_block(self):
+        duck, ok = parse("""
+            STRINGLN
+                echo one
+                echo two
+            END_STRINGLN
+        """)
+        self.assertTrue(ok, duck.errors)
+        self.assertEqual(duck.commands, [
+            {"type": "string", "text": "echo one"},
+            {"type": "key", "key": "ENTER"},
+            {"type": "string", "text": "echo two"},
+            {"type": "key", "key": "ENTER"},
+        ])
+
+    def test_if_defined_true_and_false(self):
+        duck, result, output = run("""
+            DEFINE #FEATURE TRUE
+            DEFINE #OFF FALSE
+            IF_DEFINED_TRUE #FEATURE
+                STRING on
+            END_IF_DEFINED
+            IF_DEFINED_FALSE #FEATURE
+                STRING wrong
+            END_IF_DEFINED
+            IF_DEFINED_TRUE #OFF
+                STRING wrong2
+            END_IF_DEFINED
+            IF_DEFINED_FALSE #OFF
+                STRING off
+            END_IF_DEFINED
+            IF_DEFINED_TRUE #MISSING
+                STRING wrong3
+            END_IF_DEFINED
+            IF_DEFINED_FALSE #MISSING
+                STRING missing
+            END_IF_DEFINED
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("onoffmissing", []))
+
+    def test_repeat_repeats_previous_statement(self):
+        duck, result, output = run("""
+            STRING a
+            REPEAT 2
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("aaa", []))
+
+    def test_else_with_condition_acts_as_else_if(self):
+        duck, result, output = run("""
+            VAR $X = 3
+            IF ($X == 1) THEN
+                STRING one
+            ELSE ($X == 3) THEN
+                STRING three
+            END_IF
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("three", []))
+
+    def test_repeat_can_repeat_inline_command(self):
+        duck, ok = parse("""
+            REPEAT 3 TAB
+            DEL
+            INJECT_MOD
+        """)
+        self.assertTrue(ok, duck.errors)
+        self.assertEqual(duck.commands, [
+            {"type": "key", "key": "TAB"},
+            {"type": "key", "key": "TAB"},
+            {"type": "key", "key": "TAB"},
+            {"type": "key", "key": "DELETE"},
+        ])
+        self.assertTrue(any("INJECT_MOD" in w for w in duck.warnings), duck.warnings)
+
+    def test_undefined_constant_has_a_clear_error(self):
+        duck, ok = parse("""
+            VAR $X = #NOPE
+        """)
+        self.assertFalse(ok)
+        self.assertIn("Undefined constant '#NOPE'", duck.errors[0])
+
+    def test_os_constants_and_unknown_os(self):
+        duck, result, output = run("""
+            VAR $X = WINDOWS
+            STRING x=$X
+            IF ($_OS == WINDOWS) THEN
+                STRING win
+            ELSE
+                STRING notwin
+            END_IF
+        """)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(output, ("x=1notwin", []))
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +558,7 @@ class ControlFlowIsRejected(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 GOOD_PAYLOAD = "REM Title: Good Duck\nREM Description: runs\nDELAY 500\nSTRINGLN hi\n"
-BAD_PAYLOAD = "REM Title: Bad Duck\nIF ($x == 1)\nSTRING half\nEND_IF\n"
+BAD_PAYLOAD = "REM Title: Bad Duck\nIF ($x == 1)\nSTRING half\n"
 
 
 class Hak5Library(unittest.TestCase):

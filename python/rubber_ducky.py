@@ -11,6 +11,7 @@ import os
 import re
 import json
 import time
+import random
 import logging
 from typing import List, Dict, Optional, Tuple
 from pathlib import Path
@@ -48,6 +49,12 @@ KEY_ALIASES = {
     'UPARROW': 'UP',
     'LEFTARROW': 'LEFT',
     'RIGHTARROW': 'RIGHT',
+    'DOWN_ARROW': 'DOWN', 'UP_ARROW': 'UP',
+    'LEFT_ARROW': 'LEFT', 'RIGHT_ARROW': 'RIGHT',
+    'PAGE_UP': 'PAGEUP', 'PAGE_DOWN': 'PAGEDOWN',
+    'CAPS_LOCK': 'CAPSLOCK', 'NUM_LOCK': 'NUMLOCK',
+    'SCROLL_LOCK': 'SCROLLLOCK', 'PRINT_SCREEN': 'PRINTSCREEN',
+    'DEL': 'DELETE',
     'MENU': 'APP', 'APPLICATION': 'APP', 'CONTEXTMENU': 'APP',
 }
 
@@ -58,6 +65,22 @@ MODIFIERS = {
     'ALT': 0x04,
     'GUI': 0x08,  # Windows/Command key
 }
+
+# Platform spellings of the four modifiers (docs: CONTROL/CTRL,
+# COMMAND/WINDOWS/GUI, OPTION/ALT).
+MODIFIER_ALIASES = {
+    'CONTROL': 'CTRL',
+    'COMMAND': 'GUI',
+    'WINDOWS': 'GUI',
+    'WIN': 'GUI',
+    'OPTION': 'ALT',
+    'OPT': 'ALT',
+}
+
+
+def _canonical_modifier(token: str) -> str:
+    upper = token.upper()
+    return MODIFIER_ALIASES.get(upper, upper)
 
 # Characters produced by holding Shift. Each maps to the UNSHIFTED key whose
 # keycode is sent together with the Shift modifier (US layout).
@@ -143,9 +166,334 @@ def _substitute_defines(line: str, defines: Dict[str, str]) -> str:
     """
     for name in sorted(defines, key=len, reverse=True):
         pattern = re.compile(
-            r'(?<![A-Za-z0-9_-])' + re.escape(name) + r'(?![A-Za-z0-9_-])')
+            r'(?<![A-Za-z0-9_$-])' + re.escape(name) + r'(?![A-Za-z0-9_-])')
         line = pattern.sub(lambda _m, v=defines[name]: v, line)
     return line
+
+
+# ---------------------------------------------------------------------------
+# DuckyScript 3.0 expressions
+#
+# Conditions, loop counters, assignments and RETURN values are expressions over
+# uint16-style integers, quoted strings, variables (``$NAME``) and function
+# calls. The grammar is the one documented by Hak5: parentheses, ``^`` for
+# exponentiation, ``* / %``, ``+ -``, shifts, bitwise ``& |``, comparisons,
+# ``&&`` and ``||``. Unary ``- ! ~`` bind tighter than every binary operator.
+# ---------------------------------------------------------------------------
+
+_BINARY_PRECEDENCE = {
+    '||': 1, '&&': 2,
+    '|': 3, '&': 4,
+    '==': 5, '!=': 5,
+    '<': 6, '>': 6, '<=': 6, '>=': 6,
+    '<<': 7, '>>': 7,
+    '+': 8, '-': 8,
+    '*': 9, '/': 9, '%': 9,
+    '^': 10,
+}
+_RIGHT_ASSOC = frozenset({'^'})
+
+_TOKEN_RE = re.compile(
+    r'(?P<number>0[xX][0-9A-Fa-f]+|\d+)'
+    r'|(?P<string>"(?:\\.|[^"\\])*")'
+    r'|(?P<var>\$[A-Za-z_][A-Za-z0-9_]*)'
+    r'|(?P<const>#[A-Za-z0-9_-]+)'
+    r'|(?P<op>\|\||&&|==|!=|>=|<=|<<|>>|[()+\-*/%^<>&|!~,])'
+    r'|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)'
+)
+
+_ESCAPES = {'n': '\n', 't': '\t', 'r': '\r', '"': '"', '\\': '\\', '0': '\0'}
+
+_MISSING = object()
+
+
+class DuckyError(Exception):
+    """A parse-time or run-time DuckyScript error."""
+
+
+class _ReturnSignal(Exception):
+    """Raised by ``RETURN`` to unwind to the calling function."""
+
+    def __init__(self, value=None):
+        super().__init__()
+        self.value = value
+
+
+class _StopSignal(Exception):
+    """Raised by ``STOP_PAYLOAD``."""
+
+
+class _RestartSignal(Exception):
+    """Raised by ``RESTART_PAYLOAD``."""
+
+
+class _TimeoutSignal(Exception):
+    """Raised when the executor exceeds its wall-clock budget."""
+
+
+def _unescape(text: str) -> str:
+    out = []
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == '\\' and i + 1 < len(text):
+            out.append(_ESCAPES.get(text[i + 1], text[i + 1]))
+            i += 2
+        else:
+            out.append(char)
+            i += 1
+    return ''.join(out)
+
+
+def _tokenize_expr(text: str):
+    tokens = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        if text[pos].isspace():
+            pos += 1
+            continue
+        match = _TOKEN_RE.match(text, pos)
+        if not match:
+            raise DuckyError(f"Unexpected character {text[pos]!r} in expression")
+        kind = match.lastgroup
+        raw = match.group(kind)
+        if kind == 'number':
+            tokens.append(('num', int(raw, 16) if raw[:2].lower() == '0x' else int(raw)))
+        elif kind == 'string':
+            tokens.append(('str', _unescape(raw[1:-1])))
+        elif kind == 'var':
+            tokens.append(('var', '$' + raw[1:].upper()))
+        elif kind == 'const':
+            raise DuckyError(f"Undefined constant '{raw}'")
+        elif kind == 'ident':
+            tokens.append(('ident', raw.upper()))
+        else:
+            tokens.append(('op', raw))
+        pos = match.end()
+    return tokens
+
+
+class _ExprParser:
+    """Recursive-descent parser for DuckyScript 3.0 expressions."""
+
+    def __init__(self, tokens, source):
+        self.tokens = tokens
+        self.source = source
+        self.pos = 0
+
+    def _peek(self):
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else (None, None)
+
+    def _take(self):
+        token = self._peek()
+        self.pos += 1
+        return token
+
+    def parse(self):
+        node = self._expression(0)
+        if self.pos != len(self.tokens):
+            kind, value = self._peek()
+            raise DuckyError(f"Unexpected {value!r} in expression {self.source!r}")
+        return node
+
+    def _expression(self, min_precedence):
+        left = self._unary()
+        while True:
+            kind, value = self._peek()
+            if kind != 'op' or value not in _BINARY_PRECEDENCE:
+                break
+            precedence = _BINARY_PRECEDENCE[value]
+            if precedence < min_precedence:
+                break
+            self._take()
+            next_min = precedence if value in _RIGHT_ASSOC else precedence + 1
+            right = self._expression(next_min)
+            left = ('bin', value, left, right)
+        return left
+
+    def _unary(self):
+        kind, value = self._peek()
+        if kind == 'op' and value in ('-', '+', '!', '~'):
+            self._take()
+            return ('un', value, self._unary())
+        return self._primary()
+
+    def _primary(self):
+        kind, value = self._take()
+        if kind is None:
+            raise DuckyError(f"Unexpected end of expression {self.source!r}")
+        if kind in ('num', 'str', 'var'):
+            return (kind, value)
+        if kind == 'ident':
+            if value in ('TRUE', 'FALSE'):
+                return ('num', 1 if value == 'TRUE' else 0)
+            if value in _NAMED_CONSTANTS:
+                return ('num', _NAMED_CONSTANTS[value])
+            if self._peek() == ('op', '('):
+                self._take()
+                args = []
+                if self._peek() != ('op', ')'):
+                    while True:
+                        args.append(self._expression(0))
+                        if self._peek() == ('op', ','):
+                            self._take()
+                            continue
+                        break
+                if self._take() != ('op', ')'):
+                    raise DuckyError(f"Expected ')' in expression {self.source!r}")
+                return ('call', value, args)
+            raise DuckyError(f"Unknown identifier '{value}' in expression")
+        if kind == 'op' and value == '(':
+            node = self._expression(0)
+            if self._take() != ('op', ')'):
+                raise DuckyError(f"Expected ')' in expression {self.source!r}")
+            return node
+        raise DuckyError(f"Unexpected {value!r} in expression {self.source!r}")
+
+
+def _parse_expression(source: str):
+    tokens = _tokenize_expr(source)
+    if not tokens:
+        raise DuckyError("Expected an expression")
+    return _ExprParser(tokens, source).parse()
+
+
+def _as_int(value) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError:
+            return 0
+    return 0
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, str):
+        return value not in ('', '0') and value.upper() != 'FALSE'
+    return bool(_as_int(value))
+
+
+def _split_head(line: str):
+    """Split a statement line into ``(HEAD, rest_or_None)``."""
+    parts = line.strip().split(None, 1)
+    if not parts:
+        return '', None
+    return parts[0].upper(), (parts[1] if len(parts) > 1 else None)
+
+
+def _common_indent(lines: List[str]) -> int:
+    """Minimum leading-whitespace width over the non-blank lines of a block."""
+    indents = [len(line) - len(line.lstrip()) for line in lines if line.strip()]
+    return min(indents) if indents else 0
+
+
+def _strip_then(text: Optional[str]) -> str:
+    stripped = (text or '').rstrip()
+    match = re.search(r'(?<![A-Za-z0-9_$])THEN$', stripped, flags=re.IGNORECASE)
+    return (stripped[:match.start()] if match else stripped).strip()
+
+
+def _split_args(text: str) -> List[str]:
+    """Split a call's argument list on top-level commas, respecting quotes."""
+    args: List[str] = []
+    buf: List[str] = []
+    depth = 0
+    quoted = False
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if quoted:
+            buf.append(char)
+            if char == '\\' and i + 1 < len(text):
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+            buf.append(char)
+        elif char == '(':
+            depth += 1
+            buf.append(char)
+        elif char == ')':
+            depth -= 1
+            buf.append(char)
+        elif char == ',' and depth == 0:
+            args.append(''.join(buf).strip())
+            buf = []
+        else:
+            buf.append(char)
+        i += 1
+    if buf or args:
+        args.append(''.join(buf).strip())
+    return [a for a in args if a]
+
+
+_CALL_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*$')
+
+_OP_TYPES = frozenset({
+    'string', 'key', 'key_with_modifier', 'delay', 'hold', 'release',
+    'random_char',
+})
+
+# Names that appear bare (no ``$`` or ``#``) inside DuckyScript expressions.
+_NAMED_CONSTANTS = {
+    # OS names compared against $_OS (the OS_DETECT extension). $_OS reports
+    # 0 here, so none of these match unless a payload sets $_OS itself.
+    'WINDOWS': 1, 'MACOS': 2, 'LINUX': 3, 'CHROMEOS': 4,
+    'ANDROID': 5, 'IOS': 6,
+    # OS_DETECT enumeration counters start at zero.
+    'WINDOWS_HOST_REQUEST_COUNT': 0, 'MACOS_HOST_REQUEST_COUNT': 0,
+    'LINUX_HOST_REQUEST_COUNT': 0,
+}
+
+# String-block variants: (adds ENTER after each line). All end at either
+# END_STRING or END_STRINGLN; payloads in the wild use both.
+_STRING_BLOCK_HEADS = {
+    'STRING_BLOCK': False,
+    'STRINGLN_BLOCK': True,
+    'STRING_BASH': False,
+    'STRINGLN_BASH': True,
+    'STRING_POWERSHELL': False,
+    'STRINGLN_POWERSHELL': True,
+    'STRING_PYTHON': False,
+    'STRINGLN_PYTHON': True,
+}
+
+_RANDOM_COMMANDS = {
+    'RANDOM_LOWERCASE_LETTER': 'abcdefghijklmnopqrstuvwxyz',
+    'RANDOM_UPPERCASE_LETTER': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    'RANDOM_LETTER': 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    'RANDOM_NUMBER': '0123456789',
+    'RANDOM_SPECIAL': '!@#$%^&*()',
+    'RANDOM_CHAR': ('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+                    '0123456789!@#$%^&*()'),
+}
+
+# Conditional-compilation blocks keyed by whether the named DEFINE is truthy.
+# The IF_NOT_* spellings are PayloadStudio's negated aliases.
+_IF_DEFINED_HEADS = {
+    'IF_DEFINED_TRUE': True,
+    'IF_DEFINED_FALSE': False,
+    'IF_NOT_DEFINED_TRUE': False,
+    'IF_NOT_DEFINED_FALSE': True,
+}
+
+# Commands that need hardware this gadget does not expose. They fail loudly
+# rather than silently dropping a payload that would otherwise half-run.
+_UNSUPPORTED_HARDWARE = frozenset({
+    'WAIT_FOR_BUTTON_PRESS',
+    'WAIT_FOR_CAPS_ON', 'WAIT_FOR_CAPS_OFF', 'WAIT_FOR_CAPS_CHANGE',
+    'WAIT_FOR_NUM_ON', 'WAIT_FOR_NUM_OFF', 'WAIT_FOR_NUM_CHANGE',
+    'WAIT_FOR_SCROLL_ON', 'WAIT_FOR_SCROLL_OFF', 'WAIT_FOR_SCROLL_CHANGE',
+    'EXFIL',
+})
 
 
 class RubberDuckyScript:
@@ -153,131 +501,372 @@ class RubberDuckyScript:
     def __init__(self):
         self.commands = []
         self.errors = []
+        self.warnings = []
         # DuckyScript's DEFAULT_DELAY: milliseconds inserted between commands
         # when a payload does not specify its own DELAY after each step.
         self.default_delay = None
+        # Parsed statement tree; ``None`` until a parser runs. Flat scripts
+        # still get one (built from ``commands``) so execution has a single path.
+        self._program = None
+        self._defines = {}
+        self._functions = {}
+        self._vars = {}
+        self._rand_min = 0
+        self._rand_max = 9
+        self._held_mods = 0
+        self._held_keys: List[str] = []
+        self._fh = None
 
     def parse_ducky_format(self, content: str) -> bool:
-        """Parse official Rubber Ducky .ducky syntax (1.0 and the 3.0 subset).
+        """Parse official Rubber Ducky .ducky syntax (DuckyScript 1.0 and 3.0).
 
-        Supports:
-        - DELAY <milliseconds>, DEFAULT_DELAY <milliseconds>
-        - STRING <text>, STRINGLN <text> (types the text, then ENTER)
-        - STRING_BLOCK / STRINGLN_BLOCK ... END_STRING / END_STRINGLN
-        - ENTER / SPACE / TAB / arrows / CAPSLOCK / etc.
-        - Modifiers: CTRL, SHIFT, ALT, GUI, and hyphenated combos (CTRL-ALT t)
-        - REM / leading-# comments, REM_BLOCK ... END_REM
-        - DEFINE <name> <value> — substituted textually, `#NAME` form included
-        - ATTACKMODE (declares a gadget mode; Ragnar's gadget is fixed → no-op)
-        - EXTENSION ... END_EXTENSION (a declaration block, skipped at runtime)
+        Supports the 1.0 commands (DELAY, DEFAULT_DELAY, STRING, STRINGLN,
+        STRING/STRINGLN blocks, key names, modifiers, REM/REM_BLOCK, DEFINE and
+        ATTACKMODE) plus the 3.0 language: VAR, assignment and arithmetic,
+        comparisons, logical and bitwise operators, IF / ELSE IF / ELSE /
+        END_IF, WHILE / END_WHILE, FUNCTION / END_FUNCTION with parameters and
+        RETURN, STOP_PAYLOAD, RESTART_PAYLOAD, REPEAT, IF_DEFINED_TRUE/FALSE
+        blocks, HOLD/RELEASE, INJECT_MOD, the RANDOM_* keystroke commands, and
+        the STRINGLN_BASH / *_POWERSHELL string blocks.
+
+        Parsing builds an AST (``self._program``) that :meth:`execute_on_device`
+        walks at run time, because branch bodies and loop counts depend on
+        variable values. ``self.commands`` keeps a flat, source-order view of
+        every keystroke the payload can emit, which is what the preview pane and
+        the Hak5 compatibility check consume.
         """
+        self.commands = []
+        self.errors = []
+        self.warnings = []
+        self.default_delay = None
+        self._functions = {}
+        self._vars = {}
         lines = content.lstrip('\ufeff').splitlines()
-        defines = self._collect_defines(lines)
+        self._defines = self._collect_defines(lines)
+        nodes, i, term, _rest = self._parse_block(lines, 0, ())
+        if term:
+            self.errors.append(f"Line {i}: Unexpected '{term}'")
+        self._program = nodes
+        self.commands = list(self._flatten(nodes))
+        return not self.errors
 
-        i = 0
+    # -- statement parser ---------------------------------------------------
+
+    def _parse_expr(self, source: Optional[str], line_num: int):
+        try:
+            return _parse_expression(source or '')
+        except DuckyError as e:
+            self.errors.append(f"Line {line_num}: {e}")
+            return ('num', 0)
+
+    def _define_flag(self, flag: str) -> bool:
+        """Truthiness of a ``DEFINE`` constant for IF_DEFINED_TRUE/FALSE."""
+        name = flag.strip()
+        candidates = [name]
+        if name.startswith('#'):
+            candidates.append(name[1:])
+        else:
+            candidates.append('#' + name)
+        for candidate in candidates:
+            if candidate in self._defines:
+                value = str(self._defines[candidate]).strip().strip('"')
+                return value.upper() not in ('', '0', 'FALSE')
+        return False
+
+    def _parse_block(self, lines: List[str], i: int, terminators: Tuple[str, ...]):
+        """Parse statements until one of ``terminators`` (or EOF).
+
+        Returns ``(nodes, next_index, terminator_head, terminator_rest)``.
+        ``terminator_head`` is ``''`` at end of input.
+        """
+        nodes: List[Dict] = []
         total = len(lines)
         while i < total:
-            line_num = i + 1
             line = lines[i].strip()
+            line_num = i + 1
             i += 1
 
-            if not line:
+            if not line or line.startswith('#'):
                 continue
 
-            # Comment lines: a leading '#' or a REM directive. Inline '#' is
-            # left intact — it is a legal character inside a STRING payload.
-            if line.startswith('#'):
-                continue
+            raw_head, _raw_rest = _split_head(line)
+            # IF_DEFINED_* names the constant to test; expanding it first would
+            # replace the flag name with its value.
+            if self._defines and raw_head not in _IF_DEFINED_HEADS:
+                line = _substitute_defines(line, self._defines)
 
-            if defines:
-                line = _substitute_defines(line, defines)
+            head, rest = _split_head(line)
+            if head in terminators:
+                return nodes, i, head, rest
 
-            parts = line.split(None, 1)
-            command = parts[0].upper()
-            arg = parts[1] if len(parts) > 1 else None
-
-            if command == 'REM':
+            if head in ('ELSE', 'END_IF', 'END_WHILE', 'END_FUNCTION',
+                        'END_IF_DEFINED'):
+                self.errors.append(f"Line {line_num}: Unexpected '{head}'")
                 continue
 
             # Block constructs: consume up to the matching terminator line.
-            if command in ('REM_BLOCK', 'REM_BLOCK_DOCUMENTATION'):
+            if head in ('REM_BLOCK', 'REM_BLOCK_DOCUMENTATION'):
                 i = _skip_until(lines, i, ('END_REM',))
                 continue
-            if command == 'EXTENSION':
+            if head == 'EXTENSION':
                 i = _skip_until(lines, i, ('END_EXTENSION',))
                 continue
-            if command in ('STRING_BLOCK', 'STRINGLN_BLOCK'):
-                terms = ('END_STRINGLN',) if command == 'STRINGLN_BLOCK' else ('END_STRING',)
+            if head in _STRING_BLOCK_HEADS or (head == 'STRINGLN' and rest is None):
+                tail = True if head == 'STRINGLN' else _STRING_BLOCK_HEADS[head]
+                terms = ('END_STRINGLN', 'END_STRING')
                 block, i = _take_until(lines, i, terms)
-                tail = command == 'STRINGLN_BLOCK'
+                ended = i > 0 and _split_head(lines[i - 1])[0] in terms
+                if head == 'STRINGLN' and not ended:
+                    self.errors.append(f"Line {line_num}: STRINGLN requires text")
+                    continue
+                indent = _common_indent(block)
                 for bline in block:
-                    if defines:
-                        bline = _substitute_defines(bline, defines)
+                    if self._defines:
+                        bline = _substitute_defines(bline, self._defines)
                     if bline.strip():
-                        self._append_string(bline.rstrip(), line_num)
-                    if tail:
-                        self.commands.append({'type': 'key', 'key': 'ENTER'})
+                        nodes.append({'type': 'string',
+                                      'text': bline[indent:].rstrip()})
+                        if tail:
+                            nodes.append({'type': 'key', 'key': 'ENTER'})
+                continue
+            if head in _IF_DEFINED_HEADS:
+                flag = (rest or '').strip()
+                if not flag:
+                    self.errors.append(f"Line {line_num}: {head} requires #NAME")
+                body, i, term, _trest = self._parse_block(
+                    lines, i, ('END_IF_DEFINED',))
+                if term != 'END_IF_DEFINED':
+                    self.errors.append(
+                        f"Line {line_num}: {head} without END_IF_DEFINED")
+                if flag and self._define_flag(flag) == _IF_DEFINED_HEADS[head]:
+                    nodes.extend(body)
+                continue
+            if head == 'BUTTON_DEF':
+                i = _skip_until(lines, i, ('END_BUTTON',))
+                self.errors.append(
+                    f"Line {line_num}: BUTTON_DEF is not supported on Ragnar's HID gadget")
                 continue
 
-            try:
-                if command == 'DELAY':
-                    if not arg or not arg.strip().isdigit():
-                        self.errors.append(f"Line {line_num}: DELAY requires milliseconds")
-                        continue
-                    self.commands.append({
-                        'type': 'delay',
-                        'ms': int(arg.strip())
-                    })
+            if head == 'REM':
+                continue
+            if head == 'DEFINE':
+                continue
 
-                elif command in ('DEFAULT_DELAY', 'DEFAULTDELAY'):
-                    if not arg or not arg.strip().isdigit():
-                        self.errors.append(
-                            f"Line {line_num}: DEFAULT_DELAY requires milliseconds")
-                        continue
-                    self.default_delay = int(arg.strip())
-
-                elif command in ('STRING', 'STRINGLN'):
-                    if arg is None:
-                        self.errors.append(f"Line {line_num}: {command} requires text")
-                        continue
-                    self._append_string(arg, line_num)
-                    if command == 'STRINGLN':
-                        self.commands.append({'type': 'key', 'key': 'ENTER'})
-
-                elif command == 'DEFINE':
-                    # Collected in pass 1 and expanded textually; the line
-                    # itself emits nothing at runtime.
+            if head == 'REPEAT':
+                repeat = re.match(r'^REPEAT\s+(\d+)\s*(.*)$', line,
+                                  re.IGNORECASE)
+                if not repeat:
+                    self.errors.append(f"Line {line_num}: REPEAT requires a count")
                     continue
-
-                elif command == 'ATTACKMODE':
-                    # Declares USB gadget modes (HID/STORAGE/NETWORK). Ragnar
-                    # exposes one fixed composite gadget, so there is nothing to
-                    # switch — the payload's keystrokes still run.
-                    continue
-
-                elif command == 'ENTER':
-                    self.commands.append({'type': 'key', 'key': 'ENTER'})
-
-                elif command == 'SPACE':
-                    self.commands.append({'type': 'key', 'key': 'SPACE'})
-
-                elif command == 'TAB':
-                    self.commands.append({'type': 'key', 'key': 'TAB'})
-
+                count = min(int(repeat.group(1)), 100000)
+                tail = repeat.group(2).strip()
+                if tail:
+                    # ``REPEAT 12 TAB`` repeats the command on the same line.
+                    repeated, _ri, _rt, _rr = self._parse_block([tail], 0, ())
+                elif nodes:
+                    # Bare ``REPEAT n`` repeats whatever statement came before.
+                    repeated = [dict(nodes[-1])]
                 else:
-                    self._parse_key_line(command, arg, line_num)
+                    repeated = []
+                if not repeated:
+                    self.errors.append(f"Line {line_num}: REPEAT has nothing to repeat")
+                    continue
+                for _ in range(count):
+                    nodes.extend(dict(node) for node in repeated)
+                continue
 
-            except Exception as e:
-                self.errors.append(f"Line {line_num}: {str(e)}")
+            if head in ('ATTACKMODE', 'SAVE_ATTACKMODE', 'RESTORE_ATTACKMODE',
+                        'HIDE_PAYLOAD', 'RESTORE_PAYLOAD', 'RESET',
+                        'SAVE_HOST_KEYBOARD_LOCK_STATE',
+                        'RESTORE_HOST_KEYBOARD_LOCK_STATE'):
+                self.warnings.append(
+                    f"Line {line_num}: {head} has no effect on Ragnar's fixed USB gadget")
+                continue
+            if head in ('LED_OFF', 'LED_R', 'LED_G', 'DISABLE_BUTTON', 'ENABLE_BUTTON',
+                        'WAIT_FOR_STORAGE_ACTIVITY'):
+                self.warnings.append(
+                    f"Line {line_num}: {head} ignored (no addressable LED/button)")
+                continue
+            if head in _UNSUPPORTED_HARDWARE:
+                self.errors.append(
+                    f"Line {line_num}: {head} is not supported on Ragnar's HID gadget")
+                continue
 
-        return len(self.errors) == 0
+            if head == 'VAR':
+                match = re.match(
+                    r'^VAR\s+(\$[A-Za-z_][A-Za-z0-9_]*)\s*(?:=\s*(.*))?$',
+                    line, re.IGNORECASE)
+                if not match:
+                    self.errors.append(
+                        f"Line {line_num}: VAR requires $NAME [= expression]")
+                    continue
+                name = '$' + match.group(1)[1:].upper()
+                expr = (self._parse_expr(match.group(2), line_num)
+                        if match.group(2) else ('num', 0))
+                nodes.append({'type': 'var', 'name': name, 'expr': expr,
+                              'line': line_num})
+                continue
 
-    def _append_string(self, text: str, line_num: int):
-        """Append one string-typing command, honouring literal escapes."""
-        self.commands.append({'type': 'string', 'text': text})
+            match = re.match(r'^(\$[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$', line)
+            if match:
+                nodes.append({
+                    'type': 'assign',
+                    'name': '$' + match.group(1)[1:].upper(),
+                    'expr': self._parse_expr(match.group(2), line_num),
+                    'line': line_num,
+                })
+                continue
 
-    def _parse_key_line(self, command: str, arg: Optional[str], line_num: int):
-        """Handle a key press line: ``ENTER``, ``GUI r``, ``CTRL-ALT t``, ...
+            if head == 'IF':
+                cond = self._parse_expr(_strip_then(rest), line_num)
+                branches = []
+                else_body = None
+                body, i, term, trest = self._parse_block(lines, i, ('ELSE', 'END_IF'))
+                branches.append((cond, body))
+                while term == 'ELSE' and (trest or '').upper().startswith('IF'):
+                    cond = self._parse_expr(_strip_then(trest[2:].strip()), line_num)
+                    body, i, term, trest = self._parse_block(lines, i, ('ELSE', 'END_IF'))
+                    branches.append((cond, body))
+                if term == 'ELSE':
+                    else_text = (trest or '').strip()
+                    if else_text.upper().endswith('THEN'):
+                        # ``ELSE (cond) THEN`` behaves as a final ELSE IF.
+                        cond = self._parse_expr(_strip_then(else_text), line_num)
+                        body, i, term, _trest = self._parse_block(
+                            lines, i, ('END_IF',))
+                        branches.append((cond, body))
+                    else:
+                        else_body, i, term, _trest = self._parse_block(
+                            lines, i, ('END_IF',))
+                if term != 'END_IF':
+                    self.errors.append(f"Line {line_num}: IF without END_IF")
+                nodes.append({'type': 'if', 'branches': branches,
+                              'else': else_body, 'line': line_num})
+                continue
+
+            if head == 'WHILE':
+                cond = self._parse_expr(rest, line_num)
+                body, i, term, _trest = self._parse_block(
+                    lines, i, ('END_WHILE',))
+                if term != 'END_WHILE':
+                    self.errors.append(f"Line {line_num}: WHILE without END_WHILE")
+                nodes.append({'type': 'while', 'cond': cond, 'body': body,
+                              'line': line_num})
+                continue
+
+            if head == 'FUNCTION':
+                match = re.match(
+                    r'^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*$', rest or '')
+                if not match:
+                    self.errors.append(
+                        f"Line {line_num}: FUNCTION requires NAME(params)")
+                    continue
+                name = match.group(1).upper()
+                params = ['$' + p.strip().lstrip('$').upper()
+                          for p in match.group(2).split(',') if p.strip()]
+                body, i, term, _trest = self._parse_block(
+                    lines, i, ('END_FUNCTION',))
+                if term != 'END_FUNCTION':
+                    self.errors.append(
+                        f"Line {line_num}: FUNCTION without END_FUNCTION")
+                function = {'name': name, 'params': params, 'body': body,
+                            'line': line_num}
+                self._functions[name] = function
+                nodes.append({'type': 'function', **function})
+                continue
+
+            if head == 'RETURN':
+                expr = self._parse_expr(rest, line_num) if rest else None
+                nodes.append({'type': 'return', 'expr': expr, 'line': line_num})
+                continue
+
+            if head == 'STOP_PAYLOAD':
+                nodes.append({'type': 'stop', 'line': line_num})
+                continue
+            if head == 'RESTART_PAYLOAD':
+                nodes.append({'type': 'restart', 'line': line_num})
+                continue
+
+            if head in ('HOLD', 'RELEASE'):
+                if not rest:
+                    self.errors.append(f"Line {line_num}: {head} requires a key")
+                    continue
+                nodes.append({'type': head.lower(), 'key': rest.strip().upper(),
+                              'line': line_num})
+                continue
+
+            if head == 'INJECT_MOD':
+                token = (rest or '').strip()
+                if not token:
+                    # Bare INJECT_MOD is a declaration used before HOLD; it
+                    # emits nothing itself.
+                    self.warnings.append(
+                        f"Line {line_num}: bare INJECT_MOD declaration ignored")
+                    continue
+                modifier = MODIFIERS.get(_canonical_modifier(token))
+                if not modifier:
+                    self.errors.append(
+                        f"Line {line_num}: INJECT_MOD requires a modifier")
+                    continue
+                nodes.append({'type': 'key_with_modifier', 'key': None,
+                              'modifiers': modifier})
+                continue
+
+            if head in _RANDOM_COMMANDS:
+                nodes.append({'type': 'random_char',
+                              'charset': _RANDOM_COMMANDS[head],
+                              'label': head, 'line': line_num})
+                continue
+
+            if head == 'DELAY':
+                if not rest:
+                    self.errors.append(f"Line {line_num}: DELAY requires milliseconds")
+                    continue
+                argument = rest.strip()
+                if argument.isdigit():
+                    nodes.append({'type': 'delay', 'ms': int(argument)})
+                else:
+                    nodes.append({'type': 'delay', 'dynamic': True,
+                                  'ms': self._parse_expr(argument, line_num)})
+                continue
+
+            if head in ('DEFAULT_DELAY', 'DEFAULTDELAY'):
+                if not rest or not rest.strip().isdigit():
+                    self.errors.append(
+                        f"Line {line_num}: DEFAULT_DELAY requires milliseconds")
+                    continue
+                self.default_delay = int(rest.strip())
+                continue
+
+            if head in ('STRING', 'STRINGLN'):
+                if rest is None:
+                    self.errors.append(f"Line {line_num}: {head} requires text")
+                    continue
+                nodes.append({'type': 'string', 'text': rest})
+                if head == 'STRINGLN':
+                    nodes.append({'type': 'key', 'key': 'ENTER'})
+                continue
+
+            if head in ('ENTER', 'SPACE', 'TAB'):
+                nodes.append({'type': 'key', 'key': head})
+                continue
+
+            call = _CALL_RE.match(line)
+            if call:
+                arguments = [self._parse_expr(a, line_num)
+                             for a in _split_args(call.group(2))]
+                nodes.append({'type': 'call', 'name': call.group(1).upper(),
+                              'args': arguments, 'line': line_num})
+                continue
+
+            node = self._key_node(head, rest, line_num)
+            if node:
+                nodes.append(node)
+
+        return nodes, i, '', None
+
+    def _key_node(self, command: str, arg: Optional[str], line_num: int):
+        """Build a key-press node: ``ENTER``, ``GUI r``, ``CTRL-ALT t``, ...
 
         Modifiers may arrive in the command (``CTRL-ALT``), in the argument
         (``CTRL ALT t``), or both, so the tokens are consumed left to right and
@@ -299,23 +888,40 @@ class RubberDuckyScript:
             tokens.extend(arg.split())
 
         key = None
-        for tok in tokens:
+        for index, tok in enumerate(tokens):
             upper = tok.upper()
-            if upper in MODIFIERS:
-                mods |= MODIFIERS[upper]
+            canonical = _canonical_modifier(tok)
+            if canonical in MODIFIERS:
+                mods |= MODIFIERS[canonical]
                 continue
             key = KEY_ALIASES.get(upper, upper)
             if key not in HID_KEYCODES:
-                what = 'command' if tok is tokens[0] else 'key'
+                what = 'command' if index == 0 else 'key'
                 self.errors.append(f"Line {line_num}: Unknown {what} '{upper}'")
-                return
+                return None
             break
 
         if mods:
-            self.commands.append({'type': 'key_with_modifier', 'key': key,
-                                  'modifiers': mods})
-        else:
-            self.commands.append({'type': 'key', 'key': key})
+            return {'type': 'key_with_modifier', 'key': key, 'modifiers': mods}
+        if key is None:
+            self.errors.append(f"Line {line_num}: Unknown command '{command}'")
+            return None
+        return {'type': 'key', 'key': key}
+
+    @staticmethod
+    def _flatten(nodes):
+        """Yield every keystroke node in source order, for preview/counting."""
+        for node in nodes:
+            kind = node['type']
+            if kind == 'if':
+                for _cond, body in node['branches']:
+                    yield from RubberDuckyScript._flatten(body)
+                if node['else']:
+                    yield from RubberDuckyScript._flatten(node['else'])
+            elif kind in ('while', 'function'):
+                yield from RubberDuckyScript._flatten(node['body'])
+            elif kind in _OP_TYPES:
+                yield node
 
     @staticmethod
     def _collect_defines(lines: List[str]) -> Dict[str, str]:
@@ -402,6 +1008,7 @@ class RubberDuckyScript:
             except Exception as e:
                 self.errors.append(f"Line {line_num}: {str(e)}")
 
+        self._program = list(self.commands)
         return len(self.errors) == 0
 
     def _parse_key_combo(self, combo: str):
@@ -412,8 +1019,8 @@ class RubberDuckyScript:
 
         for part in parts:
             part = part.upper().strip()
-            if part in MODIFIERS:
-                modifiers |= MODIFIERS[part]
+            if _canonical_modifier(part) in MODIFIERS:
+                modifiers |= MODIFIERS[_canonical_modifier(part)]
             elif part in HID_KEYCODES:
                 key = part
             else:
@@ -427,36 +1034,57 @@ class RubberDuckyScript:
             })
 
     def get_preview(self) -> str:
-        """Generate human-readable preview of the script"""
+        """Generate a human-readable preview of the script's keystrokes."""
         preview = []
 
         for i, cmd in enumerate(self.commands, 1):
-            if cmd['type'] == 'delay':
-                preview.append(f"{i}. Wait {cmd['ms']}ms")
+            kind = cmd['type']
+            if kind == 'delay':
+                ms = cmd.get('ms')
+                preview.append(f"{i}. Wait <expression>ms"
+                               if isinstance(ms, tuple) else f"{i}. Wait {ms}ms")
 
-            elif cmd['type'] == 'string':
+            elif kind == 'string':
                 text = cmd['text'][:50]
                 if len(cmd['text']) > 50:
                     text += "..."
                 preview.append(f"{i}. Type: {text}")
 
-            elif cmd['type'] == 'key':
+            elif kind == 'key':
                 preview.append(f"{i}. Press: {cmd['key']}")
 
-            elif cmd['type'] == 'key_with_modifier':
+            elif kind == 'key_with_modifier':
                 mods = [k for k, v in MODIFIERS.items() if cmd['modifiers'] & v]
                 combo = '+'.join(mods + ([cmd['key']] if cmd.get('key') else []))
                 preview.append(f"{i}. Press: {combo}")
+
+            elif kind == 'hold':
+                preview.append(f"{i}. Hold: {cmd['key']}")
+
+            elif kind == 'release':
+                preview.append(f"{i}. Release: {cmd['key']}")
+
+            elif kind == 'random_char':
+                preview.append(f"{i}. Type random: {cmd.get('label', 'CHAR')}")
 
         if self.errors:
             preview.append("\n⚠ Parsing Errors:")
             for err in self.errors:
                 preview.append(f"  - {err}")
+        if self.warnings:
+            preview.append("\n⚠ Warnings:")
+            for warn in self.warnings:
+                preview.append(f"  - {warn}")
 
         return "\n".join(preview)
 
     def execute_on_device(self, device_path: str, timeout: int = 30) -> Dict:
-        """Execute script on a USB HID keyboard gadget.
+        """Execute the parsed payload on a USB HID keyboard gadget.
+
+        Walks the statement tree in ``self._program`` with ``self._vars`` as the
+        variable store. Control flow, functions and ``$VAR`` expansion happen at
+        run time; a flat 1.0 payload is just a list of keystroke nodes and runs
+        exactly as it did before control flow existed.
 
         Args:
             device_path: Path to the HID gadget node (``/dev/hidg0``) that
@@ -469,58 +1097,338 @@ class RubberDuckyScript:
         if not os.path.exists(device_path):
             return {'success': False, 'error': f"Device not found: {device_path}"}
 
-        executed = 0
-        start_time = time.time()
+        state = {
+            'executed': 0,
+            'start': time.time(),
+            'timeout': timeout,
+            'depth': 0,
+            'iterations': 0,
+        }
+        self._vars = {}
+        self._rand_min = 0
+        self._rand_max = 9
+        self._held_mods = 0
+        self._held_keys = []
+
+        program = self._program if self._program is not None else list(self.commands)
+        restarts = 0
 
         try:
             # Open the gadget node once and stream every report through it.
             # Re-opening per keystroke would truncate/reset the endpoint; a
             # single unbuffered handle is both correct and faster.
             with open(device_path, 'wb', buffering=0) as fh:
-                for cmd in self.commands:
-                    if time.time() - start_time > timeout:
-                        return {
-                            'success': False,
-                            'executed': executed,
-                            'error': f'Timeout after {executed} commands'
-                        }
-
-                    try:
-                        if cmd['type'] == 'delay':
-                            time.sleep(cmd['ms'] / 1000.0)
-
-                        elif cmd['type'] == 'string':
-                            self._send_string(fh, cmd['text'])
-
-                        elif cmd['type'] == 'key':
-                            self._send_key(fh, cmd['key'])
-
-                        elif cmd['type'] == 'key_with_modifier':
-                            self._send_key_with_modifier(fh, cmd['key'], cmd['modifiers'])
-
-                        executed += 1
-
-                        # DEFAULT_DELAY is the breathing room between commands;
-                        # an explicit DELAY already provided its own pause.
-                        if self.default_delay and cmd['type'] != 'delay':
-                            time.sleep(self.default_delay / 1000.0)
-
-                    except Exception as e:
-                        return {
-                            'success': False,
-                            'executed': executed,
-                            'error': f"Command {executed} failed: {str(e)}"
-                        }
-
+                self._fh = fh
+                try:
+                    while True:
+                        try:
+                            self._run(program, fh, state)
+                            break
+                        except _RestartSignal:
+                            restarts += 1
+                            if restarts > 100:
+                                raise DuckyError("RESTART_PAYLOAD loop limit reached")
+                            self._vars = {}
+                            self._held_mods = 0
+                            self._held_keys = []
+                finally:
+                    self._fh = None
+        except _StopSignal:
+            pass
+        except _TimeoutSignal:
             return {
-                'success': True,
-                'executed': executed,
-                'total': len(self.commands)
+                'success': False,
+                'executed': state['executed'],
+                'error': f"Timeout after {state['executed']} commands",
             }
-
+        except _ReturnSignal:
+            return {
+                'success': False,
+                'executed': state['executed'],
+                'error': "RETURN outside of a function",
+            }
+        except DuckyError as e:
+            return {
+                'success': False,
+                'executed': state['executed'],
+                'error': str(e),
+            }
         except Exception as e:
             logger.error(f"Script execution error: {e}")
-            return {'success': False, 'executed': executed, 'error': str(e)}
+            return {
+                'success': False,
+                'executed': state['executed'],
+                'error': str(e),
+            }
+
+        return {
+            'success': True,
+            'executed': state['executed'],
+            'total': max(len(self.commands), state['executed']),
+        }
+
+    # -- interpreter --------------------------------------------------------
+
+    def _run(self, nodes, fh, state):
+        for node in nodes:
+            self._exec_node(node, fh, state)
+
+    def _exec_node(self, node, fh, state):
+        kind = node['type']
+
+        if kind in _OP_TYPES:
+            self._emit(node, fh, state)
+            return
+
+        if kind == 'var':
+            self._vars[node['name']] = self._eval(node['expr'], state)
+            return
+
+        if kind == 'assign':
+            value = self._eval(node['expr'], state)
+            name = node['name']
+            if name == '$_RANDOM_MIN':
+                self._rand_min = _as_int(value)
+            elif name == '$_RANDOM_MAX':
+                self._rand_max = _as_int(value)
+            else:
+                self._vars[name] = value
+            return
+
+        if kind == 'if':
+            for cond, body in node['branches']:
+                if _truthy(self._eval(cond, state)):
+                    self._run(body, fh, state)
+                    return
+            if node['else']:
+                self._run(node['else'], fh, state)
+            return
+
+        if kind == 'while':
+            while _truthy(self._eval(node['cond'], state)):
+                state['iterations'] += 1
+                if state['iterations'] > 2_000_000:
+                    raise DuckyError(
+                        f"Line {node['line']}: loop iteration limit reached")
+                if time.time() - state['start'] > state['timeout']:
+                    raise _TimeoutSignal()
+                self._run(node['body'], fh, state)
+            return
+
+        if kind == 'function':
+            return
+
+        if kind == 'call':
+            args = [self._eval(a, state) for a in node['args']]
+            self._call_function(node['name'], args, fh, state)
+            return
+
+        if kind == 'return':
+            value = self._eval(node['expr'], state) if node['expr'] else None
+            raise _ReturnSignal(value)
+
+        if kind == 'stop':
+            raise _StopSignal()
+
+        if kind == 'restart':
+            raise _RestartSignal()
+
+        raise DuckyError(f"Unknown statement type '{kind}'")
+
+    def _emit(self, node, fh, state):
+        if time.time() - state['start'] > state['timeout']:
+            raise _TimeoutSignal()
+
+        kind = node['type']
+        if kind == 'delay':
+            time.sleep(self._delay_ms(node, state) / 1000.0)
+        elif kind == 'string':
+            self._send_string(fh, self._expand_text(node['text']))
+        elif kind == 'key':
+            self._send_key(fh, node['key'])
+        elif kind == 'key_with_modifier':
+            self._send_key_with_modifier(fh, node.get('key'), node['modifiers'])
+        elif kind == 'hold':
+            self._hold_key(fh, node['key'])
+        elif kind == 'release':
+            self._release_key(fh, node['key'])
+        elif kind == 'random_char':
+            self._send_char(fh, random.choice(node['charset']))
+
+        state['executed'] += 1
+
+        # DEFAULT_DELAY is the breathing room between commands; an explicit
+        # DELAY already provided its own pause.
+        if self.default_delay and kind != 'delay':
+            time.sleep(self.default_delay / 1000.0)
+
+    def _delay_ms(self, node, state) -> int:
+        milliseconds = node['ms']
+        if isinstance(milliseconds, tuple):
+            milliseconds = self._eval(milliseconds, state)
+        return max(0, _as_int(milliseconds))
+
+    def _eval(self, node, state):
+        kind = node[0]
+
+        if kind in ('num', 'str'):
+            return node[1]
+
+        if kind == 'var':
+            name = node[1]
+            if name in self._vars:
+                return self._vars[name]
+            if name.startswith('$_'):
+                return self._internal(name)
+            raise DuckyError(f"Undefined variable '{name}'")
+
+        if kind == 'un':
+            op = node[1]
+            value = self._eval(node[2], state)
+            if op == '-':
+                return -_as_int(value)
+            if op == '+':
+                return _as_int(value)
+            if op == '!':
+                return 0 if _truthy(value) else 1
+            if op == '~':
+                return ~_as_int(value)
+            raise DuckyError(f"Unknown unary operator '{op}'")
+
+        if kind == 'bin':
+            op = node[1]
+            if op == '&&':
+                if not _truthy(self._eval(node[2], state)):
+                    return 0
+                return 1 if _truthy(self._eval(node[3], state)) else 0
+            if op == '||':
+                if _truthy(self._eval(node[2], state)):
+                    return 1
+                return 1 if _truthy(self._eval(node[3], state)) else 0
+            return self._binary(op, self._eval(node[2], state),
+                                self._eval(node[3], state))
+
+        if kind == 'call':
+            args = [self._eval(a, state) for a in node[2]]
+            return self._call_function(node[1], args, self._fh, state)
+
+        raise DuckyError("Malformed expression")
+
+    @staticmethod
+    def _binary(op, left, right):
+        if op == '+':
+            if isinstance(left, str) or isinstance(right, str):
+                return f"{left}{right}"
+            return _as_int(left) + _as_int(right)
+
+        if op in ('-', '*', '/', '%', '^', '<<', '>>', '&', '|'):
+            lhs = _as_int(left)
+            rhs = _as_int(right)
+            if op == '-':
+                return lhs - rhs
+            if op == '*':
+                return lhs * rhs
+            if op == '/':
+                if rhs == 0:
+                    raise DuckyError("Division by zero")
+                quotient = abs(lhs) // abs(rhs)
+                return -quotient if (lhs < 0) != (rhs < 0) else quotient
+            if op == '%':
+                if rhs == 0:
+                    raise DuckyError("Modulo by zero")
+                return lhs % rhs
+            if op == '^':
+                if rhs < 0:
+                    raise DuckyError("Negative exponent")
+                if rhs > 64:
+                    raise DuckyError("Exponent too large")
+                return lhs ** rhs
+            if op == '<<':
+                return lhs << rhs if rhs >= 0 else 0
+            if op == '>>':
+                return lhs >> rhs if rhs >= 0 else 0
+            if op == '&':
+                return lhs & rhs
+            return lhs | rhs
+
+        if op in ('==', '!=', '<', '>', '<=', '>='):
+            if isinstance(left, str) or isinstance(right, str):
+                lhs, rhs = str(left), str(right)
+            else:
+                lhs, rhs = _as_int(left), _as_int(right)
+            result = {
+                '==': lhs == rhs, '!=': lhs != rhs, '<': lhs < rhs,
+                '>': lhs > rhs, '<=': lhs <= rhs, '>=': lhs >= rhs,
+            }[op]
+            return 1 if result else 0
+
+        raise DuckyError(f"Unknown operator '{op}'")
+
+    _VAR_IN_TEXT = re.compile(r'\$([A-Za-z_][A-Za-z0-9_]*)')
+
+    def _expand_text(self, text: str) -> str:
+        """Substitute defined ``$VAR`` / ``$_INTERNAL`` names inside a STRING.
+
+        Unknown ``$names`` are left untouched: payloads routinely type literal
+        shell text such as ``$env:USERPROFILE`` that must not be eaten.
+        """
+        def replace(match):
+            name = '$' + match.group(1).upper()
+            if name in self._vars:
+                return str(self._vars[name])
+            if name.startswith('$_'):
+                return str(self._internal(name))
+            return match.group(0)
+
+        return self._VAR_IN_TEXT.sub(replace, text)
+
+    def _internal(self, name: str):
+        if name == '$_RANDOM_INT':
+            low, high = self._rand_min, self._rand_max
+            if low > high:
+                low, high = high, low
+            return random.randint(low, high)
+        if name == '$_RANDOM_MIN':
+            return self._rand_min
+        if name == '$_RANDOM_MAX':
+            return self._rand_max
+        if name == '$_CURRENT_ATTACKMODE':
+            return 1                      # HID is the gadget's only mode
+        if name == '$_SYSTEM_LEDS_ENABLED':
+            return 1
+        # Lock-key state and other host-fed internals are not readable from a
+        # write-only HID gadget; report them as off rather than failing a
+        # payload that merely tests them.
+        return 0
+
+    def _call_function(self, name, values, fh, state):
+        function = self._functions.get(name)
+        if not function:
+            raise DuckyError(f"Unknown function '{name}'")
+        params = function['params']
+        if len(values) != len(params):
+            raise DuckyError(
+                f"Function '{name}' expects {len(params)} argument(s), got {len(values)}")
+        if state['depth'] >= 32:
+            raise DuckyError(f"Function recursion limit reached in '{name}'")
+
+        saved = {}
+        for param, value in zip(params, values):
+            saved[param] = self._vars.get(param, _MISSING)
+            self._vars[param] = value
+        state['depth'] += 1
+        try:
+            self._run(function['body'], fh, state)
+        except _ReturnSignal as signal:
+            return signal.value
+        finally:
+            state['depth'] -= 1
+            for param, old in saved.items():
+                if old is _MISSING:
+                    self._vars.pop(param, None)
+                else:
+                    self._vars[param] = old
+        return None
 
     def _send_string(self, fh, text: str):
         """Send string by typing each character"""
@@ -551,15 +1459,47 @@ class RubberDuckyScript:
             logger.warning(f"Unmapped modifier-combo key: {key!r}")
             self._write_report(fh, 0, modifiers)
 
+    def _report(self, keycode, modifiers: int) -> bytes:
+        """Build one boot-keyboard report, including any HOLD-ed keys."""
+        mods = modifiers | self._held_mods
+        keys = [HID_KEYCODES[k] for k in self._held_keys if k in HID_KEYCODES]
+        if keycode is not None:
+            keys = keys + [keycode]
+        keys = keys[:6]
+        return bytes([mods, 0] + keys + [0] * (6 - len(keys)))
+
     def _write_report(self, fh, keycode: int, modifiers: int):
         """Write one press+release to an open HID gadget handle.
 
         Standard USB boot-keyboard report:
         [Modifier, Reserved, Key1..Key6]
         """
-        fh.write(bytes([modifiers, 0, keycode, 0, 0, 0, 0, 0]))  # press
+        fh.write(self._report(keycode, modifiers))   # press
         time.sleep(0.01)
-        fh.write(bytes([0, 0, 0, 0, 0, 0, 0, 0]))                # release
+        fh.write(self._report(None, 0))              # release (held keys stay down)
+
+    def _hold_key(self, fh, token: str):
+        """Start holding a key or modifier until the matching RELEASE."""
+        key = _canonical_modifier(token)
+        key = KEY_ALIASES.get(key, key)
+        if key in MODIFIERS:
+            self._held_mods |= MODIFIERS[key]
+        elif key in HID_KEYCODES:
+            if key not in self._held_keys:
+                self._held_keys.append(key)
+        else:
+            raise DuckyError(f"Unknown key '{token}'")
+        fh.write(self._report(None, 0))
+
+    def _release_key(self, fh, token: str):
+        """Stop holding a key or modifier started with HOLD."""
+        key = _canonical_modifier(token)
+        key = KEY_ALIASES.get(key, key)
+        if key in MODIFIERS:
+            self._held_mods &= ~MODIFIERS[key]
+        elif key in self._held_keys:
+            self._held_keys.remove(key)
+        fh.write(self._report(None, 0))
 
 
 def hid_gadget_ready() -> bool:
