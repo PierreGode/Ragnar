@@ -890,38 +890,62 @@ def _draw_avatar(image, sd, box, rgb, align="center"):
         return None
 
 
-def _draw_chip(disp, draw, label, tint, cx_mid, bottom, max_w, rgb):
-    chip_f = _font(disp, "ArialB.TTF", 13)
-    for sz in range(13, 9, -1):
+# Pill metrics: (max font, min font, horizontal padding, height extra, radius).
+# The drawn pill is height-2 tall. Portrait uses the compact set (Arron
+# 2026-12-18: "make the status thingies smaller"); landscape keeps the old one.
+CHIP_REGULAR = (13, 10, 16, 10, 8)
+CHIP_COMPACT = (11, 9, 10, 6, 6)
+PORTRAIT_PILL_GAP = 5          # between side-by-side pills (was 8)
+PORTRAIT_STACK_GAP = 3        # between stacked pills (was 4)
+
+
+def _draw_chip(disp, draw, label, tint, cx_mid, bottom, max_w, rgb, metrics=CHIP_REGULAR):
+    top_sz, min_sz, pad, extra, radius = metrics
+    chip_f = _font(disp, "ArialB.TTF", top_sz)
+    for sz in range(top_sz, min_sz - 1, -1):
         chip_f = _font(disp, "ArialB.TTF", sz)
-        if chip_f.getlength(label) <= max_w - 16:
+        if chip_f.getlength(label) <= max_w - pad:
             break
-    chip_h = chip_f.size + 10
-    cw = min(max_w - 4, int(chip_f.getlength(label) + 16))
+    chip_h = chip_f.size + extra
+    cw = min(max_w - 4, int(chip_f.getlength(label) + pad))
     cx0 = int(cx_mid - cw / 2)
     cy0 = bottom - chip_h
-    _rrect(draw, (cx0, cy0, cx0 + cw, bottom - 2), 8, fill=_c(disp, draw, tint))
+    _rrect(draw, (cx0, cy0, cx0 + cw, bottom - 2), radius, fill=_c(disp, draw, tint))
     ink = (0, 0, 0) if tint in ("title", "warn", "good", "b5") else _c(disp, draw, "ink")
     if not rgb:
         ink = 0
-    draw.text((cx0 + (cw - chip_f.getlength(label)) / 2, cy0 + 3), label, font=chip_f, fill=ink)
+    if metrics is CHIP_REGULAR:
+        # Original placement, kept so landscape pills stay pixel-identical.
+        draw.text((cx0 + (cw - chip_f.getlength(label)) / 2, cy0 + 3), label, font=chip_f, fill=ink)
+    else:
+        draw.text((cx0 + cw / 2, (cy0 + bottom - 2) / 2), label, font=chip_f, fill=ink, anchor="mm")
     return chip_h
 
 
-def _draw_chip_left(disp, draw, label, tint, x0, top, max_w, rgb):
+def _chip_font(disp, label, max_w, metrics):
+    top_sz, min_sz, pad, extra, radius = metrics
+    chip_f = _font(disp, "ArialB.TTF", top_sz)
+    for sz in range(top_sz, min_sz - 1, -1):
+        chip_f = _font(disp, "ArialB.TTF", sz)
+        if chip_f.getlength(label) <= max_w - pad:
+            break
+    return chip_f
+
+
+def _draw_chip_left(disp, draw, label, tint, x0, top, max_w, rgb, metrics=CHIP_REGULAR):
     """Status chip left-aligned at (x0, top), e.g. as a column heading."""
-    h = _chip_height(disp, label, max_w)
-    chip_f = _font(disp, "ArialB.TTF", h - 10)
-    cw = min(max_w - 4, int(chip_f.getlength(label) + 16))
-    _draw_chip(disp, draw, label, tint, x0 + cw / 2, top + h, cw + 16, rgb)
+    pad = metrics[2]
+    h = _chip_height(disp, label, max_w, metrics)
+    chip_f = _chip_font(disp, label, max_w, metrics)
+    cw = min(max_w - 4, int(chip_f.getlength(label) + pad))
+    _draw_chip(disp, draw, label, tint, x0 + cw / 2, top + h, cw + pad, rgb, metrics)
     return cw
 
 
-def _chip_width(disp, label, max_w):
+def _chip_width(disp, label, max_w, metrics=CHIP_REGULAR):
     """Pixel width _draw_chip_left gives the label within max_w."""
-    h = _chip_height(disp, label, max_w)
-    chip_f = _font(disp, "ArialB.TTF", h - 10)
-    return min(max_w - 4, int(chip_f.getlength(label) + 16))
+    chip_f = _chip_font(disp, label, max_w, metrics)
+    return min(max_w - 4, int(chip_f.getlength(label) + metrics[2]))
 
 
 def _portrait_chip_layout(disp, label, mode_label, avail):
@@ -933,23 +957,19 @@ def _portrait_chip_layout(disp, label, mode_label, avail):
     never squeezes the mode pill off the right edge. A status wider than the
     column even alone is shortened with an ellipsis.
     """
-    gap = 8
-    if (_chip_width(disp, label, avail) + gap + _chip_width(disp, mode_label, avail)
+    gap = PORTRAIT_PILL_GAP
+    m = CHIP_COMPACT
+    if (_chip_width(disp, label, avail, m) + gap + _chip_width(disp, mode_label, avail, m)
             <= avail):
         return False, label
-    if _chip_width(disp, label, avail) >= avail - 4:
-        f = _font(disp, "ArialB.TTF", 10)
-        label = clip_text(f, label, avail - 4 - 16)
+    if _chip_width(disp, label, avail, m) >= avail - 4:
+        f = _font(disp, "ArialB.TTF", m[1])
+        label = clip_text(f, label, avail - 4 - m[2])
     return True, label
 
 
-def _chip_height(disp, label, max_w):
-    chip_f = _font(disp, "ArialB.TTF", 13)
-    for sz in range(13, 9, -1):
-        chip_f = _font(disp, "ArialB.TTF", sz)
-        if chip_f.getlength(label) <= max_w - 16:
-            break
-    return chip_f.size + 10
+def _chip_height(disp, label, max_w, metrics=CHIP_REGULAR):
+    return _chip_font(disp, label, max_w, metrics).size + metrics[3]
 
 
 # Uniform stat cards (2026-12-07 redesign): one dark card style, thin neutral
@@ -1254,23 +1274,24 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     mode_label = "MANUAL" if mode_manual else "AUTO"
     mode_tint = "warn" if mode_manual else "b5"
     stacked, label = _portrait_chip_layout(disp, label, mode_label, avail)
-    chip_h = _chip_height(disp, label, avail)
+    m = CHIP_COMPACT
+    chip_h = _chip_height(disp, label, avail, m)
     if not stacked:
         # Status + mode pills side by side (mirrors the landscape dashboard) so the
         # mode badge rides beside Idle instead of crowding the name in the header.
         chip_top = band_bot - 6 - chip_h
-        idle_w = _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb)
-        mode_x = rx0 + idle_w + 8
-        _draw_chip_left(disp, draw, mode_label, mode_tint, mode_x, chip_top, W - inset - mode_x, rgb)
+        idle_w = _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb, m)
+        mode_x = rx0 + idle_w + PORTRAIT_PILL_GAP
+        _draw_chip_left(disp, draw, mode_label, mode_tint, mode_x, chip_top, W - inset - mode_x, rgb, m)
         pills_h = chip_h
     else:
         # Long status: status pill on its own line, mode pill underneath.
-        mode_h = _chip_height(disp, mode_label, avail)
+        mode_h = _chip_height(disp, mode_label, avail, m)
         mode_top = band_bot - 6 - mode_h
-        chip_top = mode_top - 4 - chip_h
-        _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb)
-        _draw_chip_left(disp, draw, mode_label, mode_tint, rx0, mode_top, avail, rgb)
-        pills_h = chip_h + 4 + mode_h
+        chip_top = mode_top - PORTRAIT_STACK_GAP - chip_h
+        _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb, m)
+        _draw_chip_left(disp, draw, mode_label, mode_tint, rx0, mode_top, avail, rgb, m)
+        pills_h = chip_h + PORTRAIT_STACK_GAP + mode_h
     _draw_bubble(disp, draw, (rx0, body_top + 2, W - inset, band_bot - pills_h - 12),
                  rgb, tail="left", max_lines=3 if stacked else 4)
     gap = 4
