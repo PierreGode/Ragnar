@@ -303,6 +303,17 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
         _f("HTTP-119", "drupal_installer_reachable", "F", INFO, POSTURE,
            "An installed Drupal host answers /core/install.php instead of "
            "denying it (installer not blocked)"),
+        _f("HTTP-133", "drupal_jsonapi_column_traversal", "F", HIGH, SHAPE,
+           "A JSON:API filter or sort path continues past the scalar column "
+           "target_id/target_revision_id - the shape the 11.5.1 resolver "
+           "answers 400 (SA-CORE-2026-020); critical when the continuation "
+           "reaches a user-sensitive leaf",
+           ["CVE-2026-154269"]),
+        _f("HTTP-134", "drupal_jsonapi_omitted_meta", "F", WARN, POSTURE,
+           "A JSON:API response carries meta.omitted, which core emits only "
+           "when the jsonapi.debug parameter it ships false is on - JSON:API "
+           "unpatched or in debug mode; verify patch level "
+           "(12.0.1 / 11.5.1 / 11.4.15 / 10.6.24)"),
         # ---- WordPress core tier (W1-W4) ---------------------------------
         _f("HTTP-120", "wp_template_pagename_traversal", "F", CRITICAL, EXACT,
            "A pagename value reaches get_page_template() as a path "
@@ -363,6 +374,16 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "Explicit-logon strip moves the request off the autodiscover "
            "handler it was routed by (ProxyShell / ProxyNotShell)",
            ["CVE-2021-34473", "CVE-2022-41040"]),
+        # ---- Oracle XDB tier (Z1 HTTP-131, Z2 HTTP-132) ------------------
+        _f("HTTP-131", "oracle_xdb_auth_empty_quoted_user", "E", HIGH, SHAPE,
+           "An Oracle XDB aws/Basic Authorization header whose quoted "
+           "username reaches ':' before any closing quote - the "
+           "CVE-2026-127507 (Oracle24Shell) underflow shape",
+           ["CVE-2026-127507"]),
+        _f("HTTP-132", "oracle_xdb_http_exposed", "C", INFO, POSTURE,
+           "A TNS CONNECT whose connect-data selects PRESENTATION=HTTP "
+           "and/or an XDB service - XDB HTTP reachable via the listener; "
+           "verify patch level (19.33 / 23.26.4 / CPU465)"),
         # ---- Tier G: content-coding validation ---------------------------
         _f("HTTP-091", "log4shell_jndi_lookup", "E", CRITICAL, EXACT,
            "JNDI lookup delivered in a field Log4j interpolates (Log4Shell)",
@@ -381,6 +402,35 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
 # CVE catalog: score of record, dissent, KEV status.  Scores not yet pinned
 # against a primary source carry score=None and are never reported as fact.
 CVE_CATALOG: Dict[str, Dict[str, Any]] = {
+    "CVE-2026-127507": {
+        "score": 9.8,
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "kev": False,
+        "cwe": "CWE-191",
+        "alias": "Oracle24Shell",
+        "note": "Integer underflow in Oracle XML DB's HTTP Authorization "
+                "parser (qmhParseAuth), reached before any credential is "
+                "verified: an aws-scheme header whose quoted username has no "
+                "closing quote before the ':' makes the username length "
+                "compute as -1, stored as a 16-bit value (0xffff), so a NUL "
+                "is written far past the buffer - pre-auth RCE as the oracle "
+                "OS account. Present since 9.2.0.1 (2002). Affects 19.3-"
+                "19.32, 21.3-21.24, 23.4.0-23.26.3; fixed 19.33+, 23.26.4+, "
+                "21.x CPU465 (December 2026 CSPU, released 2026-12-15). "
+                "Credit Taisic Yun of Xint via ZDI-26-1268. Confirmed "
+                "2026-12-16 against the CVE Program metadata and a direct "
+                "read of CISA's KEV catalog (catalogVersion 2026.12.16, "
+                "1849 entries): NOT in KEV at that point, and Xint reports "
+                "no known exploitation - a PoC repository appeared the same "
+                "day and was deliberately not fetched. Oracle Database is "
+                "closed and could not run in this sandbox (the registry host "
+                "for the Oracle Free image is blocked at the proxy), so the "
+                "detector's shapes come from Xint's and Equixly's write-ups "
+                "and from genuine TNS CONNECT packets built by the "
+                "python-oracledb thin client and parsed by Wireshark's TNS "
+                "dissector - not from a live server. No exploit, trigger or "
+                "proof-of-concept request is stored in this repository.",
+    },
     "CVE-2015-1635": {
         "score": 9.8, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
         "kev": True, "kev_added": "2022-02-10", "alias": "MS15-034",
@@ -548,6 +598,47 @@ CVE_CATALOG: Dict[str, Dict[str, Any]] = {
                 "with a byte outside [A-Za-z0-9_]. Bites only on "
                 "PostgreSQL, which the wire does not show. KEV 2026-05-22; "
                 "9.8 is a write-up's figure, no vector published.",
+    },
+    "CVE-2026-154269": {
+        # Drupal does not use CVSS, and NVD was still awaiting analysis on
+        # the day this was built, so there is no score to pin. Recording a
+        # number here would mean converting Drupal's own 25-point scale into
+        # a CVSS figure nobody published, so the score is explicitly absent
+        # and the admission basis is the vendor's own Critical rating plus
+        # exploitation, not a number. Backfill score/vector if NVD publishes.
+        "score": None, "score_unpublished": True,
+        "vector": None, "vector_unpublished": True,
+        "drupal_rating": "17/25",
+        "bar_basis": "vendor_critical_exploited",
+        "kev": False,
+        "cwe": "CWE-285",
+        "note": "Drupal SA-CORE-2026-020, published 2026-12-16 and stated "
+                "by the Drupal security team to be EXPLOITED IN THE WILD. "
+                "Core's JSON:API module 'doesn't sufficiently check access "
+                "to restricted data and values': unauthenticated "
+                "information disclosure, with no data modification, code "
+                "execution or takeover established by the advisory. Only "
+                "sites with JSON:API installed are affected; the advisory's "
+                "own mitigation without patching is to uninstall it. "
+                "Affected <10.6.24 || >=11.0.0 <11.4.15 || >=11.5.0 "
+                "<11.5.1 || >=12.0.0 <12.0.1; fixed 10.6.24 (a one-off for "
+                "end-of-life Drupal 10), 11.4.15, 11.5.1 and 12.0.1 - all "
+                "four tags confirmed to exist upstream. Credited to "
+                "Anthropic's OSS Scanner (ANT-2026-A0G3R7C7, "
+                "ANT-2026-5W3IZJDE, ANT-2026-6Q59KHDW) plus eight named "
+                "reporters. HTTP-133 fires on the leg the 11.5.1 "
+                "FieldResolver guard turns into a 400 (a filter/sort path "
+                "continuing past target_id/target_revision_id), read from "
+                "the 11.5.0 -> 11.5.1 diff. HTTP-134 carries no CVE claim: "
+                "meta.omitted is also legitimate on a patched site running "
+                "jsonapi.debug. Which leg is the one exploited in the wild "
+                "is NOT published - leg A is the likeliest by mechanism, "
+                "but that is inference and is not claimed. CWE-285 is this "
+                "module's classification; Drupal publishes a category "
+                "(information disclosure), not a CWE. Not in CISA KEV on a "
+                "live read of catalogVersion 2026.12.16 (1850 entries). No "
+                "public proof-of-concept, request pattern or IOC had been "
+                "published, and none was sought.",
     },
     "CVE-2014-3704": {
         "score": 7.5,
@@ -1625,12 +1716,14 @@ def build_bpf(tcp_ports: Sequence[int]) -> str:
     return f"({v4}) or ip6"
 
 
-DEFAULT_TCP_PORTS = (80, 8080, 8000, 8888, 5985, 50051, 9339, 6030, 57400)
+DEFAULT_TCP_PORTS = (80, 8080, 8000, 8888, 5985, 50051, 9339, 6030, 57400,
+                     1521)
 
 # Service map. Used only to scope suppressions, never to screen versions.
 SERVICE_PORTS: Dict[int, str] = {
     80: "http", 8080: "http", 8000: "http", 8888: "http",
     5985: "winrm", 50051: "grpc", 9339: "gnmi", 6030: "gnmi", 57400: "gnmi",
+    1521: "oracle-tns",
 }
 
 # rpcwatch owns WinRM authentication posture; do not report it twice.
@@ -2495,7 +2588,8 @@ PHP_DEDUP_WINDOW = 300.0             # one HTTP-048 per server:port per 5 min
 # therefore take one attack-dedup slot per severity: a critical finding
 # must never be rate-limited away by an earlier high one for the same code
 # from the same client. Both members were found by the sealed lab.
-SEVERITY_SPLIT_CODES = frozenset({"HTTP-023", "HTTP-026", "HTTP-129"})
+SEVERITY_SPLIT_CODES = frozenset({"HTTP-023", "HTTP-026", "HTTP-129",
+                                  "HTTP-133"})
 
 ATTACK_DEDUP_WINDOW = 300.0
 ATTACK_CODES = frozenset({
@@ -2520,11 +2614,20 @@ ATTACK_CODES = frozenset({
     # Y3/Y3b: a crafted request target, so attack-class.
     "HTTP-025",
     "HTTP-026",
+    # Z1: a crafted Authorization header, so attack-class and rate-limited.
+    # Z2 (HTTP-132) is deliberately NOT here: it is a per-server exposure
+    # claim, rate-limited per server address:port below, not per request.
+    "HTTP-131",
+    # D7: a crafted JSON:API filter/sort path, so attack-class. D8
+    # (HTTP-134) is deliberately NOT here: it reports the server's own
+    # response leaking omitted resources, which is posture about the host.
+    "HTTP-133",
 })
 
 # Codes whose claim is about the server, not the request. Rate-limited per
 # server address:port rather than per client/server pair.
-POSTURE_DEDUP_CODES = frozenset({"HTTP-048", "HTTP-102", "HTTP-103"})
+POSTURE_DEDUP_CODES = frozenset({"HTTP-048", "HTTP-102", "HTTP-103",
+                                 "HTTP-132", "HTTP-134"})
 
 _PCT_ESCAPE_RE = re.compile(rb"%([0-9A-Fa-f]{2})")
 
@@ -2577,6 +2680,18 @@ DJANGO_DATA_UPLOAD_MAX = 2621440
 # trusted after it was last seen, in seconds. Defined above WatchConfig,
 # which takes it as a field default.
 DRUPAL_EVIDENCE_TTL = 86400.0        # 24 h (preflight-settled)
+# HTTP-133/134: core's own jsonapi.base_path default, and the media type
+# every JSON:API response carries. Both read from the 11.5.1 tree.
+JSONAPI_BASE_DEFAULT = b"/jsonapi"
+JSONAPI_CTYPE = b"application/vnd.api+json"
+# HTTP-134: a JSON:API document is parsed for meta.omitted only up to this
+# much body. 'meta' is merged after 'data' and 'included', so it sits near
+# the end of a large collection document and a truncated document does not
+# parse at all - above the cap the rule stays silent rather than guessing.
+# At the defaults cfg.body_cap (1 MiB) binds first, so the practical ceiling
+# is body_cap; an operator closes that gap by raising it. Recorded, not
+# hidden: a JSON:API collection larger than the cap is a real blind spot.
+JSONAPI_META_SCAN_MAX = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -2639,6 +2754,11 @@ class WatchConfig:
     # keeps. Empty by default; a site that allows some '#' keys mirrors them
     # here so the rule does not fire on its own legitimate traffic.
     drupal_safe_keys: Tuple[str, ...] = ()
+    # HTTP-133: the JSON:API base route. Core ships jsonapi.base_path as
+    # /jsonapi and the rule gates on it, so a site that changes the
+    # parameter mirrors it here rather than going undetected. Matched
+    # case-sensitively, as Symfony routes it.
+    jsonapi_base_path: bytes = JSONAPI_BASE_DEFAULT
     # HTTP-122: extra directories to treat like wp-content/upgrade/ when a
     # site relocates wp-content via WP_CONTENT_DIR. Each is matched
     # case-insensitively against the normalised request path.
@@ -3653,6 +3773,253 @@ def check_cpanel_basic(msg: ParsedMessage,
 #     An unanchored "reference with a colon in it" rule fires on every Date
 #     in every Server Action. Hence the anchor, and the numeric chunk id.
 FLIGHT_PATH_REF = re.compile(r"^\$[0-9]+(?::[^:]+)+$")
+# === Oracle XDB tier (Z1 HTTP-131) =======================================
+#
+# Preflight Oracle24Shell (CVE-2026-127507). One trigger rule on a request
+# header and one exposure posture on the TNS listener (HTTP-132, below with
+# the TNS framer). Both are passive: the trigger reports a header a client
+# sent, the posture reports a CONNECT a client sent. Neither probes.
+#
+# Z1 keys on the victim's own grammar, inverted. Oracle XDB's qmhParseAuth
+# reads an aws-scheme Authorization header as  aws "<username>":<credential>
+# - a quoted username, a CLOSING quote, a colon, then the credential. The
+# bug is that the length of the username is computed from the two quote
+# positions without first confirming a closing quote exists: with no closing
+# quote before the colon the length underflows. So the structural tell is
+# exactly: an opening quote whose matching close does not arrive before the
+# ':' . A compliant client never sends that - a real aws header always
+# carries  "A":...  with both quotes - so this is a grammar violation, not a
+# payload signature, and it is zero-FP against ordinary AWS SigV4 or S3
+# Authorization headers, whose credentials do not begin with a quote at all.
+#
+# Scheme case-insensitive (confirmed on Xint's page). The Basic variant
+# carries the same bytes base64-encoded, so the handler base64-decodes first
+# and applies the identical shape test (Xint: the malformed form decodes
+# from Ijo= to  ":  ). No whitespace rule is published, so none is assumed
+# beyond the one space that RFC 7235 puts between scheme and credential;
+# anything subtler is flagged in the README, not guessed (DECODE PARITY).
+#
+# Oracle Database was not run - it is closed and the sandbox cannot reach
+# the container registry. The shape is Xint's and Equixly's; it is checked
+# in the xcheck tier against python-oracledb-built packets and the Wireshark
+# TNS dissector, neither of which is an Oracle server.
+_XDB_AWS_SCHEME = b"aws"
+
+
+def oracle_xdb_auth_match(credential: bytes) -> Optional[Dict[str, Any]]:
+    """Does a credential carry the empty/unterminated quoted-username shape?
+
+    The credential is the part after the scheme. Returns evidence when an
+    opening quote is not matched by a closing quote before the first ':',
+    else None. Two sub-shapes are distinguished for the evidence only; both
+    share the missing-closing-quote invariant that underflows the length:
+      - empty_quoted:        ':' immediately after the opening quote  ("::.. no: ":)
+      - unterminated_quoted: a username byte, then ':' , still no close ("A:..)
+    The documented, demonstrated trigger is the empty case; the unterminated
+    case shares the invariant and is reported under the same rule, as the
+    preflight's R1 definition directs, with the caveat recorded in the README.
+    """
+    if not credential or credential[0] != 0x22:      # must begin with a quote
+        return None
+    colon = credential.find(b":", 1)
+    if colon < 0:
+        return None                                   # no colon: not this grammar
+    close = credential.find(b"\x22", 1)
+    if close != -1 and close < colon:
+        return None                                   # a closing quote precedes ':'
+    shape = "empty_quoted" if colon == 1 else "unterminated_quoted"
+    return {"shape": shape, "colon_offset": colon}
+
+
+def _xdb_auth_schemes(msg: ParsedMessage) -> List[Tuple[str, bytes]]:
+    """(scheme_label, credential) pairs for aws and Basic, request-side.
+
+    aws is read as sent; Basic is base64-decoded first. Scheme match is
+    case-insensitive. Proxy-Authorization is included - an XDB request
+    traversing a proxy carries the same header there.
+    """
+    out: List[Tuple[str, bytes]] = []
+    for raw in (msg.get_all(b"authorization")
+                + msg.get_all(b"proxy-authorization")):
+        parts = raw.split(None, 1)
+        if len(parts) != 2:
+            continue
+        scheme, cred = parts[0].lower(), parts[1].strip(b" \t")
+        if scheme == _XDB_AWS_SCHEME:
+            out.append(("aws", cred))
+        elif scheme == b"basic":
+            dec = basic_decode_lenient(cred)
+            if dec is not None:
+                out.append(("Basic", dec))
+    return out
+
+
+def check_oracle_xdb_auth(msg: ParsedMessage,
+                          flow_id: Optional[str] = None,
+                          transport: str = "http") -> List[Finding]:
+    """HTTP-131 (Z1). Request-header trigger for CVE-2026-127507.
+
+    Fires on the first qualifying header. The credential bytes are never
+    logged - only the sub-shape and the colon offset, which carry no secret.
+    """
+    if msg.kind != "request":
+        return []
+    for scheme, credential in _xdb_auth_schemes(msg):
+        hit = oracle_xdb_auth_match(credential)
+        if hit is None:
+            continue
+        ev = {
+            "scheme": scheme,
+            "quoted_username_shape": hit["shape"],
+            "transport": transport,
+            "note": "An Oracle XDB aws-form Authorization header whose "
+                    "quoted username has no closing quote before the ':'. "
+                    "A compliant aws header carries both quotes; this is the "
+                    "length-underflow shape of CVE-2026-127507 "
+                    "(Oracle24Shell), read structurally from the header. The "
+                    "demonstrated trigger is the empty-username case; the "
+                    "unterminated case shares the missing-close invariant. "
+                    "The credential bytes are never logged.",
+        }
+        return [make_finding("HTTP-131", ev, flow=flow_id)]
+    return []
+
+
+# === Oracle TNS framer + XDB exposure (Z2 HTTP-132) ======================
+#
+# Gate G1, settled by measurement rather than a live server. The sandbox
+# cannot pull the Oracle Free container (the registry host is blocked at the
+# proxy), so the framing was established from genuine client packets and the
+# Wireshark TNS dissector:
+#   - python-oracledb 26.2 (thin) built a real CONNECT for a
+#     (PRESENTATION=HTTP)(SERVICE_NAME=FREEXDB) descriptor; tshark 4.2.2
+#     dissected it as TNS Connect(1) with Length/Offset of Connect Data at
+#     bytes 24-25 / 26-27, and the connect-data CLEARTEXT and readable.
+#   - a benign GET (no Authorization) wrapped in a DATA(6) packet dissected
+#     as TNS Data(6) with the HTTP bytes cleartext at offset 10 (8-byte
+#     header + 2-byte data flags).
+# So on the 1521 listener path the XDB HTTP request rides inside DATA
+# packets, in cleartext, UNLESS Oracle Native Network Encryption or TLS is
+# negotiated - in which case the DATA payload is ciphertext and Z1 goes
+# blind there, exactly as the HTTPS XDB path is opaque. Z2's CONNECT posture
+# still stands then, because the CONNECT/ACCEPT handshake precedes any
+# encryption negotiation. This framer reads the classic 16-bit-length TNS
+# header, which is what the current thin client emits; a session that
+# negotiates the larger (32-bit) header would need an extension, and the
+# README records that scope. R3 (a listener-version posture) is deferred:
+# the server version appears only in the ACCEPT/VSNNUM, which needs a live
+# listener the sandbox cannot reach - noted, not guessed.
+TNS_CONNECT = 1
+TNS_ACCEPT = 2
+TNS_REFUSE = 4
+TNS_REDIRECT = 5
+TNS_DATA = 6
+TNS_HEADER_LEN = 8
+TNS_DATA_PAYLOAD_OFFSET = 10          # 8-byte header + 2-byte data flags
+_TNS_CONNECT_MIN = 58                 # a CONNECT cannot be shorter
+_TNS_PKT_MAX = 0x2000                 # SDU ceiling for the classic header
+
+_TNS_PRESENTATION_RE = re.compile(rb"\(\s*PRESENTATION\s*=\s*([A-Za-z0-9]+)",
+                                  re.IGNORECASE)
+_TNS_SERVICE_RE = re.compile(rb"\(\s*SERVICE_NAME\s*=\s*([^)\s]+)",
+                             re.IGNORECASE)
+_TNS_SID_RE = re.compile(rb"\(\s*SID\s*=\s*([^)\s]+)", re.IGNORECASE)
+
+
+def looks_like_tns(data: bytes) -> bool:
+    """Is this the start of a TNS CONNECT packet?
+
+    Strict on purpose: the type byte is CONNECT, the packet checksum field
+    is zero (as a real client sends it), and the declared length is in the
+    CONNECT range. classify() tries HTTP first, so an HTTP request can never
+    reach here; this only has to separate a TNS CONNECT from arbitrary bytes.
+    """
+    if len(data) < TNS_HEADER_LEN:
+        return False
+    if data[4] != TNS_CONNECT:
+        return False
+    if data[2:4] != b"\x00\x00":          # packet checksum, zero in practice
+        return False
+    declared = int.from_bytes(data[0:2], "big")
+    return _TNS_CONNECT_MIN <= declared <= _TNS_PKT_MAX
+
+
+def take_tns_packet(buf: bytearray) -> Optional[Tuple[int, bytes, int]]:
+    """Peel one whole TNS packet off the front of buf.
+
+    Returns (type, packet_bytes, consumed) or None if a whole packet is not
+    yet present. A packet whose declared length is impossible returns a
+    1-byte consume so a desynced stream cannot wedge the parser.
+    """
+    if len(buf) < TNS_HEADER_LEN:
+        return None
+    declared = int.from_bytes(buf[0:2], "big")
+    if declared < TNS_HEADER_LEN or declared > 0xFFFF:
+        return (-1, b"", 1)               # malformed: skip one byte
+    if len(buf) < declared:
+        return None
+    return (buf[4], bytes(buf[:declared]), declared)
+
+
+def tns_connect_data(packet: bytes) -> Optional[bytes]:
+    """The connect-data blob of a CONNECT packet, by its length/offset fields.
+
+    Length at bytes 24-25, offset at bytes 26-27 (both big-endian), as the
+    tshark TNS dissector reads them and as a genuine thin-client CONNECT was
+    measured to carry. Bounds are checked; nothing is logged by this helper.
+    """
+    if len(packet) < 28 or packet[4] != TNS_CONNECT:
+        return None
+    cd_len = int.from_bytes(packet[24:26], "big")
+    cd_off = int.from_bytes(packet[26:28], "big")
+    if cd_len <= 0 or cd_off < TNS_HEADER_LEN or cd_off + cd_len > len(packet):
+        return None
+    return packet[cd_off:cd_off + cd_len]
+
+
+def oracle_xdb_exposure_match(connect_data: bytes) -> Optional[Dict[str, Any]]:
+    """Does a CONNECT select XDB HTTP? PRESENTATION=HTTP and/or an XDB service.
+
+    PRESENTATION must be exactly HTTP (not HTTPS, which is the opaque path).
+    A SERVICE_NAME or SID whose value ends XDB is the other, independent
+    signal. Returns the matched signals, or None.
+    """
+    signals: Dict[str, Any] = {}
+    m = _TNS_PRESENTATION_RE.search(connect_data)
+    if m and m.group(1).upper() == b"HTTP":
+        signals["presentation"] = "HTTP"
+    for rx, key in ((_TNS_SERVICE_RE, "service_name"), (_TNS_SID_RE, "sid")):
+        m = rx.search(connect_data)
+        if m and m.group(1).upper().endswith(b"XDB"):
+            signals[key] = m.group(1).decode("latin-1")
+    return signals or None
+
+
+def check_oracle_xdb_exposure(connect_data: bytes,
+                              peer: Optional[Tuple[str, str, int]] = None,
+                              now: float = 0.0,
+                              flow_id: Optional[str] = None) -> List[Finding]:
+    """HTTP-132 (Z2). XDB HTTP reachability posture from a TNS CONNECT.
+
+    Never a vulnerable/not verdict and never a CVE claim - it says only that
+    the listener will route HTTP into XDB, which is the enabling surface for
+    CVE-2026-127507. The connect-data is parsed for the two signals; no
+    connect-data bytes beyond the matched service name are logged.
+    """
+    hit = oracle_xdb_exposure_match(connect_data)
+    if hit is None:
+        return []
+    ev: Dict[str, Any] = dict(hit)
+    if peer:
+        ev["client"], ev["server"], ev["server_port"] = peer
+    ev["note"] = ("A TNS CONNECT selects XDB HTTP on this listener "
+                  "(PRESENTATION=HTTP and/or an XDB service). XDB HTTP is "
+                  "the surface CVE-2026-127507 is reached through; verify "
+                  "the listener is patched (19.33 / 23.26.4 / CPU465). This "
+                  "is an exposure signal, not a vulnerability verdict.")
+    return [make_finding("HTTP-132", ev, flow=flow_id)]
+
+
 # Recorded on the finding so an analyst can see which chain was used. These
 # never gate the rule - the traversal does.
 JS_INHERITED_NAMES = frozenset({
@@ -12077,6 +12444,260 @@ def check_httpoxy_proxy(msg: ParsedMessage,
 
 
 # ---------------------------------------------------------------------------
+# Drupal JSON:API tier (HTTP-133..134) - SA-CORE-2026-020 / CVE-2026-154269
+# ---------------------------------------------------------------------------
+# Both rules invert a condition read from Drupal's own fix, diffed 11.5.0 ->
+# 11.5.1 from the vendor's release tags in the sandbox on 2026-12-17:
+#
+#  - D7 (HTTP-133) inverts the guard FieldResolver::resolveInternalEntityQueryPath
+#    gained in 11.5.1. A property that is not a reference property now "must
+#    be the last part of the path", so a path that continues past one is a
+#    400 on every patched branch. The vendor's own fix comment names
+#    `uid.target_id.entity.name` as the example, and says that without the
+#    guard "the entity query system would follow a relationship after a field
+#    column ... without validating the remaining parts" - which is how the
+#    resolver's field-access checks were skipped.
+#  - D8 (HTTP-134) inverts the jsonapi.debug container parameter added in the
+#    same release. Core ships it false, with the comment "Do not enable on
+#    production sites: it discloses information about inaccessible
+#    resources." The normalizer now emits meta.omitted only when it is on.
+#
+# Where a path LANDS is measured, not inferred. Query/Filter.php and
+# Query/Sort.php are byte-identical across the fix, and their own
+# expand()/expandItem()/expandFieldString() were executed against 11 query
+# strings by oracles/drupal_jsonapi/path_positions.php. That is where the
+# precedence below comes from, including the one case a naive reading gets
+# wrong: with a top-level `value`, an explicit top-level `path` WINS over the
+# filter id, so `filter[uid.target_id.x][value]=v&filter[uid.target_id.x][path]=created`
+# resolves to `created` and must stay silent. Query keys are decoded by
+# php_parse_keys, already pinned byte-for-byte against PHP 8.3's parse_str.
+#
+# The rule is deliberately NARROWER than the fix. Only target_id and
+# target_revision_id are tested: they are scalar columns on every
+# entity_reference / entity_reference_revisions field, so a continuation past
+# one has no legitimate form on any site and needs no schema. Other scalar
+# columns (value, format, uri ...) are equally covered by the fix but telling
+# a column from a relationship there needs the site's field definitions, so
+# they are NOT flagged - a gap recorded rather than guessed at.
+#
+# Neither rule matches an attacker-chosen value: D7 reads a path in a fixed
+# query position and D8 reads a member name the server itself emitted, so the
+# rejected signature engine stays rejected. Filter VALUES are never logged.
+
+# Scalar columns present on every entity-reference field.
+JSONAPI_SCALAR_COLUMNS = frozenset({"target_id", "target_revision_id"})
+# The hop a continuation uses to leave the column, and the user-sensitive
+# leaves that raise the finding to critical. Annotation only, never a gate:
+# the rule fires identically without them.
+JSONAPI_ENTITY_HOP = "entity"
+JSONAPI_SENSITIVE_LEAVES = frozenset({"mail", "pass", "init"})
+
+
+def jsonapi_under_base(target: bytes,
+                       base: bytes = JSONAPI_BASE_DEFAULT) -> bool:
+    """True when a request target's path sits under the JSON:API base route.
+
+    Case-sensitive, as Symfony matches a route prefix. The query string is
+    cut first so a '?jsonapi' in it cannot arm the rule.
+    """
+    if not target or not base:
+        return False
+    path = target.split(b"?", 1)[0]
+    if not path.startswith(base):
+        return False
+    rest = path[len(base):]
+    return rest == b"" or rest.startswith(b"/")
+
+
+def jsonapi_query_paths(target: bytes) -> List[Tuple[str, str]]:
+    """Every (carrier, path) a JSON:API query resolves, as Drupal resolves it.
+
+    Mirrors Query/Filter.php expand()/expandItem() and Query/Sort.php
+    expandFieldString()/expandItem(), measured against those very files:
+
+      filter[K]=v                      -> path is K
+      filter[K][value]=v               -> path is K
+      filter[K][value]=v & [path]=p    -> path is p   (explicit path wins)
+      filter[K][condition][path]=p     -> path is p
+      filter[K][path]=p   (no value)   -> no path; the resolver is not reached
+      filter[K][operator]=x (no value) -> no path
+      filter[K][condition][value]=v    -> no path
+      filter[K][group][...]            -> no path; groups do not carry one
+      sort=a,-b                        -> paths a and b
+      sort[K][path]=p                  -> path is p
+    """
+    out: List[Tuple[str, str]] = []
+    qm = target.find(b"?")
+    if qm < 0:
+        return out
+    items: Dict[str, Dict[str, Any]] = {}
+    sort_paths: List[str] = []
+    for pair in target[qm + 1:].split(b"&"):
+        if not pair:
+            continue
+        k, _, v = pair.partition(b"=")
+        raw = k.strip()
+        if not raw:
+            continue
+        keys = php_parse_keys(raw)
+        if not keys:
+            continue
+        val = urldecode(v)
+        if keys[0] == "filter" and len(keys) >= 2:
+            item = items.setdefault(keys[1], {})
+            if len(keys) == 2:
+                item["value"] = True            # filter[K]=v
+            elif keys[2] == "value":
+                item["value"] = True            # filter[K][value] (or deeper)
+            elif keys[2] == "path" and len(keys) == 3:
+                item["path"] = val.decode("latin-1", "replace")
+            elif (len(keys) == 4 and keys[2] == "condition"
+                  and keys[3] == "path"):
+                item["condition_path"] = val.decode("latin-1", "replace")
+        elif keys[0] == "sort":
+            if len(keys) == 1:
+                for field in val.split(b","):
+                    if field.startswith(b"-"):
+                        field = field[1:]
+                    if field:
+                        out.append(
+                            ("sort", field.decode("latin-1", "replace")))
+            elif len(keys) == 3 and keys[2] == "path":
+                sort_paths.append(val.decode("latin-1", "replace"))
+    for fid, item in items.items():
+        if item.get("value"):
+            resolved = item["path"] if "path" in item else fid
+        elif "condition_path" in item:
+            resolved = item["condition_path"]
+        else:
+            continue
+        out.append(("filter", resolved))
+    for p in sort_paths:
+        out.append(("sort", p))
+    return out
+
+
+def jsonapi_column_continuation(path_value: str) -> Optional[Dict[str, Any]]:
+    """The offending column when a path continues past a scalar column.
+
+    None when the path is legitimate: the column is the last part, or no
+    universal column appears in it at all. Segment equality is exact, so a
+    field actually named 'target_idx' is untouched.
+    """
+    segs = path_value.split(".")
+    for i, seg in enumerate(segs[:-1]):          # never the final segment
+        if seg in JSONAPI_SCALAR_COLUMNS:
+            return {"column": seg, "index": i, "tail": segs[i + 1:]}
+    return None
+
+
+def _jsonapi_sensitive_leaf(tail: Sequence[str]) -> Optional[str]:
+    """The user-sensitive leaf a continuation reaches, for the severity."""
+    if JSONAPI_ENTITY_HOP not in tail:
+        return None
+    for seg in tail:
+        if seg in JSONAPI_SENSITIVE_LEAVES:
+            return seg
+    return None
+
+
+def check_drupal_jsonapi_paths(target: bytes,
+                               base: bytes = JSONAPI_BASE_DEFAULT,
+                               flow_id: Optional[str] = None,
+                               transport: str = "http") -> List[Finding]:
+    """HTTP-133: a JSON:API filter/sort path continuing past a column.
+
+    Armed by the base path and the grammar alone, not by a Drupal
+    fingerprint - the same reasoning as the WordPress tier. A decoupled
+    frontend's JSON:API calls are often the only Drupal traffic on the tap,
+    and a site that strips X-Generator would otherwise go uncovered.
+    """
+    if not jsonapi_under_base(target, base):
+        return []
+    out: List[Finding] = []
+    for carrier, path_value in jsonapi_query_paths(target):
+        hit = jsonapi_column_continuation(path_value)
+        if hit is None:
+            continue
+        leaf = _jsonapi_sensitive_leaf(hit["tail"])
+        ev: Dict[str, Any] = {
+            "carrier": carrier,
+            "path": path_value[:200],
+            "column": hit["column"],
+            "continues_with": ".".join(hit["tail"])[:120],
+            "transport": transport,
+            "note": "A JSON:API " + carrier + " path continues past the "
+                    "scalar column '" + hit["column"] + "'. Drupal 11.5.1 "
+                    "answers such a path 400 ('is not a reference property "
+                    "and must be the last part of the path'); before the "
+                    "fix the entity query followed a relationship after the "
+                    "column without the resolver's field-access checks, so "
+                    "an anonymous caller could filter or sort on fields it "
+                    "cannot read and infer their values (SA-CORE-2026-020). "
+                    "Verify patch level: 12.0.1 / 11.5.1 / 11.4.15 / "
+                    "10.6.24. The filter value is deliberately not logged.",
+        }
+        if leaf:
+            ev["sensitive_leaf"] = leaf
+        out.append(make_finding(
+            "HTTP-133", ev,
+            severity=CRITICAL if leaf else HIGH,
+            flow=flow_id))
+    return out
+
+
+def jsonapi_meta_omitted(body: bytes) -> bool:
+    """True when a JSON:API document's TOP-LEVEL meta carries 'omitted'.
+
+    Only the top level counts: that is the member the normalizer merges, so
+    an 'omitted' key nested inside data or included is not this signal.
+    """
+    if not body or len(body) > JSONAPI_META_SCAN_MAX:
+        return False
+    try:
+        doc = json.loads(body.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    meta = doc.get("meta")
+    return isinstance(meta, dict) and "omitted" in meta
+
+
+def check_drupal_jsonapi_omitted(msg: ParsedMessage, body: bytes,
+                                 flow_id: Optional[str] = None,
+                                 transport: str = "http") -> List[Finding]:
+    """HTTP-134: meta.omitted in a JSON:API response (posture, no CVE claim).
+
+    Never a vulnerable/not verdict: a patched site running jsonapi.debug
+    emits the same member, which is exactly why this carries no CVE.
+    """
+    if msg.kind != "response":
+        return []
+    ctype = (msg.get(b"content-type") or b"").strip().lower()
+    if not ctype.startswith(JSONAPI_CTYPE):
+        return []
+    if not jsonapi_meta_omitted(body):
+        return []
+    ev: Dict[str, Any] = {
+        "content_type": ctype.decode("latin-1", "replace")[:80],
+        "transport": transport,
+        "note": "A JSON:API response carries a top-level meta.omitted, "
+                "which lists resources withheld for access reasons. Since "
+                "the SA-CORE-2026-020 releases core emits it only when the "
+                "jsonapi.debug parameter is on, and ships it false with the "
+                "comment 'Do not enable on production sites: it discloses "
+                "information about inaccessible resources.' So this host is "
+                "either running JSON:API from before those releases or has "
+                "debug on. This is posture, not a vulnerability verdict: "
+                "verify patch level (12.0.1 / 11.5.1 / 11.4.15 / 10.6.24) "
+                "and the jsonapi.debug setting. The omitted entries "
+                "themselves are not logged.",
+    }
+    return [make_finding("HTTP-134", ev, flow=flow_id)]
+
+
+# ---------------------------------------------------------------------------
 # WordPress core tier (HTTP-120..123)
 # ---------------------------------------------------------------------------
 # Every rule inverts a condition read from the WordPress source and measured
@@ -13541,6 +14162,11 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
     findings.extend(check_cpanel_basic(msg, peer, cpanel_armory, now,
                                        flow_id=None))
 
+    # Oracle XDB tier Z1 (request-header trigger). Runs on every HTTP leg -
+    # plain-HTTP XDB ports fall here directly, and the 1521 TNS leg feeds
+    # reconstructed HTTP through this same path (transport is set there).
+    findings.extend(check_oracle_xdb_auth(msg, flow_id=None))
+
     cl_vals = msg.get_all(b"content-length")
     te_vals = msg.get_all(b"transfer-encoding")
     cl_value, cl_defects = parse_content_length(cl_vals)
@@ -13683,6 +14309,17 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
             msg, d_body, drupal_armory, host_hint, req_path_hint,
             server_key, cfg=cfg, now=now, stats=stats, flow_id=None))
 
+    # Drupal JSON:API tier (HTTP-134), response side. Outside the armory
+    # block for the same reason as D7: a vnd.api+json response is already
+    # Drupal-specific. The media type is checked before the body is read so
+    # an ordinary response costs nothing.
+    if msg.kind == "response":
+        _ja_ctype = (msg.get(b"content-type") or b"").strip().lower()
+        if _ja_ctype.startswith(JSONAPI_CTYPE):
+            _ja_body, _ = request_body(msg, raw, cfg.body_cap)
+            findings.extend(check_drupal_jsonapi_omitted(
+                msg, _ja_body, flow_id=None))
+
     if msg.kind == "request":
         findings.extend(check_host(msg))
         findings.extend(check_range_overflow(msg))
@@ -13748,6 +14385,14 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
             findings.extend(check_drupal_placeholder_keys(
                 msg, decoded, php_ctype or b"", struts_parts,
                 msg.target or b"", d_armed, d_major, flow_id=None))
+        # --- Drupal JSON:API tier (HTTP-133), request side ----------------
+        # Outside the armory block on purpose: D7 arms on the JSON:API base
+        # path plus the filter/sort grammar, which is already Drupal-
+        # specific, so a decoupled frontend whose API calls are the only
+        # Drupal traffic on the tap is covered. Same reasoning as the
+        # WordPress tier immediately below.
+        findings.extend(check_drupal_jsonapi_paths(
+            msg.target or b"", base=cfg.jsonapi_base_path, flow_id=None))
         # --- WordPress core tier (HTTP-120..123) -------------------------
         # These arm on path and field grammar, not on a WordPress
         # fingerprint: every trigger is already specific to WordPress, which
@@ -14718,6 +15363,12 @@ class H2ConnectionState:
             findings.extend(check_cpanel_basic(
                 _cp_msg, peer=None, armory=None, now=0.0,
                 flow_id=self.flow_id))
+            # Oracle XDB Z1 over decoded h2 headers: the aws/Basic
+            # Authorization header is carried identically, so h2c coverage
+            # is free. (A real XDB request does not arrive as h2c, but the
+            # rule costs nothing and stays uniform across legs.)
+            findings.extend(check_oracle_xdb_auth(
+                _cp_msg, flow_id=self.flow_id, transport="h2c"))
             # ConnectWise tier over decoded h2 headers. Both rules read only
             # :method and :path, so h2c costs nothing. CW1's wizard_postback
             # annotation needs a body, which DATA frames never reach, so it
@@ -14770,6 +15421,13 @@ class H2ConnectionState:
                 path, list(headers), flow_id=self.flow_id))
             findings.extend(check_wp_fields(
                 path, hmap.get(b":method", b""), flow_id=self.flow_id))
+            # D7 h2c leg: the filter/sort path rides the :path query, so h2c
+            # coverage is the same rule reading the same bytes. D8 is
+            # response-side and needs a body sink, which DATA frames do not
+            # reach - the gap the README already records for Tier F.
+            findings.extend(check_drupal_jsonapi_paths(
+                path, base=self.cfg.jsonapi_base_path,
+                flow_id=self.flow_id, transport="h2c"))
             cookies = [v for n, v in headers if n.lower() == b"cookie"]
             authority = hmap.get(b":authority") or hmap.get(b"host") or b"host"
             method = hmap.get(b":method", b"")
@@ -15047,6 +15705,10 @@ class Direction:
     # already been reported, and the buffer length at the last scan.
     php_reported: int = 0
     php_scanned_len: int = -1
+    # Oracle XDB-over-TNS: HTTP bytes reconstructed from DATA(6) payloads on
+    # this direction, kept apart from buf (which holds TNS frames). Never
+    # logged; bounded by HEAD_BUFFER_CEILING like any other head buffer.
+    tns_http: bytearray = field(default_factory=bytearray)
 
 
 class Flow:
@@ -15104,6 +15766,8 @@ def classify(data: bytes, from_client: bool) -> Optional[str]:
             return None                      # still arriving
         if looks_like_http1_request(data):
             return "http1"
+        if looks_like_tns(data):
+            return "tns"            # Oracle TNS CONNECT (XDB listener leg)
     else:
         if looks_like_http1_response(data):
             return "http1"
@@ -15227,6 +15891,8 @@ class HttpWatch:
 
         if fl.protocol == "h2c":
             out = self._feed_h2(fl, d, from_client, now)
+        elif fl.protocol == "tns":
+            out = self._feed_tns(fl, d, from_client, now)
         else:
             out = self._feed_http1(fl, d, from_client, now)
         return self._dedup_tool_markers(
@@ -15421,6 +16087,58 @@ class HttpWatch:
             return []
         self.stats["h2_frames"] += len(frames)
         findings = fl.h2.feed(frames, from_client, now)
+        self.stats["findings"] += len(findings)
+        return findings
+
+    def _feed_tns(self, fl: Flow, d: Direction, from_client: bool,
+                  now: float) -> List[Finding]:
+        """Oracle XDB-over-TNS leg: Z2 from CONNECT, Z1 from DATA-wrapped HTTP.
+
+        Peels whole TNS packets off the direction buffer. A CONNECT drives
+        the exposure posture (HTTP-132); DATA payloads are the cleartext
+        HTTP leg, reconstructed into tns_http and run through the Z1 header
+        trigger only. No other HTTP rule is applied to XDB traffic and no
+        payload byte is logged - this leg exists to carry Z1 and Z2, not to
+        re-home the whole HTTP rule-set onto the database listener.
+        """
+        findings: List[Finding] = []
+        peer = (fl.src, fl.dst, fl.port)
+        while True:
+            pkt = take_tns_packet(d.buf)
+            if pkt is None:
+                break
+            ptype, packet, consumed = pkt
+            del d.buf[:consumed]
+            if ptype == TNS_CONNECT and from_client:
+                cd = tns_connect_data(packet)
+                if cd is not None:
+                    findings.extend(check_oracle_xdb_exposure(
+                        cd, peer=peer, now=now, flow_id=fl.flow_id))
+            elif ptype == TNS_DATA and from_client:
+                payload = packet[TNS_DATA_PAYLOAD_OFFSET:]
+                if payload:
+                    d.tns_http.extend(payload)
+                    if len(d.tns_http) > HEAD_BUFFER_CEILING:
+                        del d.tns_http[HEAD_BUFFER_CEILING:]
+        # Reconstructed HTTP requests: run Z1 once per complete request.
+        if from_client and d.tns_http:
+            while True:
+                raw = bytes(d.tns_http)
+                if split_header_section(raw) is None:
+                    if len(d.tns_http) > HEAD_BUFFER_CEILING:
+                        del d.tns_http[HEAD_BUFFER_CEILING:]
+                    break
+                msg = parse_message(raw, "request")
+                if msg is None or not msg.complete:
+                    break
+                length = self._message_length(msg, raw)
+                if length is None:
+                    break                       # body not yet whole; wait
+                findings.extend(check_oracle_xdb_auth(
+                    msg, flow_id=fl.flow_id, transport="tns-xdb"))
+                del d.tns_http[:length]
+                if not d.tns_http:
+                    break
         self.stats["findings"] += len(findings)
         return findings
 

@@ -44,16 +44,19 @@ matrix to zoom (`/web/images/osi/`).
 ### \*Shell family coverage
 
 The named remote-code-execution families Ragnar detects on the wire, sorted by CVSS. There are
-21 families with 32 CVEs between them, and 14 of the families are on CISA KEV.
-[HTTP Watch](#http-watch) raises an alarm for every row. [DHCP Guardian](#dhcp-guardian) also
-catches ShellShock in DHCP options, and [LDAP Watch](#ldap-watch) also catches Log4Shell in LDAP
-traffic.
+25 families with 35 CVEs between them, every one detected directly, and 16 of the families are on
+CISA KEV. The graphic marks 15: IIS2Bleed (CVE-2026-145705) joined KEV in CISA's catalog of
+16 December 2026, after it was drawn. [HTTP Watch](#http-watch) raises the alarm for every row
+except PLC2Shell, which [Modbus & LoRaWAN Watch](#modbus--lorawan-watch) catches in CODESYS
+traffic. Oracle24Shell (CVE-2026-127507) is HTTP Watch's Oracle XDB tier.
+[DHCP Guardian](#dhcp-guardian) also catches ShellShock in DHCP options, and
+[LDAP Watch](#ldap-watch) also catches Log4Shell in LDAP traffic.
 
-31 of the 32 CVEs are detected directly. The other one is ToolShell's CVE-2025-53770, the
-deserialization at the end of that chain, which leaves no trace of its own on the wire. HTTP Watch
-flags the CVE-2025-49706 / CVE-2025-53771 sign-out bypass that reaches it. For ProxyLogon, HTTP Watch
-also marks a CVE-2021-26855 finding as the web-shell write stage when it is one (see HTTP-086 under
-[HTTP Watch](#http-watch)). The status of each CVE is in the [CVE index](CVE.md).
+For ToolShell the graphic lists the CVE-2025-49706 / CVE-2025-53771 sign-out bypass, which HTTP
+Watch flags. The deserialization it leads to, CVE-2025-53770, leaves no trace of its own on the
+wire. For ProxyLogon, HTTP Watch also marks a CVE-2021-26855 finding as the web-shell write stage
+when it is one (see HTTP-086 under [HTTP Watch](#http-watch)). The status of each CVE is in the
+[CVE index](CVE.md).
 
 <img src="ragnar_shell_cve_coverage.jpg" alt="The *Shell family: named remote-code-execution flaws Ragnar detects on the wire, with CVE IDs, affected software, CVSS and CISA KEV status" width="1080" />
 
@@ -100,6 +103,7 @@ also marks a CVE-2021-26855 finding as the web-shell write stage when it is one 
 | [RDAP](#rdap) | Diagnostics · L7 | `POST /api/net/rdap` |
 | [WHOIS](#whois) | Diagnostics · L7 | `POST /api/net/whois` |
 | [IP Attribution (country/ASN/ISP/abuse)](ip-intel.md) | Diagnostics · L7 | `POST /api/net/ip-intel` |
+| [Email Domain Check (SPF/DKIM/DMARC/MTA-STS)](#email-domain-check) | Diagnostics · L7 | `POST /api/net/email-domain` |
 | [Speed Test](#speed-test) | Diagnostics · L7 | `POST /api/net/speedtest` |
 | [TLS Watch](#tls-watch) | Diagnostics · L6 | `GET /api/net/tls-watch` |
 | [Cert Watch](#cert-watch) | Diagnostics · L6 | `POST /api/net/cert-watch`, `POST /api/net/cert-baseline` |
@@ -430,6 +434,65 @@ binary). For normalized fields plus ASN / prefix support and automatic RDAP, use
 [RDAP](#rdap) above.
 
 - Endpoint: `POST /api/net/whois` · binary: `whois`
+
+### Email Domain Check
+Shows whether someone can send mail that claims to come from a domain, and whether mail
+to the domain is protected in transit. Give it a domain, an email address or a `mailto:`
+link; international domain names are converted to punycode. It reads:
+
+- **SPF** (RFC 7208): one record, valid syntax, the 10-lookup limit counted across the
+  whole include/redirect tree, include loops, and how the record ends (`-all`, `~all`,
+  `?all`, `+all`).
+- **DMARC** (RFC 7489): the policy, `pct`, the subdomain policy, report addresses, and
+  whether an external report address has authorized itself. With no record at the
+  domain it walks up to the parent domain, the way receivers do.
+- **DKIM** (RFC 6376 / 8301 / 8463): key type and size, testing mode, SHA-1-only keys and
+  revoked keys at the selectors it tries.
+- **MX hosts**: each one is resolved over IPv4 and IPv6. A host that doesn't exist is a
+  **dangling MX**: mail to it bounces, and if its domain is unregistered whoever
+  registers it receives this domain's mail. Look that domain up with [RDAP](#rdap).
+- **MTA-STS** (RFC 8461) and **TLS-RPT** (RFC 8460): the record, the policy file fetched
+  over HTTPS from each address family the policy host has, the mode, and whether every
+  MX host is covered by the policy.
+
+The result carries two labels. The **verdict** answers "can someone send mail as this
+domain?" from DMARC: `enforced`, `partial` (pct under 100), `monitor-only` (p=none, so
+spoofed mail is delivered), `unprotected` (no valid DMARC record), `unknown` (the DMARC
+lookup failed) or `nxdomain`. **Inbound TLS** answers "is mail to it protected in
+transit?" from MTA-STS: `enforced`, `testing`, `none`, `broken` (published but senders
+can't use it), `unknown`, or `n/a` for a domain that takes no mail (null MX). The 41
+finding codes (EDC-001 … EDC-091) are listed worst first, with repeats of one code shown
+once with a count.
+
+**A failed lookup is never reported as a missing record.** A SERVFAIL or a timeout shows
+as EDC-090 (lookup failed) and suppresses that area's "missing" finding. A domain that
+the resolver says doesn't exist gets EDC-091 only, because a network that filters or
+intercepts DNS (captive portals, some guest networks) would otherwise make every domain
+look unprotected. Rerun with another resolver under *DKIM selectors and resolver* when you
+see either. The same goes for the policy fetch: only an answer from a server that actually
+responded (a certificate or TLS failure, an HTTP status, a redirect) counts against the
+domain. A timeout or a refused connection could be this network's own filtering, so it is
+reported as unknown.
+
+DNS can't list a domain's DKIM selectors, so with the field empty it tries 26 common ones
+(Microsoft 365, Google, Fastmail, Proton, Zoho, Mailchimp/Mandrill and others). "No DKIM
+key at the probed selectors" means exactly that. For a definite answer, copy `s=` from a
+DKIM-Signature header of a mail the domain sent. Up to 30 selectors and 3 resolvers (IP,
+`IP:port` or `[IPv6]:port`) can be given.
+
+Engine vendored byte-identical at `python/email_domain_check.py` (Python stdlib only, with
+its own DNS client: EDNS0, TCP retry on truncation, CNAME following, IPv4 and IPv6
+resolvers). **Active tool**: every check is a DNS query to the resolver, plus one HTTPS
+GET per address family for the MTA-STS policy file. It sends nothing to the domain's mail
+servers and never changes anything. It does not check DANE/TLSA, BIMI or ARC. Self-test:
+`python3 python/selftest_email_domain_check.py` (fixture DNS and HTTPS servers on
+loopback, over IPv4 and IPv6); `tests/test_email_domain_check.py` runs it and drives
+Ragnar's adapter and endpoint against the same fixtures.
+
+- Endpoint: `POST /api/net/email-domain` (`{target, selectors, resolvers}`; `selectors` and
+  `resolvers` are optional lists or comma-separated strings). Returns `verdict`, `spf`,
+  `dmarc`, `dkim`, `mx`, `mta_sts` (with `inbound_tls`), `findings`, `finding_groups`,
+  `worst`, `notes`, `resolvers`, `queries` and the text `report`.
 
 ### DNS Doctor
 Resolves a hostname through **every system resolver plus public 1.1.1.1 /
@@ -782,7 +845,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v22). **84 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v24). **88 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -831,7 +894,8 @@ name-matched field) or `posture`:
     the breakout code points, the token's identifier letters and `dynamic_compile_target` (`.aspx`,
     `.asmx`, `.ashx`, `.asax`). The decoded target is logged to **256 bytes and no further** — past
     the traversal it is the injected VB source.
-  - `HTTP-024` — **IIS2Bleed** (`CVE-2026-145705`, CVSS 7.5, CWE-125; not on KEV; critical, because
+  - `HTTP-024` — **IIS2Bleed** (`CVE-2026-145705`, CVSS 7.5, CWE-125; **CISA KEV** since catalog
+    2026.12.16, which the engine's catalog predates, so the flag comes from Ragnar's snapshot; critical, because
     researchers chain the leaked `machineKey` to code execution): a `206` whose byte range **ends
     before it starts**, in its `Content-Range` header or in the part headers of a
     `multipart/byteranges` answer. RFC 9110 forbids it outright, so this is not an attempt — it is
@@ -876,6 +940,44 @@ name-matched field) or `posture`:
   keeps its own row, and the encoded spelling keeps a row per severity. Over h2c the request rule is
   the same, but the engine reads neither the Exchange response headers nor the error page there, so
   an h2c-only server gets Exchange context from its paths alone.
+- **Oracle XDB — Oracle24Shell** (*v23*; `HTTP-131` in tier E, `HTTP-132` in tier C;
+  `CVE-2026-127507`, CVSS 9.8, CWE-191, not on KEV as of catalog 2026.12.16). Oracle XML DB's HTTP
+  authentication parser (`qmhParseAuth`) runs before any credential is checked. For the `aws`
+  scheme it reads `aws "<user>":<credential>` and takes the user name's length from the two quote
+  positions without checking that a closing quote exists, so `aws ":…` makes the length −1, stored as
+  `0xffff`, and a NUL is written far past the buffer: remote code execution as the oracle account,
+  present since 9.2.0.1. Affected 19.3–19.32, 21.3–21.24 and 23.4.0–23.26.3; fixed in the December
+  2026 Critical Security Patch Update (19.33, 23.26.4, CPU465 for 21c, released 15 December).
+  - `HTTP-131` (**high**, shape) — an `aws` or Basic `Authorization` (or `Proxy-Authorization`)
+    header whose credential **starts with a quote and reaches the `:` before any closing quote**. The
+    scheme is matched case-insensitively and a Basic token is base64-decoded once first. A compliant
+    `aws` header carries both quotes, and ordinary AWS credentials (`AWS AKID:sig`, SigV4
+    `AWS4-HMAC-SHA256 Credential=…`) never start with a quote, so they never reach the test. The empty
+    user name (`":`) is the demonstrated trigger (`empty_quoted`); a user name with no closing quote
+    (`"A:…`) shares the missing-quote invariant and is reported as `unterminated_quoted`. Only the
+    shape and the colon offset are recorded, never the credential. The rule runs on every watched
+    port, which covers XDB's own plain-HTTP port (8080 by default), and over h2c.
+  - `HTTP-132` (**info**, posture, **no CVE claim**) — a TNS CONNECT on the Oracle listener whose
+    connect data asks for `PRESENTATION=HTTP` (exactly HTTP; HTTPS is the opaque path) and/or a
+    `SERVICE_NAME` or `SID` ending in `XDB`: the listener hands HTTP to XDB, the surface the CVE is
+    reached through. One finding per listener address and port, whichever client connects. It never
+    says vulnerable or not vulnerable; it asks you to check the patch level, or to set XDB's HTTP port
+    to 0 (`DBMS_XDB_CONFIG.SETHTTPPORT(0)`) if nothing uses it.
+  - **The listener leg (1521).** A flow whose first client bytes are a TNS CONNECT is framed as
+    TNS, whatever its port; an HTTP request on 1521 is still read as HTTP. On a TNS flow the engine
+    peels whole packets, takes the connect data from the CONNECT for `HTTP-132`, and rebuilds the
+    HTTP request carried in TNS DATA packets (payload at offset 10) for **`HTTP-131` only**: no other
+    HTTP rule runs on database traffic. Native Network Encryption or TLS makes the DATA payload
+    ciphertext, which leaves only the CONNECT readable. Two limits measured on this box: a client
+    whose connect descriptor is **longer than 230 bytes** sends it in a separate DATA packet after a
+    short CONNECT (python-oracledb 26.2 did so here with its default program, host and user fields:
+    a 284-byte descriptor), and the engine (v23, and still v24) reads the descriptor only from inside the
+    CONNECT, so neither `HTTP-132` nor the listener-leg `HTTP-131` fires on such a session; XDB's
+    plain-HTTP port is not affected. And the leg buffers an ordinary database session's client DATA
+    up to 1 MiB per flow while it looks for an HTTP header, which costs about 1 ms per packet on a
+    Pi 5 once full; on a segment with a busy database and no XDB over TNS, leave 1521 out of the port
+    list. The listener-version posture (`R3`, from the ACCEPT packet) is deferred upstream: the
+    server version only appears in a packet a live listener sends.
 - **Tier C — posture** (`HTTP-040..047`): HTTP Basic, form passwords, credential cookies, the
   **FS S3150-8T2F** username / password / `GSESSIONID` cookie (`CVE-2025-25613` — firmware version
   is not on the wire, so it says *verify this device*), userinfo / query-string credentials, TRACE,
@@ -1125,6 +1227,44 @@ name-matched field) or `posture`:
   (`CVE-2016-5385`): a `Proxy` request header, which no standard client sends and which becomes
   `HTTP_PROXY` under CGI / FastCGI. `drupal_safe_keys` mirrors a site's own
   `sanitize_input_safe_keys` setting (empty by default).
+- **Drupal JSON:API access bypass** (*v24*; `HTTP-133`, `HTTP-134`, Tier F; `CVE-2026-154269`,
+  SA-CORE-2026-020, published 16 December 2026). Drupal said in the advisory that it **is being
+  exploited**. Core's JSON:API module did not check access to restricted data: an anonymous caller
+  could filter or sort on fields it cannot read and infer their values (information disclosure; no
+  data change or code execution is claimed). Only sites with JSON:API installed are affected; fixed in
+  **12.0.1, 11.5.1, 11.4.15 and 10.6.24**, and the advisory's own stopgap is to uninstall the module.
+  Drupal scores on its own scale (**17/25, Critical**) and NVD had not scored it, so the engine records
+  no CVSS figure rather than inventing one; it is admitted on Drupal's Critical rating plus the stated
+  exploitation. Not on CISA KEV as of catalog 2026.12.16. Unlike the v14 tier, these two rules do not
+  wait for Drupal's own headers: the `/jsonapi` path plus the filter / sort grammar is already
+  Drupal-specific, so a decoupled frontend whose API calls are the only Drupal traffic on the tap is
+  covered.
+  - `HTTP-133` (**high**, shape; **critical** when the path reaches the user's `mail`, `pass` or
+    `init`) — a JSON:API filter or sort path that **goes on past `target_id` or
+    `target_revision_id`**, e.g. `filter[uid.target_id.entity.name]` or
+    `sort=uid.target_id.entity.mail`. 11.5.1 added a guard that a property which is not a reference
+    "must be the last part of the path" and answers such a path with a 400; before it, the entity query
+    followed a relationship after the column without the resolver's field-access checks. Those two are
+    columns on every entity-reference field, so a path past one has no legitimate form on any site.
+    Other scalar columns (`value`, `format`, `uri` …) are covered by the same fix but are **not
+    flagged**: telling a column from a relationship there needs the site's own field definitions.
+    Query keys are decoded the way PHP's `parse_str` does (`%5B`, `%2E`, `%5F` included), and where a
+    path lands follows Drupal's own expansion code, which the drop's cross-check runs: with a top-level
+    `value`, an explicit `path` wins over the filter id, so
+    `filter[uid.target_id.x][value]=v&filter[uid.target_id.x][path]=created` stays silent. Segment
+    match is exact (`target_idx` is untouched) and `uid.target_id` with the column last is legitimate.
+    The **filter value is never kept** — only the path, the column and what follows it. Read over
+    HTTP/1.1 and h2c, on any watched port, under core's default base path `/jsonapi` (case-sensitive,
+    as Symfony routes it). The critical form from a client is never rate-limited away by an earlier
+    high one, and keeps its own row.
+  - `HTTP-134` (**warn**, posture, **no CVE claim**) — a JSON:API response
+    (`application/vnd.api+json`) whose **top-level** `meta` carries `omitted`, the list of resources
+    withheld from the caller. The fixed releases emit it only when the `jsonapi.debug` parameter is
+    on, which core ships off with the comment "Do not enable on production sites". So the site either
+    runs JSON:API from before the fix or has debug on: check its version and turn debug off. One per
+    server; an `omitted` nested inside `data` or `included` is not the signal. HTTP/1.1 only (h2c DATA
+    frames reach no body reader here), and a JSON:API document over 1 MiB is not parsed, so this stays
+    silent rather than guessing.
 - **WordPress core tier** (*v16*; `HTTP-120..124`, five CVEs, four on CISA KEV). Armed by path and field
   grammar — each trigger is already WordPress-specific, so sites that strip `X-Generator` are covered;
   REST rules match both `/wp-json/<route>` and `?rest_route=/<route>`, and parameters are read in
@@ -1262,7 +1402,8 @@ port-scoped and admits IPv6 with a bare `ip6` term — `(tcp port 80 or …) or 
 `tcp port N` misses any IPv6 packet carrying an extension header; the port decision for IPv6 is made
 after dissection. Default ports: 80, 8080, 8000, 8888 (HTTP), 2375 / 4243 (Docker Engine API),
 2082 / 2083 / 2086 / 2087 / 2095 / 2096 (cPanel), 8040 (ScreenConnect), 5985 (WinRM), 50051 (gRPC),
-9339 / 6030 / 57400 (gNMI); the card takes a custom comma-separated list. The Docker, cPanel and
+9339 / 6030 / 57400 (gNMI), 1521 (the Oracle listener, from v23); the card takes a custom
+comma-separated list. The Docker, cPanel and
 ScreenConnect ports are Ragnar's addition (the engine's own default list leaves them out, while its
 cPanel and ScreenConnect rules use those ports as context): the engine recognises a daemon on any port, but the
 port decision is made for both address families before a flow reaches it, and the engine's own
@@ -1273,12 +1414,15 @@ standard ports.
 Docker host-escape / Leaky Vessels / AuthZ-bypass request, BuildKit entitlement bypass, Django4Shell,
 AI pentest-tool marker, Drupal, WordPress or vBulletin attack request, cPanel session injection or a
 control byte in a Basic credential, reopened Drupal installer, ScreenConnect SetupWizard bypass,
-NemesIIS or IIS path-equivalence request, a range response leaking memory (IIS2Bleed), Brotli or
-h2c / gRPC finding) ·
+NemesIIS or IIS path-equivalence request, a range response leaking memory (IIS2Bleed), an
+Oracle24Shell Authorization header, a Drupal JSON:API path past `target_id`, Brotli or h2c / gRPC
+finding) ·
 `credential-exposure` (high cleartext-credential findings) · `exposure` (a Docker Engine API
 answering over cleartext, or ConnectWise Automate agents talking to their server over HTTP, with no
-attack request seen) · `anomaly` (warn posture) · `observed`
-(info only — h2c in use, TRACE, bare LF) · `clean` · `no-traffic`. The same finding on the same
+attack request seen) · `anomaly` (warn posture, including a Drupal site listing the resources it
+withheld) · `observed`
+(info only — h2c in use, TRACE, bare LF, an Oracle listener handing HTTP to XDB) · `clean` ·
+`no-traffic`. The same finding on the same
 client → server pair is folded into one row with a count; a different severity, a different CVE
 list (IIS2Bleed over h2c versus HTTP/1.1), a ProxyLogon write stage, an Automate code download and
 an IIS path-equivalence request sent after the server showed its unpatched error page each keep
@@ -1349,7 +1493,25 @@ the page text never in the finding and a `200` with the same text not counted; o
 as NemesIIS and path equivalence, cross-linked; IPv6; h2c; a request after the unpatched page and
 the encoded spelling at both severities on their own rows), with pcap legs for the unpatched page
 then the literal shape over IPv4, the encoded shape on `/owa` over IPv6 behind a Hop-by-Hop header
-and the literal shape to a second IPv6 server.
+and the literal shape to a second IPv6 server. v23 adds Oracle XDB cases (the empty quoted user name
+in an `aws` header, the Basic form, the unterminated form, an upper-case scheme and
+`Proxy-Authorization`, the credential never in the finding; a compliant `aws` header, S3 and SigV4
+credentials, ordinary Basic, a Bearer token and `aws ""` silent; IPv6; h2c; a CONNECT asking for XDB
+over HTTP, by SID and with spaced lower-case keys; an ordinary CONNECT and `PRESENTATION=HTTPS`
+silent; the shape inside TNS DATA after a CONNECT, with a Shellshock header there not re-read; one
+`HTTP-132` per listener; 1521 in the default ports), with pcap legs for a CONNECT and the shape inside
+TNS on 1521 plus an ordinary CONNECT to the same listener over IPv4, and the Basic form on XDB's port
+8080 and an XDB SID CONNECT over IPv6 behind a Hop-by-Hop header. v24 adds Drupal JSON:API cases (a
+filter past `target_id`, the filter value never in the finding; a sort reaching `mail`, a condition
+path reaching `pass` and a sort past `target_revision_id`; percent-encoded brackets and underscore;
+the column last, `target_idx`, a plain relationship, another column, an explicit `path` that wins, a
+path outside `/jsonapi` and an upper-case base silent; IPv6; h2c; a critical request after a high one
+from the same client on its own row while a second high one is rate-limited; `meta.omitted` in a
+JSON:API response, with a charset parameter too, the omitted entries never in the finding; a nested
+`omitted`, plain `application/json` and an ordinary `meta` silent; one `HTTP-134` per server), with
+pcap legs for a sort reaching `mail` and, from a second client, a filter past `target_revision_id`
+over IPv4, and a filter past `target_id` answered with `meta.omitted` plus an ordinary JSON:API
+request over IPv6 behind a Hop-by-Hop header on 8080.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1372,7 +1534,14 @@ and the literal shape to a second IPv6 server.
   over h2c), `range_defect_http1` (the same broken range over HTTP/1.1, no CVE),
   `path_equivalence` (HTTP-025 and HTTP-026 findings), `patheq_exchange` (those that reached an
   Exchange server) and `patheq_unpatched_tell` (those sent after the server showed its unpatched
-  error page)
+  error page), and `oracle_xdb` — `auth_underflow` (HTTP-131 findings) split into `empty_quoted` /
+  `unterminated_quoted`, `over_tns` (those carried inside TNS on the listener), `tns_flows` (flows
+  framed as Oracle TNS) and `exposed_listener_count` / `exposed_listeners` (each listener a CONNECT
+  asked for XDB over HTTP, with the service name or SID, capped at 64 characters, and whether
+  `PRESENTATION=HTTP` was named), and `drupal_jsonapi` — `column_traversal` (HTTP-133 findings),
+  `sensitive_leaf` (those reaching `mail` / `pass` / `init`), `filter` / `sort` (by carrier),
+  `over_h2c`, and `omitted_meta_server_count` / `omitted_meta_servers` (each server that answered with
+  `meta.omitted`)
 
 ### RMM Watch
 A **passive** detector for remote-access and RMM tools that nobody sanctioned —

@@ -2604,7 +2604,7 @@ function wifiSdrCheck() {
             ? `<div class="mt-2 text-xs" style="color:#9ca3af">HackRF (Wi-Fi bands): ${hk.detect.available ? '<span style="color:#34d399">detected</span>' : escapeHtml(String(hk.detect.error || 'not detected'))}</div>`
             : '';
         const espline = esp && esp.detect
-            ? `<div class="mt-2 text-xs" style="color:#9ca3af">ESP-SDR (2.4 GHz): ${esp.detect.available
+            ? `<div class="mt-2 text-xs" style="color:#9ca3af">ESP-SDR (${(esp.detect.bands || []).includes('5.2') ? '2.4 + 5–6 GHz' : '2.4 GHz'}): ${esp.detect.available
                 ? '<span style="color:#34d399">detected' + (esp.detect.model_name ? ' (' + escapeHtml(String(esp.detect.model_name)) + ')' : '') + '</span>'
                 : escapeHtml(String(esp.detect.error || 'not detected'))}</div>`
             : '';
@@ -6545,7 +6545,7 @@ function _rdapRow(label, value, opts) {
     const v = Array.isArray(value) ? value.join(', ') : String(value);
     const o = opts || {};
     const vcls = (o.mono ? 'font-mono ' : '') + (o.strong ? 'text-gray-100 ' : 'text-gray-300 ') + 'break-words text-right';
-    return `<div class="flex justify-between gap-3 py-1 border-t border-slate-800/70">
+    return `<div class="flex justify-between gap-3 py-1 border-t border-slate-800/60">
         <span class="text-xs uppercase tracking-wide text-gray-500 shrink-0">${escapeHtml(label)}</span>
         <span class="${vcls}">${o.html ? v : escapeHtml(v)}</span></div>`;
 }
@@ -6651,6 +6651,141 @@ async function runRdap() {
         if (d.report) {
             h += `<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-300">Full report${d.whois_text ? ' + raw WHOIS' : ''}</summary>
                 <pre class="mt-2 text-xs font-mono bg-slate-900/70 rounded p-3 overflow-x-auto whitespace-pre-wrap max-h-96">${escapeHtml(d.report)}${d.whois_text ? '\n\n-- raw WHOIS --\n' + escapeHtml(d.whois_text) : ''}</pre></details>`;
+        }
+        out.innerHTML = h;
+    } catch (e) {
+        out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
+    } finally {
+        _ndBusy(btn, false);
+    }
+}
+
+// ---- Email Domain Check (SPF / DKIM / DMARC / MTA-STS / TLS-RPT) ----
+// The verdict is DMARC's answer to "can someone send mail as this domain?";
+// the second pill is MTA-STS's answer to "is mail to it protected in transit?".
+const _EDC_VERDICT_STYLE = {
+    'enforced':     ['bg-green-950/40 border-green-900 text-green-400', 'Spoofing blocked (DMARC enforced)'],
+    'partial':      ['bg-amber-950/50 border-amber-800 text-amber-300', 'DMARC enforced for part of the mail'],
+    'monitor-only': ['bg-amber-950/50 border-amber-800 text-amber-300', 'DMARC only monitors: spoofed mail is delivered'],
+    'unprotected':  ['bg-red-950/60 border-red-800 text-red-300', 'No valid DMARC: the domain can be spoofed'],
+    'unknown':      ['bg-slate-800 border-slate-700 text-slate-300', 'DMARC lookup failed'],
+    'nxdomain':     ['bg-slate-800 border-slate-700 text-slate-300', 'This resolver says the domain does not exist'],
+};
+const _EDC_TLS_STYLE = {
+    'enforced': ['bg-green-950/40 border-green-900 text-green-400', 'Inbound TLS enforced (MTA-STS)'],
+    'testing':  ['bg-amber-950/50 border-amber-800 text-amber-300', 'MTA-STS in testing mode'],
+    'none':     ['bg-slate-800 border-slate-700 text-slate-300', 'No MTA-STS: inbound TLS can be stripped'],
+    'broken':   ['bg-red-950/60 border-red-800 text-red-300', 'MTA-STS published but senders can’t use it'],
+    'unknown':  ['bg-slate-800 border-slate-700 text-slate-300', 'MTA-STS check failed from here'],
+    'n/a':      ['bg-slate-800 border-slate-700 text-slate-300', 'Takes no mail (null MX)'],
+};
+const _EDC_SEV_STYLE = {
+    error:  ['bg-slate-800 border-slate-600 text-slate-200', 'Lookup'],
+    high:   ['bg-red-950/60 border-red-800 text-red-300', 'High'],
+    medium: ['bg-amber-950/50 border-amber-800 text-amber-300', 'Medium'],
+    low:    ['bg-sky-950/50 border-sky-800 text-sky-300', 'Low'],
+    info:   ['bg-slate-800 border-slate-700 text-slate-400', 'Info'],
+};
+function _edcRecord(rec) {
+    if (!rec) return '(none)';
+    return Array.isArray(rec) ? rec.join('  |  ') : String(rec);
+}
+// One labelled row: the label sits above the value on a phone and beside it from sm up.
+// `record` is shown in mono (DNS text as published); `summary` is a plain-language line under it.
+function _edcRow(label, record, summary) {
+    if ((record === null || record === undefined || record === '') && !summary) return '';
+    return `<div class="flex flex-col sm:flex-row sm:gap-3 py-1 border-t border-slate-800/60">
+        <span class="text-xs uppercase tracking-wide text-gray-500 shrink-0 sm:w-24">${escapeHtml(label)}</span>
+        <div class="min-w-0 break-words">${record !== null && record !== undefined && record !== ''
+            ? `<div class="font-mono text-xs text-gray-200 break-all">${escapeHtml(record)}</div>` : ''}${summary
+            ? `<div class="text-xs text-gray-400 mt-0.5">${escapeHtml(summary)}</div>` : ''}</div></div>`;
+}
+function _edcResultHtml(d) {
+    let h = '';
+    const s = d.spf || {};
+    h += _edcRow('SPF', _edcRecord(s.record), typeof s.record === 'string'
+        ? `${s.lookups}/10 DNS lookups · ${s.ip4} IPv4 and ${s.ip6} IPv6 ranges · ends ${s.all || 'with no all'}` : '');
+    const m = d.dmarc || {};
+    h += _edcRow('DMARC', _edcRecord(m.record), m.found_at
+        ? `policy ${m.policy} on ${m.pct}% of mail · subdomains ${m.subdomain_policy}`
+          + (m.found_at !== d.domain ? ` · inherited from ${m.found_at}` : '') : '');
+    const dk = d.dkim || [];
+    const keys = dk.map(k => k.selector + ': ' + (k.revoked ? 'revoked' : (k.type || 'rsa') + (k.bits ? ' ' + k.bits + '-bit' : '')));
+    let dkimText = keys.join(', ');
+    if (!dk.length) dkimText = `No key at the ${d.selectors_probed || 0} selector${d.selectors_probed === 1 ? '' : 's'} tried`;
+    else if (dk.length > 3 && dk.every(k => k.revoked))
+        dkimText = `All ${dk.length} selectors tried return a revoked key (empty p=). That usually means one catch-all record that revokes every selector`;
+    h += _edcRow('DKIM', '', dkimText);
+    const mx = d.mx || {};
+    if (mx.null_mx) {
+        h += _edcRow('MX', '', 'Null MX: the domain takes no mail');
+    } else if (Array.isArray(mx.hosts)) {
+        h += _edcRow('MX', '', mx.hosts.length ? mx.hosts.map(x => `${x.pref} ${x.host} (${
+            (x.families || []).map(f => f.replace('IP', '')).join('/') || 'no address'})`).join(', ') : 'No MX record: mail goes to the domain itself');
+    }
+    const t = d.mta_sts;
+    if (t && t.inbound_tls !== 'n/a') {
+        h += _edcRow('MTA-STS', _edcRecord(t.record), t.mode
+            ? `mode ${t.mode} · max_age ${t.max_age} s · mx ${(t.mx_patterns || []).join(', ') || '-'}` : '');
+        h += _edcRow('TLS-RPT', _edcRecord(t.tlsrpt), '');
+    }
+    h += _edcRow('Resolver', '', (d.resolvers || []).join(', ') + (d.queries ? ` · ${d.queries} queries` : ''));
+    return h;
+}
+function _edcFindingsHtml(groups) {
+    if (!groups || !groups.length) return '<p class="text-sm text-green-400 mt-2">No findings.</p>';
+    let h = '<div class="mt-2 space-y-1">';
+    groups.forEach(g => {
+        const [cls, label] = _EDC_SEV_STYLE[g.severity] || _EDC_SEV_STYLE.info;
+        const det = g.details || [];
+        let detail = '';
+        if (det.length === 1) detail = escapeHtml(det[0]);
+        else if (det.length > 1) detail = escapeHtml(det.slice(0, 3).join(' · ')) + (det.length > 3 ? ` · and ${det.length - 3} more` : '');
+        h += `<div class="flex items-start gap-2 py-1 border-t border-slate-800/60">
+            <span class="px-2 py-0.5 rounded border text-xs shrink-0 ${cls}">${label}</span>
+            <div class="min-w-0">
+                <div class="text-gray-200">${escapeHtml(g.title)}${g.count > 1 ? ` <span class="text-xs text-gray-500">×${g.count}</span>` : ''}</div>
+                <div class="text-xs text-gray-500"><span class="font-mono">${escapeHtml(g.code)}</span> · ${escapeHtml(g.area)}${detail ? ' · <span class="break-words">' + detail + '</span>' : ''}</div>
+            </div></div>`;
+    });
+    return h + '</div>';
+}
+async function runEmailDomainCheck() {
+    const input = document.getElementById('email-domain-target');
+    const out = document.getElementById('email-domain-results');
+    if (!input || !out) return;
+    const target = (input.value || '').trim();
+    if (!target) { input.focus(); return; }
+    const sel = ((document.getElementById('email-domain-selectors') || {}).value || '').trim();
+    const rsv = ((document.getElementById('email-domain-resolver') || {}).value || '').trim();
+    const body = { target };
+    if (sel) body.selectors = sel;
+    if (rsv) body.resolvers = rsv;
+    const btn = (typeof event !== 'undefined' && event && event.target) ? event.target : null;
+    _ndBusy(btn, true, 'Checking');
+    out.classList.remove('hidden');
+    out.innerHTML = '<p class="text-sm text-gray-400">Reading the mail records of ' + escapeHtml(target) + '…</p>';
+    try {
+        const d = await postAPI('/api/net/email-domain', body);
+        if (!d || d.success === false) {
+            out.innerHTML = '<p class="text-sm text-red-400">Error: ' + escapeHtml((d && d.error) || 'failed') + '</p>';
+            return;
+        }
+        const [vcls, vlabel] = _EDC_VERDICT_STYLE[d.verdict] || ['bg-slate-800 border-slate-700 text-slate-300', d.verdict || 'unknown'];
+        const tls = d.mta_sts && d.mta_sts.inbound_tls;
+        const [tcls, tlabel] = tls ? (_EDC_TLS_STYLE[tls] || ['bg-slate-800 border-slate-700 text-slate-300', tls]) : [null, null];
+        let h = `<div class="flex flex-wrap items-center gap-2 mb-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold ${vcls}">${escapeHtml(vlabel)}</span>
+            ${tlabel ? `<span class="px-2 py-0.5 rounded border text-xs ${tcls}">${escapeHtml(tlabel)}</span>` : ''}
+            <span class="text-xs text-gray-500 font-mono break-all">${escapeHtml(d.domain || target)}</span>
+        </div>`;
+        if (d.verdict !== 'nxdomain')
+            h += '<div class="rounded-lg bg-slate-900/60 border border-slate-800 px-3 py-1">' + _edcResultHtml(d) + '</div>';
+        h += _edcFindingsHtml(d.finding_groups);
+        (d.notes || []).forEach(n => { h += '<p class="text-xs text-gray-500 mt-1">note: ' + escapeHtml(n) + '</p>'; });
+        if (d.report) {
+            h += `<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer hover:text-gray-300">Full report</summary>
+                <pre class="mt-2 text-xs font-mono bg-slate-900/70 rounded p-3 overflow-x-auto whitespace-pre-wrap max-h-96">${escapeHtml(d.report)}</pre></details>`;
         }
         out.innerHTML = h;
     } catch (e) {
@@ -12699,11 +12834,11 @@ async function runSsdpWatch() {
 const _HTTP_VERDICT_STYLE = {
     'no-traffic':          ['bg-slate-800 border-slate-700 text-slate-300', '— No cleartext HTTP / h2c / gRPC on the watched ports during this window'],
     clean:                 ['bg-green-950/40 border-green-900 text-green-400', '✓ Cleartext HTTP healthy — consistent framing, no HTTP.sys exploit shape, credentials or h2c/gRPC abuse'],
-    observed:              ['bg-sky-950/40 border-sky-900 text-sky-300', 'ℹ Informational — h2c in use, a TRACE request or bare-LF line endings'],
-    anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI or trailers toward http.sys'],
+    observed:              ['bg-sky-950/40 border-sky-900 text-sky-300', 'ℹ Informational — h2c in use, a TRACE request, bare-LF line endings or an Oracle listener handing HTTP to XML DB'],
+    anomaly:               ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ HTTP posture issue — CL+TE in one message, obs-fold, Host conflict, slow-read, h2c on gNMI, trailers toward http.sys or a Drupal site listing the resources it withheld'],
     'credential-exposure': ['bg-red-950/60 border-red-800 text-red-300', '🛑 Credentials in the clear — Basic / form / cookie / URL / gRPC metadata secrets on cleartext HTTP (values redacted)'],
     exposure:              ['bg-red-950/60 border-red-800 text-red-300', '🛑 Management service exposed in cleartext — a Docker Engine API answering over HTTP (unauthenticated root on that host) or ConnectWise Automate agents talking to their server over HTTP'],
-    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, cPanel session injection, ScreenConnect SetupWizard bypass, IIS NemesIIS, IIS path equivalence, Shellshock…), an IIS server leaking memory in a range response (IIS2Bleed), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
+    attack:                ['bg-red-950/60 border-red-800 text-red-300', '🛑 HTTP attack shape — request smuggling / desync, HTTP.sys exploit, attack-shaped request (Log4Shell, Struts, Exchange, SharePoint, SOAP, Docker host escape / AuthZ bypass, BuildKit entitlement bypass, Django4Shell, Drupalgeddon / Drupal installer reopen, WordPress, vBulletin, cPanel session injection, ScreenConnect SetupWizard bypass, IIS NemesIIS, IIS path equivalence, Oracle24Shell, Drupal JSON:API access bypass, Shellshock…), an IIS server leaking memory in a range response (IIS2Bleed), an AI pentest tool or implant on the wire, or h2c/gRPC abuse'],
     unknown:               ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _HTTP_SEV_COLOR = { critical: 'text-red-400', high: 'text-red-300', warn: 'text-amber-300', info: 'text-sky-300' };
@@ -12736,7 +12871,7 @@ function _httpEvidence(ev) {
     // Evidence is already redacted server-side (8-hex SHA-256 tags for secrets).
     if (!ev || typeof ev !== 'object') return '';
     return Object.entries(ev).filter(([k]) => !_HTTP_EV_SKIP.has(k)).slice(0, 6).map(([k, v]) => {
-        const val = (v && typeof v === 'object') ? JSON.stringify(v) : ((k === 'decoded_target' || k === 'raw_target') ? _httpTargetText(v) : String(v));
+        const val = (v && typeof v === 'object') ? JSON.stringify(v) : ((k === 'decoded_target' || k === 'raw_target' || k === 'path' || k === 'continues_with') ? _httpTargetText(v) : String(v));
         return `<span class="text-gray-500">${escapeHtml(k)}:</span> ${escapeHtml(val.length > 80 ? val.slice(0, 80) + '…' : val)}`;
     }).join(' · ');
 }
@@ -12767,7 +12902,7 @@ async function runHttpWatch() {
         const [cls, label] = _HTTP_VERDICT_STYLE[d.verdict] || _HTTP_VERDICT_STYLE.unknown;
         const s = d.by_severity || {};
         let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
-        html += `<p class="text-xs text-gray-500 mb-2 break-words">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · ports ${escapeHtml((d.ports || []).join(','))} · ${d.flows || 0} flow(s) · ${d.http1_messages || 0} HTTP/1 msg(s) · ${d.h2_frames || 0} h2 frame(s) · IPv4 ${d.ipv4 || 0} / IPv6 ${d.ipv6 || 0} seg(s) · ${s.critical || 0} critical, ${s.high || 0} high, ${s.warn || 0} warn, ${s.info || 0} info${d.kev_findings ? ` · <span class="text-red-300">${d.kev_findings} on CISA KEV</span>` : ''}</p>`;
+        html += `<p class="text-xs text-gray-500 mb-2 break-words">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · ports ${escapeHtml((d.ports || []).join(','))} · ${d.flows || 0} flow(s) · ${d.http1_messages || 0} HTTP/1 msg(s) · ${d.h2_frames || 0} h2 frame(s) · IPv4 ${d.ipv4 || 0} / IPv6 ${d.ipv6 || 0} seg(s)${(d.oracle_xdb || {}).tns_flows ? ` · ${d.oracle_xdb.tns_flows} Oracle TNS flow(s)` : ''} · ${s.critical || 0} critical, ${s.high || 0} high, ${s.warn || 0} warn, ${s.info || 0} info${d.kev_findings ? ` · <span class="text-red-300">${d.kev_findings} on CISA KEV</span>` : ''}</p>`;
         if (d.brotli) {
             html += d.brotli.armed
                 ? `<p class="text-xs text-gray-500 mb-2 break-words">Brotli check (HTTP-090) armed: host decoder ${escapeHtml(d.brotli.decoder || '')} ${escapeHtml(d.brotli.version || '')} is patched for CVE-2026-111497.</p>`
@@ -12810,10 +12945,25 @@ async function runHttpWatch() {
             html += `<p class="text-xs text-amber-300 mb-2 break-words">IIS: ${iis.traversal} NemesIIS traversal probe(s), a cookieless session token followed by a dots-only path segment, with no breakout character yet. No ordinary client sends this; install the .NET Framework update from 8 December 2026 on the IIS servers named below.</p>`;
         }
         if (iis.range_leak) {
-            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.range_leak} HTTP/2 range response(s) ended before they started, so the server sent memory from past the file (IIS2Bleed, CVE-2026-145705). That memory can hold the site's machineKey: install the Windows update from 8 December 2026 or later (it fixes HTTP.sys; the .NET update does not), then change the machineKey.</p>`;
+            html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.range_leak} HTTP/2 range response(s) ended before they started, so the server sent memory from past the file (IIS2Bleed, CVE-2026-145705, on CISA's exploited list). That memory can hold the site's machineKey: install the Windows update from 8 December 2026 or later (it fixes HTTP.sys; the .NET update does not), then change the machineKey.</p>`;
         }
         if (iis.path_equivalence) {
             html += `<p class="text-xs text-red-300 mb-2 break-words">IIS: ${iis.path_equivalence} path-equivalence request(s) (CVE-2026-105519, on CISA's exploited list): a cookieless token and a ".." right before the "?", which walks a request past ASP.NET's access rules and returns a page's source.${iis.patheq_exchange ? ` ${iis.patheq_exchange} reached an Exchange server, where this form can crash the OWA or ECP worker.` : ''}${iis.patheq_unpatched_tell ? ` ${iis.patheq_unpatched_tell} went to a server that had already answered with the error page of an unpatched IIS.` : ''} Install the out-of-band Windows update from 10 December 2026 (Server 2022 build 20348.6019, Server 2025 26100.34034) or later; the 8 December updates do not fix it.</p>`;
+        }
+        const ox = d.oracle_xdb || {};
+        if (ox.auth_underflow) {
+            html += `<p class="text-xs text-red-300 mb-2 break-words">Oracle XDB: ${ox.auth_underflow} request(s) carried the Oracle24Shell shape (CVE-2026-127507): an aws or Basic Authorization header whose quoted user name has no closing quote before the ":". Oracle XML DB reads that header before it checks any password, and on an unpatched database the shape overruns memory and can run code as the oracle account.${ox.over_tns ? ` ${ox.over_tns} came inside TNS on the database listener.` : ''} Install the December 2026 Critical Security Patch Update (19.33, 23.26.4, or CPU465 for 21c) on the databases named below.</p>`;
+        }
+        if (ox.exposed_listener_count) {
+            const xl = (ox.exposed_listeners || []).map(x => { const tags = [x.service ? escapeHtml(x.service) : '', x.presentation_http ? 'PRESENTATION=HTTP' : ''].filter(Boolean).join(', '); return escapeHtml(x.server || '') + (tags ? ' (' + tags + ')' : ''); }).join(', ');
+            html += `<p class="text-xs text-sky-300 mb-2 break-words">Oracle listener: ${ox.exposed_listener_count} listener(s) hand HTTP to XML DB (XDB) — ${xl}${ox.exposed_listener_count > (ox.exposed_listeners || []).length ? ' …' : ''}. XDB over HTTP is the way Oracle24Shell (CVE-2026-127507) is reached: check each database has the December 2026 patch, and if nothing uses XDB over HTTP, its HTTP port can be set to 0.</p>`;
+        }
+        const dj = d.drupal_jsonapi || {};
+        if (dj.column_traversal) {
+            html += `<p class="text-xs text-red-300 mb-2 break-words">Drupal JSON:API: ${dj.column_traversal} request(s) sent a filter or sort path that goes on past target_id or target_revision_id (CVE-2026-154269, SA-CORE-2026-020, which Drupal says is being exploited). An unpatched site follows the path without its field-access checks, so an anonymous caller can filter or sort on fields it cannot read and work out their values.${dj.sensitive_leaf ? ` ${dj.sensitive_leaf} reached a user's mail, password hash or first email (critical).` : ''}${dj.over_h2c ? ` ${dj.over_h2c} came over h2c.` : ''} Update Drupal core to 12.0.1, 11.5.1, 11.4.15 or 10.6.24, or uninstall the JSON:API module if nothing uses it.</p>`;
+        }
+        if (dj.omitted_meta_server_count) {
+            html += `<p class="text-xs text-amber-300 mb-2 break-words">Drupal JSON:API: ${dj.omitted_meta_server_count} server(s) answered with a list of the resources they withheld from the caller (meta.omitted) — ${(dj.omitted_meta_servers || []).map(x => escapeHtml(x)).join(', ')}${dj.omitted_meta_server_count > (dj.omitted_meta_servers || []).length ? ' …' : ''}. Patched core sends that list only with jsonapi.debug on, so each one runs JSON:API from before the December 2026 fix or has debug on: check its version and turn jsonapi.debug off.</p>`;
         }
         if (iis.range_defect_http1) {
             html += `<p class="text-xs text-gray-500 mb-2 break-words">${iis.range_defect_http1} HTTP/1.1 range response(s) ended before they started. HTTP/1.1 is not IIS2Bleed's path, so no CVE is named, but the server sent a range it should never send.</p>`;
@@ -12857,6 +13007,10 @@ async function runHttpWatch() {
                     : '<div class="text-[11px] text-amber-300 mt-0.5 break-words">Traversal stage: a cookieless token and a dots-only segment, no breakout character yet</div>';
                 if (f.code === 'HTTP-023' && fe.also_iis_patheq) rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">The same request is also IIS path equivalence (CVE-2026-105519): it needs the separate Windows update from 10 December 2026</div>';
                 if (f.code === 'HTTP-025' || f.code === 'HTTP-026') rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">' + (f.code === 'HTTP-025' ? 'IIS path equivalence: a cookieless token and a ".." right before the "?"' : 'IIS path equivalence after one percent-decode') + (fe.exchange_worker_crash_risk ? '; on an Exchange server (' + (fe.exchange_context === 'response_header' ? 'known from its Exchange response headers' : 'known from its Exchange paths') + '), where it can crash the OWA or ECP worker' : '') + (fe.stale_path_error ? '; this server already answered with the error page of an unpatched IIS' : '') + (fe.prior_login_redirect ? '; this client was sent to a login for the same file just before' : '') + (fe.also_nemesiis ? '; also NemesIIS, which needs the separate .NET Framework update' : '') + '</div>';
+                if (f.code === 'HTTP-131') rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">Oracle24Shell shape: ' + (fe.quoted_username_shape === 'empty_quoted' ? 'an empty quoted user name' : 'a quoted user name with no closing quote') + ' in the ' + escapeHtml(fe.scheme || 'aws') + ' Authorization header' + (fe.transport === 'tns-xdb' ? ', carried inside TNS to the database listener' : '') + '. The header\'s value is never kept.</div>';
+                if (f.code === 'HTTP-132') rowNote += '<div class="text-[11px] text-sky-300 mt-0.5 break-words">This listener hands HTTP to Oracle XML DB (XDB)' + (fe.presentation === 'HTTP' ? ': the CONNECT asks for PRESENTATION=HTTP' : '') + '. Posture only, no CVE claim: check the database has the December 2026 patch.</div>';
+                if (f.code === 'HTTP-133') rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">Drupal JSON:API: a ' + escapeHtml(fe.carrier || 'filter') + ' path goes on past the ' + escapeHtml(fe.column || 'target_id') + ' column' + (fe.sensitive_leaf ? ' to the user\'s ' + escapeHtml(fe.sensitive_leaf) + ' field' : '') + (fe.transport === 'h2c' ? ', over h2c' : '') + '. A patched site answers it with a 400. The filter value is never kept.</div>';
+                if (f.code === 'HTTP-134') rowNote += '<div class="text-[11px] text-amber-300 mt-0.5 break-words">This Drupal site listed the resources it withheld (meta.omitted): JSON:API from before the December 2026 fix, or jsonapi.debug on. Posture only, no CVE claim.</div>';
                 if (f.code === 'HTTP-024') rowNote += (f.cves || []).length
                     ? '<div class="text-[11px] text-red-300 mt-0.5 break-words">The server sent memory from past the file over HTTP/2' + (fe.part_past_eof ? '; the range runs past the end of the file' : '') + (fe.shortname_probe_recent ? '; this client asked for an 8.3 short name in the 10 minutes before' : '') + '</div>'
                     : '<div class="text-[11px] text-gray-400 mt-0.5 break-words">Over HTTP/1.1, which is not IIS2Bleed\'s path: a broken range, no CVE named</div>';

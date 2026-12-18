@@ -144,7 +144,7 @@ def parse_rdap(obj):
     m = re.search(r'whois\.([a-z]+)\.net', str(p43))
     if m:
         out['registry'] = m.group(1).upper()
-        emails = []
+    emails = []
     addresses = []
     _walk_entities(obj.get('entities'), 'abuse', emails)
 
@@ -440,7 +440,7 @@ def report(rec):
     if rec['scope'] != 'public':
         lines.append('  %s' % rec.get('attribution_note'))
         return '\n'.join(lines)
-        lines.append('  Network : %s  %s' % (rec.get('prefix') or '?',
+    lines.append('  Network : %s  %s' % (rec.get('prefix') or '?',
                                          rec.get('network_name') or ''))
     if rec.get('allocated'):
         lines.append('  Allocated: %s' % rec['allocated'])
@@ -567,7 +567,7 @@ def _self_test():
 
     # --- confidence + report --------------------------------------------
     full = {'asn': 1, 'as_org': 'x', 'country': 'SE', 'prefix': '1.0.0.0/8',
-            'abuse_email': 'a@b.c'}
+            'abuse_email': 'a@b.c', 'allocated': '2010-07-14'}
     ck('full record is 100% ownership confidence', _confidence(full) == 100)
     ck('empty record is 0%', _confidence({}) == 0)
     txt = report(dict(lookup('10.0.0.1', allow_network=False, use_cache=False)))

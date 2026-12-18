@@ -347,6 +347,133 @@ def do_ip_intel(target, offline=False):
     return rec
 
 
+# --------------------------------------------------------------------------
+# Email Domain Check: can mail from this domain be spoofed, and is mail to it
+# protected in transit? Reads SPF (RFC 7208), DMARC (RFC 7489, with the
+# parent-domain walk), DKIM keys at known selectors (RFC 6376 / 8301 / 8463),
+# MTA-STS (RFC 8461) and TLS-RPT (RFC 8460), and resolves every MX host to
+# catch a dangling MX. Engine vendored byte-identical at
+# python/email_domain_check.py (stdlib only, hand-written DNS client). Active
+# tool: DNS queries to the recursive resolver(s), plus one HTTPS GET per address
+# family for the MTA-STS policy file. Nothing is sent to the domain's mail
+# servers. No CVEs: it reports configuration, not vulnerabilities.
+_EDC_MAX_SELECTORS = 30
+_EDC_MAX_RESOLVERS = 3
+_EDC_SELECTOR_RE = re.compile(r'^[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9_])?$')
+_EDC_SEV_ORDER = {'error': 0, 'high': 1, 'medium': 2, 'low': 3, 'info': 4}
+
+
+def _edc_import():
+    """Import the vendored email_domain_check engine (python/ on sys.path)."""
+    if _RDAP_PY_DIR not in sys.path:
+        sys.path.insert(0, _RDAP_PY_DIR)
+    import email_domain_check
+    return email_domain_check
+
+
+def _edc_list(value):
+    """Selectors / resolvers arrive as a list or as one comma/space separated string."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = re.split(r'[\s,]+', value)
+    if not isinstance(value, (list, tuple)):
+        raise ValueError('expected a list')
+    out = []
+    for v in value:
+        v = str(v).strip()
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def _edc_groups(findings):
+    """One row per finding code, worst first. A domain that publishes a wildcard
+    revoked key (example.com does) returns the same EDC-044 for every probed
+    selector; the card shows that once, with the count and the details."""
+    groups = {}
+    for f in findings:
+        g = groups.get(f['code'])
+        if g is None:
+            g = groups[f['code']] = {'code': f['code'], 'severity': f['severity'],
+                                     'area': f['area'], 'title': f['title'],
+                                     'count': 0, 'details': []}
+        g['count'] += 1
+        if f.get('detail'):
+            # The engine points CLI users at rdap_lookup; in Ragnar that is the RDAP card.
+            g['details'].append(f['detail'].replace('rdap_lookup', 'the RDAP card'))
+    return sorted(groups.values(),
+                  key=lambda g: (_EDC_SEV_ORDER.get(g['severity'], 9), g['code']))
+
+
+def do_email_domain_check(target, selectors=None, resolvers=None, timeout=3.0,
+                          _sts_opts=None):
+    """SPF / DKIM / DMARC / MTA-STS / TLS-RPT posture of an email domain, plus
+    dangling MX hosts. `target` is a domain, an email address or a mailto: URI.
+    `selectors` replaces the engine's 26 common DKIM selectors; `resolvers`
+    (IP, IP:port or [IPv6]:port) replaces /etc/resolv.conf. Returns the engine's
+    result (verdict, spf, dmarc, dkim, mx, mta_sts, findings, notes) plus
+    `finding_groups`, `worst`, `resolvers`, `queries` and the text `report`.
+    `_sts_opts` is for the self-test only (fixture HTTPS port and CA)."""
+    target = str(target if target is not None else '').strip()
+    if not target:
+        return {'success': False, 'error': 'no domain or email address'}
+    if len(target) > 320 or target.startswith('-'):
+        return {'success': False, 'error': 'not a domain or email address'}
+    try:
+        edc = _edc_import()
+    except Exception as exc:
+        return {'success': False, 'error': 'email domain check engine unavailable: %s' % exc}
+    try:
+        edc.normalize_target(target)          # the engine normalizes again in lookup()
+    except ValueError as exc:
+        return {'success': False, 'error': str(exc)}
+    try:
+        sels = _edc_list(selectors)
+        res_in = _edc_list(resolvers)
+    except ValueError:
+        return {'success': False, 'error': 'selectors and resolvers must be a list'}
+    bad = [s for s in sels if not _EDC_SELECTOR_RE.match(s)]
+    if bad:
+        return {'success': False, 'error': 'not a DKIM selector: %s' % bad[0]}
+    if len(sels) > _EDC_MAX_SELECTORS:
+        return {'success': False, 'error': 'at most %d DKIM selectors' % _EDC_MAX_SELECTORS}
+    if len(res_in) > _EDC_MAX_RESOLVERS:
+        return {'success': False, 'error': 'at most %d resolvers' % _EDC_MAX_RESOLVERS}
+    try:
+        servers = [edc.parse_server(r) for r in res_in]
+    except ValueError:
+        return {'success': False, 'error': 'not a resolver address (IP, IP:port or [IPv6]:port)'}
+    if not servers:
+        servers = edc.system_resolvers()
+    if not servers:
+        return {'success': False, 'error': 'no resolver in /etc/resolv.conf; give one'}
+    try:
+        timeout = max(1.0, min(10.0, float(timeout)))
+    except (TypeError, ValueError):
+        timeout = 3.0
+    res = edc.Resolver(servers, timeout)
+    sts = {'timeout': timeout}
+    sts.update(_sts_opts or {})
+    try:
+        rec = edc.lookup(res, target, sels or list(edc.DEFAULT_SELECTORS), sts)
+        rec['report'] = edc.render(rec)
+    except ValueError as exc:
+        return {'success': False, 'error': str(exc)}
+    except Exception as exc:
+        return {'success': False, 'error': 'email domain check failed: %s: %s'
+                % (type(exc).__name__, exc)}
+    rec['finding_groups'] = _edc_groups(rec.get('findings') or [])
+    rec['worst'] = rec['finding_groups'][0]['severity'] if rec['finding_groups'] else None
+    rec['resolvers'] = [('[%s]:%d' % (h, p) if ':' in h else '%s:%d' % (h, p)) if p != 53 else h
+                        for h, p in servers]
+    rec['selectors'] = sels or None          # None = the engine's built-in probe list
+    rec['selectors_probed'] = len(sels or edc.DEFAULT_SELECTORS)
+    rec['queries'] = res.queries
+    rec['success'] = True
+    return rec
+
+
 def _probe_egress(iface, timeout=4.0):
     """Can `iface` actually reach the internet? True / False / None (unknown).
 
@@ -16886,7 +17013,9 @@ def _http_kev_set():
     (CVE-2026-142748) joined in catalog 2026.12.09, the day after the engine's v21
     catalog was checked. So a finding counts as KEV when either source says so. An
     empty set if the file is missing (the engine's flag still applies). v22's engine
-    catalog still records NemesIIS as not KEV."""
+    catalog still records NemesIIS as not KEV; v23's records IIS2Bleed
+    (CVE-2026-145705) as not KEV, and CISA added it in catalog 2026.12.16 (v24's
+    catalog still does)."""
     global _HTTP_KEV
     if _HTTP_KEV is None:
         try:
@@ -16943,7 +17072,12 @@ def _http_default_ports(hw):
     (SCREENCONNECT_DEFAULT_PORT): the SetupWizard bypass (HTTP-129, CVE-2024-1709)
     fires on any port, but the engine's defaults leave 8040 out, so a stock
     ScreenConnect server would never be captured. Automate agents use 80, which is
-    already in."""
+    already in.
+
+    v23 needs nothing here: the engine's own defaults now include the Oracle listener
+    port 1521 for the Oracle XDB tier, and XDB's plain-HTTP port is 8080 by default,
+    which was already in. v24 needs nothing either: the Drupal JSON:API tier rides
+    whatever port the site's HTTP is on."""
     hints = tuple(getattr(getattr(hw, 'WATCH_DEFAULTS', None),
                           'docker_port_hints', ()) or ())
     cpanel = tuple(getattr(hw, 'CPANEL_PORTS', ()) or ())
@@ -16954,9 +17088,9 @@ def _http_default_ports(hw):
 
 def _http_ports(ports=None):
     """Watched TCP ports: the engine's defaults (HTTP 80/8080/8000/8888, WinRM 5985,
-    gRPC 50051, gNMI 9339/6030/57400) plus the Docker Engine API ports 2375/4243,
-    the cPanel ports 2082/2083/2086/2087/2095/2096 and ScreenConnect's 8040, unless a
-    valid list is given. Accepts a list or a comma/space separated string; at most
+    gRPC 50051, gNMI 9339/6030/57400 and, from v23, the Oracle listener 1521) plus the
+    Docker Engine API ports 2375/4243, the cPanel ports 2082/2083/2086/2087/2095/2096
+    and ScreenConnect's 8040, unless a valid list is given. Accepts a list or a comma/space separated string; at most
     32 ports."""
     hw = _http_import()
     if not ports:
@@ -17042,7 +17176,10 @@ def _http_row_key(f, src, dst, port):
         server answering both ways must not show one row with the wrong attribution;
       * v22: an IIS path-equivalence request (HTTP-025/026) sent after the server
         answered with ASP.NET's stale-path error page carries stale_path_error, and
-        HTTP-026 is critical on an Exchange server and high elsewhere.
+        HTTP-026 is critical on an Exchange server and high elsewhere;
+      * v24: a Drupal JSON:API column traversal (HTTP-133) is high, and critical when
+        it reaches the user's mail / pass / init - the engine gives each its own dedup
+        slot, and the severity in this key keeps them apart.
     Folding on the code alone would show the first, routine one with a count and
     drop the material one."""
     ev = getattr(f, 'evidence', None) or {}
@@ -17064,6 +17201,7 @@ def _http_analyze(packets, ports):
     watch = hw.HttpWatch(tcp_ports=ports, cfg=hw.WatchConfig(brotli=probe))
     seen = {'packets': 0, 'dissected': 0, 'ipv4': 0, 'ipv6': 0}
     agg = {}
+    tns_flows = set()          # v23: flows the engine framed as an Oracle TNS session
     for pkt in packets:
         seen['packets'] += 1
         try:
@@ -17083,9 +17221,11 @@ def _http_analyze(packets, ports):
                             d['payload'], d['from_client'], now=ts)
         except Exception:
             continue          # one malformed segment must never kill the scan
+        fl = watch.flows.get(d['flow_id'])
+        if fl is not None and fl.protocol == 'tns':
+            tns_flows.add(d['flow_id'])
         if not fs:
             continue
-        fl = watch.flows.get(d['flow_id'])
         service = fl.service if fl is not None else None
         for f in fs:
             key = _http_row_key(f, d['src'], d['dst'], d['port'])
@@ -17156,6 +17296,29 @@ def _http_analyze(packets, ports):
             return (' — the server sent memory past the file (h2c)'
                     + ('; this client asked for an 8.3 short name in the last 10 minutes'
                        if ev.get('shortname_probe_recent') else ''))
+        if f.get('code') == 'HTTP-131':
+            return (' — Oracle24Shell: '
+                    + ('an empty quoted user name'
+                       if ev.get('quoted_username_shape') == 'empty_quoted'
+                       else 'a quoted user name with no closing quote')
+                    + ' in the %s Authorization header' % (ev.get('scheme') or 'aws')
+                    + ('; carried inside TNS to the database listener'
+                       if ev.get('transport') == 'tns-xdb' else ''))
+        if f.get('code') == 'HTTP-132':
+            return (' — this listener hands HTTP to Oracle XML DB (XDB), the way '
+                    'Oracle24Shell is reached; check the database has the December 2026 '
+                    'patch')
+        if f.get('code') == 'HTTP-133':
+            leaf = ev.get('sensitive_leaf')
+            return (' — Drupal JSON:API (SA-CORE-2026-020): a %s path goes on past the '
+                    '%s column%s, which a patched site answers with a 400%s'
+                    % (ev.get('carrier') or 'filter', ev.get('column') or 'target_id',
+                       (' to the user\'s %s field' % leaf) if leaf else '',
+                       '; over h2c' if ev.get('transport') == 'h2c' else ''))
+        if f.get('code') == 'HTTP-134':
+            return (' — this Drupal site lists the resources it withheld from the caller '
+                    '(meta.omitted): its JSON:API is from before the December 2026 fix, '
+                    'or jsonapi.debug is on')
         if _stage(f):
             return (' — webshell write stage: OAB virtual-directory reset through the '
                     'SSRF (CVE-2021-26858 / CVE-2021-27065)')
@@ -17265,6 +17428,55 @@ def _http_analyze(packets, ports):
            'patheq_unpatched_tell': (_iis('HTTP-025', lambda f: _ev(f, 'stale_path_error'))
                                      + _iis('HTTP-026',
                                             lambda f: _ev(f, 'stale_path_error')))}
+    # v23 Oracle XDB tier (Oracle24Shell, CVE-2026-127507). HTTP-131 is the trigger
+    # shape in an aws or Basic Authorization header - an opening quote whose closing
+    # quote never comes before the ':' - read on every HTTP request (XDB's own HTTP
+    # port is plain HTTP) and, on the 1521 listener, in HTTP carried inside TNS DATA
+    # packets, where it is the only rule run. HTTP-132 is posture with no CVE claim: a
+    # TNS CONNECT asking the listener for XDB over HTTP (PRESENTATION=HTTP and/or a
+    # service or SID ending XDB), one per listener. The service name comes from the
+    # client's connect descriptor, so it is capped and the card escapes it.
+    def _xdb(pred):
+        return sum(f['count'] for f in findings if f['code'] == 'HTTP-131' and pred(
+            f.get('evidence') or {}))
+    xdb_listeners = {}
+    for f in findings:
+        if f['code'] != 'HTTP-132':
+            continue
+        ev = f.get('evidence') or {}
+        lbl = _http_server_label('%s:%s' % (f['server'], f['port']))
+        xdb_listeners.setdefault(lbl, {
+            'server': lbl, 'presentation_http': ev.get('presentation') == 'HTTP',
+            'service': (str(ev.get('service_name') or ev.get('sid') or '')[:64] or None)})
+    oracle_xdb = {'auth_underflow': _xdb(lambda ev: True),
+                  'empty_quoted': _xdb(
+                      lambda ev: ev.get('quoted_username_shape') == 'empty_quoted'),
+                  'unterminated_quoted': _xdb(
+                      lambda ev: ev.get('quoted_username_shape') == 'unterminated_quoted'),
+                  'over_tns': _xdb(lambda ev: ev.get('transport') == 'tns-xdb'),
+                  'tns_flows': len(tns_flows),
+                  'exposed_listener_count': len(xdb_listeners),
+                  'exposed_listeners': sorted(xdb_listeners.values(),
+                                              key=lambda x: x['server'])[:20]}
+    # v24 Drupal JSON:API tier (SA-CORE-2026-020, CVE-2026-154269). HTTP-133 is a
+    # JSON:API filter or sort path that goes on past target_id / target_revision_id,
+    # high, critical when it reaches the user's mail / pass / init. HTTP-134 is a
+    # JSON:API response whose top-level meta lists withheld resources (posture, no CVE:
+    # a patched site with jsonapi.debug on sends it too), one per server. The filter
+    # value is never in the evidence; the path is, capped, and the card escapes it.
+    def _ja(pred):
+        return sum(f['count'] for f in findings if f['code'] == 'HTTP-133' and pred(
+            f.get('evidence') or {}))
+    ja_omit = sorted({_http_server_label('%s:%s' % (f['server'], f['port']))
+                      for f in findings if f['code'] == 'HTTP-134'})
+    drupal_jsonapi = {
+        'column_traversal': _ja(lambda ev: True),
+        'sensitive_leaf': _ja(lambda ev: bool(ev.get('sensitive_leaf'))),
+        'filter': _ja(lambda ev: ev.get('carrier') == 'filter'),
+        'sort': _ja(lambda ev: ev.get('carrier') == 'sort'),
+        'over_h2c': _ja(lambda ev: ev.get('transport') == 'h2c'),
+        'omitted_meta_server_count': len(ja_omit),
+        'omitted_meta_servers': ja_omit[:20]}
     bk_grants = getattr(getattr(watch, 'buildkit_armory', None), 'grants', None) or {}
     buildkit = {'builds_seen': len(bk_grants),
                 'builds': [{'server': _http_server_label(k[0]),
@@ -17291,7 +17503,8 @@ def _http_analyze(packets, ports):
             'php_scalar_record_shape': int(st.get('php_scalar_record_shape', 0)),
             'walker_budget_exceeded': int(st.get('walker_budget_exceeded', 0)),
             'docker': docker, 'buildkit': buildkit, 'drupal': drupal,
-            'connectwise': connectwise, 'iis': iis,
+            'connectwise': connectwise, 'iis': iis, 'oracle_xdb': oracle_xdb,
+            'drupal_jsonapi': drupal_jsonapi,
             # v19: HTTP-086 findings marked as the ProxyLogon webshell write stage (the OAB
             # virtual-directory reset sent through the SSRF), over all rows. The engine
             # reports a repeat on one client -> server pair at most once per 5 minutes.
@@ -17374,7 +17587,15 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     memory leak itself, attributed over h2c only; see result['iis']), the v22 IIS
     path equivalence CVE-2026-105519 (a cookieless token and a ".." right before the
     "?", literal HTTP-025 or after one percent-decode HTTP-026, critical on an
-    Exchange server; its own Windows update, separate from NemesIIS's .NET one), Brotli
+    Exchange server; its own Windows update, separate from NemesIIS's .NET one), the
+    v23 Oracle XDB tier (Oracle24Shell CVE-2026-127507: an aws or Basic Authorization
+    header whose quoted user name has no closing quote before the ':', on any watched
+    port and inside TNS on the 1521 listener, plus a TNS CONNECT asking for XDB over
+    HTTP as posture; see result['oracle_xdb']), the v24 Drupal JSON:API tier
+    (SA-CORE-2026-020, CVE-2026-154269: a filter or sort path that goes on past
+    target_id / target_revision_id, critical when it reaches the user's mail / pass /
+    init, plus a JSON:API response listing withheld resources as posture; see
+    result['drupal_jsonapi']), Brotli
     block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
@@ -18480,12 +18701,14 @@ def _http_selftest():
        and not nm(b'/(S(aaaa))/x/%EF%BC%8E%EF%BC%8E%EF%BC%8E/p')   # fullwidth dots
        and not nm(b'/(S(aaaa))/x/../y')                      # an ordinary dot segment
        and not nm(b'/(S(aaaa))/x/%252E%252E%252E/p'))        # decoded once, not twice
-    # CISA added NemesIIS to KEV in catalog 2026.12.09, after the engine's catalog
-    # (which still says not-KEV) was frozen; the snapshot Ragnar ships says so.
+    # CISA added NemesIIS to KEV in catalog 2026.12.09 and IIS2Bleed in 2026.12.16,
+    # each after the engine's catalog (which still says not-KEV) was checked; the
+    # snapshot Ragnar ships says so.
     ck('http023_kev_from_snapshot',
        'CVE-2026-142748' in _http_kev_set()
        and 'CVE-2026-105519' in _http_kev_set()
-       and 'CVE-2026-145705' not in _http_kev_set()
+       and 'CVE-2026-145705' in _http_kev_set()
+       and not hw.CVE_CATALOG['CVE-2026-145705'].get('kev')
        and 'CVE-2015-1635' in _http_kev_set())
     ck('http023_ipv6_parity',
        [f.severity for f in nm(_nm_tok + b'/x/.../%EF%BC%82p', src='fd00::9',
@@ -18704,8 +18927,212 @@ def _http_selftest():
        [f.severity for f in _pe_e] == ['high', 'critical']
        and _http_row_key(_pe_e[0], 'c', 's', 80) != _http_row_key(_pe_e[1], 'c', 's', 80))
 
-    # Tier G (v3): Brotli arming is always reported; a refused library raises. When
-    # the host decoder is patched, a valid br body decodes clean and stays silent.
+    # v23 Oracle XDB tier. HTTP-131 (CVE-2026-127507, Oracle24Shell): an aws or Basic
+    # Authorization header whose quoted user name reaches ':' before any closing quote.
+    # A compliant aws header carries both quotes, and ordinary AWS credentials (S3
+    # "AWS AKID:sig", SigV4 "AWS4-HMAC-SHA256 Credential=...") never start with one.
+    # HTTP-132: a TNS CONNECT whose connect data asks for XDB over HTTP (posture, info,
+    # no CVE). The canary after the ':' must never reach a finding.
+    def ox_req(auth, hdr=b'Authorization'):
+        return (b'GET /public/ HTTP/1.1\r\nHost: db\r\n' + hdr + b': ' + auth
+                + b'\r\n\r\n')
+
+    def ox(data, port=8080, src='10.0.0.9', dst='10.0.0.6', w=None, fid='ox'):
+        w = w or hw.HttpWatch()
+        return [f for f in w.feed(fid, src, dst, port, data, True, now=1.0)
+                if f.code in ('HTTP-131', 'HTTP-132')]
+    _ox_e = ox(ox_req(b'aws ":ragnarXdbCanary'))
+    ck('http131_aws_empty_quoted',
+       [(f.code, f.severity, tuple(f.cves), f.evidence.get('scheme'),
+         f.evidence.get('quoted_username_shape'), f.evidence.get('transport'))
+        for f in _ox_e]
+       == [('HTTP-131', 'high', ('CVE-2026-127507',), 'aws', 'empty_quoted', 'http')]
+       and 'ragnarXdbCanary' not in json.dumps([f.to_dict() for f in _ox_e], default=str))
+    _ox_b = ox(ox_req(b'Basic ' + _b64.b64encode(b'":ragnarXdbCanary')))
+    ck('http131_basic_unterminated_case_proxy',
+       [(f.evidence.get('scheme'), f.evidence.get('quoted_username_shape'))
+        for f in _ox_b] == [('Basic', 'empty_quoted')]
+       and 'ragnarXdbCanary' not in json.dumps([f.to_dict() for f in _ox_b], default=str)
+       and [f.evidence.get('quoted_username_shape')
+            for f in ox(ox_req(b'aws "A:x'))] == ['unterminated_quoted']
+       and [f.code for f in ox(ox_req(b'AWS ":x'))] == ['HTTP-131']
+       and [f.code for f in ox(ox_req(b'aws ":x', b'Proxy-Authorization'))] == ['HTTP-131'])
+    ck('http131_compliant_auth_silent',
+       not ox(ox_req(b'aws "A":x'))                           # both quotes present
+       and not ox(ox_req(b'AWS AKIDEXAMPLE:frJIUN8DYpKDtOLCwo//yllqDzg='))
+       and not ox(ox_req(b'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261216/us-east-1/'
+                         b's3/aws4_request, SignedHeaders=host, Signature=fe5f80f7'))
+       and not ox(ox_req(b'Basic ' + _b64.b64encode(b'admin:S3cretPw!')))
+       and not ox(ox_req(b'Bearer ":x'))                       # not an aws/Basic scheme
+       and not ox(ox_req(b'aws ""')))                           # no ':' at all
+    ck('http131_ipv6_parity',
+       [f.code for f in ox(ox_req(b'aws ":x'), src='fd00::9', dst='fd00::6')]
+       == ['HTTP-131'])
+    _ox_h2 = [f for f in hw.HttpWatch().feed(
+        'oh', '10.0.0.9', '10.0.0.6', 8080,
+        hw.H2_PREFACE + bk_frame(hw.FRAME_SETTINGS, 0, 0, b'')
+        + bk_frame(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS | hw.FLAG_END_STREAM, 1,
+                   bk_hl(b':method', b'GET') + bk_hl(b':scheme', b'http')
+                   + bk_hl(b':path', b'/public/') + bk_hl(b':authority', b'db')
+                   + bk_hl(b'authorization', b'aws ":x')), True, now=1.0)
+        if f.code == 'HTTP-131']
+    ck('http131_h2c_path', [f.evidence.get('transport') for f in _ox_h2] == ['h2c'])
+
+    # The 1521 listener leg: a TNS CONNECT (header, then the connect data inline at
+    # offset 58), and HTTP carried in TNS DATA packets at offset 10.
+    def tns_connect(cd):
+        pkt = bytearray(58 + len(cd))
+        pkt[0:2] = len(pkt).to_bytes(2, 'big')
+        pkt[4] = 1
+        pkt[24:26] = len(cd).to_bytes(2, 'big')
+        pkt[26:28] = (58).to_bytes(2, 'big')
+        pkt[58:] = cd
+        return bytes(pkt)
+
+    def tns_data(payload):
+        return ((10 + len(payload)).to_bytes(2, 'big') + b'\x00\x00\x06\x00\x00\x00'
+                + b'\x00\x00' + payload)
+    _ox_cd = (b'(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db)(PORT=1521))'
+              b'(CONNECT_DATA=(SERVICE_NAME=FREEXDB)(PRESENTATION=HTTP)))')
+    _ox_t = ox(tns_connect(_ox_cd), port=1521)
+    ck('http132_tns_connect_xdb_posture',
+       [(f.code, f.severity, f.confidence, tuple(f.cves), f.evidence.get('presentation'),
+         f.evidence.get('service_name')) for f in _ox_t]
+       == [('HTTP-132', 'info', 'posture', (), 'HTTP', 'FREEXDB')]
+       and [f.code for f in ox(tns_connect(b'(CONNECT_DATA=(SID=ORCLXDB))'), port=1521)]
+       == ['HTTP-132']
+       and [f.evidence.get('presentation') for f in ox(tns_connect(
+           b'(CONNECT_DATA=(service_name = salesxdb)(presentation = http))'), port=1521)]
+       == ['HTTP'])
+    ck('http132_ordinary_connect_silent',
+       not ox(tns_connect(b'(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=ORCL)))'), port=1521)
+       and not ox(tns_connect(b'(CONNECT_DATA=(SERVICE_NAME=ORCL)(PRESENTATION=HTTPS))'),
+                  port=1521))
+    _ox_w = hw.HttpWatch()
+    _ox_tl = (ox(tns_connect(_ox_cd), port=1521, w=_ox_w, fid='t1')
+              + ox(tns_data(ox_req(b'aws ":ragnarXdbCanary')), port=1521, w=_ox_w, fid='t1'))
+    ck('http131_inside_tns_data',
+       [(f.code, f.evidence.get('transport')) for f in _ox_tl]
+       == [('HTTP-132', None), ('HTTP-131', 'tns-xdb')]
+       and _ox_w.flows['t1'].protocol == 'tns'
+       and 'ragnarXdbCanary' not in json.dumps([f.to_dict() for f in _ox_tl], default=str))
+    # only Z1 runs on the listener leg: a Shellshock header inside TNS is not re-read
+    _ox_w2 = hw.HttpWatch()
+    _ox_w2.feed('t2', '10.0.0.9', '10.0.0.6', 1521, tns_connect(_ox_cd), True, now=1.0)
+    ck('tns_leg_runs_only_z1',
+       not _ox_w2.feed('t2', '10.0.0.9', '10.0.0.6', 1521, tns_data(
+           b'GET /cgi-bin/x HTTP/1.1\r\nHost: db\r\nUser-Agent: () { :;}; /bin/id\r\n\r\n'),
+           True, now=1.1))
+    # HTTP-132 is a claim about the listener: one per server address:port, whichever
+    # client connects.
+    _ox_w3 = hw.HttpWatch()
+    ck('http132_once_per_listener',
+       len(ox(tns_connect(_ox_cd), port=1521, w=_ox_w3, fid='p1', src='10.0.0.9')
+           + ox(tns_connect(_ox_cd), port=1521, w=_ox_w3, fid='p2', src='10.0.0.10')) == 1)
+    ck('port_1521_default',
+       1521 in _http_default_ports(hw) and 1521 in _http_ports()
+       and 1521 in _http_ports('80,1521') and hw.SERVICE_PORTS.get(1521) == 'oracle-tns')
+
+    # v24 Drupal JSON:API tier (SA-CORE-2026-020, CVE-2026-154269). HTTP-133: a JSON:API
+    # filter or sort path that goes on past target_id / target_revision_id (high;
+    # critical when it reaches the user's mail / pass / init). The filter value must
+    # never reach a finding. HTTP-134: a JSON:API response whose top-level meta lists
+    # withheld resources (warn, posture, no CVE), one per server.
+    def ja_req(target):
+        return b'GET ' + target + b' HTTP/1.1\r\nHost: site\r\n\r\n'
+
+    def ja_resp(body, ctype=b'application/vnd.api+json'):
+        return (b'HTTP/1.1 200 OK\r\nContent-Type: ' + ctype
+                + b'\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+
+    def ja(data, src='10.0.0.9', dst='10.0.0.6', w=None, fid='ja', client=True, now=1.0):
+        w = w or hw.HttpWatch()
+        return [f for f in w.feed(fid, src, dst, 80, data, client, now=now)
+                if f.code in ('HTTP-133', 'HTTP-134')]
+
+    def ja_rt(body, ctype=b'application/vnd.api+json', w=None, fid='jr', src='10.0.0.9'):
+        w = w or hw.HttpWatch()
+        ja(ja_req(b'/jsonapi/node/article'), src=src, w=w, fid=fid)
+        return ja(ja_resp(body, ctype), src=src, w=w, fid=fid, client=False, now=1.1)
+    _ja_f = ja(ja_req(b'/jsonapi/node/article?filter[uid.target_id.entity.name]='
+                      b'ragnarJaCanary'))
+    ck('http133_filter_past_column',
+       [(f.code, f.severity, tuple(f.cves), f.evidence.get('carrier'),
+         f.evidence.get('column'), f.evidence.get('continues_with'),
+         f.evidence.get('transport')) for f in _ja_f]
+       == [('HTTP-133', 'high', ('CVE-2026-154269',), 'filter', 'target_id',
+            'entity.name', 'http')]
+       and 'ragnarJaCanary' not in json.dumps([f.to_dict() for f in _ja_f], default=str))
+    ck('http133_sensitive_leaf_critical',
+       [(f.severity, f.evidence.get('carrier'), f.evidence.get('sensitive_leaf'))
+        for f in ja(ja_req(b'/jsonapi/user/user?sort=uid.target_id.entity.mail'))]
+       == [('critical', 'sort', 'mail')]
+       and [(f.severity, f.evidence.get('sensitive_leaf')) for f in ja(ja_req(
+           b'/jsonapi/node/a?filter[0][condition][path]=uid.target_id.entity.pass'
+           b'&filter[0][condition][value]=x'))] == [('critical', 'pass')]
+       and [(f.severity, f.evidence.get('column')) for f in ja(ja_req(
+           b'/jsonapi/node/a?sort[s1][path]=field_tags.target_revision_id.foo'))]
+       == [('high', 'target_revision_id')])
+    ck('http133_percent_encoded_key',
+       [f.code for f in ja(ja_req(
+           b'/jsonapi/node/a?filter%5Buid.target%5Fid.entity.name%5D=x'))] == ['HTTP-133'])
+    ck('http133_legitimate_paths_silent',
+       not ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id]=5'))         # column last
+       and not ja(ja_req(b'/jsonapi/node/a?filter[uid.target_idx.entity.name]=5'))
+       and not ja(ja_req(b'/jsonapi/node/a?filter[uid.entity.name]=x'))   # relationship
+       and not ja(ja_req(b'/jsonapi/node/a?filter[uid.value.entity.name]=x'))
+       # with a top-level value, an explicit path wins over the filter id (Drupal's
+       # own expansion decides this; the drop's cross-check runs it)
+       and not ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.name][value]=x'
+                         b'&filter[uid.target_id.entity.name][path]=created'))
+       and not ja(ja_req(b'/api/node/a?filter[uid.target_id.entity.name]=x'))
+       and not ja(ja_req(b'/JSONAPI/node/a?filter[uid.target_id.entity.name]=x')))
+    ck('http133_ipv6_parity',
+       [f.code for f in ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.name]=x'),
+                           src='fd00::9', dst='fd00::6')] == ['HTTP-133'])
+    _ja_h2 = [f for f in hw.HttpWatch().feed(
+        'jh', '10.0.0.9', '10.0.0.6', 80,
+        hw.H2_PREFACE + bk_frame(hw.FRAME_SETTINGS, 0, 0, b'')
+        + bk_frame(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS | hw.FLAG_END_STREAM, 1,
+                   bk_hl(b':method', b'GET') + bk_hl(b':scheme', b'http')
+                   + bk_hl(b':path', b'/jsonapi/user/user?sort=uid.target_id.entity.init')
+                   + bk_hl(b':authority', b'site')), True, now=1.0)
+        if f.code == 'HTTP-133']
+    ck('http133_h2c_path',
+       [(f.severity, f.evidence.get('transport'), f.evidence.get('sensitive_leaf'))
+        for f in _ja_h2] == [('critical', 'h2c', 'init')])
+    # the critical form from the same client is never rate-limited away by an earlier
+    # high one (a second high within the window is), and the fold keeps them apart
+    _ja_w = hw.HttpWatch()
+    _ja_s = (ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.name]=x'),
+                w=_ja_w, fid='s1')
+             + ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.mail]=x'),
+                  w=_ja_w, fid='s2')
+             + ja(ja_req(b'/jsonapi/node/a?filter[uid.target_id.entity.name]=y'),
+                  w=_ja_w, fid='s3'))
+    ck('http133_critical_own_slot_and_row',
+       [f.severity for f in _ja_s] == ['high', 'critical']
+       and _http_row_key(_ja_s[0], 'c', 's', 80) != _http_row_key(_ja_s[1], 'c', 's', 80))
+    _ja_omit = (b'{"data":[],"meta":{"omitted":{"detail":"x","links":{"help":'
+                b'{"href":"ragnarJaOmitCanary"}}}}}')
+    _ja_o = ja_rt(_ja_omit)
+    ck('http134_omitted_meta_posture',
+       [(f.code, f.severity, f.confidence, tuple(f.cves)) for f in _ja_o]
+       == [('HTTP-134', 'warn', 'posture', ())]
+       and 'ragnarJaOmitCanary' not in json.dumps([f.to_dict() for f in _ja_o],
+                                                  default=str)
+       and [f.code for f in ja_rt(_ja_omit, b'application/vnd.api+json; charset=utf-8')]
+       == ['HTTP-134'])
+    ck('http134_not_the_signal_silent',
+       not ja_rt(b'{"data":[{"meta":{"omitted":1}}]}')        # nested, not top-level
+       and not ja_rt(_ja_omit, b'application/json')           # not the JSON:API type
+       and not ja_rt(b'{"data":[],"meta":{"count":1}}'))
+    _ja_w2 = hw.HttpWatch()
+    ck('http134_once_per_server',
+       len(ja_rt(_ja_omit, w=_ja_w2, fid='o1')
+           + ja_rt(_ja_omit, w=_ja_w2, fid='o2', src='10.0.0.10')) == 1)
+
+
     _probe, _bst = _http_brotli()
     ck('http090_arming_reported',
        isinstance(_bst.get('armed'), bool)
@@ -18747,23 +19174,40 @@ def _http_selftest():
        and _http_verdict([mk('HTTP-024', 'critical')]) == 'attack'
        and _http_verdict([mk('HTTP-025', 'critical')]) == 'attack'
        and _http_verdict([mk('HTTP-026', 'high')]) == 'attack'
+       and _http_verdict([mk('HTTP-131', 'high')]) == 'attack'
+       and _http_verdict([mk('HTTP-132', 'info')]) == 'observed'
+       and _http_verdict([mk('HTTP-133', 'high')]) == 'attack'
+       and _http_verdict([mk('HTTP-133', 'critical')]) == 'attack'
+       and _http_verdict([mk('HTTP-134', 'warn')]) == 'anomaly'
        and _http_verdict([mk('HTTP-001', 'warn')]) == 'anomaly'
        and _http_verdict([mk('HTTP-060', 'info')]) == 'observed'
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 84 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # catalog shape: 88 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
     # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E, the v20
     # ScreenConnect rule in E and the Automate one in C, the v21 and v22 IIS rules in
-    # B); every
-    # attributed CVE is pinned in the catalog with a score; nothing deferred is also
-    # attributed.
+    # B, the v23 Oracle XDB trigger in E and its listener posture in C, both v24 Drupal
+    # JSON:API rules in F); every attributed CVE is pinned in the catalog with a score,
+    # except where none was published: v24's CVE-2026-154269 (Drupal scores on its own
+    # 25-point scale, NVD had not scored it) is admitted on the vendor's Critical rating
+    # plus stated exploitation, and says so; nothing deferred is also attributed.
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
+    _unscored = {c for c in attributed if not hw.CVE_CATALOG.get(c, {}).get('score')}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 84
+       len(hw.FINDING_REGISTRY) == 88
+       and hw.FINDING_REGISTRY['HTTP-131'].tier == 'E'
+       and hw.FINDING_REGISTRY['HTTP-132'].tier == 'C'
+       and not hw.FINDING_REGISTRY['HTTP-132'].cves
+       and hw.FINDING_REGISTRY['HTTP-133'].tier == 'F'
+       and hw.FINDING_REGISTRY['HTTP-134'].tier == 'F'
+       and not hw.FINDING_REGISTRY['HTTP-134'].cves
        and {d.tier for d in hw.FINDING_REGISTRY.values()}
        == {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'T'}
-       and all(hw.CVE_CATALOG.get(c, {}).get('score') for c in attributed)
+       and _unscored == {'CVE-2026-154269'}
+       and hw.CVE_CATALOG['CVE-2026-154269'].get('score_unpublished') is True
+       and hw.CVE_CATALOG['CVE-2026-154269'].get('bar_basis')
+       == 'vendor_critical_exploited'
        and not (attributed & set(hw.DEFERRED_CVES)))
 
     # Watchtower normalizer shape.
@@ -18783,7 +19227,15 @@ def _http_selftest():
        and _http_normalize({'code': 'HTTP-024', 'severity': 'critical',
                             'confidence': 'exact', 'cves': []})['klass'] == 'ATTACK'
        and _http_normalize({'code': 'HTTP-025', 'severity': 'critical',
-                            'confidence': 'exact'})['klass'] == 'ATTACK')
+                            'confidence': 'exact'})['klass'] == 'ATTACK'
+       and _http_normalize({'code': 'HTTP-131', 'severity': 'high',
+                            'confidence': 'shape'})['klass'] == 'ATTACK'
+       and _http_normalize({'code': 'HTTP-132', 'severity': 'info',
+                            'confidence': 'posture'})['klass'] == 'POSTURE'
+       and _http_normalize({'code': 'HTTP-133', 'severity': 'critical',
+                            'confidence': 'shape'})['klass'] == 'ATTACK'
+       and _http_normalize({'code': 'HTTP-134', 'severity': 'warn',
+                            'confidence': 'posture'})['klass'] == 'POSTURE')
 
     # the vendored engine's own full suite. Its counters are module
     # globals, so reset them first or a second panel run would accumulate; it
@@ -19009,6 +19461,49 @@ def _http_selftest():
             Ether(**em) / IPv6(src='fd00::c6', dst='fd00::c7') / IPv6ExtHdrHopByHop()
             / TCP(sport=40123, dport=80, flags='PA')
             / Raw(load=b'GET ' + _pe_tok + b'/web.config/..?x HTTP/1.1\r\nHost: iis\r\n\r\n'),
+            # v23 Oracle XDB, over IPv4 on the 1521 listener: a CONNECT asking for XDB
+            # over HTTP (HTTP-132), then the Oracle24Shell header inside a TNS DATA
+            # packet on the same connection (HTTP-131 over tns-xdb); a second client's
+            # ordinary database CONNECT to the same listener stays silent...
+            Ether(**em) / IP(src='192.168.1.70', dst='192.168.1.71')
+            / TCP(sport=40130, dport=1521, flags='PA') / Raw(load=tns_connect(_ox_cd)),
+            Ether(**em) / IP(src='192.168.1.70', dst='192.168.1.71')
+            / TCP(sport=40130, dport=1521, flags='PA')
+            / Raw(load=tns_data(ox_req(b'aws ":ragnarXdbCanary'))),
+            Ether(**em) / IP(src='192.168.1.72', dst='192.168.1.71')
+            / TCP(sport=40131, dport=1521, flags='PA')
+            / Raw(load=tns_connect(b'(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=ORCL)))')),
+            # ...and over IPv6 behind a Hop-by-Hop header: XDB's own plain-HTTP port 8080
+            # with the Basic form of the shape (HTTP-131 over http), and a listener
+            # CONNECT naming an XDB SID (HTTP-132).
+            Ether(**em) / IPv6(src='fd00::d0', dst='fd00::d1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40132, dport=8080, flags='PA')
+            / Raw(load=ox_req(b'Basic ' + _b64.b64encode(b'"A:ragnarXdbCanary'))),
+            Ether(**em) / IPv6(src='fd00::d2', dst='fd00::d1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40133, dport=1521, flags='PA')
+            / Raw(load=tns_connect(b'(CONNECT_DATA=(SID=ORCLXDB))')),
+            # v24 Drupal JSON:API: over IPv4, a sort path reaching the user's mail
+            # (HTTP-133 critical) and, from a second client, a filter path past
+            # target_revision_id (high); over IPv6 behind a Hop-by-Hop header on 8080, a
+            # filter path past target_id (HTTP-133 high) whose response lists withheld
+            # resources (HTTP-134), and an ordinary JSON:API request that stays silent.
+            Ether(**em) / IP(src='192.168.1.74', dst='192.168.1.75')
+            / TCP(sport=40140, dport=80, flags='PA')
+            / Raw(load=ja_req(b'/jsonapi/user/user?sort=uid.target_id.entity.mail')),
+            Ether(**em) / IP(src='192.168.1.76', dst='192.168.1.75')
+            / TCP(sport=40143, dport=80, flags='PA')
+            / Raw(load=ja_req(b'/jsonapi/node/article?filter[field_tags.target_revision_id'
+                              b'.name]=x')),
+            Ether(**em) / IPv6(src='fd00::e0', dst='fd00::e1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40141, dport=8080, flags='PA')
+            / Raw(load=ja_req(b'/jsonapi/node/article?filter[uid.target_id.entity.name]='
+                              b'ragnarJaCanary')),
+            Ether(**em) / IPv6(src='fd00::e1', dst='fd00::e0') / IPv6ExtHdrHopByHop()
+            / TCP(sport=8080, dport=40141, flags='PA') / Raw(load=ja_resp(_ja_omit)),
+            Ether(**em) / IPv6(src='fd00::e2', dst='fd00::e1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40142, dport=8080, flags='PA')
+            / Raw(load=ja_req(b'/jsonapi/node/article?filter[uid.target_id]=5'
+                              b'&sort=-created')),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -19127,7 +19622,13 @@ def _http_selftest():
         ck('pcap_http023_kev_flag',
            {f['severity']: f['kev'] for f in rr.get('findings', [])
             if f['code'] == 'HTTP-023'} == {'critical': True, 'high': True}
-           and not any(f['kev'] for f in rr.get('findings', []) if f['code'] == 'HTTP-024'))
+           # HTTP-024 names CVE-2026-145705 over h2c only; that CVE joined KEV in CISA
+           # catalog 2026.12.16, after the engine's catalog was checked, so the flag
+           # follows the snapshot and the HTTP/1.1 row (no CVE) is never KEV.
+           and sorted((bool(f['cves']), f['kev']) for f in rr.get('findings', [])
+                      if f['code'] == 'HTTP-024')
+           == sorted([(False, False)]
+                     + [(True, 'CVE-2026-145705' in _http_kev_set())] * 2))
         _pe_rows = sorted((f['code'], f['severity'], f['af'],
                            bool((f.get('evidence') or {}).get('stale_path_error')),
                            (f.get('evidence') or {}).get('exchange_context'), f['kev'])
@@ -19142,6 +19643,44 @@ def _http_selftest():
            rr.get('iis') == {'compile_breakout': 2, 'traversal': 1, 'range_leak': 2,
                              'range_defect_http1': 1, 'path_equivalence': 3,
                              'patheq_exchange': 1, 'patheq_unpatched_tell': 1})
+        _ox_rows = sorted((f['af'], f['port'], f['severity'], f['kev'],
+                           (f.get('evidence') or {}).get('scheme'),
+                           (f.get('evidence') or {}).get('quoted_username_shape'),
+                           (f.get('evidence') or {}).get('transport'))
+                          for f in rr.get('findings', []) if f['code'] == 'HTTP-131')
+        ck('pcap_http131_tns_and_http_rows',
+           _ox_rows == [('ipv4', 1521, 'high', False, 'aws', 'empty_quoted', 'tns-xdb'),
+                        ('ipv6', 8080, 'high', False, 'Basic', 'unterminated_quoted',
+                         'http')]
+           and 'ragnarXdbCanary' not in json.dumps(rr.get('findings', []), default=str))
+        ck('pcap_oracle_xdb_reported',
+           rr.get('oracle_xdb') == {
+               'auth_underflow': 2, 'empty_quoted': 1, 'unterminated_quoted': 1,
+               'over_tns': 1, 'tns_flows': 3, 'exposed_listener_count': 2,
+               'exposed_listeners': [
+                   {'server': '192.168.1.71:1521', 'presentation_http': True,
+                    'service': 'FREEXDB'},
+                   {'server': '[fd00::d1]:1521', 'presentation_http': False,
+                    'service': 'ORCLXDB'}]})
+        _ja_rows = sorted((f['code'], f['af'], f['port'], f['severity'], f['kev'],
+                           (f.get('evidence') or {}).get('carrier'),
+                           (f.get('evidence') or {}).get('sensitive_leaf'))
+                          for f in rr.get('findings', [])
+                          if f['code'] in ('HTTP-133', 'HTTP-134'))
+        _ja_kev = 'CVE-2026-154269' in _http_kev_set()
+        ck('pcap_http133_http134_rows',
+           _ja_rows == [('HTTP-133', 'ipv4', 80, 'critical', _ja_kev, 'sort', 'mail'),
+                        ('HTTP-133', 'ipv4', 80, 'high', _ja_kev, 'filter', None),
+                        ('HTTP-133', 'ipv6', 8080, 'high', _ja_kev, 'filter', None),
+                        ('HTTP-134', 'ipv6', 8080, 'warn', False, None, None)]
+           and not any(f.get('client') == 'fd00::e2' for f in rr.get('findings', []))
+           and 'ragnarJaCanary' not in json.dumps(rr.get('findings', []), default=str)
+           and 'ragnarJaOmitCanary' not in json.dumps(rr, default=str))
+        ck('pcap_drupal_jsonapi_reported',
+           rr.get('drupal_jsonapi') == {
+               'column_traversal': 3, 'sensitive_leaf': 1, 'filter': 2, 'sort': 1,
+               'over_h2c': 0, 'omitted_meta_server_count': 1,
+               'omitted_meta_servers': ['[fd00::e1]:8080']})
         ck('pcap_drupal_site_reported',
            (rr.get('drupal') or {}).get('sites')
            == [{'site': 'drupal.example', 'server': '[fd00::61]:80', 'major': 11}])
@@ -36441,6 +36980,22 @@ def register_network_diagnostics(app, logger=None):
         whois_fallback = data.get('whois_fallback', True) is not False
         _log(f"net/rdap {target}" + ('' if whois_fallback else ' (no-whois)'))
         return jsonify(do_rdap(target, whois_fallback=whois_fallback))
+
+    @app.route('/api/net/email-domain', methods=['POST'])
+    def net_email_domain():
+        """SPF / DKIM / DMARC / MTA-STS / TLS-RPT posture of an email domain.
+        Takes a domain or an email address (so _valid_target, which has no '@',
+        is not used); do_email_domain_check validates it with the engine."""
+        data = request.get_json(silent=True) or {}
+        target = data.get('target')
+        if not isinstance(target, str) or not target.strip():
+            return _bad('No domain or email address')
+        target = target.strip()
+        selectors = data.get('selectors')
+        resolvers = data.get('resolvers')
+        _log(f"net/email-domain {target[:80]}"
+             + (' (selectors)' if selectors else '') + (' (resolver)' if resolvers else ''))
+        return jsonify(do_email_domain_check(target, selectors=selectors, resolvers=resolvers))
 
     @app.route('/api/net/ip-intel', methods=['POST'])
     def net_ip_intel():

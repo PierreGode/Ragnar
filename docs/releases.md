@@ -2,6 +2,123 @@
 
 ## Releases
 
+### 2026-12-17
+
+#### feat(net): HTTP Watch v24 — Drupal JSON:API access bypass (SA-CORE-2026-020); matrix counts updated
+*branch `feature/http-watch-v24-drupal-jsonapi`*
+
+- **Drupal JSON:API access bypass** (`CVE-2026-154269`, SA-CORE-2026-020, published 16 December). Drupal's advisory says it **is being exploited**. Core's JSON:API module did not check access to restricted data, so an anonymous caller could filter or sort on fields it cannot read and infer their values. Fixed in 12.0.1, 11.5.1, 11.4.15 and 10.6.24; the advisory's stopgap is to uninstall JSON:API. Drupal rates it 17/25 Critical on its own scale, and NVD had not scored it, so the engine records no CVSS figure. Not on CISA KEV (catalog 2026.12.16). The engine goes from 86 to 88 codes:
+  - **HTTP-133** (high; critical when the path reaches the user's `mail`, `pass` or `init`): a JSON:API filter or sort path that goes on past `target_id` or `target_revision_id`, which 11.5.1 answers with a 400. Query keys are decoded as PHP does, and where a path lands follows Drupal's own expansion, so an explicit `path` that wins over the filter id stays silent. Read over HTTP/1.1 and h2c under core's `/jsonapi` path, on any watched port, with no need for Drupal's own headers. The filter value is never kept. Other columns (`value`, `format` …) are covered by the fix but not flagged, because telling a column from a relationship there needs the site's field definitions.
+  - **HTTP-134** (warn, posture, no CVE): a JSON:API response whose top-level `meta` lists the resources withheld from the caller (`omitted`). The fixed releases send it only with `jsonapi.debug` on, so the site is unpatched or has debug on. One per server; HTTP/1.1 only.
+- **Ragnar:**
+  - New result block `drupal_jsonapi` (HTTP-133 counts: total, reaching a sensitive field, by filter / sort, over h2c; and each server that sent `meta.omitted`).
+  - Card lines and per-row notes; the JSON:API path in the evidence line is shown the bidi-safe way the IIS targets are.
+  - Drupal JSON:API in the attack verdict text, the withheld-resources list in the posture one; the card now names 88 codes.
+  - The engine gives the critical form its own rate-limit slot, and Ragnar's row fold already keeps severities apart, so a critical request after a high one from the same client keeps its own row.
+- **Not fixed upstream in v24** (reported with v23, still open): a connect descriptor over 230 bytes still hides the Oracle listener leg, the cross-check's python-oracledb test still crashes when the CONNECT and DATA packets arrive separately (it did here again on the first run), and the engine's catalog still records IIS2Bleed as not KEV (Ragnar takes the flag from its own snapshot).
+- **Module visibility matrix:** header 456 → **457 CVEs detected** · 74 KEV; HTTP Watch card 70 → **71 CVEs** · 36 KEV. Edited in place in the graphic's own font; only the header and the L7 band changed; token `20261217-http-v24-matrix`.
+- **CVE index:** 563 named / 456 detected → **564 / 457**; KEV-detected stays 74 (catalog 2026.12.16, unchanged). HTTP Watch: 114 named, 71 detected, 36 on KEV.
+- **Validation:**
+  - **Engine drop tiers** on this Pi, with Drupal core 11.5.0 and 11.5.1 cloned from the `drupal/core` GitHub mirror (the fix confirmed in `FieldResolver.php`; `Filter.php` and `Sort.php` byte-identical across it):
+    - self-test 4694/4694;
+    - conformance 1378/1378 (README 1284), the source contract against Drupal's own files included;
+    - dual-stack parity 1078/1078;
+    - cross-check 1754/1754 with 21 oracles skipped, the 19 path vectors run through Drupal's own expansion code and the 12 key shapes through PHP 8.4's `parse_str` included (README 759 with 37 skipped, in a container with fewer oracles). The unmodified tier crashed again in the Oracle check above;
+    - README verifier 1251/1253 (the conformance count and the cross-check crash).
+  - **Bite** (the drop's 490 mutations) is still running: 42 of 490 caught so far, 0 escaped. The result goes in the next release entry.
+  - **HTTP Watch v23's bite** (owed from PR #1155) finished: **469/469 caught**, none escaped.
+  - **Ragnar:** HTTP Watch's adapter self-test 220 → 232 scenarios, all passing, including pcap legs over IPv4 and over IPv6 behind a Hop-by-Hop header. 13/13 mutations caught (5 in the adapter, 8 in the engine paths it relies on); a first run missed two, one a weak test (fixed) and one a mutation the engine's duplicate media-type check makes harmless (rewritten to remove both checks). Detector Self-Test 63/63 suites. pytest: 2,200 passed; the two failures main also has (`test_env_manager`, `test_zap_target_resolve`) are unchanged.
+  - **Live** on loopback, in a fresh process through Ragnar's capture helper, against a JSON:API stand-in (not Drupal): curl requests past `target_id` over IPv4 and IPv6 and as a percent-encoded condition path gave HTTP-133 high; sorts reaching `mail` (IPv6) and `init` (h2c) gave HTTP-133 critical; the stand-in's `meta.omitted` answer gave HTTP-134; the column-last, explicit-path and plain-sort requests stayed silent; neither canary (the filter value, the omitted link) was in the result.
+  - **Rendered** in Chromium at 1000 px and 390 px from the live result: no horizontal overflow.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
+#### feat(net): HTTP Watch v23 — Oracle24Shell (Oracle XML DB); the \*Shell graphic and the matrix counts updated
+*branch `feature/http-watch-v23-oracle24shell`*
+
+- **Oracle24Shell** (`CVE-2026-127507`, CVSS 9.8): Oracle XML DB's HTTP login parser runs before any password is checked, and an `aws` Authorization header whose quoted user name has no closing quote makes it write past a buffer, which can run code as the oracle account. Fixed in Oracle's December 2026 patch (19.33, 23.26.4, CPU465 for 21c). Not on CISA KEV in catalog 2026.12.16. The engine goes from 84 to 86 codes:
+  - **HTTP-131** (high): an `aws` or Basic `Authorization` / `Proxy-Authorization` header whose credential starts with a quote and reaches the `:` before any closing quote. The scheme is matched in any case and a Basic token is decoded once. A compliant `aws "user":…` header and ordinary AWS credentials (S3 `AWS AKID:sig`, SigV4) are silent. Only the shape is recorded (`empty_quoted` or `unterminated_quoted`), never the credential. It runs on every watched port, including XDB's own HTTP port 8080, and over h2c.
+  - **HTTP-132** (info, posture, no CVE): a TNS CONNECT asking the Oracle listener for XDB over HTTP (`PRESENTATION=HTTP` and/or a service or SID ending in `XDB`). One per listener.
+  - **The listener port 1521 is now watched by default.** A flow that starts with a TNS CONNECT is framed as TNS. HTTP carried inside its DATA packets is checked by HTTP-131 only; no other HTTP rule runs on database traffic.
+- **Ragnar:**
+  - New result block `oracle_xdb` (HTTP-131 counts by shape and by transport, TNS flows seen, and each listener that asked for XDB over HTTP).
+  - Card lines, per-row notes and a TNS flow count in the stats line; Oracle24Shell in the attack verdict text.
+  - HTTP Watch's card now names 86 codes and port 1521.
+- **KEV:** CISA's catalog 2026.12.16 adds **IIS2Bleed** (`CVE-2026-145705`). HTTP Watch's engine still records it as not KEV, so Ragnar takes the flag from its own snapshot, the same way it does for NemesIIS. The card and docs now mark it KEV.
+- **Two limits on the listener leg**, measured here and reported upstream:
+  - A client whose connect descriptor is longer than 230 bytes sends it in its own packet after a short CONNECT. v23 reads the descriptor only from inside the CONNECT, so HTTP-132 and the listener-leg HTTP-131 do not fire on such a session. python-oracledb 26.2 sends 284 bytes on this box with its default fields; a live capture confirmed no finding. XDB's plain-HTTP port is not affected.
+  - The leg buffers an ordinary database session's client data (up to 1 MiB per flow) while it looks for an HTTP header, about 1 ms per packet on a Pi 5 once full. On a segment with a busy database and no XDB over TNS, take 1521 out of the port list.
+- **\*Shell family coverage graphic** refreshed: 25 families, 35 CVEs (was 24 / 34), with a new Oracle24Shell row. All 35 CVEs are *detected* in the [CVE index](CVE.md). The graphic marks 15 families as KEV; IIS2Bleed joined KEV after it was drawn, so 16 are. The caption in nettools.md says so.
+- **Module visibility matrix:** the header now reads 456 CVEs detected · 74 KEV, and the HTTP Watch card 70 CVEs · 36 KEV (were 455 · 73 and 69 · 35). Edited in place in the graphic's own font, as on 14 December. Only the header and the L7 band changed; the L7 band is re-cut, and all 16 image links use the new cache-bust `20261217-http-v23-matrix`.
+- **CVE index:** 562 named / 455 detected → 563 / 456; KEV-detected 73 → 74 (catalog 2026.12.16). HTTP Watch: 113 named, 70 detected, 36 on KEV.
+- **Validation:**
+  - **Engine drop tiers** on this Pi:
+    - self-test 4588/4588 (its README says 4590);
+    - conformance 1318/1318 (README 1268);
+    - dual-stack parity 1055/1055;
+    - cross-check 1723/1723 with 21 oracles skipped. The first cross-check run crashed in the new python-oracledb check: the descriptor here is over 230 bytes, so the CONNECT held no connect data. The second run passed only because the CONNECT and the DATA packet happened to arrive in one `recv()`, and the check reads that whole buffer rather than the packet the engine sees. Reported upstream;
+    - README verifier 1191/1194: the two stale counts above, and the cross-check crash.
+  - **Bite** (the drop's 469 mutations) is still running: 55 caught so far, 0 escaped. It runs with python-oracledb hidden, so the timing-dependent check above cannot decide its baseline. The result goes in the next release entry.
+  - **Ragnar:** HTTP Watch's adapter self-test 207 → 220 scenarios, all passing, including pcap legs for the TNS listener over IPv4 and XDB's HTTP port over IPv6 behind a Hop-by-Hop header. 13/13 mutations caught (5 in the adapter, 8 in the engine paths it relies on). Detector Self-Test 63/63 suites. pytest: 2,200 passed; the two failures main also has (`test_env_manager`, `test_zap_target_resolve`) are unchanged.
+  - **Live** on loopback, in a fresh process through Ragnar's own capture: real python-oracledb CONNECTs over IPv4 and IPv6 gave HTTP-132; the shape inside TNS on 1521, in an `aws` header over IPv4 and in a Basic header over IPv6 gave HTTP-131; a compliant `aws` header and a SigV4 header stayed silent; the credential canary was nowhere in the result. The stand-in listener sends nothing back, and no Oracle software ran.
+  - **Rendered** in Chromium at 1000 px and 390 px from the live result: no horizontal overflow.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [nettools.md › \*Shell family coverage](nettools.md#shell-family-coverage), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
+### 2026-12-14
+
+#### feat(rf): ESP-SDR on an ESP32-C5 — 5 GHz and low 6 GHz presets
+*branch `feature/esp-sdr-c5-5ghz`*
+
+- **Eight new presets for an ESP32-C5:** `5.2G · 5.3G · 5.5G · 5.6G · 5.7G · 5.8G · 5.9G · 6.0G`. Each is one 80 MHz window on the 20 MHz Wi-Fi channel grid, from U-NII-1 (5170–5250, ch 36–48) to the bottom of 6 GHz (5945–6025, 6 GHz ch 1–13). The firmware tunes up to 6000 MHz, so `6.0G` is the highest window.
+- **They appear only for a C5.** The node says what it is (`INFO` → `C5SDR …`). The status call lists the presets it can receive in `detect.bands`, and the RF Waterfall page shows the 5/6 GHz buttons and widens Manual tune to 2200–6025 MHz only then. An S3 keeps its 2.4 GHz presets, and asking the API for a 5 GHz preset on one returns *"The 5.5 GHz band needs an ESP32-C5"*. Each button's tooltip gives its window and channels, and the synthetic view labels the Wi-Fi channels in the window.
+- **Zoom on a C5 works at every width.** A zoom of 16 MHz or less asked for 16 MS/s, which the C5 does not have (its rates are 80/40/20/10/8/4 MS/s). A zoom now picks the slowest rate the node lists in `SPECINFO?` that still covers the span: 10 MS/s for a 10 MHz zoom on a C5, 16 MS/s on an S3, as before. A zoom past 6 GHz keeps the centre at 6000 MHz.
+- **Dashboard:** the SDR card reads *ESP-SDR (2.4 + 5–6 GHz)* when a C5 is attached.
+- **Ragnar Mobile** lists the presets the box sends, so a C5 shows them in the app as well. The app update adds a line under the band chips with the window and channels, and the ESP-SDR source shows *2.4 + 5–6 GHz · ESP32-C5*.
+- **Validation:** `esp_sdr.py selftest` 39/39 (was 29), with new checks for C5 and S3 presets, the channel grid, C5 and S3 zoom rates, the 6 GHz centre limit, and an S3 refusing a 5 GHz preset. `start`/`detect` were run against a simulated C5 and S3 identity. The page's preset logic was run in node, and its inline script passes `node --check`. No C5 is attached to the dev box, so reception has not been tested here. The ESP-SDR project has measured C5 reception at 5180–5800 MHz on one board; above 5.8 GHz is least proven.
+- **Docs:** [rf-waterfall.md › ESP-SDR panel](rf-waterfall.md#esp-sdr-panel-esp32-on-chip-fft), [README (root)](../README.md)
+
+#### docs(matrix): the module visibility matrix brought up to date — Email Domain Check, L7 count 34
+*branch `feature/visibility-matrix-email-domain`*
+
+- There was no new render of the matrix this time, so the current graphic was edited in place, in its own font (Inter).
+  - L7's active tools get a second row with **Email Domain Check** (added in #1152), and the L7 layer button now counts **34** modules (was 33).
+  - The header reads 20 active tools and 455 CVEs detected · 73 KEV (was 19 and 451 · 71), the figures from the [CVE index](CVE.md).
+  - Two L7 cards had fallen behind their modules. HTTP Watch now shows 69 CVEs and 35 on KEV (was 66 and 33, before v21 and v22). Modbus & LoRaWAN Watch now shows v4: `502/802 · ENIP · CODESYS · 27 codes` and `PLC2Shell · LoRa backhaul, not RF` (was 19 codes).
+- The master grew by 52 px (2160×5236), so the L7 band is re-cut (1400×813). The L1–L6 bands are unchanged: they match the new master shifted by 52 px as closely as they matched the old one. The docs copy is byte-identical to the master. New cache-bust `20261214-email-matrix` on all 16 image links.
+- **Validation:** before editing, each text-drawing step redrew the graphic's original text by the same method and matched it. Every count on the L7 cards was checked against the CVE index's per-detector table; only the two above were out of date. The running web UI serves the new master and L7 band under the new token, and the L7 button reads 34.
+- **Docs:** [nettools.md › Module visibility matrix](nettools.md#module-visibility-matrix)
+
+#### feat(net): Email Domain Check — SPF, DKIM, DMARC, MTA-STS; the \*Shell family graphic refreshed
+*branch `feature/email-domain-check-shell-graphic`*
+
+- **Email Domain Check** is a new card in Network › Diagnostics › L7 › Active tools, after IP Attribution. Give it a domain or an email address. It shows whether someone can send mail that claims to come from that domain, and whether mail to the domain is protected in transit.
+  - It reads SPF, DMARC (walking up to the parent domain like receivers do), DKIM keys, MTA-STS and TLS-RPT. It also resolves every MX host to find one that no longer exists (a **dangling MX**: whoever registers that host's domain receives this domain's mail).
+  - Two labels: the DMARC verdict (enforced, partial, monitor-only, unprotected, unknown, nxdomain) and inbound TLS from MTA-STS (enforced, testing, none, broken, unknown, n/a). There are 41 finding codes, listed worst first. Repeats of one code show once with a count, because a domain with a catch-all revoked DKIM key (example.com has one) otherwise gives 26 identical rows.
+  - A failed lookup is never reported as a missing record, and a domain the resolver says doesn't exist gets one finding only. A network that filters DNS would otherwise make every domain look unprotected. Under *DKIM selectors and resolver* you can recheck through another resolver (IPv4 or IPv6) and give the DKIM selectors to try; with none given it tries 26 common ones.
+  - Active tool: DNS queries to the resolver, plus one HTTPS request per address family for the MTA-STS policy file. Nothing is sent to the domain's mail servers. Engine vendored byte-identical at `python/email_domain_check.py` (stdlib only). Endpoint `POST /api/net/email-domain`.
+- **\*Shell family coverage graphic** refreshed: 24 families, 34 CVEs, 15 families on CISA KEV (was 21 / 32 / 14).
+  - New rows: NemesIIS (`CVE-2026-142748`, on KEV), IIS2Bleed (`CVE-2026-145705`) and PLC2Shell (`CVE-2026-127148`, caught by Modbus & LoRaWAN Watch in CODESYS traffic).
+  - ToolShell now lists only the sign-out bypass HTTP Watch flags (`CVE-2025-49706` / `CVE-2025-53771`), so every CVE on the graphic is detected directly.
+  - Checked against Ragnar before shipping: all 34 are *detected* in the [CVE index](CVE.md), and every family's KEV marking matches the CISA catalog. Five CVSS figures differ from HTTP Watch's catalog, the same five as in the previous graphic (vendor or CVSS 4.0 scores against NVD's 3.1).
+- **RDAP card:** the lines between rows were drawn in bright white, because their colour class is not in Ragnar's pre-built stylesheet. They now use a colour that is.
+- **CVE index:** regenerated; CISA's KEV catalog 2026.12.11 adds one CVE Ragnar doesn't name, so every count is unchanged (562 named, 455 detected, 73 on KEV).
+- **Earlier bite result:** HTTP Watch v22's bite (PR #1150), still running when that PR was opened, finished with 458 of 458 mutations caught.
+- **Validation:**
+  - **Engine self-test:** 359/359 on this Pi, the IPv4 and IPv6 suites both (fixture DNS and HTTPS servers on loopback).
+  - **Ragnar:** `tests/test_email_domain_check.py` (11 tests) runs the engine self-test and drives the adapter and the endpoint, through Flask's test client, against the same fixtures. All 17 mutations in the adapter and endpoint are caught. pytest: 2,200 passed; the two failures that main also has (`test_env_manager`, `test_zap_target_resolve`) are unchanged. Detector Self-Test: 62 of 63 suites pass. DNS Doctor's `asn_set drops unknown` fails, which is the known open bug where a `dig` error naming this Pi's resolver (100.100.100.100) is read as AS100; nothing here touches it.
+  - **Live** from this Pi through its own resolvers (Tailscale, IPv4 and IPv6) and 1.1.1.1: google.com, example.com, proton.me, an email address at github.com, and a name that doesn't exist. Two results were checked against `dig` and `openssl`: Proton's DMARC record really has no report address, and GitHub's `k1` selector really is a 1024-bit Mailchimp key, reached through a CNAME. The MTA-STS policy was fetched over HTTPS for real.
+  - **Rendered** in Chromium at 1000 px and 390 px, for a spoofable domain, a dangling MX and example.com.
+- **Docs:** [nettools.md › Email Domain Check](nettools.md#email-domain-check), [nettools.md › \*Shell family coverage](nettools.md#shell-family-coverage), [CVE index](CVE.md), [CREDITS.md](CREDITS.md)
+
+### 2026-12-12
+
+#### fix(ip-intel): keep RDAP data when port43 is not whois.\<rir\>.net, and show the Network line again (PR #1151)
+*branch `fix/ip-intel-indentation`, contributed by cleoanka*
+
+- **IP Attribution kept no registry data** for an address whose registry record names a WHOIS server other than `whois.<registry>.net` (registro.br is one). The lookup crashed on a variable defined one indent level too deep, so the record lost its network name and abuse contact, on the Diagnostics card and in attack-alert enrichment. `python3 ip_intel.py --self-test` crashed the same way.
+- **The text report's `Network :` line** was never printed for a public address: it sat after a `return`.
+- Both lines are back at the right indent. The self-test's full-confidence fixture now includes the allocation date that the score has needed since July. 4 new tests in `tests/test_ip_intel.py`.
+- **Validation** (on this Pi, before merging): the self-test crashes on main and passes 41/41 with the fix. The 4 new tests all fail against main's code. A live lookup of a registro.br address lost its network name and abuse contact on main and keeps both with the fix.
+
 ### 2026-12-11
 
 #### feat(net): HTTP Watch v22 — IIS path equivalence; Modbus & LoRaWAN Watch v4 — EtherNet/IP and CODESYS

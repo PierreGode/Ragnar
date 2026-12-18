@@ -301,6 +301,8 @@ NAMES = {
     'CVE-2026-142748': 'NemesIIS ASP.NET cookieless compile breakout',
     'CVE-2026-145705': 'IIS2Bleed HTTP.sys range over-read',
     'CVE-2026-105519': 'IIS path equivalence (cookieless token + ".." before "?")',
+    'CVE-2026-127507': 'Oracle24Shell (Oracle XML DB aws/Basic auth quoted-user underflow)',
+    'CVE-2026-154269': 'Drupal JSON:API access bypass (SA-CORE-2026-020; filter/sort past target_id)',
     'CVE-2026-127148': 'PLC2SHELL CODESYS channel block overrun',
     'CVE-2026-9089': 'Automate agent component without integrity check',
     'CVE-2026-6066': 'Automate Solution Center',
