@@ -23360,6 +23360,17 @@ def rubber_ducky_execute():
         # Execute (sync for now, could be async later)
         result = duck.execute_on_device(device_path, timeout=30)
 
+        # Freeze exactly what ran (source + outcome) into the run history, so
+        # later edits cannot rewrite what a past execution did. Best-effort:
+        # a history failure must never mask the execution result.
+        try:
+            from python.rubber_ducky import record_run_snapshot
+            result = {**result,
+                      'snapshot': record_run_snapshot(
+                          script_name, content, device_path, result)}
+        except Exception as e:
+            logger.warning(f"Rubber Ducky run-history snapshot failed: {e}")
+
         logger.info(f"Rubber Ducky execution on {device_path}: {result}")
 
         return jsonify(result)
@@ -23367,6 +23378,84 @@ def rubber_ducky_execute():
     except Exception as e:
         logger.error(f"Error executing script: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/check', methods=['POST'])
+def rubber_ducky_check():
+    """Dry-run check: parse + simulate editor source without any hardware."""
+    try:
+        data = request.get_json(silent=True) or {}
+        from python.rubber_ducky import check_script_source
+        return jsonify(check_script_source(data.get('source')))
+    except Exception as e:
+        logger.error(f"Error checking script: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/script', methods=['GET'])
+def rubber_ducky_script_get():
+    """Load one workspace script (with its revision) into the editor."""
+    try:
+        name = request.args.get('name') or ''
+        if not name:
+            return jsonify({'success': False, 'error': 'Script name required'}), 400
+        from python.rubber_ducky import read_workspace_script
+        result = read_workspace_script(name)
+        return jsonify(result), int(result.get('status', 200))
+    except Exception as e:
+        logger.error(f"Error loading script: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/save', methods=['POST'])
+def rubber_ducky_save():
+    """Revision-checked atomic save from the payload workspace editor."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        name = data.get('name') or ''
+        if not name:
+            return jsonify({'success': False, 'error': 'Script name required'}), 400
+        from python.rubber_ducky import save_workspace_script
+        result = save_workspace_script(
+            name, data.get('source'), revision=data.get('revision'))
+        return jsonify(result), int(result.get('status', 200))
+    except Exception as e:
+        logger.error(f"Error saving script: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/script', methods=['DELETE'])
+def rubber_ducky_delete():
+    """Revision-checked delete from the payload workspace editor."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        name = data.get('name') or request.args.get('name') or ''
+        revision = data.get('revision') or request.args.get('revision')
+        if not name:
+            return jsonify({'success': False, 'error': 'Script name required'}), 400
+        from python.rubber_ducky import delete_workspace_script
+        result = delete_workspace_script(name, revision=revision)
+        return jsonify(result), int(result.get('status', 200))
+    except Exception as e:
+        logger.error(f"Error deleting script: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/history', methods=['GET'])
+def rubber_ducky_history():
+    """Recent run snapshots (exact source + outcome per execution)."""
+    try:
+        from python.rubber_ducky import list_run_history
+        return jsonify(list_run_history(request.args.get('limit', 20)))
+    except Exception as e:
+        logger.error(f"Error listing run history: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 def _rubber_ducky_gadget(cmd):

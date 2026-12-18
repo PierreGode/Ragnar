@@ -7,12 +7,16 @@ WARNING: This module contains tools for hardware-level input emulation.
 Only use on systems you own or have explicit permission to test.
 """
 
+import hashlib
+import io
 import os
 import re
 import json
 import time
 import random
+import tempfile
 import logging
+from datetime import datetime, timezone
 from typing import List, Dict, Optional, Tuple
 from pathlib import Path
 
@@ -516,6 +520,12 @@ class RubberDuckyScript:
         self._held_mods = 0
         self._held_keys: List[str] = []
         self._fh = None
+        # Dry-run simulation (see :meth:`simulate`): delays are accumulated
+        # instead of slept, and send methods are replaced with recorders.
+        self._dry_run = False
+        self._sim_seconds = 0.0
+        self._sim_events: List[Dict] = []
+        self._sim_chars = 0
 
     def parse_ducky_format(self, content: str) -> bool:
         """Parse official Rubber Ducky .ducky syntax (DuckyScript 1.0 and 3.0).
@@ -1207,7 +1217,8 @@ class RubberDuckyScript:
         if kind == 'while':
             while _truthy(self._eval(node['cond'], state)):
                 state['iterations'] += 1
-                if state['iterations'] > 2_000_000:
+                limit = 200_000 if self._dry_run else 2_000_000
+                if state['iterations'] > limit:
                     raise DuckyError(
                         f"Line {node['line']}: loop iteration limit reached")
                 if time.time() - state['start'] > state['timeout']:
@@ -1241,7 +1252,12 @@ class RubberDuckyScript:
 
         kind = node['type']
         if kind == 'delay':
-            time.sleep(self._delay_ms(node, state) / 1000.0)
+            milliseconds = self._delay_ms(node, state)
+            if self._dry_run:
+                self._sim_seconds += milliseconds / 1000.0
+                self._sim_record({'type': 'delay', 'ms': milliseconds})
+            else:
+                time.sleep(milliseconds / 1000.0)
         elif kind == 'string':
             self._send_string(fh, self._expand_text(node['text']))
         elif kind == 'key':
@@ -1260,7 +1276,10 @@ class RubberDuckyScript:
         # DEFAULT_DELAY is the breathing room between commands; an explicit
         # DELAY already provided its own pause.
         if self.default_delay and kind != 'delay':
-            time.sleep(self.default_delay / 1000.0)
+            if self._dry_run:
+                self._sim_seconds += self.default_delay / 1000.0
+            else:
+                time.sleep(self.default_delay / 1000.0)
 
     def _delay_ms(self, node, state) -> int:
         milliseconds = node['ms']
@@ -1429,6 +1448,151 @@ class RubberDuckyScript:
                 else:
                     self._vars[param] = old
         return None
+
+    # -- dry-run simulation -------------------------------------------------
+
+    SIM_MAX_EVENTS = 10_000
+    SIM_MAX_CHARS = 20_000
+
+    def _sim_record(self, event: Dict):
+        if event['type'] == 'string':
+            if self._sim_events and self._sim_events[-1]['type'] == 'string':
+                self._sim_events[-1]['text'] += event['text']
+                return
+        self._sim_events.append(event)
+        if len(self._sim_events) > self.SIM_MAX_EVENTS:
+            raise DuckyError(
+                "Simulation limit reached (possible infinite loop); "
+                "aborting dry run")
+
+    def _sim_type_char(self, char: str):
+        self._sim_chars += 1
+        if self._sim_chars > self.SIM_MAX_CHARS:
+            raise DuckyError(
+                "Simulation limit reached (possible infinite loop); "
+                "aborting dry run")
+        if resolve_char(char)[0] is None:
+            self._sim_record({'type': 'unmapped', 'char': char})
+        else:
+            self._sim_record({'type': 'string', 'text': char})
+        self._sim_seconds += 0.02
+
+    def simulate(self, timeout: int = 10) -> Dict:
+        """Run the payload against recorders instead of a HID device.
+
+        This is the dry-run behind the workspace's Check button: it catches
+        runtime failures (undefined variables, division by zero, runaway
+        loops) and reports exactly what would be typed plus an estimated
+        wall-clock duration, without touching any hardware. ``RANDOM_*``
+        commands and ``$_RANDOM_INT`` produce fresh random values, as they
+        would on a real run.
+        """
+        program = self._program if self._program is not None else list(self.commands)
+        self._vars = {}
+        self._rand_min = 0
+        self._rand_max = 9
+        self._held_mods = 0
+        self._held_keys = []
+        self._dry_run = True
+        self._sim_seconds = 0.0
+        self._sim_events = []
+        self._sim_chars = 0
+        state = {
+            'executed': 0, 'start': time.time(), 'timeout': timeout,
+            'depth': 0, 'iterations': 0,
+        }
+        fh = io.BytesIO()
+        self._fh = fh
+
+        def record_string(_fh, text):
+            for char in text:
+                self._sim_type_char(char)
+
+        def record_char(_fh, char):
+            self._sim_type_char(char)
+
+        def record_key(_fh, key):
+            self._sim_record({'type': 'key', 'key': key})
+            self._sim_seconds += 0.01
+
+        def record_key_mod(_fh, key, modifiers):
+            self._sim_record({'type': 'key_with_modifier', 'key': key,
+                              'modifiers': modifiers})
+            self._sim_seconds += 0.01
+
+        originals = {}
+        error = ''
+        try:
+            for name, fn in (('_send_string', record_string),
+                             ('_send_char', record_char),
+                             ('_send_key', record_key),
+                             ('_send_key_with_modifier', record_key_mod)):
+                originals[name] = self.__dict__.get(name, _MISSING)
+                setattr(self, name, fn)
+            original_hold = self._hold_key
+            original_release = self._release_key
+
+            def record_hold(_fh, key):
+                self._sim_record({'type': 'hold', 'key': key})
+                original_hold(_fh, key)
+
+            def record_release(_fh, key):
+                self._sim_record({'type': 'release', 'key': key})
+                original_release(_fh, key)
+
+            # HOLD/RELEASE ride on _report() writes to the dummy handle, so
+            # the real implementations stay in charge of held-key state.
+            self._hold_key = record_hold
+            self._release_key = record_release
+            for name in ('_hold_key', '_release_key'):
+                originals[name] = _MISSING
+
+            restarts = 0
+            try:
+                while True:
+                    try:
+                        self._run(program, fh, state)
+                        break
+                    except _RestartSignal:
+                        restarts += 1
+                        if restarts > 100:
+                            raise DuckyError("RESTART_PAYLOAD loop limit reached")
+                        self._vars = {}
+                        self._held_mods = 0
+                        self._held_keys = []
+            except _StopSignal:
+                pass
+            except _TimeoutSignal:
+                error = "Simulation timed out (possible infinite loop)"
+            except _ReturnSignal:
+                error = "RETURN outside of a function"
+            except DuckyError as e:
+                error = str(e)
+        except Exception as e:  # never let a dry run take the webapp down
+            error = str(e)
+        finally:
+            for name, original in originals.items():
+                if original is _MISSING:
+                    self.__dict__.pop(name, None)
+                else:
+                    self.__dict__[name] = original
+            self._dry_run = False
+            self._fh = None
+
+        typed = ''.join(e.get('text', '') for e in self._sim_events
+                        if e['type'] == 'string')
+        return {
+            'success': not error,
+            'error': error,
+            'executed': state['executed'],
+            'estimated_seconds': round(self._sim_seconds, 3),
+            'typed_text': typed[:5000],
+            'typed_chars': self._sim_chars,
+            'events': self._sim_events[:200],
+            'events_truncated': len(self._sim_events) > 200,
+            'variables': {k: v for k, v in self._vars.items()
+                          if isinstance(v, (int, str))},
+        }
 
     def _send_string(self, fh, text: str):
         """Send string by typing each character"""
@@ -1969,8 +2133,235 @@ def save_script(name: str, content: str) -> Dict:
         return {'success': False, 'error': 'Name must be a .ducky or .txt file'}
     DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        (DEFAULT_SCRIPTS_DIR / base).write_text(content or '', encoding='utf-8')
+        _atomic_write_text(DEFAULT_SCRIPTS_DIR / base, content or '')
         return {'success': True, 'name': base}
     except Exception as e:
         logger.error(f"Error saving script {base}: {e}")
         return {'success': False, 'error': str(e)}
+
+
+def _atomic_write_text(path: Path, text: str):
+    """Write ``text`` to ``path`` atomically (temp file + rename, 0600)."""
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent),
+                                    prefix='.ducky-tmp-', suffix='.tmp')
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as out:
+            out.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(str(tmp), str(path))
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+# ---------------------------------------------------------------------------
+# Payload workspace: editor-grade storage for .ducky scripts.
+#
+# Adapted from CaptainOops/Ragnar's Toolkit payload workspace (per-network
+# Python payloads there): a script is loaded with a content revision (its
+# SHA-256), saves are refused when the file changed underneath the editor,
+# writes are atomic and symlink-safe, and every real run leaves a snapshot
+# plus metadata so history shows exactly what executed. ``check_script_source``
+# adds what a Python workspace cannot have: a hardware-free simulation of the
+# interpreter, so a dry run reports the keystrokes and duration a real run
+# would produce.
+# ---------------------------------------------------------------------------
+
+WORKSPACE_MAX_SOURCE = 65536
+WORKSPACE_MAX_FILES = 200
+RUN_HISTORY_KEEP = 100
+
+RUNS_DIR = Path(__file__).resolve().parent.parent / 'data' / 'rubber_ducky_runs'
+
+
+def script_revision(source: str) -> str:
+    """Content hash identifying one exact version of a script."""
+    return hashlib.sha256((source or '').encode('utf-8')).hexdigest()
+
+
+def check_script_source(source) -> Dict:
+    """Parse and dry-run ``source``; never touches a HID device."""
+    if not isinstance(source, str) or not source.strip():
+        return {'success': False,
+                'errors': ['Enter DuckyScript source to check.'],
+                'warnings': [], 'command_count': 0}
+    if len(source.encode('utf-8')) > WORKSPACE_MAX_SOURCE:
+        return {'success': False,
+                'errors': [f'Source exceeds {WORKSPACE_MAX_SOURCE // 1024} KiB.'],
+                'warnings': [], 'command_count': 0}
+    duck = RubberDuckyScript()
+    ok = duck.parse_ducky_format(source)
+    result = {
+        'success': ok,
+        'errors': list(duck.errors),
+        'warnings': list(duck.warnings),
+        'command_count': len(duck.commands),
+        'default_delay': duck.default_delay,
+    }
+    if ok:
+        simulation = duck.simulate()
+        result['simulation'] = simulation
+        if not simulation['success']:
+            result['success'] = False
+            result['errors'] = ([simulation['error']] if simulation['error']
+                                else list(duck.errors))
+    return result
+
+
+def _workspace_path(name: str, scripts_dir=None):
+    """Resolve ``name`` inside the scripts folder, refusing symlinks."""
+    base = _safe_script_name(name)
+    if not base:
+        raise ValueError('Name must be a .ducky or .txt file')
+    root = Path(scripts_dir) if scripts_dir else DEFAULT_SCRIPTS_DIR
+    if root.is_symlink():
+        raise ValueError('Scripts directory must not be a symbolic link.')
+    path = root / base
+    if path.is_symlink():
+        raise ValueError('Script files must not be symbolic links.')
+    return root, path, base
+
+
+def read_workspace_script(name: str, scripts_dir=None) -> Dict:
+    """Read one workspace script with its revision, for the editor."""
+    try:
+        _root, path, base = _workspace_path(name, scripts_dir)
+    except ValueError as e:
+        return {'success': False, 'error': str(e), 'status': 400}
+    if not path.is_file():
+        return {'success': False, 'error': f'Script not found: {base}',
+                'status': 404}
+    try:
+        if path.stat().st_size > WORKSPACE_MAX_SOURCE:
+            return {'success': False,
+                    'error': f'Script exceeds {WORKSPACE_MAX_SOURCE // 1024} KiB.',
+                    'status': 400}
+        source = path.read_text(encoding='utf-8', errors='replace')
+    except OSError as e:
+        return {'success': False, 'error': str(e), 'status': 400}
+    return {'success': True, 'name': base, 'source': source,
+            'revision': script_revision(source), 'size': path.stat().st_size,
+            'modified': path.stat().st_mtime}
+
+
+def save_workspace_script(name: str, source, revision=None,
+                          scripts_dir=None) -> Dict:
+    """Save a workspace script, refusing to clobber unseen changes.
+
+    When the file already exists, ``revision`` must match the revision the
+    caller loaded; ``None`` is only accepted for a brand-new file. This is
+    the optimistic-concurrency check from CaptainOops's payload workspace,
+    sized for scripts other tools (Files tab, git) may also edit.
+    """
+    if not isinstance(source, str) or not source.strip():
+        return {'success': False, 'error': 'Enter DuckyScript source to save.',
+                'status': 400}
+    if len(source.encode('utf-8')) > WORKSPACE_MAX_SOURCE:
+        return {'success': False,
+                'error': f'Source exceeds {WORKSPACE_MAX_SOURCE // 1024} KiB.',
+                'status': 400}
+    try:
+        root, path, base = _workspace_path(name, scripts_dir)
+    except ValueError as e:
+        return {'success': False, 'error': str(e), 'status': 400}
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        # Re-check after mkdir: the folder itself may not be a symlink.
+        if root.is_symlink() or path.is_symlink():
+            return {'success': False,
+                    'error': 'Script files must not be symbolic links.',
+                    'status': 400}
+        if path.exists():
+            current = read_workspace_script(base, root)
+            if revision != current.get('revision'):
+                return {'success': False, 'status': 409,
+                        'error': ('This script changed on disk since you '
+                                  'loaded it. Reload before saving.'),
+                        'revision': current.get('revision')}
+        elif len(list(root.glob('*.ducky'))) >= WORKSPACE_MAX_FILES:
+            return {'success': False, 'status': 400,
+                    'error': f'The workspace already holds {WORKSPACE_MAX_FILES} scripts. '
+                             'Remove one before adding another.'}
+        _atomic_write_text(path, source)
+    except OSError as e:
+        logger.error(f"Error saving workspace script {base}: {e}")
+        return {'success': False, 'error': str(e), 'status': 400}
+    saved = read_workspace_script(base, root)
+    saved['status'] = 200
+    return saved
+
+
+def delete_workspace_script(name: str, revision=None,
+                            scripts_dir=None) -> Dict:
+    """Delete a workspace script, guarded by its loaded revision."""
+    try:
+        _root, path, base = _workspace_path(name, scripts_dir)
+    except ValueError as e:
+        return {'success': False, 'error': str(e), 'status': 400}
+    if not path.is_file():
+        return {'success': False, 'error': f'Script not found: {base}',
+                'status': 404}
+    if revision is not None:
+        current = read_workspace_script(base, _root)
+        if revision != current.get('revision'):
+            return {'success': False, 'status': 409,
+                    'error': ('This script changed on disk since you loaded '
+                              'it. Reload before deleting.'),
+                    'revision': current.get('revision')}
+    try:
+        path.unlink()
+    except OSError as e:
+        return {'success': False, 'error': str(e), 'status': 400}
+    return {'success': True, 'name': base, 'status': 200}
+
+
+def record_run_snapshot(name: str, source: str, device: str, result: Dict,
+                        runs_dir=None) -> Dict:
+    """Freeze the exact source that ran, with its outcome, as run history."""
+    root = Path(runs_dir) if runs_dir else RUNS_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime('%Y%m%dT%H%M%S') + f"-{now.microsecond // 1000:03d}"
+    stem = re.sub(r'[^A-Za-z0-9._-]+', '_',
+                  os.path.basename(name or 'script')).strip('._-') or 'script'
+    source_name = f'{stamp}_{stem}'
+    meta = {
+        'name': stem,
+        'device': device,
+        'revision': script_revision(source),
+        'finished_at': now.isoformat(),
+        'result': {k: result.get(k) for k in ('success', 'executed', 'total', 'error')},
+    }
+    _atomic_write_text(root / (source_name + '.json'),
+                       json.dumps(meta, indent=2) + '\n')
+    (root / (source_name + '.ducky')).write_text(source or '', encoding='utf-8')
+    try:
+        snapshots = sorted(root.glob('*.json'), key=lambda p: p.stat().st_mtime)
+        for stale in snapshots[:-RUN_HISTORY_KEEP]:
+            stale.unlink(missing_ok=True)
+            stale.with_suffix('.ducky').unlink(missing_ok=True)
+    except Exception as e:  # pruning must never fail a completed run
+        logger.warning(f"Run-history pruning failed: {e}")
+    return {'snapshot': source_name + '.ducky', 'revision': meta['revision'],
+            'recorded': meta['finished_at'], 'name': stem}
+
+
+def list_run_history(limit: int = 20, runs_dir=None) -> Dict:
+    """Newest-first run metadata from :func:`record_run_snapshot`."""
+    root = Path(runs_dir) if runs_dir else RUNS_DIR
+    if not root.is_dir():
+        return {'success': True, 'runs': []}
+    try:
+        limit = max(1, min(int(limit), 100))
+    except (TypeError, ValueError):
+        limit = 20
+    runs = []
+    for meta_path in sorted(root.glob('*.json'),
+                            key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
+        try:
+            runs.append(json.loads(meta_path.read_text(encoding='utf-8')))
+        except Exception:
+            continue
+    return {'success': True, 'runs': runs}
+

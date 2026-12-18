@@ -554,6 +554,123 @@ class DuckyScript30Extras(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Payload workspace (CaptainOops-inspired): revision-checked editor storage,
+# hardware-free Check/simulation, and per-run snapshots.
+# ---------------------------------------------------------------------------
+
+class PayloadWorkspaceBackend(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = rd.Path(self.tmp.name, "scripts")
+        self.dir.mkdir()
+        self.runs = rd.Path(self.tmp.name, "runs")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_save_read_revision_round_trip(self):
+        saved = rd.save_workspace_script(
+            "hello.ducky", "STRINGLN hi\n", scripts_dir=self.dir)
+        self.assertTrue(saved["success"], saved)
+        loaded = rd.read_workspace_script("hello.ducky", scripts_dir=self.dir)
+        self.assertEqual(loaded["source"], "STRINGLN hi\n")
+        self.assertEqual(loaded["revision"], saved["revision"])
+        updated = rd.save_workspace_script(
+            "hello.ducky", "STRINGLN bye\n", revision=saved["revision"],
+            scripts_dir=self.dir)
+        self.assertTrue(updated["success"], updated)
+        self.assertNotEqual(updated["revision"], saved["revision"])
+
+    def test_stale_revision_save_is_refused(self):
+        rd.save_workspace_script("hello.ducky", "STRING one\n",
+                                 scripts_dir=self.dir)
+        refused = rd.save_workspace_script(
+            "hello.ducky", "STRING two\n", revision="0" * 64,
+            scripts_dir=self.dir)
+        self.assertFalse(refused["success"])
+        self.assertEqual(refused["status"], 409)
+        self.assertEqual(
+            rd.read_workspace_script("hello.ducky", scripts_dir=self.dir)["source"],
+            "STRING one\n")
+
+    def test_existing_file_without_revision_is_refused(self):
+        rd.save_workspace_script("hello.ducky", "STRING one\n",
+                                 scripts_dir=self.dir)
+        refused = rd.save_workspace_script("hello.ducky", "STRING two\n",
+                                           scripts_dir=self.dir)
+        self.assertFalse(refused["success"])
+        self.assertEqual(refused["status"], 409)
+
+    def test_invalid_name_oversize_and_symlink_are_refused(self):
+        self.assertFalse(rd.save_workspace_script(
+            "../escape.ducky", "STRING x\n", scripts_dir=self.dir)["success"])
+        self.assertFalse(rd.save_workspace_script(
+            "noext", "STRING x\n", scripts_dir=self.dir)["success"])
+        self.assertFalse(rd.save_workspace_script(
+            "big.ducky", "STRING " + "x" * (rd.WORKSPACE_MAX_SOURCE + 1),
+            scripts_dir=self.dir)["success"])
+        target = self.dir / "real.ducky"
+        target.write_text("STRING real\n", encoding="utf-8")
+        (self.dir / "link.ducky").symlink_to(target)
+        refused = rd.save_workspace_script(
+            "link.ducky", "STRING replaced\n", scripts_dir=self.dir)
+        self.assertFalse(refused["success"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "STRING real\n")
+
+    def test_delete_requires_matching_revision(self):
+        saved = rd.save_workspace_script("bye.ducky", "STRING x\n",
+                                         scripts_dir=self.dir)
+        refused = rd.delete_workspace_script("bye.ducky", revision="0" * 64,
+                                             scripts_dir=self.dir)
+        self.assertFalse(refused["success"])
+        self.assertEqual(refused["status"], 409)
+        deleted = rd.delete_workspace_script(
+            "bye.ducky", revision=saved["revision"], scripts_dir=self.dir)
+        self.assertTrue(deleted["success"], deleted)
+        self.assertFalse(rd.read_workspace_script(
+            "bye.ducky", scripts_dir=self.dir)["success"])
+
+    def test_check_simulates_without_hardware(self):
+        result = rd.check_script_source(
+            "VAR $N = 3\n"
+            "WHILE ($N > 0)\nSTRING x\n$N = ($N - 1)\nEND_WHILE\n"
+            "DELAY 500\nSTRINGLN done\n")
+        self.assertTrue(result["success"], result)
+        simulation = result["simulation"]
+        self.assertEqual(simulation["typed_text"], "xxxdone")
+        self.assertGreaterEqual(simulation["estimated_seconds"], 0.5)
+
+    def test_check_reports_parse_and_runtime_errors(self):
+        bad_parse = rd.check_script_source("IF (1 == 1) THEN\nSTRING half\n")
+        self.assertFalse(bad_parse["success"])
+        self.assertIn("IF without END_IF", bad_parse["errors"][0])
+
+        bad_runtime = rd.check_script_source("VAR $A = ($NOPE + 1)\n")
+        self.assertFalse(bad_runtime["success"])
+        self.assertIn("Undefined variable", bad_runtime["simulation"]["error"])
+
+    def test_check_aborts_infinite_loop(self):
+        result = rd.check_script_source(
+            "WHILE (TRUE)\nSTRING spin\nEND_WHILE\n")
+        self.assertFalse(result["success"])
+        self.assertIn("Simulation limit", result["simulation"]["error"])
+
+    def test_run_snapshot_and_history(self):
+        shot = rd.record_run_snapshot(
+            "hello.ducky", "STRINGLN hi\n", "/dev/hidg0",
+            {"success": True, "executed": 2, "total": 2}, runs_dir=self.runs)
+        self.assertTrue(shot["snapshot"].endswith(".ducky"))
+        history = rd.list_run_history(runs_dir=self.runs)
+        self.assertEqual(len(history["runs"]), 1)
+        run = history["runs"][0]
+        self.assertEqual(run["name"], "hello.ducky")
+        self.assertEqual(run["revision"], rd.script_revision("STRINGLN hi\n"))
+        self.assertTrue(run["result"]["success"])
+        frozen = (self.runs / shot["snapshot"]).read_text(encoding="utf-8")
+        self.assertEqual(frozen, "STRINGLN hi\n")
+
+
+# ---------------------------------------------------------------------------
 # Hak5 library backend (synthetic tree, never the real 71 MB clone)
 # ---------------------------------------------------------------------------
 
