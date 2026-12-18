@@ -27009,7 +27009,7 @@ function updateConnectivityIndicator(id, active, ssid = null, apMode = false) {
                 cls = 'text-xs text-gray-400 truncate';
             } else {
                 text = 'Not connected';
-                cls = 'text-xs text-gray-500 truncate';
+                cls = 'text-xs text-gray-400 truncate';
             }
             if (_i18nText(ssidDisplay) !== text) ssidDisplay.textContent = text;
             if (ssidDisplay.className !== cls) ssidDisplay.className = cls;
@@ -27038,7 +27038,7 @@ function updateLanIndicator(data) {
         if (dot && dot.className !== targetClass) dot.className = targetClass;
         if (info) {
             if (_i18nText(info) !== 'Not connected') info.textContent = 'Not connected';
-            const cls = 'text-xs text-gray-500 truncate';
+            const cls = 'text-xs text-gray-400 truncate';
             if (info.className !== cls) info.className = cls;
         }
     }
@@ -31279,7 +31279,7 @@ function formatBytes(bytes) {
 function showNotification(message, type) {
     // Create notification element
     const notification = document.createElement('div');
-    notification.className = `fixed top-4 right-4 z-50 p-4 rounded-lg max-w-sm transform translate-x-full transition-transform duration-300 ${
+    notification.className = `rgw-toast fixed top-4 right-4 z-50 p-4 rounded-lg max-w-sm transform translate-x-full transition-transform duration-300 ${
         type === 'success' ? 'bg-green-600' : 
         type === 'error' ? 'bg-red-600' : 
         'bg-blue-600'
@@ -45355,11 +45355,18 @@ if (typeof window !== 'undefined') {
         return words.every((w) => hay.includes(w));
     }
 
+    const START_LABELS = { 'README': 'Overview', 'INSTALL': 'Installation', 'scanning-and-attacks': 'Core Loop', 'watchtower': 'Watchtower', 'wifi-defense': 'WiFi Defense' };
+    function startLabel(d) {
+        if (START_LABELS[d.slug]) return START_LABELS[d.slug];
+        const t = String(d.title || '').replace(/[^A-Za-z0-9\s&/+.:-]/g, '').replace(/\s+/g, ' ').trim();
+        return (t.split(/\s+[\u2014\u2013-]\s+/)[0] || t).trim() || d.slug;
+    }
+
     function docRow(d, pill) {
         return '<button type="button" class="rgw-row" data-rgw-doc="' + esc(d.slug) + '">' +
             '<div class="flex items-center gap-2 flex-wrap"><span class="font-semibold text-slate-100">' + esc(d.title) + '</span>' +
             (pill ? '<span class="rgw-pill rgw-pill-guide">Guide</span>' : '') +
-            '<span class="text-[11px] text-slate-400 ml-auto">' + esc(d.category) + '</span></div>' +
+            (pill ? '<span class="text-[11px] text-slate-400 ml-auto">' + esc(d.category) + '</span>' : '') + '</div>' +
             (d.summary ? '<div class="text-sm text-slate-400 mt-0.5">' + esc(d.summary) + '</div>' : '') +
             '</button>';
     }
@@ -45455,13 +45462,13 @@ if (typeof window !== 'undefined') {
         const start = ((state.glossary && state.glossary.startHere) || []).map(docBySlug).filter(Boolean);
         if (start.length) {
             html += '<div class="rgw-letter">Start here</div><div class="flex flex-wrap gap-2 mb-3">' +
-                start.map((d) => '<button type="button" class="rgw-pill rgw-pill-guide" data-rgw-doc="' + esc(d.slug) + '">' + esc(d.title) + '</button>').join('') + '</div>';
+                start.map((d) => '<button type="button" class="rgw-pill rgw-pill-guide rgw-start-pill" data-rgw-doc="' + esc(d.slug) + '" title="' + esc(d.title) + '">' + esc(startLabel(d)) + '</button>').join('') + '</div>';
         }
         const cats = (state.categories && state.categories.length) ? state.categories : Array.from(new Set(docs.map((d) => d.category)));
         cats.forEach((c, idx) => {
             const items = docs.filter((d) => d.category === c);
             if (!items.length) return;
-            html += '<details class="rgw-cat"' + (idx === 0 ? ' open' : '') + '><summary><span>' + esc(c) + '</span><span class="text-xs text-slate-400 mr-4">' + items.length + '</span></summary>' +
+            html += '<details class="rgw-cat"' + (idx === 0 ? ' open' : '') + '><summary><span class="inline-flex items-center gap-2"><span>' + esc(c) + '</span><span class="rgw-cat-count">' + items.length + '</span></span></summary>' +
                 items.map((d) => docRow(d, false)).join('') + '</details>';
         });
         const other = docs.filter((d) => !cats.includes(d.category));
@@ -45539,8 +45546,8 @@ if (typeof window !== 'undefined') {
             '<div class="flex items-center gap-2 flex-wrap min-w-0"><span id="rgw-pop-title" class="font-semibold text-slate-50">' + esc(f.title) + '</span>' +
             '<span class="rgw-mode rgw-mode-' + cls + '">' + esc(label) + '</span></div>' +
             '<button type="button" class="text-slate-400 hover:text-white px-1" data-rgw-pop-close aria-label="Close help">✕</button></div>' +
-            '<p class="mb-1.5"><span class="text-slate-400">What it does: </span>' + esc(f.what) + '</p>' +
-            '<p class="mb-2"><span class="text-slate-400">When to use it: </span>' + esc(f.when) + '</p>' +
+            '<p class="rgw-pop-text mb-1.5"><span class="rgw-pop-label">What it does:</span> ' + esc(f.what) + '</p>' +
+            '<p class="rgw-pop-text mb-2"><span class="rgw-pop-label">When to use it:</span> ' + esc(f.when) + '</p>' +
             (f.doc ? '<button type="button" class="rgw-link text-sm font-semibold" data-rgw-open-doc="' + esc(f.doc) + '">Open full guide →</button>' : '');
         pop.classList.remove('hidden');
         if (window.innerWidth < 640) $('rgw-pop-backdrop').classList.remove('hidden');

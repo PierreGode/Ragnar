@@ -790,11 +790,11 @@
                 <div class="flex items-center space-x-3 shrink-0">
                     <a href="/web/index_modern.html" aria-label="Go to main dashboard" class="flex items-center space-x-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-Ragnar-400">
                         <img id="header-brand-img" src="/web/images/ragnar.ico" alt="Ragnar" class="h-12 w-9 object-contain">
-                        <span class="flex flex-col leading-tight">
+                        <span class="inline-flex items-center gap-2 leading-tight">
                             <span id="header-brand-name" class="text-2xl font-bold bg-gradient-to-r from-Ragnar-400 to-Ragnar-600 bg-clip-text text-transparent whitespace-nowrap" title="">
                                 Ragnar
                             </span>
-                            <span id="connection-status" class="flex items-center mt-0.5" title="Connected" aria-label="Connection status">
+                            <span id="connection-status" class="inline-flex items-center shrink-0" title="Connected" aria-label="Connection status">
                                 <span class="w-2 h-2 bg-green-500 rounded-full pulse-glow"></span>
                             </span>
                         </span>
@@ -803,19 +803,19 @@
                 
                 <!-- Navigation Links -->
                 <div id="desktop-nav" class="hidden flex-1 min-w-0 flex-wrap items-center justify-end gap-x-0.5 gap-y-1 ml-4">
-                    <button onclick="showTab('dashboard')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="dashboard">
+                    <button onclick="showTab('dashboard')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="dashboard">
                         Dashboard
                     </button>
-                    <button onclick="showTab('network')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="network">
+                    <button onclick="showTab('network')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="network">
                         Network
                     </button>
-                    <button onclick="showTab('wifidef')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="wifidef">
+                    <button onclick="showTab('wifidef')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="wifidef">
                         WiFi Defense
                     </button>
-                    <button onclick="showTab('discovered')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="discovered">
+                    <button onclick="showTab('discovered')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="discovered">
                         Discovered
                     </button>
-                    <button onclick="showTab('rusense')" class="rusense-nav nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="rusense">
+                    <button onclick="showTab('rusense')" class="rusense-nav nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="rusense">
                         <span class="flex items-center space-x-1">
                             <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M5.281 13.575a9.5 9.5 0 0113.438 0M2.45 10.745a13.5 13.5 0 0119.1 0M12 20h.01"></path>
@@ -824,7 +824,7 @@
                         </span>
                     </button>
                     <button id="pentest-nav-btn" onclick="showTab('pentest')"
-                            class="nav-btn px-3 py-1.5 rounded-lg transition-colors text-[15px] whitespace-nowrap pentest-nav-btn hidden"
+                            class="nav-btn px-2.5 py-1.5 rounded-lg transition-colors text-sm whitespace-nowrap pentest-nav-btn hidden"
                             data-tab="pentest">
                         <span class="flex items-center space-x-1">
                             <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -834,17 +834,17 @@
                         </span>
                     </button>
                     <button id="ulfberht-nav-btn" onclick="showTab('engagements')"
-                            class="nav-btn px-3 py-1.5 rounded-lg transition-colors text-[15px] whitespace-nowrap ulfberht-nav-btn hidden"
+                            class="nav-btn px-2.5 py-1.5 rounded-lg transition-colors text-sm whitespace-nowrap ulfberht-nav-btn hidden"
                             data-tab="engagements">
                         <span class="flex items-center space-x-1">
                             <span class="text-red-400">⚔️</span>
                             <span>Engagements</span>
                         </span>
                     </button>
-                    <button onclick="showTab('threat-intel')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="threat-intel">
+                    <button onclick="showTab('threat-intel')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="threat-intel">
                         Threat Intel
                     </button>
-                    <button onclick="showTab('traffic')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap traffic-feature hidden" data-tab="traffic">
+                    <button onclick="showTab('traffic')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap traffic-feature hidden" data-tab="traffic">
                         <span class="flex items-center space-x-1">
                             <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
@@ -852,7 +852,7 @@
                             <span>Traffic</span>
                         </span>
                     </button>
-                    <button onclick="showTab('adv-vuln')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="adv-vuln">
+                    <button onclick="showTab('adv-vuln')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="adv-vuln">
                         <span class="flex items-center space-x-1">
                             <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
@@ -860,7 +860,7 @@
                             <span>Adv Scan</span>
                         </span>
                     </button>
-                    <button onclick="showTab('wardriving')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap wardriving-feature hidden" data-tab="wardriving">
+                    <button onclick="showTab('wardriving')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap wardriving-feature hidden" data-tab="wardriving">
                         <span class="flex items-center space-x-1">
                             <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
@@ -869,32 +869,32 @@
                             <span>Wardriving</span>
                         </span>
                     </button>
-                    <button onclick="showTab('epaper')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap requires-display" data-tab="epaper">
+                    <button onclick="showTab('epaper')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap requires-display" data-tab="epaper">
                         Display
                     </button>
-                    <button onclick="showTab('files')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="files">
+                    <button onclick="showTab('files')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="files">
                         Files
                     </button>
-                    <button onclick="showTab('system')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="system">
+                    <button onclick="showTab('system')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="system">
                         System
                     </button>
-                    <button onclick="showTab('controls')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="controls">
+                    <button onclick="showTab('controls')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="controls">
                         Controls
                     </button>
-                    <button onclick="showTab('connect')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="connect">
+                    <button onclick="showTab('connect')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="connect">
                         Connect
                     </button>
-                    <button onclick="showTab('mesh')" class="mesh-nav nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="mesh">
+                    <button onclick="showTab('mesh')" class="mesh-nav nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="mesh">
                         Ragnar Mesh
                     </button>
-                    <button onclick="showTab('terminal')" class="terminal-nav hidden nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="terminal">
+                    <button onclick="showTab('terminal')" class="terminal-nav hidden nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="terminal">
                         Terminal
                     </button>
-                    <button onclick="showTab('config')" class="nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" data-tab="config">
+                    <button onclick="showTab('config')" class="nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" data-tab="config">
                         Config
                     </button>
-                    <button type="button" id="rgw-nav-btn" class="nav-btn rgw-nav-btn px-3 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-[15px] whitespace-nowrap" aria-haspopup="dialog" aria-controls="rgw-drawer" title="Guide, Wiki &amp; Glossary (press ?)">? Help</button>
-                    <button id="logout-btn" onclick="handleLogout()" class="hidden nav-btn px-3 py-1.5 rounded-lg hover:bg-red-700 bg-red-600/50 transition-colors text-[15px] whitespace-nowrap text-red-200">
+                    <button type="button" id="rgw-nav-btn" class="nav-btn rgw-nav-btn px-2.5 py-1.5 rounded-lg hover:bg-slate-700 transition-colors text-sm whitespace-nowrap" aria-haspopup="dialog" aria-controls="rgw-drawer" title="Guide, Wiki &amp; Glossary (press ?)">? Help</button>
+                    <button id="logout-btn" onclick="handleLogout()" class="hidden nav-btn px-2.5 py-1.5 rounded-lg hover:bg-red-700 bg-red-600/50 transition-colors text-sm whitespace-nowrap text-red-200">
                         Logout
                     </button>
                 </div>
@@ -947,9 +947,9 @@
         <!-- Dashboard Tab -->
         <div id="dashboard-tab" class="tab-content">
             <!-- Stats Grid -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 mb-8">
+            <div id="dash-kpi-grid" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-8">
                 <!-- Targets Card -->
-                <div class="glass rounded-xl p-6 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('network')">
+                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('network')">
                     <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Targets</p>
@@ -957,20 +957,20 @@
                                 <p id="target-count" class="text-3xl font-bold text-Ragnar-400">0</p>
                                 <span class="text-sm text-gray-400 whitespace-nowrap"></span>
                             </div>
-                                <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-gray-300">
-                                <div class="flex flex-wrap items-center space-x-1">
+                                <div class="mt-3 grid grid-cols-2 gap-x-2 gap-y-1 text-xs text-gray-300">
+                                <div class="inline-flex items-center gap-1 whitespace-nowrap">
                                     <span class="text-gray-400">Tot</span>
                                     <span id="target-total-count" class="font-semibold text-gray-100">0</span>
                                 </div>
-                                <div class="flex flex-wrap items-center space-x-1">
+                                <div class="inline-flex items-center gap-1 whitespace-nowrap">
                                     <span class="text-gray-400">Offline</span>
                                     <span id="target-inactive-count" class="font-semibold text-red-300 whitespace-nowrap">0</span>
                                 </div>
-                                <div class="flex flex-wrap items-center space-x-1">
+                                <div class="inline-flex items-center gap-1 whitespace-nowrap">
                                     <span class="text-gray-400">New</span>
                                     <span id="target-new-count" class="font-semibold text-green-300 whitespace-nowrap" title="No new hosts in the last 24 hours">0</span>
                                 </div>
-                                <div class="flex flex-wrap items-center space-x-1">
+                                <div class="inline-flex items-center gap-1 whitespace-nowrap">
                                     <span class="text-gray-400">Lost</span>
                                     <span id="target-lost-count" class="font-semibold text-orange-300" title="No hosts lost in the last 24 hours">0</span>
                                 </div>
@@ -985,7 +985,7 @@
                 </div>
                 
                 <!-- Ports Card -->
-                <div class="glass rounded-xl p-6 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('network')">
+                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('network')">
                     <div class="flex items-center justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Open Ports</p>
@@ -1000,12 +1000,12 @@
                 </div>
                 
                 <!-- Vulnerabilities Card -->
-                <div class="glass rounded-xl p-6 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('threat-intel')">
+                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('threat-intel')">
                     <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Vulnerabilities</p>
                             <p id="vuln-count" class="text-3xl font-bold text-red-400">0</p>
-                            <p class="text-gray-500 text-xs mt-1">Vulnerable Hosts <span id="dashboard-vulnerable-hosts-count" class="text-red-300 font-semibold">0</span></p>
+                            <p class="text-gray-400 text-xs mt-1 whitespace-nowrap">Vulnerable Hosts <span id="dashboard-vulnerable-hosts-count" class="text-red-300 font-semibold">0</span></p>
                         </div>
                         <div class="w-12 h-12 bg-red-500 bg-opacity-20 rounded-full flex items-center justify-center">
                             <svg class="w-6 h-6 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1016,7 +1016,7 @@
                 </div>
                 
                 <!-- Credentials Card -->
-                <div class="glass rounded-xl p-6 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('discovered')">
+                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('discovered')">
                     <div class="flex items-center justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Credentials</p>
@@ -1031,12 +1031,12 @@
                 </div>
 
                 <!-- Level Card -->
-                <div class="glass rounded-xl p-6 sm:hover:scale-105 transition-transform">
+                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform">
                     <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Level</p>
                             <p id="level-count" class="text-3xl font-bold text-purple-400">0</p>
-                            <p class="text-gray-500 text-xs mt-1">Points <span id="points-count" class="text-purple-300 font-semibold">0</span></p>
+                            <p class="text-gray-400 text-xs mt-1 whitespace-nowrap">Points <span id="points-count" class="text-purple-300 font-semibold">0</span></p>
                         </div>
                         <div class="w-12 h-12 bg-purple-500 bg-opacity-20 rounded-full flex items-center justify-center">
                             <svg class="w-6 h-6 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1047,7 +1047,7 @@
                 </div>
 
                 <!-- Scanned Networks Card -->
-                <div class="glass rounded-xl p-6 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('networks')">
+                <div class="glass rounded-xl p-4 sm:hover:scale-105 transition-transform cursor-pointer" onclick="showTab('networks')">
                     <div class="flex items-start justify-between">
                         <div>
                             <p class="text-gray-400 text-sm">Scanned Networks</p>
@@ -1064,10 +1064,10 @@
 
             <!-- Watchtower: live security alerts from the standalone watcher daemons -->
             <div id="dash-watchtower" class="glass rounded-xl p-6 mb-8">
-                <div class="flex items-center justify-between gap-4 mb-3">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
                     <div class="min-w-0">
-                        <h3 class="text-lg font-semibold">Watchtower</h3>
-                        <p class="text-xs text-gray-400">Live findings from the passive watcher daemons — ARP Guard · NDP (IPv6) · Wi-Fi · Legacy Wi-Fi · WPS · Cert · SNMP · IS-IS · IGMP · Dell Guard (OS10 SSRF) · Cisco/Juniper/Arista/Comware/MikroTik/Aruba/APC/Liebert guards · IPsec/IKE Watch (plus any other watcher writing JSONL)</p>
+                        <h3 class="text-lg font-semibold inline-flex items-center gap-2">Watchtower</h3>
+                        <p class="text-xs text-gray-400 line-clamp-2" title="Live findings from the passive watcher daemons — ARP Guard · NDP (IPv6) · Wi-Fi · Legacy Wi-Fi · WPS · Cert · SNMP · IS-IS · IGMP · Dell Guard (OS10 SSRF) · Cisco/Juniper/Arista/Comware/MikroTik/Aruba/APC/Liebert guards · IPsec/IKE Watch (plus any other watcher writing JSONL)">Live findings from the passive watcher daemons — ARP Guard · NDP (IPv6) · Wi-Fi · Legacy Wi-Fi · WPS · Cert · SNMP · IS-IS · IGMP · Dell Guard (OS10 SSRF) · Cisco/Juniper/Arista/Comware/MikroTik/Aruba/APC/Liebert guards · IPsec/IKE Watch (plus any other watcher writing JSONL)</p>
                     </div>
                     <div class="shrink-0 flex items-center gap-2">
                         <button onclick="watchtowerClear()" title="Clear the alerts shown here. The watchers keep their place in each log, so only genuinely new findings re-appear." class="bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-1.5 rounded text-xs whitespace-nowrap">Clear</button>
@@ -1077,15 +1077,15 @@
                 <div id="dash-incidents" class="space-y-2 mb-3"></div>
                 <div id="dash-watchtower-chips" class="flex flex-wrap items-center gap-2 text-sm"></div>
                 <div id="dash-watchtower-list" class="mt-3 space-y-2"></div>
-                <p id="dash-watchtower-sources" class="text-xs text-gray-500 mt-3"></p>
+                <p id="dash-watchtower-sources" class="text-xs text-gray-400 mt-3"></p>
             </div>
 
             <div class="glass rounded-xl p-4 mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between text-xs text-gray-300">
                 <div class="flex items-center space-x-2">
-                    <span class="uppercase tracking-wider text-gray-400">Last Sync</span>
+                    <span class="uppercase tracking-wider text-slate-300 font-medium">Last Sync</span>
                     <span id="last-sync-display" class="font-semibold text-gray-100">Sync pending…</span>
                 </div>
-                <div class="mt-2 sm:mt-0 flex flex-wrap gap-2 text-[11px] text-gray-400">
+                <div class="mt-2 sm:mt-0 flex flex-wrap gap-2 text-[11px] text-slate-300">
                     <span class="flex items-center space-x-1">
                         <span class="w-1.5 h-1.5 rounded-full bg-green-400"></span>
                         <span id="active-target-summary">Active targets stable</span>
@@ -1133,7 +1133,7 @@
                             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                                 <div>
                                     <p class="text-gray-400 text-sm">Automation Control</p>
-                                    <p class="text-xs text-gray-500">Start or stop the orchestrator</p>
+                                    <p class="text-xs text-gray-400">Start or stop the orchestrator</p>
                                 </div>
                                 <button id="automation-toggle-btn" class="w-full sm:w-auto px-4 py-2 rounded-lg font-semibold bg-green-600 hover:bg-green-500 text-white transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 focus:ring-offset-slate-900" data-action="start">
                                     Enable Automation
@@ -1170,10 +1170,10 @@
                         </div>
                         <div id="primary-connection-details" class="text-xs text-gray-400 space-y-1">
                             <div id="primary-connection-name">Detecting connection type...</div>
-                            <div id="primary-connection-ip" class="text-gray-500"></div>
+                            <div id="primary-connection-ip" class="text-gray-400"></div>
                         </div>
                         <div id="wifi-dashboard-interface-switch" class="mt-2 hidden">
-                            <p class="text-[10px] uppercase tracking-wide text-gray-500 mb-1">Show data for</p>
+                            <p class="text-[10px] uppercase tracking-wide text-gray-400 mb-1">Show data for</p>
                             <div id="wifi-dashboard-interface-buttons" class="flex flex-wrap gap-1"></div>
                         </div>
                     </div>
@@ -1184,7 +1184,7 @@
                                 <span class="text-gray-400 text-sm">WiFi</span>
                                 <span id="wifi-status" class="w-3 h-3 bg-gray-600 rounded-full"></span>
                             </div>
-                            <div id="wifi-ssid-display" class="text-xs text-gray-500 truncate">Not connected</div>
+                            <div id="wifi-ssid-display" class="text-xs text-gray-400 truncate">Not connected</div>
                             <div id="wifi-dashboard-interfaces" class="mt-3 space-y-1 text-[11px] text-gray-400 hidden">
                             </div>
                         </div>
@@ -1193,7 +1193,7 @@
                                 <span class="text-gray-400 text-sm">LAN</span>
                                 <span id="lan-status" class="w-3 h-3 bg-gray-600 rounded-full"></span>
                             </div>
-                            <div id="lan-info-display" class="text-xs text-gray-500 truncate">Not connected</div>
+                            <div id="lan-info-display" class="text-xs text-gray-400 truncate">Not connected</div>
                         </div>
                         <div class="p-3 bg-slate-800 bg-opacity-50 rounded-lg">
                             <div class="flex items-center justify-between">
@@ -10417,7 +10417,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261218-offline-wiki-v27"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261218-ui-polish-v28"></script>
 
 
 
@@ -10559,6 +10559,43 @@ setInterval(runBatteryTelemetry, 60000);
         .rgw-mode-intrusive { color: #fda4af; border-color: #be123c; background: rgba(136, 19, 55, 0.4); }
         .rgw-mode-utility { color: #cbd5e1; border-color: #475569; background: rgba(30, 41, 59, 0.7); }
         .rgw-nav-btn { display: inline-flex; align-items: center; gap: 0.3rem; }
+
+        /* ===== UI polish v28 (Critiquito visual fixes) ===== */
+        /* 6: dark scrollbars everywhere */
+        :root { color-scheme: dark; scrollbar-width: thin; scrollbar-color: #334155 #0f172a; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #0f172a; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; border: 2px solid #0f172a; }
+        ::-webkit-scrollbar-thumb:hover { background: #475569; }
+        ::-webkit-scrollbar-corner { background: #0f172a; }
+        /* 3: tonal separation - canvas / cards / nested tiles */
+        body.bg-gradient-to-br { background: #020617; background-image: none; }
+        .glass { background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(51, 65, 85, 0.65); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04); }
+        #dashboard-tab .glass .bg-slate-800.bg-opacity-50,
+        #dashboard-tab .glass [class*="bg-slate-800/"],
+        #dashboard-tab .glass [class*="from-slate-800"] { background-color: rgba(2, 6, 23, 0.6); background-image: none; border: 1px solid rgba(30, 41, 59, 0.8); }
+        /* 1: compact ? help buttons with enlarged invisible tap target */
+        .rgw-help-btn { position: relative; width: 24px; height: 24px; font-size: 0.75rem; }
+        .rgw-help-btn::after { content: ""; position: absolute; inset: -8px; border-radius: 9999px; }
+        @media (pointer: coarse), (max-width: 639px) {
+            .rgw-help-btn { width: 24px; height: 24px; font-size: 0.75rem; }
+        }
+        #dash-watchtower h3.inline-flex .rgw-help-btn { margin-left: 0; }
+        .line-clamp-2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+        /* 2: toasts sit below the sticky nav */
+        /* bottom-right: the sticky nav wraps to two rows on desktop, so a top offset can still cover it */
+        .rgw-toast { top: auto !important; bottom: 1rem !important; right: 1rem !important; max-width: min(24rem, calc(100vw - 2rem)); z-index: 60; }
+        /* 4: popover typography */
+        #rgw-pop .rgw-pop-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; margin-right: 0.25rem; }
+        #rgw-pop .rgw-pop-text { font-weight: 400; color: #e2e8f0; line-height: 1.625; }
+        #rgw-pop p { font-weight: 400; }
+        @media (max-width: 639px) {
+            #rgw-pop { padding-bottom: max(1.25rem, env(safe-area-inset-bottom)); }
+        }
+        /* 5: drawer category header count pill */
+        .rgw-cat-count { display: inline-flex; align-items: center; justify-content: center; min-width: 1.4rem; padding: 0 0.4rem; border-radius: 9999px; font-size: 0.7rem; font-weight: 600; color: #94a3b8; background: #1e293b; border: 1px solid #334155; }
+        .rgw-cat > summary::after { margin-left: auto; }
+        .rgw-start-pill { padding: 0.3rem 0.75rem; font-size: 0.8rem; font-weight: 500; }
     </style>
 
     <div id="rgw-backdrop" class="hidden" aria-hidden="true"></div>
