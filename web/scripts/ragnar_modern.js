@@ -25030,7 +25030,7 @@ function _hak5BuildRow(p) {
         ? '<span class="text-[10px] uppercase tracking-wide bg-slate-700 text-emerald-300 px-1.5 py-0.5 rounded shrink-0" title="Already copied into files/rubber-ducky/">Installed</span>'
         : '';
     const errorNote = ok ? ''
-        : `<div class="text-amber-300/80 truncate" title="${escapeHtml(p.first_error || 'Uses unsupported DuckyScript 3.0 control flow')}">${escapeHtml(p.first_error ? 'Unsupported syntax: ' + p.first_error : 'Uses unsupported DuckyScript 3.0 control flow')}</div>`;
+        : `<div class="text-amber-300/80 truncate" title="${escapeHtml(p.first_error || 'Failed to parse on this executor.')}">${escapeHtml(p.first_error ? 'Unsupported syntax: ' + p.first_error : 'Failed to parse on this executor.')}</div>`;
     const metaBits = [`<span>${escapeHtml(p.category || '')}</span>`];
     if (p.extra_files && p.extra_files.length) {
         metaBits.push(`<span title="Expects ${escapeHtml(p.extra_files.join(', '))} beside payload.txt — not copied">+${p.extra_files.length} file${p.extra_files.length > 1 ? 's' : ''}</span>`);
