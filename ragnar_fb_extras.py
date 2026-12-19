@@ -734,7 +734,7 @@ def draw_status_bar(disp, draw, W, H, page, net=None, hdr=None, hide_url=False, 
     return bot
 
 
-def draw_title_bar(disp, image, draw, W, H, subtitle=None, hdr=None, show_badge=True):
+def draw_title_bar(disp, image, draw, W, H, subtitle=None, hdr=None, show_badge=True, hide_name=False):
     """BOTTOM chrome: gold Viking name + Wi-Fi bars + battery.
 
     Divider sits on the top edge of the band. Returns that top y (body ends
@@ -793,8 +793,9 @@ def draw_title_bar(disp, image, draw, W, H, subtitle=None, hdr=None, show_badge=
             name_font = _font(disp, "Viking.TTF", sz)
             if name_font.getlength(title) <= max(60, left_max):
                 break
-    draw.text((inset, y_name), title, font=name_font, fill=_c(disp, draw, "gold"))
-    tw = name_font.getlength(title)
+    if not hide_name:
+        draw.text((inset, y_name), title, font=name_font, fill=_c(disp, draw, "gold"))
+    tw = 0 if hide_name else name_font.getlength(title)
     if show_badge:
         bx = inset + tw + 10
         draw.rounded_rectangle((bx, band_top + 7, bx + chip_w, band_top + 24), radius=6, outline=dim, width=1)
@@ -803,7 +804,7 @@ def draw_title_bar(disp, image, draw, W, H, subtitle=None, hdr=None, show_badge=
     else:
         right_edge = inset + tw
     room = x - right_edge - 12
-    if ssid and room >= 56:
+    if ssid and room >= 56 and not hide_name:
         draw.text((x, y_mid), clip_text(small, ssid, room), font=small, fill=ink, anchor="rm")
     draw.line((inset, band_top, W - inset, band_top), fill=_c(disp, draw, "frame"))
     return band_top
@@ -1006,8 +1007,17 @@ PORTRAIT_BUBBLE_H = 104      # speech bubble height above the pills
 # Option B portrait hero (Arron 2026-12-18, Critiquito fixes): full-width speech
 # bubble strip on top, Freydis below it with the locked status/mode pills beside her.
 PORTRAIT_BUBBLE_STRIP_H = 50   # full-width bubble strip height (1-2 lines)
-PORTRAIT_BUBBLE_FONT = "ArialB.TTF"
-PORTRAIT_BUBBLE_SIZES = (20, 19, 18, 17, 16, 15)   # readable floor: never below 15 px
+PORTRAIT_BUBBLE_FONT = "Creamy.ttf"   # original display font (Arron 2026-12-18)
+PORTRAIT_BUBBLE_SIZES = (24, 22, 20, 19, 18, 17, 16, 15)   # readable floor: never below 15 px
+# Quiet portrait state/mode badges (Arron 2026-12-18: "i dont want idle and
+# manual to be so prominently displayed"): tiny muted text chips.
+PORTRAIT_QUIET_FONT = 10
+PORTRAIT_QUIET_H = 15
+PORTRAIT_QUIET_PAD = 8
+PORTRAIT_QUIET_GAP = 3
+PORTRAIT_QUIET_BORDER = (62, 68, 78)
+PORTRAIT_QUIET_TEXT = (156, 162, 172)
+PORTRAIT_QUIET_FILL = (12, 13, 16)
 PORTRAIT_ZERO_DIM = 0.42       # zero-value tiles: ~42% brightness (mid-grey)
 
 
@@ -1285,6 +1295,39 @@ def _net(facts_cache):
     return facts_cache.get("network") if facts_cache else {}
 
 
+def _quiet_badge_width(disp, label, max_w):
+    size = PORTRAIT_QUIET_FONT
+    f = _font(disp, "ArialB.TTF", size)
+    while size > 7 and f.getlength(label) > max_w - PORTRAIT_QUIET_PAD:
+        size -= 1
+        f = _font(disp, "ArialB.TTF", size)
+    if f.getlength(label) > max_w - PORTRAIT_QUIET_PAD:
+        label = clip_text(f, label, max_w - PORTRAIT_QUIET_PAD)
+    return min(max_w, int(round(f.getlength(label))) + PORTRAIT_QUIET_PAD)
+
+
+def _draw_quiet_badge(disp, draw, label, right, top, max_w, rgb):
+    """Tiny muted badge, right-aligned at right, top at top. Returns its width."""
+    size = PORTRAIT_QUIET_FONT
+    f = _font(disp, "ArialB.TTF", size)
+    while size > 7 and f.getlength(label) > max_w - PORTRAIT_QUIET_PAD:
+        size -= 1
+        f = _font(disp, "ArialB.TTF", size)
+    if f.getlength(label) > max_w - PORTRAIT_QUIET_PAD:
+        label = clip_text(f, label, max_w - PORTRAIT_QUIET_PAD)
+    w = min(max_w, int(round(f.getlength(label))) + PORTRAIT_QUIET_PAD)
+    x0 = right - w
+    box = (x0, top, right, top + PORTRAIT_QUIET_H - 1)
+    if rgb:
+        _rrect(draw, box, 4, fill=PORTRAIT_QUIET_FILL, outline=PORTRAIT_QUIET_BORDER, width=1)
+        ink = PORTRAIT_QUIET_TEXT
+    else:
+        _rrect(draw, box, 4, outline=1, width=1)
+        ink = 1
+    draw.text(((x0 + right) / 2, top + (PORTRAIT_QUIET_H - 1) / 2), label, font=f, fill=ink, anchor="mm")
+    return w
+
+
 def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     """Dashboard: header, avatar + 2x5 stat cards + short bubble, footer."""
     sd = disp.shared_data
@@ -1293,7 +1336,8 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     draw.rectangle((0, 0, W, H), fill=(0, 0, 0) if rgb else 0)
     hdr, net = _hdr(facts_cache), _net(facts_cache)
     status_bot = draw_status_bar(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, show_tailscale=True)
-    title_top = draw_title_bar(disp, image, draw, W, H, hdr=hdr, show_badge=False)
+    portrait_dash = W < H
+    title_top = draw_title_bar(disp, image, draw, W, H, hdr=hdr, show_badge=False, hide_name=portrait_dash)
     body_top = status_bot + 7
     body_bot = title_top - 7
     label, tint = describe_status_chip(_status(sd))
@@ -1350,45 +1394,39 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     bub_top = body_top
     bub_bot = bub_top + PORTRAIT_BUBBLE_STRIP_H
 
-    # 2. Freydis + locked pills as one centred group: avatar on the left, the
-    #    status pill over the outlined mode pill on the right. Positions do not
-    #    depend on the status text, so nothing shifts between states.
-    mode_manual = bool(getattr(sd, "manual_mode", False))
-    mode_label = "MANUAL" if mode_manual else "AUTO"
-    mode_tint = "warn" if mode_manual else "b5"
-    m = CHIP_COMPACT
-    hero_top = bub_bot + 12          # room for the bubble tail
-    av_size = band_bot - hero_top    # square art, height-limited
-    pills_max = 108
-    if _chip_width(disp, label, pills_max, m) >= pills_max - 4:
-        label = clip_text(_font(disp, "ArialB.TTF", m[1]), label, pills_max - 4 - m[2])
-    # Both pills share one fixed width (at least PORTRAIT_PILL_W) so the pair
-    # reads as one locked block and the group can be centred exactly.
-    # Fixed width for every status, so the avatar + pills group never shifts.
-    pills_w = pills_max
-    group_gap = 24
-    group_w = av_size + group_gap + pills_w
-    gx0 = max(inset, (W - group_w) // 2)
-    av_x0, av_x1 = gx0, gx0 + av_size
-    px0 = av_x1 + group_gap
-    _draw_avatar(image, sd, (av_x0, hero_top, av_x1, band_bot), rgb, align="bottom")
+    # 2. Freydis centred below the bubble, with her name centred underneath
+    #    (moved up from the footer). The quiet state + mode badges live in the
+    #    footer bar, so nothing sits beside her.
+    name_font = _font(disp, "Viking.TTF", 20, fallback="Arial.ttf")
+    name_h = 26
+    hero_top = bub_bot + 9           # room for the bubble tail
+    av_bot = band_bot - name_h
+    av_size = av_bot - hero_top      # square art, height-limited
+    av_x0 = (W - av_size) // 2
+    av_x1 = av_x0 + av_size
+    _draw_avatar(image, sd, (av_x0, hero_top, av_x1, av_bot), rgb, align="bottom")
     # Bubble tail points down at Freydis.
     _draw_bubble(disp, draw, (inset, bub_top, W - inset, bub_bot), rgb, tail="down", max_lines=2,
                  font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
                  tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3)
-    chip_h = _chip_height(disp, label, pills_w, m)
-    mode_h = _chip_height(disp, mode_label, pills_w, m)
-    # Fixed slot heights (the compact pill at its largest font) so a status
-    # drawn in a smaller font never moves the pair vertically.
-    slot_h = m[0] + m[3]
-    pills_h = slot_h * 2 + PORTRAIT_STACK_GAP
-    hero_mid = (hero_top + band_bot) / 2
-    pill_top = int(round(hero_mid - pills_h / 2))
-    pill_top += (slot_h - chip_h) // 2
-    _draw_chip_left(disp, draw, label, tint, px0, pill_top, pills_w, rgb, m, fixed_w=pills_w)
-    mode_slot_top = pill_top - (slot_h - chip_h) // 2 + slot_h + PORTRAIT_STACK_GAP
-    _draw_chip_left(disp, draw, mode_label, mode_tint, px0, mode_slot_top + (slot_h - mode_h) // 2,
-                    pills_w, rgb, m, outline=True, fixed_w=pills_w)
+    cfg = getattr(sd, "config", None) or {}
+    full = " ".join(str(cfg.get("mesh_viking_name") or "").split()).upper()
+    hero_name = full if (cfg.get("mesh_enabled") and full) else _title(disp)
+    draw.text((W / 2, av_bot + 3), hero_name, font=name_font, fill=_c(disp, draw, "gold"), anchor="mt")
+
+    # 3. Footer bar: quiet state badge on the left rail, quiet mode badge on
+    #    the right rail (inside the Wi-Fi bars). Fixed positions per side.
+    mode_manual = bool(getattr(sd, "manual_mode", False))
+    mode_label = "MANUAL" if mode_manual else "AUTO"
+    foot_mid = title_top + TITLE_H / 2 + 1
+    badge_top = int(round(foot_mid - PORTRAIT_QUIET_H / 2))
+    sw = _quiet_badge_width(disp, label, 110)
+    _draw_quiet_badge(disp, draw, label, inset + sw, badge_top, 110, rgb)
+    lvl = wifi_level(hdr.get("dbm")) if hdr.get("dbm") is not None else None
+    ssid_f = hdr.get("ssid") or ""
+    wifi_shown = (lvl is not None) or bool(ssid_f) or hdr.get("battery_pct") is not None
+    mode_right = (W - inset - 19 - 10) if wifi_shown else (W - inset)
+    _draw_quiet_badge(disp, draw, mode_label, mode_right, badge_top, 80, rgb)
 
     top = band_bot + 8
     cw = ((W - 2 * inset) - gap) // 2

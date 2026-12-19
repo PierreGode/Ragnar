@@ -252,8 +252,12 @@ class AvatarAnchor(unittest.TestCase):
         img = Image.new("RGB", (320, 480))
         fx.render_dashboard(disp, img, ImageDraw.Draw(img), 320, 480, None)
         rows = self._red_rows(img, 0, 140)
-        rule = max(rows) + 1
-        self.assertNotEqual(img.getpixel((160, rule)), (0, 0, 0))  # the rule itself
+        # Her name now sits centred between the art and the band rule.
+        rule = next(y for y in range(max(rows) + 1, img.height)
+                    if img.getpixel((16, y)) == fx.COLORS["frame"] and img.getpixel((160, y)) == fx.COLORS["frame"])
+        gold = [y for y in range(max(rows) + 1, rule)
+                if any(img.getpixel((x, y)) == fx.COLORS["gold"] for x in range(320))]
+        self.assertTrue(gold, "name should sit between the art and the rule")
 
 
 class Inputs(unittest.TestCase):
@@ -440,7 +444,10 @@ class ChromeSwap(unittest.TestCase):
         cyan = self._cyan_rows(img)
         self.assertTrue(gold, "title gold ink missing")
         self.assertTrue(cyan, "status URL cyan missing")
-        self.assertGreater(min(gold), 400, "title should be near the bottom")
+        # Portrait dashboard: the name moved up under Freydis, above the stat tiles.
+        self.assertGreater(min(gold), 180, "name should be under Freydis")
+        self.assertTrue(any(180 < y < 270 for y in gold), "name should be above the stat tiles")
+        self.assertFalse(any(y > 440 for y in gold), "footer should no longer carry the name")
         # Body also uses cyan (tile accents); require *some* cyan in the top status band.
         self.assertTrue(any(y < fx.STATUS_H_PORTRAIT for y in cyan), "status URL should be near the top")
         self.assertFalse(any(y > 400 for y in cyan), "status URL must not sit in the title band")
@@ -497,54 +504,46 @@ class PortraitLayoutBounds(unittest.TestCase):
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         return img
 
-    def test_mode_pill_stays_inside_right_margin(self):
+    def _quiet_box(self, img, x0, x1):
+        px = img.load()
+        cols = (fx.PORTRAIT_QUIET_BORDER, fx.PORTRAIT_QUIET_TEXT, fx.PORTRAIT_QUIET_FILL)
+        pts = [(x, y) for y in range(448, 480) for x in range(x0, x1) if px[x, y] in cols]
+        if not pts:
+            return None
+        return (min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts))
+
+    def test_quiet_badges_live_in_footer_inside_rail(self):
         inset = fx.PP_AVATAR_INSET
         for status in self.STATUSES:
             for manual in (True, False):
                 img = self._dash(status, manual)
-                tint = fx.COLORS["warn" if manual else "b5"]
+                state = self._quiet_box(img, 0, 150)
+                mode = self._quiet_box(img, 170, 320)
+                self.assertTrue(state, f"state badge missing for {status}")
+                self.assertTrue(mode, f"mode badge missing for {status} manual={manual}")
+                self.assertGreaterEqual(state[0], inset, status)
+                self.assertLessEqual(mode[2], 320 - inset, status)
+                self.assertLessEqual(state[3] - state[1], fx.PORTRAIT_QUIET_H, status)
+                # No badges beside Freydis in the hero band.
                 px = img.load()
-                # Mode pill is outlined in the tint colour, within the hero band only.
-                xs = [x for y in range(45, 250) for x in range(150, 320) if px[x, y] == tint]
-                self.assertTrue(xs, f"mode pill missing for {status} manual={manual}")
-                self.assertLessEqual(max(xs), 320 - inset - 1,
-                                     f"mode pill runs into the edge for {status} manual={manual}")
+                hero = [1 for y in range(100, 250) for x in range(200, 320)
+                        if px[x, y] in (fx.PORTRAIT_QUIET_BORDER, fx.PORTRAIT_QUIET_TEXT)]
+                self.assertFalse(hero, f"badge still in hero for {status}")
 
-    def _pill_rows(self, status, manual, tint):
-        img = self._dash(status, manual)
-        px = img.load()
-        return sorted({y for y in range(90, 252) for x in range(150, 320) if px[x, y] == tint}), img
+    def test_quiet_badges_locked_between_idle_and_scanning(self):
+        idle = self._dash("IDLE", True)
+        scan = self._dash("Scanning", True)
+        auto = self._dash("IDLE", False)
+        self.assertEqual(self._quiet_box(idle, 0, 150)[0], fx.PP_AVATAR_INSET)
+        self.assertEqual(self._quiet_box(idle, 0, 150)[1], self._quiet_box(scan, 0, 150)[1])
+        # Mode badge is right-aligned, so MANUAL and AUTO share the right edge.
+        self.assertEqual(self._quiet_box(idle, 170, 320)[2], self._quiet_box(auto, 170, 320)[2])
+        self.assertEqual(self._quiet_box(idle, 170, 320)[1], self._quiet_box(scan, 170, 320)[1])
 
-    def test_pills_locked_between_idle_and_scanning(self):
-        # Option B: status over mode, always the same rows, so nothing jumps.
-        idle_rows, idle_img = self._pill_rows("IDLE", True, fx.COLORS["warn"])
-        scan_rows, scan_img = self._pill_rows("Scanning", True, fx.COLORS["warn"])
-        long_rows, _ = self._pill_rows("SSHBruteforce", True, fx.COLORS["warn"])
-        self.assertTrue(idle_rows)
-        self.assertEqual((min(idle_rows), max(idle_rows)), (min(scan_rows), max(scan_rows)))
-        self.assertEqual((min(idle_rows), max(idle_rows)), (min(long_rows), max(long_rows)))
-        # Mode pill sits below the state pill.
-        px = idle_img.load()
-        good = [y for y in range(90, 252) for x in range(150, 320) if px[x, y] == fx.COLORS["good"]]
-        self.assertTrue(good)
-        self.assertLess(max(good), min(idle_rows))
-
-    def test_mode_pill_is_outlined_and_state_pill_filled(self):
-        img = self._dash("Scanning", True)
-        px = img.load()
-        warn, b5 = fx.COLORS["warn"], fx.COLORS["b5"]
-        mode_rows = sorted({y for y in range(90, 252) for x in range(150, 320) if px[x, y] == warn})
-        state_rows = sorted({y for y in range(90, 252) for x in range(150, 320) if px[x, y] == b5})
-        self.assertTrue(mode_rows and state_rows)
-        # Outlined: the middle row of the mode pill is not filled with the tint.
-        my = (min(mode_rows) + max(mode_rows)) // 2
-        xs = [x for x in range(150, 320) if px[x, my] == warn]
-        inner = [x for x in range(min(xs) + 3, max(xs) - 2)]
-        self.assertLess(sum(px[x, my] == warn for x in inner), len(inner) // 2, "mode pill should be outlined")
-        # Filled: the middle row of the state pill is the tint (except text ink).
-        sy = (min(state_rows) + max(state_rows)) // 2
-        xs = [x for x in range(150, 320) if px[x, sy] == b5]
-        self.assertGreater(len(xs), 20, "state pill should be filled")
+    def test_quiet_badges_are_low_contrast(self):
+        # Muted greys only: no bright fills like the old coloured pills.
+        for col in (fx.PORTRAIT_QUIET_BORDER, fx.PORTRAIT_QUIET_TEXT):
+            self.assertLess(max(col), 190, col)
 
     def test_status_frames_fit_portrait_and_landscape(self):
         from PIL import ImageChops
@@ -618,6 +617,7 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
                                       sizes=fx.PORTRAIT_BUBBLE_SIZES, leading=3)
             self.assertEqual(lines, [says])
             self.assertGreaterEqual(f.size, 18)
+        self.assertEqual(fx.PORTRAIT_BUBBLE_FONT, "Creamy.ttf")
         f, lines = fx.fit_wrapped(d, "Scanning for vulnerabilities on the local network segment",
                                   strip_w, strip_h, 2, name=fx.PORTRAIT_BUBBLE_FONT,
                                   sizes=fx.PORTRAIT_BUBBLE_SIZES, leading=3)
