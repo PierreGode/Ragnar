@@ -504,16 +504,47 @@ class PortraitLayoutBounds(unittest.TestCase):
                 img = self._dash(status, manual)
                 tint = fx.COLORS["warn" if manual else "b5"]
                 px = img.load()
-                # Mode pill fill colour, within the avatar/bubble band only.
+                # Mode pill is outlined in the tint colour, within the hero band only.
                 xs = [x for y in range(45, 250) for x in range(150, 320) if px[x, y] == tint]
                 self.assertTrue(xs, f"mode pill missing for {status} manual={manual}")
                 self.assertLessEqual(max(xs), 320 - inset - 1,
                                      f"mode pill runs into the edge for {status} manual={manual}")
 
-    def test_idle_keeps_pills_side_by_side(self):
-        d = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
-        self.assertFalse(fx._portrait_chip_layout(d, "Idle", "MANUAL", 152)[0])
-        self.assertTrue(fx._portrait_chip_layout(d, "Brute-forcing SSH", "MANUAL", 152)[0])
+    def _pill_rows(self, status, manual, tint):
+        img = self._dash(status, manual)
+        px = img.load()
+        return sorted({y for y in range(90, 252) for x in range(150, 320) if px[x, y] == tint}), img
+
+    def test_pills_locked_between_idle_and_scanning(self):
+        # Option B: status over mode, always the same rows, so nothing jumps.
+        idle_rows, idle_img = self._pill_rows("IDLE", True, fx.COLORS["warn"])
+        scan_rows, scan_img = self._pill_rows("Scanning", True, fx.COLORS["warn"])
+        long_rows, _ = self._pill_rows("SSHBruteforce", True, fx.COLORS["warn"])
+        self.assertTrue(idle_rows)
+        self.assertEqual((min(idle_rows), max(idle_rows)), (min(scan_rows), max(scan_rows)))
+        self.assertEqual((min(idle_rows), max(idle_rows)), (min(long_rows), max(long_rows)))
+        # Mode pill sits below the state pill.
+        px = idle_img.load()
+        good = [y for y in range(90, 252) for x in range(150, 320) if px[x, y] == fx.COLORS["good"]]
+        self.assertTrue(good)
+        self.assertLess(max(good), min(idle_rows))
+
+    def test_mode_pill_is_outlined_and_state_pill_filled(self):
+        img = self._dash("Scanning", True)
+        px = img.load()
+        warn, b5 = fx.COLORS["warn"], fx.COLORS["b5"]
+        mode_rows = sorted({y for y in range(90, 252) for x in range(150, 320) if px[x, y] == warn})
+        state_rows = sorted({y for y in range(90, 252) for x in range(150, 320) if px[x, y] == b5})
+        self.assertTrue(mode_rows and state_rows)
+        # Outlined: the middle row of the mode pill is not filled with the tint.
+        my = (min(mode_rows) + max(mode_rows)) // 2
+        xs = [x for x in range(150, 320) if px[x, my] == warn]
+        inner = [x for x in range(min(xs) + 3, max(xs) - 2)]
+        self.assertLess(sum(px[x, my] == warn for x in inner), len(inner) // 2, "mode pill should be outlined")
+        # Filled: the middle row of the state pill is the tint (except text ink).
+        sy = (min(state_rows) + max(state_rows)) // 2
+        xs = [x for x in range(150, 320) if px[x, sy] == b5]
+        self.assertGreater(len(xs), 20, "state pill should be filled")
 
     def test_status_frames_fit_portrait_and_landscape(self):
         from PIL import ImageChops
@@ -546,7 +577,8 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
     @staticmethod
     def _bubble_box(img):
         px = img.load()
-        pts = [(x, y) for y in range(42, 260) for x in range(120, 320)
+        # Option B: full-width bubble strip at the top of the hero band.
+        pts = [(x, y) for y in range(42, 120) for x in range(0, 320)
                if px[x, y] == fx.BUBBLE_BG]
         return min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts)
 
@@ -566,6 +598,11 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
             self.assertGreaterEqual(min(y for x, y in ink), by0 + 3, says)
             self.assertLessEqual(max(y for x, y in ink), by1 - 3, f"text clips bubble bottom: {says}")
             self.assertLess(bx1, 320 - fx.PP_AVATAR_INSET + 1, says)
+            # Full width, aligned with the stat-tile rail.
+            self.assertLessEqual(bx0, fx.PP_AVATAR_INSET + 2, says)
+            self.assertGreaterEqual(bx1, 320 - fx.PP_AVATAR_INSET - 3, says)
+            # Includes the ~10 px tail pointing down at Freydis.
+            self.assertLessEqual(by1 - by0, fx.PORTRAIT_BUBBLE_STRIP_H + 12, says)
 
     def test_wrap_breaks_only_when_needed(self):
         d = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
@@ -573,16 +610,96 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
         self.assertIn("Scanning for", " ".join(lines))
         self.assertTrue(all(f.getlength(ln) <= 78 for ln in lines), lines)
         self.assertIn("vulnerabilities", lines)
+        # Full-width strip: common phrases at a comfortable size, never below the floor.
+        strip_w = 320 - 2 * fx.PP_AVATAR_INSET - 20
+        strip_h = fx.PORTRAIT_BUBBLE_STRIP_H - 8 + 2
+        for says in ("Ready to raid", "Scanning for vulnerabilities"):
+            f, lines = fx.fit_wrapped(d, says, strip_w, strip_h, 2, name=fx.PORTRAIT_BUBBLE_FONT,
+                                      sizes=fx.PORTRAIT_BUBBLE_SIZES, leading=3)
+            self.assertEqual(lines, [says])
+            self.assertGreaterEqual(f.size, 18)
+        f, lines = fx.fit_wrapped(d, "Scanning for vulnerabilities on the local network segment",
+                                  strip_w, strip_h, 2, name=fx.PORTRAIT_BUBBLE_FONT,
+                                  sizes=fx.PORTRAIT_BUBBLE_SIZES, leading=3)
+        self.assertEqual(len(lines), 2)
+        self.assertGreaterEqual(f.size, min(fx.PORTRAIT_BUBBLE_SIZES))
+        self.assertGreaterEqual(min(fx.PORTRAIT_BUBBLE_SIZES), 15)
 
-    def test_avatar_fills_top_of_hero_band(self):
+    def test_avatar_sits_below_bubble_without_big_gap(self):
         img = self._dash("Time to hack the Planet!")
+        bx0, by0, bx1, by1 = self._bubble_box(img)
         px = img.load()
-        # Status bar ends at STATUS_H_PORTRAIT; the avatar/bubble hero starts below.
-        top = fx.STATUS_H_PORTRAIT + 7
-        rows = [y for y in range(top, 200) for x in range(0, 150)
-                if sum(px[x, y]) > 40]
+        # Bubble strip is at the top of the hero, just under the status bar.
+        self.assertLessEqual(by0 - (fx.STATUS_H_PORTRAIT + 7), 4)
+        rows = [y for y in range(by1 + 1, 252) for x in range(0, 170)
+                if sum(px[x, y]) > 40 and px[x, y] != fx.BUBBLE_BG]
         self.assertTrue(rows)
-        self.assertLessEqual(min(rows) - top, 24, "wasted black gap above the avatar")
+        self.assertLessEqual(min(rows) - by1, 16, "wasted gap between bubble and avatar")
+
+
+class PortraitZeroTilesAndChrome(unittest.TestCase):
+    """Option B: zero-value tiles are muted; header/footer share the tile rail."""
+
+    STATS = dict(targetnbr=26, portnbr=32, vulnnbr=59, crednbr=0, zombiesnbr=0, networkkbnbr=29,
+                 datanbr=0, attacksnbr=22, coinnbr=27000, levelnbr=136)
+
+    def _dash(self):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."), **self.STATS)
+        sh.ragnarsays = "Ready to raid"
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+        return img
+
+    def test_zero_tiles_are_muted(self):
+        img = self._dash()
+        px = img.load()
+        bands, start = [], None
+        for y in range(252, 446):
+            on = px[307, y] != fx.COLORS["bg"] or px[160, y] != fx.COLORS["bg"]
+            if on and start is None:
+                start = y
+            elif not on and start is not None:
+                bands.append((start, y))
+                start = None
+        self.assertGreaterEqual(len(bands), 4, bands)
+
+        def content_brightness(band):
+            # Right side of the tile: the numeral (labels are not muted).
+            best = 0
+            for y in range(band[0] + 2, band[1] - 2):
+                for x in range(255, 306):
+                    best = max(best, sum(px[x, y]))
+            return best
+
+        def border(band):
+            y = (band[0] + band[1]) // 2
+            return sum(px[307, y])
+
+        ports, creds, loot = bands[0], bands[1], bands[3]
+        self.assertLess(content_brightness(creds), content_brightness(ports) * 0.75,
+                        (content_brightness(creds), content_brightness(ports)))
+        self.assertLess(border(creds), border(ports))
+        # Loot (0) is in the left column, row 4.
+        loot_border = sum(px[12, (loot[0] + loot[1]) // 2])
+        self.assertLess(loot_border, sum(px[12, (ports[0] + ports[1]) // 2]))
+
+    def test_header_footer_match_tile_rail(self):
+        img = self._dash()
+        px = img.load()
+        frame = fx.COLORS["frame"]
+
+        def span(y):
+            xs = [x for x in range(320) if px[x, y] == frame]
+            return min(xs), max(xs)
+
+        header = span(fx.STATUS_H_PORTRAIT)
+        footer = span(480 - fx.TITLE_H)
+        self.assertEqual(header, footer)
+        tile_left = min(x for x in range(160) if px[x, 300] != fx.COLORS["bg"])
+        tile_right = max(x for x in range(160, 320) if px[x, 300] != fx.COLORS["bg"])
+        # draw.line end points are inclusive, so the divider ends one px past the tile edge.
+        self.assertEqual(header[0], tile_left)
+        self.assertLessEqual(abs(header[1] - tile_right), 1)
 
 
 if __name__ == "__main__":

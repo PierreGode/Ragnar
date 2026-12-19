@@ -899,7 +899,10 @@ PORTRAIT_PILL_GAP = 5          # between side-by-side pills (was 8)
 PORTRAIT_STACK_GAP = 3        # between stacked pills (was 4)
 
 
-def _draw_chip(disp, draw, label, tint, cx_mid, bottom, max_w, rgb, metrics=CHIP_REGULAR):
+def _draw_chip(disp, draw, label, tint, cx_mid, bottom, max_w, rgb, metrics=CHIP_REGULAR, outline=False, fixed_w=None):
+    """Filled pill; outline=True draws an outlined pill (tinted border + tinted
+    text) instead, used for the portrait mode badge so it differs from the
+    filled state pill in grayscale as well as colour."""
     top_sz, min_sz, pad, extra, radius = metrics
     chip_f = _font(disp, "ArialB.TTF", top_sz)
     for sz in range(top_sz, min_sz - 1, -1):
@@ -908,12 +911,18 @@ def _draw_chip(disp, draw, label, tint, cx_mid, bottom, max_w, rgb, metrics=CHIP
             break
     chip_h = chip_f.size + extra
     cw = min(max_w - 4, int(chip_f.getlength(label) + pad))
+    if fixed_w:
+        cw = int(fixed_w)
     cx0 = int(cx_mid - cw / 2)
     cy0 = bottom - chip_h
-    _rrect(draw, (cx0, cy0, cx0 + cw, bottom - 2), radius, fill=_c(disp, draw, tint))
-    ink = (0, 0, 0) if tint in ("title", "warn", "good", "b5") else _c(disp, draw, "ink")
-    if not rgb:
-        ink = 0
+    if outline:
+        _rrect(draw, (cx0, cy0, cx0 + cw, bottom - 2), radius, outline=_c(disp, draw, tint), width=2)
+        ink = _c(disp, draw, tint) if rgb else 1
+    else:
+        _rrect(draw, (cx0, cy0, cx0 + cw, bottom - 2), radius, fill=_c(disp, draw, tint))
+        ink = (0, 0, 0) if tint in ("title", "warn", "good", "b5") else _c(disp, draw, "ink")
+        if not rgb:
+            ink = 0
     if metrics is CHIP_REGULAR:
         # Original placement, kept so landscape pills stay pixel-identical.
         draw.text((cx0 + (cw - chip_f.getlength(label)) / 2, cy0 + 3), label, font=chip_f, fill=ink)
@@ -932,13 +941,22 @@ def _chip_font(disp, label, max_w, metrics):
     return chip_f
 
 
-def _draw_chip_left(disp, draw, label, tint, x0, top, max_w, rgb, metrics=CHIP_REGULAR):
-    """Status chip left-aligned at (x0, top), e.g. as a column heading."""
+def _draw_chip_left(disp, draw, label, tint, x0, top, max_w, rgb, metrics=CHIP_REGULAR, outline=False,
+                   fixed_w=None):
+    """Status chip left-aligned at (x0, top), e.g. as a column heading.
+
+    fixed_w draws the pill at that width (label centred) instead of hugging
+    the label, so stacked pills can share one width."""
     pad = metrics[2]
     h = _chip_height(disp, label, max_w, metrics)
     chip_f = _chip_font(disp, label, max_w, metrics)
     cw = min(max_w - 4, int(chip_f.getlength(label) + pad))
-    _draw_chip(disp, draw, label, tint, x0 + cw / 2, top + h, cw + pad, rgb, metrics)
+    if fixed_w:
+        cw = int(fixed_w)
+        _draw_chip(disp, draw, label, tint, x0 + cw / 2, top + h, cw + 4, rgb, metrics, outline=outline,
+                   fixed_w=cw)
+        return cw
+    _draw_chip(disp, draw, label, tint, x0 + cw / 2, top + h, cw + pad, rgb, metrics, outline=outline)
     return cw
 
 
@@ -985,6 +1003,12 @@ CARD_RADIUS = 8
 PORTRAIT_STAT_ROW_H = 34   # condensed portrait stat rows (was ~47, stretched to fill)
 PORTRAIT_AVATAR_COL_W = 186  # avatar fills the hero band height (horns just under the status bar)
 PORTRAIT_BUBBLE_H = 104      # speech bubble height above the pills
+# Option B portrait hero (Arron 2026-12-18, Critiquito fixes): full-width speech
+# bubble strip on top, Freydis below it with the locked status/mode pills beside her.
+PORTRAIT_BUBBLE_STRIP_H = 50   # full-width bubble strip height (1-2 lines)
+PORTRAIT_BUBBLE_FONT = "ArialB.TTF"
+PORTRAIT_BUBBLE_SIZES = (20, 19, 18, 17, 16, 15)   # readable floor: never below 15 px
+PORTRAIT_ZERO_DIM = 0.42       # zero-value tiles: ~42% brightness (mid-grey)
 
 
 _ICON_MASK_CACHE = {}
@@ -1121,8 +1145,11 @@ def _draw_tile(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=
 
 
 def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=None, isz=20, pad=10,
-                   radius=None):
-    """Wide card for portrait: icon + label left, number right, one line."""
+                   radius=None, mute_zero=False):
+    """Wide card for portrait: icon + label left, number right, one line.
+
+    mute_zero (portrait): a zero value dims the 0, its icon and the border to
+    ~42% brightness so non-zero counts stand out."""
     sd = disp.shared_data
     x0, y0, x1, y1 = box
     w, h = x1 - x0, y1 - y0
@@ -1131,18 +1158,23 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     except (TypeError, ValueError):
         val = 0
     accent = _c(disp, draw, tint) if rgb else 0
+    muted = mute_zero and val == 0
+    border = CARD_BORDER
+    if muted and rgb:
+        accent = tuple(int(round(v * PORTRAIT_ZERO_DIM)) for v in accent)
+        border = tuple(int(round(CARD_FILL[i] + (CARD_BORDER[i] - CARD_FILL[i]) * PORTRAIT_ZERO_DIM)) for i in range(3))
     if rgb:
-        _rrect(draw, box, radius or CARD_RADIUS, fill=CARD_FILL, outline=CARD_BORDER, width=1)
+        _rrect(draw, box, radius or CARD_RADIUS, fill=CARD_FILL, outline=border, width=1)
     else:
         _rrect(draw, box, radius or CARD_RADIUS, outline=0, width=1)
     label_f, num_f = shared
     draw_icon(image, icon_name, x0 + pad + isz / 2, y0 + h / 2, isz, accent)
     draw.text((x0 + pad + isz + pad * 0.7, y0 + h / 2), label, font=label_f, fill=CARD_LABEL if rgb else 0, anchor="lm")
-    ink = (accent if val > 0 else CARD_ZERO) if rgb else 0
+    ink = (accent if (val > 0 or muted) else CARD_ZERO) if rgb else 0
     draw.text((x1 - pad, y0 + h / 2), short_stat(val), font=num_f, fill=ink, anchor="rm")
 
 
-def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12, 11, 10, 9)):
+def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12, 11, 10, 9), leading=4):
     """Largest font whose wrapped text fits max_lines/max_h; else truncate with '…'.
 
     Returns (font, lines)."""
@@ -1155,7 +1187,7 @@ def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(2
     # Pass 1: shrink the font until the text fits with whole words only.
     for sz in sizes:
         f = _font(disp, name, sz)
-        lh = sz + 4
+        lh = sz + leading
         lines = wrap_words(f, text, max_w)
         if len(lines) <= max_lines and len(lines) * lh <= max_h and fits_w(f, lines):
             return f, lines
@@ -1163,22 +1195,23 @@ def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(2
     # size; hard-break such words, preferring the largest size that fits.
     for sz in sizes:
         f = _font(disp, name, sz)
-        lh = sz + 4
+        lh = sz + leading
         lines = wrap_words(f, text, max_w, break_long=True)
         if len(lines) <= max_lines and len(lines) * lh <= max_h and fits_w(f, lines):
             return f, lines
     lines = wrap_words(f, text, max_w, break_long=True)
-    cap = max(1, min(max_lines, max_h // (f.size + 4)))
+    cap = max(1, min(max_lines, max_h // (f.size + leading)))
     if len(lines) > cap:
         lines = lines[:cap]
         lines[-1] = clip_text(f, lines[-1] + " …", max_w) if f.getlength(lines[-1] + " …") > max_w else lines[-1] + " …"
     return f, lines
 
 
-def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2):
+def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Creamy.ttf", sizes=None,
+                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4):
     sd = disp.shared_data
     x0, y0, x1, y1 = box
-    if y1 - y0 < 30:
+    if y1 - y0 < min_h:
         return
     bg = BUBBLE_BG if rgb else 1
     _rrect(draw, box, 12, fill=bg, outline=_c(disp, draw, "frame"), width=2)
@@ -1187,18 +1220,24 @@ def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2):
             ty = (y0 + y1) // 2
             draw.polygon([(x0 + 2, ty - 10), (x0 - 12, ty + 2), (x0 + 2, ty + 12)], fill=bg)
         elif tail == "down":
-            tx = x0 + int((x1 - x0) * 0.62)
+            tx = int(tail_x) if tail_x is not None else x0 + int((x1 - x0) * 0.62)
             draw.polygon([(tx - 9, y1 - 2), (tx + 1, y1 + 10), (tx + 9, y1 - 2)], fill=bg)
     except Exception:
         pass
     pad = 10
+    if pad_y is None:
+        pad_y = pad
+    kw = {"sizes": sizes} if sizes else {}
     f, lines = fit_wrapped(disp, getattr(sd, "ragnarsays", ""), (x1 - x0) - 2 * pad,
-                           (y1 - y0) - 2 * pad + 2, max_lines)
+                           (y1 - y0) - 2 * pad_y + 2, max_lines, name=font_name, leading=leading, **kw)
     ink = BUBBLE_INK if rgb else 0
-    lh = f.size + 4
+    lh = f.size + leading
     y = (y0 + y1) / 2 - len(lines) * lh / 2
     for line in lines:
-        draw.text((x0 + pad, y), line, font=f, fill=ink)
+        if align == "center":
+            draw.text(((x0 + x1) / 2, y), line, font=f, fill=ink, anchor="ma")
+        else:
+            draw.text((x0 + pad, y), line, font=f, fill=ink)
         y += lh
 
 
@@ -1296,50 +1335,61 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
                             (label_f, num_f), isz=16, pad=8)
         return
 
-    # Portrait 320x480: avatar standing on a rule under the band, bubble and
-    # status chip beside it, then 5 rows x 2 wide cards.
-    # Condensed stat rows (Arron 2026-12-18: "i want these more condensed"):
-    # fixed compact row height instead of stretching to fill; the space saved
-    # goes to the avatar + speech bubble band above.
+    # Portrait 320x480, Option B (Arron 2026-12-18, Critiquito fixes):
+    # full-width speech bubble strip on top (same rail as the stat tiles),
+    # Freydis below it standing on the band rule, and the status + mode pills
+    # locked in one fixed stacked column beside her. Then 5 rows x 2 wide cards.
     rows = 5
     gap = 3
     row_h = PORTRAIT_STAT_ROW_H
     grid_h = rows * row_h + gap * (rows - 1)
-    col_w = PORTRAIT_AVATAR_COL_W
     band_bot = body_bot - grid_h - 8
-    band_h = band_bot - body_top
     draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
-    _draw_avatar(image, sd, (inset, body_top, inset + col_w, band_bot), rgb, align="bottom")
-    rx0 = inset + col_w + 12
-    avail = W - inset - rx0
+
+    # 1. Full-width bubble strip.
+    bub_top = body_top
+    bub_bot = bub_top + PORTRAIT_BUBBLE_STRIP_H
+
+    # 2. Freydis + locked pills as one centred group: avatar on the left, the
+    #    status pill over the outlined mode pill on the right. Positions do not
+    #    depend on the status text, so nothing shifts between states.
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"
     mode_tint = "warn" if mode_manual else "b5"
-    stacked, label = _portrait_chip_layout(disp, label, mode_label, avail)
     m = CHIP_COMPACT
-    chip_h = _chip_height(disp, label, avail, m)
-    if not stacked:
-        # Status + mode pills side by side (mirrors the landscape dashboard) so the
-        # mode badge rides beside Idle instead of crowding the name in the header.
-        chip_top = band_bot - 6 - chip_h
-        idle_w = _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb, m)
-        mode_x = rx0 + idle_w + PORTRAIT_PILL_GAP
-        _draw_chip_left(disp, draw, mode_label, mode_tint, mode_x, chip_top, W - inset - mode_x, rgb, m)
-        pills_h = chip_h
-    else:
-        # Long status: status pill on its own line, mode pill underneath.
-        mode_h = _chip_height(disp, mode_label, avail, m)
-        mode_top = band_bot - 6 - mode_h
-        chip_top = mode_top - PORTRAIT_STACK_GAP - chip_h
-        _draw_chip_left(disp, draw, label, tint, rx0, chip_top, avail, rgb, m)
-        _draw_chip_left(disp, draw, mode_label, mode_tint, rx0, mode_top, avail, rgb, m)
-        pills_h = chip_h + PORTRAIT_STACK_GAP + mode_h
-    # Keep the bubble at its usual height, sitting just above the pills; the
-    # extra band height shows as breathing room above it, not a stretched box.
-    bub_bot = band_bot - pills_h - 12
-    bub_top = body_top + 4
-    _draw_bubble(disp, draw, (rx0, bub_top, W - inset, bub_bot),
-                 rgb, tail="left", max_lines=4 if stacked else 5)
+    hero_top = bub_bot + 12          # room for the bubble tail
+    av_size = band_bot - hero_top    # square art, height-limited
+    pills_max = 108
+    if _chip_width(disp, label, pills_max, m) >= pills_max - 4:
+        label = clip_text(_font(disp, "ArialB.TTF", m[1]), label, pills_max - 4 - m[2])
+    # Both pills share one fixed width (at least PORTRAIT_PILL_W) so the pair
+    # reads as one locked block and the group can be centred exactly.
+    # Fixed width for every status, so the avatar + pills group never shifts.
+    pills_w = pills_max
+    group_gap = 24
+    group_w = av_size + group_gap + pills_w
+    gx0 = max(inset, (W - group_w) // 2)
+    av_x0, av_x1 = gx0, gx0 + av_size
+    px0 = av_x1 + group_gap
+    _draw_avatar(image, sd, (av_x0, hero_top, av_x1, band_bot), rgb, align="bottom")
+    # Bubble tail points down at Freydis.
+    _draw_bubble(disp, draw, (inset, bub_top, W - inset, bub_bot), rgb, tail="down", max_lines=2,
+                 font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
+                 tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3)
+    chip_h = _chip_height(disp, label, pills_w, m)
+    mode_h = _chip_height(disp, mode_label, pills_w, m)
+    # Fixed slot heights (the compact pill at its largest font) so a status
+    # drawn in a smaller font never moves the pair vertically.
+    slot_h = m[0] + m[3]
+    pills_h = slot_h * 2 + PORTRAIT_STACK_GAP
+    hero_mid = (hero_top + band_bot) / 2
+    pill_top = int(round(hero_mid - pills_h / 2))
+    pill_top += (slot_h - chip_h) // 2
+    _draw_chip_left(disp, draw, label, tint, px0, pill_top, pills_w, rgb, m, fixed_w=pills_w)
+    mode_slot_top = pill_top - (slot_h - chip_h) // 2 + slot_h + PORTRAIT_STACK_GAP
+    _draw_chip_left(disp, draw, mode_label, mode_tint, px0, mode_slot_top + (slot_h - mode_h) // 2,
+                    pills_w, rgb, m, outline=True, fixed_w=pills_w)
+
     top = band_bot + 8
     cw = ((W - 2 * inset) - gap) // 2
     label_f = _fit_font(disp, "ArialB.TTF", 13, 10, lambda f: all(f.getlength(t[1]) <= cw - 80 for t in TILES))
@@ -1349,7 +1399,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
         bx = inset + c * (cw + gap)
         by = top + r * (row_h + gap)
         _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, lab, icon, tnt, rgb, (label_f, num_f),
-                        isz=17, pad=8, radius=6)
+                        isz=17, pad=8, radius=6, mute_zero=True)
 
 
 def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f):
