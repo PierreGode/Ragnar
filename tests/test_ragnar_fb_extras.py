@@ -443,13 +443,19 @@ class ChromeSwap(unittest.TestCase):
         self.assertTrue(gold, "title gold ink missing")
         self.assertTrue(cyan, "status URL cyan missing")
         # Portrait dashboard: the name sits above the speech bubble, below the top header divider.
-        self.assertGreater(min(gold), fx.STATUS_H_PORTRAIT, "name should be below the top header divider")
-        self.assertTrue(any(fx.STATUS_H_PORTRAIT < y < 80 for y in gold), "name should be above the speech bubble")
+        # Unified layout: no top bar, the name starts near the top edge.
+        self.assertGreaterEqual(min(gold), 4, "name should have top padding")
+        self.assertLessEqual(min(gold), 10, "name should start near the top edge")
+        self.assertFalse(any(img.getpixel((16, y)) == fx.COLORS["frame"] and img.getpixel((160, y)) == fx.COLORS["frame"]
+                             for y in range(0, 40)), "no top header divider")
+        self.assertTrue(any(4 <= y < 40 for y in gold), "name should be above the speech bubble")
         self.assertFalse(any(180 < y < 262 for y in gold), "name should no longer sit under Freydis")
         self.assertFalse(any(y > 440 for y in gold), "footer should no longer carry the name")
         # Body also uses cyan (tile accents); require *some* cyan in the top status band.
-        self.assertTrue(any(y < fx.STATUS_H_PORTRAIT for y in cyan), "status URL should be near the top")
-        self.assertFalse(any(y > 400 for y in cyan), "status URL must not sit in the title band")
+        # Unified layout: the URL moved into the bottom block.
+        self.assertFalse(any(y < fx.STATUS_H_PORTRAIT for y in cyan), "no status URL at the top")
+        self.assertTrue(any(y > 480 - fx.PORTRAIT_UNIFIED_FOOTER_H for y in cyan), "status URL in bottom block")
+        self.assertFalse(any(y > 480 - 4 for y in cyan), "status URL stays on screen")
 
     def test_portrait_network_bars_swapped(self):
         disp = fx.StubDisplay(fx.StubShared())
@@ -629,11 +635,10 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
         bx0, by0, bx1, by1 = self._bubble_box(img)
         px = img.load()
         # Name sits between the top header divider and the bubble.
-        hdr_div = fx.STATUS_H_PORTRAIT
-        gold = [y for y in range(hdr_div + 1, by0)
+        gold = [y for y in range(0, by0)
                 if any(px[x, y] == fx.COLORS["gold"] for x in range(320))]
         self.assertTrue(gold, "name should be above the speech bubble")
-        self.assertGreaterEqual(min(gold) - hdr_div, 3, "padding under the header divider")
+        self.assertGreaterEqual(min(gold), 4, "padding above the name")
         self.assertGreaterEqual(by0 - max(gold), 3, "padding between name and bubble")
         rows = [y for y in range(by1 + 1, 252) for x in range(0, 170)
                 if sum(px[x, y]) > 40 and px[x, y] != fx.BUBBLE_BG]
@@ -696,14 +701,84 @@ class PortraitZeroTilesAndChrome(unittest.TestCase):
             xs = [x for x in range(320) if px[x, y] == frame]
             return min(xs), max(xs)
 
-        header = span(fx.STATUS_H_PORTRAIT)
-        footer = span(480 - fx.TITLE_H)
-        self.assertEqual(header, footer)
+        # Unified portrait dashboard: no top divider; one divider above the bottom block.
+        footer = span(480 - fx.PORTRAIT_UNIFIED_FOOTER_H)
+        header = footer
+        # The bubble's outline shares the frame colour, so check the rows above the bubble.
+        self.assertFalse(any(px[x, y] == frame for y in range(0, 37) for x in range(320)))
         tile_left = min(x for x in range(160) if px[x, 300] != fx.COLORS["bg"])
         tile_right = max(x for x in range(160, 320) if px[x, 300] != fx.COLORS["bg"])
         # draw.line end points are inclusive, so the divider ends one px past the tile edge.
         self.assertEqual(header[0], tile_left)
         self.assertLessEqual(abs(header[1] - tile_right), 1)
+
+
+class PortraitUnifiedFooter(unittest.TestCase):
+    """Portrait dashboard: top bar removed, both bars unified in one bottom block."""
+
+    def _dash(self, status="IDLE", manual=True, ssid="Wi-Fi, Wi-Not?"):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        sh.ragnarorch_status = status
+        sh.manual_mode = manual
+        facts = {"network": dict(fx.SAMPLE_NETWORK, lan_ip="192.168.0.35", tailscale_ip="100.64.0.1", ssid=ssid),
+                 "header": dict(fx.SAMPLE_HEADER, ssid=ssid, battery_pct=None)}
+
+        class F:
+            def get(self, n):
+                return facts.get(n, {})
+
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT, facts_cache=F())
+        return img
+
+    def test_top_bar_removed_and_footer_has_all_rows(self):
+        img = self._dash()
+        px = img.load()
+        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
+        # URL cyan appears only in the bottom block (plus tile accents lower down are fine).
+        cyan = [y for y in range(0, 200) for x in range(320) if px[x, y] == fx.COLORS["b5"]]
+        self.assertFalse(cyan, "URL should not be at the top")
+        self.assertTrue(any(px[x, y] == fx.COLORS["b5"] for y in range(top, 480) for x in range(0, 160)))
+        # TS chip present in the bottom block.
+        self.assertTrue(any(px[x, y] == fx.COLORS["good"] for y in range(top, 480) for x in range(0, 40)))
+        # Content stays inside the 12 px rail.
+        for y in range(top + 1, 480):
+            xs = [x for x in range(320) if px[x, y] != fx.COLORS["bg"]]
+            if xs:
+                self.assertGreaterEqual(min(xs), 12, y)
+                self.assertLessEqual(max(xs), 308, y)
+
+    def _badge_boxes(self, img):
+        px = img.load()
+        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
+        cols = (fx.PORTRAIT_QUIET_BORDER, fx.PORTRAIT_QUIET_TEXT)
+
+        def box(x0, x1):
+            pts = [(x, y) for y in range(top + 34, 480) for x in range(x0, x1) if px[x, y] in cols]
+            return (min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts))
+        return box(0, 150), box(150, 285)
+
+    def test_badges_fixed_across_states(self):
+        idle_s, idle_m = self._badge_boxes(self._dash("IDLE", True))
+        scan_s, scan_m = self._badge_boxes(self._dash("Scanning", True))
+        auto_s, auto_m = self._badge_boxes(self._dash("SSHBruteforce", False))
+        self.assertEqual(idle_s[0], 12)
+        self.assertEqual((idle_s[1], idle_s[3]), (scan_s[1], scan_s[3]))
+        self.assertEqual(idle_m[2], scan_m[2])
+        self.assertEqual(idle_m[2], auto_m[2])
+        self.assertEqual((idle_m[1], idle_m[3]), (auto_m[1], auto_m[3]))
+
+    def test_long_status_and_ssid_do_not_collide(self):
+        img = self._dash("SSHBruteforce", True, ssid="Extremely Long WiFi Network Name Here")
+        state, mode = self._badge_boxes(img)
+        self.assertLess(state[2] + 4, mode[0])
+        px = img.load()
+        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
+        # Row 2: SSID text ends before the page label.
+        dim = fx.COLORS["dim"]
+        row = range(top + 21, top + 36)
+        left = [x for y in row for x in range(40, 320) if px[x, y] == dim]
+        self.assertTrue(left)
 
 
 if __name__ == "__main__":

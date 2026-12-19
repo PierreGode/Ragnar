@@ -1328,6 +1328,75 @@ def _draw_quiet_badge(disp, draw, label, right, top, max_w, rgb):
     return w
 
 
+PORTRAIT_UNIFIED_FOOTER_H = 58   # 3-row unified bottom block (portrait dashboard)
+
+
+def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_label, mode_label):
+    """Portrait dashboard: one bottom block with the old top bar + bottom bar.
+
+    Row 1: URL (left) + clock (right). Row 2: TS chip + SSID (left) + page n/3
+    (right). Row 3: quiet state badge (left), quiet mode badge + Wi-Fi bars
+    (right), battery when one is read. Returns the divider y (body ends above).
+    """
+    net = net or {}
+    hdr = hdr or {}
+    inset = PP_AVATAR_INSET
+    top = H - PORTRAIT_UNIFIED_FOOTER_H
+    draw.line((inset, top, W - inset, top), fill=_c(disp, draw, "frame"))
+    f = _font(disp, "ArialB.TTF", 13)
+    ink, dim = _c(disp, draw, "ink"), _c(disp, draw, "dim")
+    ip = net.get("lan_ip") or ""
+    url = f"{ip}:8000" if ip else "no network"
+    stamp = _local_now().strftime("%I:%M %p").lstrip("0")
+    idx = PAGES.index(page) + 1 if page in PAGES else 1
+    pg = f"{PAGE_TITLES.get(page, 'Dashboard')} {idx}/{len(PAGES)}"
+
+    y1 = top + 10
+    stamp_w = f.getlength(stamp)
+    draw.text((W - inset, y1), stamp, font=f, fill=dim, anchor="rm")
+    draw.text((inset, y1), clip_text(f, url, W - 2 * inset - stamp_w - 10), font=f,
+              fill=_c(disp, draw, "b5") if ip else dim, anchor="lm")
+
+    y2 = top + 28
+    pg_w = f.getlength(pg)
+    draw.text((W - inset, y2), pg, font=f, fill=dim, anchor="rm")
+    left2 = inset
+    if True:  # TS chip always shown, as in the old top bar
+        ts_on = bool(net.get("tailscale_ip"))
+        chip = "TS" if ts_on else "TS—"
+        chip_f = _font(disp, "ArialB.TTF", 11)
+        cw = int(chip_f.getlength(chip) + 10)
+        _rrect(draw, (inset, y2 - 8, inset + cw, y2 + 8), 5,
+               fill=_c(disp, draw, "good" if ts_on else "bad"))
+        draw.text((inset + cw / 2, y2), chip, font=chip_f, fill=(0, 0, 0), anchor="mm")
+        left2 = inset + cw + 8
+    ssid = hdr.get("ssid") or net.get("ssid") or ""
+    draw.text((left2, y2), clip_text(f, ssid, W - inset - pg_w - 10 - left2), font=f, fill=dim, anchor="lm")
+
+    y3 = top + 47
+    x = W - inset
+    bat = hdr.get("battery_pct")
+    if bat is not None:
+        small = f
+        used = int(small.getlength(f"{int(round(bat))}%")) + 30
+        x -= used
+        col = "good" if (hdr.get("charging") or bat > 30) else ("warn" if bat > 15 else "bad")
+        draw_battery(draw, x, y3 - 5, bat, hdr.get("charging"), _c(disp, draw, col), _c(disp, draw, "frame"), ink, small)
+        x -= 8
+    lvl = wifi_level(hdr.get("dbm")) if hdr.get("dbm") is not None else None
+    if lvl is None and ssid:
+        lvl = 2
+    if lvl is not None or ssid:
+        x -= 19
+        draw_wifi_bars(draw, x, y3 + 6, lvl or 0, _c(disp, draw, "good"), _c(disp, draw, "frame"))
+        x -= 10
+    badge_top = int(round(y3 - PORTRAIT_QUIET_H / 2)) + 1
+    mw = _draw_quiet_badge(disp, draw, mode_label, x, badge_top, 70, rgb)
+    sw = _quiet_badge_width(disp, state_label, 120)
+    _draw_quiet_badge(disp, draw, state_label, inset + sw, badge_top, 120, rgb)
+    return top
+
+
 def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     """Dashboard: header, avatar + 2x5 stat cards + short bubble, footer."""
     sd = disp.shared_data
@@ -1335,9 +1404,14 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     inset = PP_AVATAR_INSET
     draw.rectangle((0, 0, W, H), fill=(0, 0, 0) if rgb else 0)
     hdr, net = _hdr(facts_cache), _net(facts_cache)
-    status_bot = draw_status_bar(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, show_tailscale=True)
     portrait_dash = W < H
-    title_top = draw_title_bar(disp, image, draw, W, H, hdr=hdr, show_badge=False, hide_name=portrait_dash)
+    if portrait_dash:
+        # No top bar: the hero starts at the top edge; chrome moves to the unified footer.
+        status_bot = -7
+        title_top = H - PORTRAIT_UNIFIED_FOOTER_H
+    else:
+        status_bot = draw_status_bar(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, show_tailscale=True)
+        title_top = draw_title_bar(disp, image, draw, W, H, hdr=hdr, show_badge=False, hide_name=False)
     body_top = status_bot + 7
     body_bot = title_top - 7
     label, tint = describe_status_chip(_status(sd))
@@ -1395,7 +1469,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     cfg = getattr(sd, "config", None) or {}
     full = " ".join(str(cfg.get("mesh_viking_name") or "").split()).upper()
     hero_name = full if (cfg.get("mesh_enabled") and full) else _title(disp)
-    name_top = body_top - 2
+    name_top = 7
     draw.text((W / 2, name_top), hero_name, font=name_font, fill=_c(disp, draw, "gold"), anchor="mt")
     name_box = draw.textbbox((W / 2, name_top), hero_name, font=name_font, anchor="mt")
 
@@ -1416,19 +1490,9 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
                  font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
                  tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3)
 
-    # 3. Footer bar: quiet state badge on the left rail, quiet mode badge on
-    #    the right rail (inside the Wi-Fi bars). Fixed positions per side.
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"
-    foot_mid = title_top + TITLE_H / 2 + 1
-    badge_top = int(round(foot_mid - PORTRAIT_QUIET_H / 2))
-    sw = _quiet_badge_width(disp, label, 110)
-    _draw_quiet_badge(disp, draw, label, inset + sw, badge_top, 110, rgb)
-    lvl = wifi_level(hdr.get("dbm")) if hdr.get("dbm") is not None else None
-    ssid_f = hdr.get("ssid") or ""
-    wifi_shown = (lvl is not None) or bool(ssid_f) or hdr.get("battery_pct") is not None
-    mode_right = (W - inset - 19 - 10) if wifi_shown else (W - inset)
-    _draw_quiet_badge(disp, draw, mode_label, mode_right, badge_top, 80, rgb)
+    draw_portrait_unified_footer(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, rgb, label, mode_label)
 
     top = band_bot + 8
     cw = ((W - 2 * inset) - gap) // 2
