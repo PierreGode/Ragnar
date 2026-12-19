@@ -252,12 +252,10 @@ class AvatarAnchor(unittest.TestCase):
         img = Image.new("RGB", (320, 480))
         fx.render_dashboard(disp, img, ImageDraw.Draw(img), 320, 480, None)
         rows = self._red_rows(img, 0, 140)
-        # Her name now sits centred between the art and the band rule.
-        rule = next(y for y in range(max(rows) + 1, img.height)
-                    if img.getpixel((16, y)) == fx.COLORS["frame"] and img.getpixel((160, y)) == fx.COLORS["frame"])
-        gold = [y for y in range(max(rows) + 1, rule)
-                if any(img.getpixel((x, y)) == fx.COLORS["gold"] for x in range(320))]
-        self.assertTrue(gold, "name should sit between the art and the rule")
+        # The art's flat bottom sits on the band rule above the stat tiles.
+        rule = max(rows) + 1
+        self.assertEqual(img.getpixel((16, rule)), fx.COLORS["frame"])
+        self.assertEqual(img.getpixel((160, rule)), fx.COLORS["frame"])
 
 
 class Inputs(unittest.TestCase):
@@ -444,9 +442,10 @@ class ChromeSwap(unittest.TestCase):
         cyan = self._cyan_rows(img)
         self.assertTrue(gold, "title gold ink missing")
         self.assertTrue(cyan, "status URL cyan missing")
-        # Portrait dashboard: the name moved up under Freydis, above the stat tiles.
-        self.assertGreater(min(gold), 180, "name should be under Freydis")
-        self.assertTrue(any(180 < y < 270 for y in gold), "name should be above the stat tiles")
+        # Portrait dashboard: the name sits above the speech bubble, below the top header divider.
+        self.assertGreater(min(gold), fx.STATUS_H_PORTRAIT, "name should be below the top header divider")
+        self.assertTrue(any(fx.STATUS_H_PORTRAIT < y < 80 for y in gold), "name should be above the speech bubble")
+        self.assertFalse(any(180 < y < 262 for y in gold), "name should no longer sit under Freydis")
         self.assertFalse(any(y > 440 for y in gold), "footer should no longer carry the name")
         # Body also uses cyan (tile accents); require *some* cyan in the top status band.
         self.assertTrue(any(y < fx.STATUS_H_PORTRAIT for y in cyan), "status URL should be near the top")
@@ -577,7 +576,7 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
     def _bubble_box(img):
         px = img.load()
         # Option B: full-width bubble strip at the top of the hero band.
-        pts = [(x, y) for y in range(42, 120) for x in range(0, 320)
+        pts = [(x, y) for y in range(42, 170) for x in range(0, 320)
                if px[x, y] == fx.BUBBLE_BG]
         return min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts)
 
@@ -629,8 +628,13 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
         img = self._dash("Time to hack the Planet!")
         bx0, by0, bx1, by1 = self._bubble_box(img)
         px = img.load()
-        # Bubble strip is at the top of the hero, just under the status bar.
-        self.assertLessEqual(by0 - (fx.STATUS_H_PORTRAIT + 7), 4)
+        # Name sits between the top header divider and the bubble.
+        hdr_div = fx.STATUS_H_PORTRAIT
+        gold = [y for y in range(hdr_div + 1, by0)
+                if any(px[x, y] == fx.COLORS["gold"] for x in range(320))]
+        self.assertTrue(gold, "name should be above the speech bubble")
+        self.assertGreaterEqual(min(gold) - hdr_div, 3, "padding under the header divider")
+        self.assertGreaterEqual(by0 - max(gold), 3, "padding between name and bubble")
         rows = [y for y in range(by1 + 1, 252) for x in range(0, 170)
                 if sum(px[x, y]) > 40 and px[x, y] != fx.BUBBLE_BG]
         self.assertTrue(rows)

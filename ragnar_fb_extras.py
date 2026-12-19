@@ -1390,17 +1390,23 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     band_bot = body_bot - grid_h - 8
     draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
 
-    # 1. Full-width bubble strip.
-    bub_top = body_top
+    # 1. Centred gold name right under the top header divider.
+    name_font = _font(disp, "Viking.TTF", 20, fallback="Arial.ttf")
+    cfg = getattr(sd, "config", None) or {}
+    full = " ".join(str(cfg.get("mesh_viking_name") or "").split()).upper()
+    hero_name = full if (cfg.get("mesh_enabled") and full) else _title(disp)
+    name_top = body_top - 2
+    draw.text((W / 2, name_top), hero_name, font=name_font, fill=_c(disp, draw, "gold"), anchor="mt")
+    name_box = draw.textbbox((W / 2, name_top), hero_name, font=name_font, anchor="mt")
+
+    # 2. Full-width bubble strip below the name.
+    bub_top = name_box[3] + 7
     bub_bot = bub_top + PORTRAIT_BUBBLE_STRIP_H
 
-    # 2. Freydis centred below the bubble, with her name centred underneath
-    #    (moved up from the footer). The quiet state + mode badges live in the
-    #    footer bar, so nothing sits beside her.
-    name_font = _font(disp, "Viking.TTF", 20, fallback="Arial.ttf")
-    name_h = 26
+    # 3. Freydis centred below the bubble, standing on the band rule above the
+    #    stat tiles. The quiet state + mode badges live in the footer bar.
     hero_top = bub_bot + 9           # room for the bubble tail
-    av_bot = band_bot - name_h
+    av_bot = band_bot
     av_size = av_bot - hero_top      # square art, height-limited
     av_x0 = (W - av_size) // 2
     av_x1 = av_x0 + av_size
@@ -1409,10 +1415,6 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     _draw_bubble(disp, draw, (inset, bub_top, W - inset, bub_bot), rgb, tail="down", max_lines=2,
                  font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
                  tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3)
-    cfg = getattr(sd, "config", None) or {}
-    full = " ".join(str(cfg.get("mesh_viking_name") or "").split()).upper()
-    hero_name = full if (cfg.get("mesh_enabled") and full) else _title(disp)
-    draw.text((W / 2, av_bot + 3), hero_name, font=name_font, fill=_c(disp, draw, "gold"), anchor="mt")
 
     # 3. Footer bar: quiet state badge on the left rail, quiet mode badge on
     #    the right rail (inside the Wi-Fi bars). Fixed positions per side.
