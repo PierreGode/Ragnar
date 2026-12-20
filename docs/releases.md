@@ -2,6 +2,51 @@
 
 ## Releases
 
+### 2026-12-20
+
+#### feat(net): Linux Guard — passive guard for the Linux kernel's own network stack (3 CVEs); visibility matrix with Linux Guard
+*branch `feature/linux-guard`*
+
+- **Linux Guard** (new): a passive, detection-only guard for the **Linux kernel's own network stack** (IPv4 / IPv6 headers, fragment reassembly, TCP setup, tunnel error handling), so it covers every Linux host, appliance and container node on the segment. The module is vendored byte-identical as `python/linuxguard.py` v0.1.0-dev (stdlib only, never transmits) with its self-test tier `python/linuxguard_selftest.py`. Eleven codes across three remote-triggerable CVEs:
+  - **CVE-2026-98432**, the IPv4 TCP-options use-after-free: an options SYN (**LNX-101**), a fragmented SYN (**LNX-102**), a TCP header split across fragments or a fragment at offset 1 (**LNX-103**), a burst of options SYNs (**LNX-104**), and an options SYN plus a fragmented duplicate on one 4-tuple, the published trigger sequence (**LNX-110**, critical). A host whose SYN-ACK echoes the options is reachable (**LNX-001**); with MPTCP it is the exploit's setup (**LNX-002**).
+  - **CVE-2026-139281**, the IPv6 conntrack offset wrap: a first fragment whose last pre-Fragment extension header starts past byte 255 (**LNX-201**, critical).
+  - **CVE-2026-43037**, the `ip4ip6_err` stack overflow: an ICMPv6 Packet Too Big / Address Unreachable behind a Destination Options or Routing header quoting IPv4-in-IPv6 (**LNX-301**), critical when the options-echo copy passes 40 bytes (**LNX-302**); IPv4-in-IPv6 traffic marks the tunnel endpoints (**LNX-003**).
+  - The kernel version is not on the wire, so exposure findings say "verify this host's kernel" and every finding carries the fixed releases. None of the three is on CISA KEV.
+- **Ragnar:**
+  - **Linux Guard card** in Diagnostics › L7 after Liebert Guard (interface, seconds), `GET /api/net/linux-guard`, CLI `linux-guard` / `linux-guard-selftest`. One bounded `tcpdump` window replayed through the engine with the capture timestamps as its clock. The filter keeps IPv4 TCP with IP options or a fragment bit and IPv6 whose first header is an extension header or IPv4-in-IPv6, untagged / 802.1Q / QinQ. It reads fixed header bytes only, so libpcap's IPv6 extension-header blind spot cannot hide a chain.
+  - Findings go to Watchtower (`/var/log/ragnar/linux_guard.jsonl`), and the new `linux_guard` Detector Self-Test suite has 73 checks (the module's 60 plus 13 adapter scenarios).
+  - **Opt-in daemon** `scripts/linuxguard@.service`: the module on one interface, unfiltered, streaming to `/var/log/ragnar/linuxguard.jsonl`. It keeps the author's hardening and adds `IPAddressDeny=any`, the other guard units' Protect*/Restrict* set and memory and task caps. It runs as `ragnar` instead of a dedicated system user. Watchtower knows both sources.
+  - **Guard result tables:** CRITICAL and HIGH severity pills had no background on every guard card, because their classes were not in Ragnar's pruned Tailwind build. They now use shades that are in it.
+- **Module visibility matrix:** the new render adds Linux Guard to L7 (row 2, after Relay / Coercion Watch). Three stale things in it were fixed in place:
+  - the header said 451 CVEs · 71 KEV; it now says **460 · 75**;
+  - the HTTP Watch card said 66 CVEs / 33 KEV; it now says **71 / 37**, its lines taken from the previous master with 36 → 37 KEV;
+  - the Modbus & LoRaWAN Watch card had the pre-v4 text; the v4 lines were taken from the previous master.
+
+  The L7, L5 and L4 bands were re-cut (the render also moves the vertical "Passive capture" label up); L6 and L3–L1 are unchanged. The L7 button count goes 34 → 35; token `20261220-linux-guard-matrix`.
+- **CVE index:** 564 named / 457 detected → **567 / 460**. KEV catalog 2026.12.16 → **2026.12.18**, which adds the Drupal JSON:API bypass `CVE-2026-154269` (HTTP Watch v24), so KEV-detected goes 74 → **75** and HTTP Watch has 71 detected, **37** on KEV. Linux Guard has 3 named, 3 detected, none on KEV.
+- **Validation:**
+  - **Module tiers** on this Pi (all match the README):
+    - self-test 60/60;
+    - conformance 77/77;
+    - scapy cross-check 48,428/48,428 (seed 20261219; 299 scapy Timestamp-option mis-parses adjudicated by tshark, all on the module's side);
+    - fuzz 21/21;
+    - **bite 32/32 mutations caught**;
+    - README verifier 38/39 (the one miss is `systemd-analyze` printing a warning about an unrelated unit on this box; the module's unit itself verifies silently).
+  - **Sealed network-namespace lab** with a real kernel peer passed **6/6**. hping3 is not installed here, so scapy sent the three shapes the lab script sends with hping3: one Record-Route SYN, the same SYN in 16-byte fragments, and 20 Record-Route SYNs 20 ms apart. A real TCP listener's echoing SYN-ACK gave LNX-001, a real MPTCP listener's gave LNX-002, and benign TCP and fragmented ICMP stayed silent. Lab bite: **4/4** module mutations caught by the live lab.
+  - **Ragnar's own capture in the same lab:** the same eleven codes (13 findings, verdict attack), and every JSON-lines record normalizes in Watchtower.
+  - **Ragnar adapter:** self-test 73/73, and **17/17 mutations caught** (capture filter, mapping, link type, pcap clock, frame count, tables, module tier). The first run caught 13: three anchors weren't unique, and one was a real gap. No fixture had a fragmented SYN without IP options, so dropping the filter's MF bit went unnoticed. That fixture is in now.
+  - **Unit** on a sealed veth on this Pi 5:
+    - runs as `ragnar` with `CapEff` = `cap_net_raw` only;
+    - 27 test frames gave the 10 codes they carry, and env-file arguments split as expected;
+    - journal clean, `systemd-analyze verify` silent, `systemd-analyze security` 1.2;
+    - torn down afterwards.
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower self-test 40/40.
+  - **pytest:** 2199 passed, 3 failed. `test_env_manager` and `test_zap_target_resolve` are the known ones. `test_watchtower_forseti` fails the same way on `main` on this box, because it reads the box's real `/var/log/ragnar` logs.
+  - **Rendered** in Chromium at 1000 px and 390 px from the lab result: no page overflow.
+  - This box runs kernel 6.18.65, which is at or past all three fixes.
+- **HTTP Watch v24's bite** (owed from PR #1156) finished: **490/490 caught**, none escaped.
+- **Docs:** [nettools.md › Linux Guard](nettools.md#linux-guard), [Watchtower](watchtower.md), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-17
 
 #### feat(net): HTTP Watch v24 — Drupal JSON:API access bypass (SA-CORE-2026-020); matrix counts updated

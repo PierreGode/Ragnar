@@ -1,0 +1,81 @@
+# Ragnar linuxguard — passive Linux kernel network-stack CVE sensor (continuous mode).
+# OPT-IN, one instance per tapped interface. RX-only: it never transmits. The in-app
+# "Linux Guard" card runs the same engine on demand; this unit watches continuously and
+# streams JSON-lines findings to /var/log/ragnar/linuxguard.jsonl, which Watchtower
+# tails into the unified feed + Pushover path.
+#
+#   sudo cp scripts/linuxguard@.service /etc/systemd/system/
+#   # optional per-interface tuning (defaults shown; --no-promisc on a host-only port):
+#   sudo install -d /etc/ragnar/linuxguard
+#   echo 'LINUXGUARD_ARGS="--syn-burst 20 --syn-window 60 --corr-window 10 --frag-timeout 30 --cooldown 60"' \
+#       | sudo tee /etc/ragnar/linuxguard/eth1.env
+#   sudo systemctl daemon-reload && sudo systemctl enable --now linuxguard@eth1
+#   tail -f /var/log/ragnar/linuxguard.jsonl     # or watch the Watchtower pane
+#
+# The sensor reads every frame unfiltered (no BPF, full MTU), so IPv6 extension-header
+# chains and IPv4 fragments reach it whole. Feed it a SPAN/mirror port that carries
+# fragments; a host port only sees traffic to and from this unit.
+#
+# Adapted from the module author's unit (hardening kept, a few added):
+#   * User=ragnar instead of a dedicated sysusers account, and the repo checkout path;
+#   * findings go to the Watchtower log (StandardOutput=append) instead of a state dir;
+#     stderr stays in the journal; ProtectHome=read-only (=yes would hide /home);
+#   * BindsTo the interface, IPAddressDeny=any, the Protect*/Restrict* set of the other
+#     guard units, memory and task caps.
+[Unit]
+Description=Ragnar linuxguard passive Linux kernel network-stack sensor on %I
+Documentation=file:///home/ragnar/Ragnar/docs/nettools.md
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+
+[Service]
+Type=simple
+Environment=LINUXGUARD_ARGS=
+EnvironmentFile=-/etc/ragnar/linuxguard/%i.env
+ExecStart=/usr/bin/python3 -I /home/ragnar/Ragnar/python/linuxguard.py --iface %I $LINUXGUARD_ARGS
+SyslogIdentifier=linuxguard
+Restart=on-failure
+RestartSec=5
+LogsDirectory=ragnar
+StandardOutput=append:/var/log/ragnar/linuxguard.jsonl
+StandardError=journal
+
+# The one capability a packet socket needs.
+User=ragnar
+Group=ragnar
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+NoNewPrivileges=yes
+
+# AF_PACKET is the capture socket; the module reads the ifindex from sysfs, and AF_UNIX
+# covers glibc's local lookups. IPAddressDeny=any means no IP traffic at all.
+RestrictAddressFamilies=AF_PACKET AF_UNIX
+IPAddressDeny=any
+
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+MemoryMax=256M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

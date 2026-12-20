@@ -119,12 +119,17 @@ DEFAULT_SOURCES = {
                   'paths': ['/var/log/ragnar/apc_guard.jsonl']},
     'liebert_guard': {'label': 'Liebert Guard (RomPager / RDU101)',
                       'paths': ['/var/log/ragnar/liebert_guard.jsonl']},
+    'linux_guard': {'label': 'Linux Guard (kernel network stack)',
+                    'paths': ['/var/log/ragnar/linux_guard.jsonl']},
     # Continuous apcguard@<iface> daemon (python/apcguard.py, scripts/apcguard@.service).
     'apcguard': {'label': 'APC Guard daemon (NMC Ripple20)',
                  'paths': ['/var/log/ragnar/apcguard.jsonl']},
     # Continuous liebert_guard@<iface> daemon (python/liebert_guard.py).
     'liebertguard': {'label': 'Liebert Guard daemon (RomPager / RDU101)',
                      'paths': ['/var/log/ragnar/liebertguard.jsonl']},
+    # Continuous linuxguard@<iface> daemon (python/linuxguard.py, scripts/linuxguard@.service).
+    'linuxguard': {'label': 'Linux Guard daemon (kernel network stack)',
+                   'paths': ['/var/log/ragnar/linuxguard.jsonl']},
     # In-app L5-L7 passive observers (ssh_watch / telnet_watch do_*_watch) emit
     # their non-info findings here so the unified pane tails them too.
     'ssh_watch':     {'label': 'SSH Watch (regreSSHion / Terrapin)',
@@ -573,6 +578,24 @@ def _self_test():
     ck('liebert banner: src=server', lb['src'] == '10.9.0.5' and lb['title'].startswith('RomPager'))
     ck('apcguard title beats dict detail', apc['title'].startswith('Fragmented')
        and apc['severity'] == 'critical')
+    # linuxguard daemon record (module JSON as-is): upper-case severity, title, src/dst.
+    lnx = normalize({'module': 'linuxguard', 'version': '0.1.0-dev', 'code': 'LNX-302',
+                     'severity': 'CRITICAL', 'class': 'ATTACK', 'cve': 'CVE-2026-43037',
+                     'title': 'ip4ip6_err options-echo copy overflows', 'ts': 1766000000.5,
+                     'src': '2001:db8:77::1', 'dst': '2001:db8:77::2',
+                     'evidence': {'lastopt': 40}}, 'linuxguard')
+    # in-app linux_guard record (_guard_emit_jsonl): summary as title, dst inside detail.
+    lng = normalize({'module': 'linux_guard', 'code': 'LNX-001', 'severity': 'MEDIUM',
+                     'class': 'EXPOSURE', 'src': '10.77.0.2', 'cves': ['CVE-2026-98432'],
+                     'summary': 'SYN-ACK echoes IP options (EXPOSURE)',
+                     'detail': {'dst': '10.77.0.1', 'port': 443}}, 'linux_guard')
+    ck('linuxguard daemon: CRITICAL->critical, title, src->dst',
+       lnx['severity'] == 'critical' and lnx['codes'] == ['LNX-302']
+       and lnx['title'].startswith('ip4ip6_err') and lnx['src'] == '2001:db8:77::1'
+       and lnx['target'] == '2001:db8:77::2' and lnx['ts'] == 1766000000.5)
+    ck('linux_guard in-app: summary title, MEDIUM->medium',
+       lng['severity'] == 'medium' and lng['title'].startswith('SYN-ACK echoes')
+       and lng['src'] == '10.77.0.2')
 
     snmp = normalize({'module': 'snmpwatch', 'severity': 'CRITICAL',
                       'src': '10.0.0.7', 'dst': '10.0.0.1', 'reason': 'SNMP write'},
