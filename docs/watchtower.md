@@ -18,18 +18,19 @@ packet or sends one. The watchers stay the sensors; Watchtower is the aggregator
 Alongside the standalone daemons, the **in-app vendor CVE guards** —
 [`cisco_guard`, `juniper_guard`, `arista_guard`](nettools.md#vendor-cve-guards),
 [`comware_guard`](nettools.md#comware-guard), `mikrotik_guard`, `aruba_guard`,
-[`apc_guard`](nettools.md#apc-guard) and [`liebert_guard`](nettools.md#liebert-guard) — append their findings as
+[`apc_guard`](nettools.md#apc-guard), [`liebert_guard`](nettools.md#liebert-guard) and [`linux_guard`](nettools.md#linux-guard) — append their findings as
 JSON-lines to `/var/log/ragnar/<guard>.jsonl` (time-window deduplicated so the
 background rotation cannot spam the log with a standing condition). Watchtower
 picks them up through the same glob and treats them exactly like any other
 source, so a Cisco SNMP-overflow attempt, a Comware VRF-hop or a Ripple20 tunnel
-attack on an APC card or a Misfortune Cookie banner on a Liebert card lands in the same pane and the same Pushover path as an
+attack on an APC card, a Misfortune Cookie banner on a Liebert card or a Linux kernel options-SYN trigger lands in the same pane and the same Pushover path as an
 ARP-poisoning or an evil-twin. Unlike the daemons, the guards need no systemd
 unit — Cisco, Juniper, Arista and Comware feed Watchtower automatically whenever
-**Extended Monitoring** is on, and MikroTik, Aruba, APC and Liebert on every scan.
-APC Guard and Liebert Guard also have opt-in continuous daemons
-(`apcguard@<iface>`, `liebert_guard@<iface>`) that write
-`/var/log/ragnar/apcguard.jsonl` and `/var/log/ragnar/liebertguard.jsonl`. Watchtower
+**Extended Monitoring** is on, and MikroTik, Aruba, APC, Liebert and Linux on every scan.
+APC Guard, Liebert Guard and Linux Guard also have opt-in continuous daemons
+(`apcguard@<iface>`, `liebert_guard@<iface>`, `linuxguard@<iface>`) that write
+`/var/log/ragnar/apcguard.jsonl`, `/var/log/ragnar/liebertguard.jsonl` and
+`/var/log/ragnar/linuxguard.jsonl`. Watchtower
 reads APC's native `title` and Liebert's `note` as the headline, and for Liebert's
 `server`/`client` records takes the client as the source of an attempt and the card
 itself as the source of a banner finding.

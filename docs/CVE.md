@@ -10,12 +10,12 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **564** distinct CVE IDs
-- **457** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **567** distinct CVE IDs
+- **460** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **98** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- **74** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **20** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.16)
+- **75** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **20** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.18)
 - Range **CVE-1999-0113** → **CVE-2026-154269**
 
 | Year | CVEs |
@@ -43,7 +43,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 57 |
 | 2024 | 73 |
 | 2025 | 60 |
-| 2026 | 104 |
+| 2026 | 107 |
 
 ## By detector
 
@@ -69,7 +69,7 @@ detector works is in [nettools.md](nettools.md).
 | DNS Watch | 44 | 41 | 1 |
 | EIGRP Watch | 3 | 3 | 0 |
 | FTP Watch | 3 | 3 | 1 |
-| HTTP Watch | 114 | 71 | 36 |
+| HTTP Watch | 114 | 71 | 37 |
 | ICMP Watch | 3 | 3 | 0 |
 | IGMP / MLD Watch | 3 | 3 | 0 |
 | IPsec / IKE Watch | 5 | 5 | 0 |
@@ -78,6 +78,7 @@ detector works is in [nettools.md](nettools.md).
 | LACP Watch | 1 | 1 | 0 |
 | LDAP Watch | 8 | 7 | 2 |
 | Liebert Guard | 2 | 2 | 0 |
+| Linux Guard | 3 | 3 | 0 |
 | LLDP Watch | 30 | 30 | 0 |
 | MikroTik Guard | 19 | 19 | 3 |
 | Modbus Watch | 5 | 5 | 0 |
@@ -103,7 +104,7 @@ detector works is in [nettools.md](nettools.md).
 
 ## CISA KEV
 
-Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.16). *Ransomware* marks known use in ransomware campaigns.
+Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.18). *Ransomware* marks known use in ransomware campaigns.
 
 | CVE | Name | Status | Ransomware | Detector(s) |
 |---|---|---|---|---|
@@ -201,6 +202,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-136716](https://nvd.nist.gov/vuln/detail/CVE-2026-136716) | Drupal installer reopen (SA-CORE-2026-019) | detected |  | HTTP Watch |
 | [CVE-2026-142748](https://nvd.nist.gov/vuln/detail/CVE-2026-142748) | NemesIIS ASP.NET cookieless compile breakout | detected | yes | HTTP Watch |
 | [CVE-2026-145705](https://nvd.nist.gov/vuln/detail/CVE-2026-145705) | IIS2Bleed HTTP.sys range over-read | detected |  | HTTP Watch |
+| [CVE-2026-154269](https://nvd.nist.gov/vuln/detail/CVE-2026-154269) | Drupal JSON:API access bypass (SA-CORE-2026-020; filter/sort past target_id) | detected |  | HTTP Watch |
 
 ## All CVEs
 
@@ -720,6 +722,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-42584](https://nvd.nist.gov/vuln/detail/CVE-2026-42584) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-42585](https://nvd.nist.gov/vuln/detail/CVE-2026-42585) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-42944](https://nvd.nist.gov/vuln/detail/CVE-2026-42944) |  | detected |  | DNS Watch | — |
+| [CVE-2026-43037](https://nvd.nist.gov/vuln/detail/CVE-2026-43037) | Linux ip4ip6_err options-echo stack overflow | detected |  | Linux Guard | — |
 | [CVE-2026-47291](https://nvd.nist.gov/vuln/detail/CVE-2026-47291) |  | detected |  | TLS Watch | HTTP Watch |
 | [CVE-2026-50502](https://nvd.nist.gov/vuln/detail/CVE-2026-50502) |  | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2026-52346](https://nvd.nist.gov/vuln/detail/CVE-2026-52346) |  | detected |  | TLS Watch | — |
@@ -753,6 +756,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-90436](https://nvd.nist.gov/vuln/detail/CVE-2026-90436) |  | detected | yes | HTTP Watch | — |
 | [CVE-2026-93345](https://nvd.nist.gov/vuln/detail/CVE-2026-93345) |  | context only |  | BGP Path Watch | — |
 | [CVE-2026-93485](https://nvd.nist.gov/vuln/detail/CVE-2026-93485) | WordPress Comment2Shell stored XSS | detected |  | HTTP Watch | — |
+| [CVE-2026-98432](https://nvd.nist.gov/vuln/detail/CVE-2026-98432) | Linux IPv4 TCP-options use-after-free (options SYN + fragmented SYN) | detected |  | Linux Guard | — |
 | [CVE-2026-102019](https://nvd.nist.gov/vuln/detail/CVE-2026-102019) |  | detected |  | RIP Watch | — |
 | [CVE-2026-105519](https://nvd.nist.gov/vuln/detail/CVE-2026-105519) | IIS path equivalence (cookieless token + ".." before "?") | detected | yes | HTTP Watch | — |
 | [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/CVE-2026-109618) |  | detected | yes | HTTP Watch | — |
@@ -769,6 +773,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-132825](https://nvd.nist.gov/vuln/detail/CVE-2026-132825) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-136716](https://nvd.nist.gov/vuln/detail/CVE-2026-136716) | Drupal installer reopen (SA-CORE-2026-019) | detected | yes | HTTP Watch | — |
 | [CVE-2026-137330](https://nvd.nist.gov/vuln/detail/CVE-2026-137330) | vBulletin2Shell (settings-object unserialize) | detected |  | HTTP Watch | — |
+| [CVE-2026-139281](https://nvd.nist.gov/vuln/detail/CVE-2026-139281) | Linux IPv6 conntrack pre-Fragment offset wrap (u8) | detected |  | Linux Guard | — |
 | [CVE-2026-142748](https://nvd.nist.gov/vuln/detail/CVE-2026-142748) | NemesIIS ASP.NET cookieless compile breakout | detected | yes (ransomware) | HTTP Watch | — |
 | [CVE-2026-145705](https://nvd.nist.gov/vuln/detail/CVE-2026-145705) | IIS2Bleed HTTP.sys range over-read | detected | yes | HTTP Watch | — |
-| [CVE-2026-154269](https://nvd.nist.gov/vuln/detail/CVE-2026-154269) | Drupal JSON:API access bypass (SA-CORE-2026-020; filter/sort past target_id) | detected |  | HTTP Watch | — |
+| [CVE-2026-154269](https://nvd.nist.gov/vuln/detail/CVE-2026-154269) | Drupal JSON:API access bypass (SA-CORE-2026-020; filter/sort past target_id) | detected | yes | HTTP Watch | — |

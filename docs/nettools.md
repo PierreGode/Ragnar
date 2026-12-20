@@ -97,6 +97,7 @@ when it is one (see HTTP-086 under [HTTP Watch](#http-watch)). The status of eac
 | [Aruba Guard](#aruba-guard) | Diagnostics · L7 | `GET /api/net/aruba-guard` |
 | [APC Guard](#apc-guard) | Diagnostics · L7 | `GET /api/net/apc-guard` |
 | [Liebert Guard](#liebert-guard) | Diagnostics · L7 | `GET /api/net/liebert-guard` |
+| [Linux Guard](#linux-guard) | Diagnostics · L7 | `GET /api/net/linux-guard` |
 | [DNS Doctor (poisoning check)](#dns-doctor) | Diagnostics · L7 | `POST /api/net/dns` |
 | [Captive Portal Check](#captive-portal-check) | Diagnostics · L7 | `GET /api/net/captive-portal` |
 | [DHCP Snooping (inline)](#dhcp-snooping-inline) | Diagnostics · L7 | `GET /api/net/dhcp-snoop` + `/dhcp-snoop/status`, `/config`, `/setup` |
@@ -5426,9 +5427,9 @@ follow-up; today they ship vendored and self-test-validated.
 
 ### Vendor CVE Guards
 
-Eight passive, **detection-only** vendor guards — Cisco, Juniper, Arista, Comware, MikroTik,
-Aruba, APC and Liebert (plus the standalone Dell Guard daemon) — watch a network segment and report
-**three classes** of evidence about a tracked set of router/switch CVEs — never
+Nine passive, **detection-only** vendor guards — Cisco, Juniper, Arista, Comware, MikroTik,
+Aruba, APC, Liebert and Linux (plus the standalone Dell Guard daemon) — watch a network segment and report
+**three classes** of evidence about a tracked set of router/switch, power-card and kernel CVEs — never
 transmitting, probing, or authenticating:
 
 - **Posture** — a version/platform fingerprint screened against the CVE catalog.
@@ -5893,12 +5894,108 @@ sudo systemctl daemon-reload && sudo systemctl enable --now liebert_guard@eth1
 One instance judges one port; for a second port, copy the unit under another name with its own
 `LG_ARGS`.
 
-> **Watchtower feed.** All eight vendor guards append their findings as JSON-lines to
+#### Linux Guard
+Passive, **detection-only** guard for the **Linux kernel's own network stack**: IPv4 and IPv6
+headers, fragment reassembly, TCP connection setup and tunnel error handling. That makes it a
+guard for every Linux host, appliance and container node on the segment, whatever runs on top.
+It judges three remote-triggerable kernel CVEs whose trigger has a fixed shape on the wire. A
+kernel service that speaks a protocol another module owns stays with that module (ksmbd → SMB
+Watch, xfrm / IKE → IPsec Watch, kernel ICMPv6 / NDP → ICMP Watch and RA Guard), and local
+privilege escalations never cross the wire, so they are out of scope. Vendored as
+`python/linuxguard.py` v0.1.0-dev, stdlib only.
+
+| Code | Severity | Class | CVE | Meaning |
+|---|---|---|---|---|
+| `LNX-001` | MEDIUM | exposure | CVE-2026-98432 | A host answered an IP-options SYN with a SYN-ACK that echoes the options (verify the kernel) |
+| `LNX-002` | HIGH | exposure | CVE-2026-98432 | The options-echoing SYN-ACK also carries MPTCP (option 30): the published exploit's setup |
+| `LNX-003` | LOW | exposure | CVE-2026-43037 | IPv4-in-IPv6 tunnel traffic: its endpoints are the ip4ip6 population (verify the kernel) |
+| `LNX-101` | MEDIUM | attack | CVE-2026-98432 | IPv4 TCP SYN carrying Record Route or Timestamp options (a probe or an attack) |
+| `LNX-102` | HIGH | attack | CVE-2026-98432 | Fragmented IPv4 TCP SYN |
+| `LNX-103` | HIGH | attack | CVE-2026-98432 | TCP header split across IPv4 fragments, or a fragment at offset 1 (RFC 1858) |
+| `LNX-104` | HIGH | attack | CVE-2026-98432 | Repeated IP-options SYNs from one source to one listener (20 in 60 s by default) |
+| `LNX-110` | CRITICAL | attack | CVE-2026-98432 | An IP-options SYN plus a fragmented duplicate SYN on the same 4-tuple: the published trigger sequence |
+| `LNX-201` | CRITICAL | attack | CVE-2026-139281 | IPv6 first fragment whose last pre-Fragment extension header starts past byte 255 |
+| `LNX-301` | HIGH | attack | CVE-2026-43037 | ICMPv6 Packet Too Big / Address Unreachable behind an outer Destination Options or Routing header, quoting IPv4-in-IPv6 |
+| `LNX-302` | CRITICAL | attack | CVE-2026-43037 | The same shape, and the computed options-echo copy is over the 40-byte buffer |
+
+- **CVE-2026-98432, the IPv4 TCP-options use-after-free.** The race needs a SYN with Record
+  Route or Timestamp options; the non-MPTCP route sends a fragmented duplicate SYN so receive
+  hashing lands it on another core. The engine reassembles just enough of each fragmented TCP
+  datagram to read the flags byte (8-byte fragments hide it in the second fragment), flags header
+  splits and offset-1 fragments, and correlates an options SYN with a fragmented SYN on the same
+  4-tuple within 10 s. A Router Alert option alone is silent, and so is a fragmented data segment.
+- **CVE-2026-139281, the IPv6 conntrack offset wrap.** The kernel records the start of the last
+  extension header before the Fragment header in one byte, so a chain that puts it at byte 256 or
+  later wraps, and conntrack parses a different transport tuple from the one delivered. The
+  finding carries the wrapped offset and the byte it would overwrite. Headers after the Fragment
+  header do not count; AH is sized `(len+2)*4`; 802.1Q and QinQ tags are skipped.
+- **CVE-2026-43037, the `ip4ip6_err` stack overflow.** For an ICMPv6 error into an ip4ip6
+  tunnel, vulnerable kernels read the IPv6 control block as IPv4 options. Only a Destination
+  Options or Routing header sets the field involved, so a plain Packet Too Big (the normal DS-Lite
+  case) is silent. `LNX-302` fires when the copy length, a byte of the quoted IPv4 header, is over
+  40; the detail shows the copy length for both byte orders (`copy_len_le` / `copy_len_be`),
+  because big-endian kernels read the other byte.
+
+The kernel version is not on the wire, so exposure findings say **verify this host's kernel**,
+and every finding lists the fixed releases:
+
+| CVE | Fixed in |
+|---|---|
+| CVE-2026-98432 | 5.10.272 · 5.15.223 · 6.1.190 · 6.6.159 · 6.12.113 · 6.18.56 · 7.2.10 (mainline 7.3) |
+| CVE-2026-139281 | 5.10.275 · 5.15.226 · 6.1.193 · 6.6.163 · 6.12.119 · 6.18.65 · 7.3.6 |
+| CVE-2026-43037 | 5.10.253 · 5.15.203 · 6.1.168 · 6.6.134 · 6.12.81 · 6.18.22 · 6.19.12 |
+
+None of the three is on the CISA KEV catalog (2026.12.18). The attack shapes have no
+legitimate form; `LNX-101` also fires on scanners that check for the mitigation, which is why it
+is MEDIUM. A tap that drops non-first fragments silences `LNX-102`, `LNX-103` and `LNX-110`.
+
+**Capture.** The in-app scan keeps only what the engine can act on: IPv4 TCP with IP options or
+a fragment bit, and IPv6 whose first header is an extension header or IPv4-in-IPv6, untagged,
+802.1Q and QinQ. The filter reads fixed header bytes (`ip[0]`, `ip[6:2]`, `ip6[6]`), never a
+transport test, so libpcap's IPv6 extension-header blind spot cannot hide a chain. The packets
+are replayed through the engine with their capture timestamps. The opt-in daemon reads every frame
+unfiltered at full MTU.
+
+- Endpoint: `GET /api/net/linux-guard` `{interface, seconds (5-60)}` · binary: `tcpdump`
+- CLI: `python3 network_diagnostics.py linux-guard [--iface I] [--seconds N] [--json]`
+- Self-test: `linux-guard-selftest` — the module's own 60-check tier in its own interpreter
+  (raw-byte fixtures with exact code sets, every code emitted, the 248/256, copy-40/41 and
+  endianness boundaries, cooldown, the passive-only AST check), and the in-app adapter: pcap
+  replay, finding mapping, verdicts, dual-stack, 802.1Q / QinQ, flat detail, and a real
+  `tcpdump` pass through the capture filter that must keep every finding.
+
+**Continuous mode (opt-in daemon).** `scripts/linuxguard@.service` runs the module on one
+interface and streams findings to `/var/log/ragnar/linuxguard.jsonl`, which Watchtower tails.
+It keeps the author's hardening (`CAP_NET_RAW` only, `AF_PACKET`/`AF_UNIX` only,
+`MemoryDenyWriteExecute=yes`, `@system-service` syscall filter) and adds `IPAddressDeny=any`,
+the other guard units' Protect*/Restrict* set and memory and task caps. It runs as the shared
+`ragnar` user with the repo checkout path, instead of a dedicated system user. Verified on this
+project's Raspberry Pi 5 (ARM64) on a sealed veth: `CapEff` = `cap_net_raw` only, findings live,
+`systemd-analyze security` exposure 1.2.
+
+```
+sudo cp scripts/linuxguard@.service /etc/systemd/system/
+sudo install -d /etc/ragnar/linuxguard
+echo 'LINUXGUARD_ARGS="--syn-burst 20 --cooldown 60"' | sudo tee /etc/ragnar/linuxguard/eth1.env   # optional
+sudo systemctl daemon-reload && sudo systemctl enable --now linuxguard@eth1
+```
+
+**Validation.** The module's tiers on the Pi 5: self-test 60/60, conformance 77/77 (independent
+scapy fixtures; offsets agree with tshark's dissection), scapy cross-check 48,428/48,428 (299
+scapy Timestamp-option mis-parses adjudicated by tshark, all on the module's side), fuzz and scale
+21/21, and bite 32/32 mutations caught. The sealed network-namespace lab with a real kernel peer
+passed 6/6, with scapy sending the three probe shapes the lab script sends with hping3: a real TCP
+listener's SYN-ACK echo gives `LNX-001`, a real MPTCP listener's gives `LNX-002`, and benign TCP
+and fragmented ICMP stay silent. Ragnar's own `tcpdump` capture ran in the same lab and produced
+the same eleven codes.
+
+> **Watchtower feed.** All nine in-app vendor guards append their findings as JSON-lines to
 > `/var/log/ragnar/<guard>.jsonl` (time-window deduplicated) on every scan, so
 > [Watchtower](#watchtower) tails them into the unified alert pane and single Pushover path
 > alongside the standalone watcher daemons. Cisco, Juniper, Arista and Comware also run in the
-> Extended Monitoring rotation; MikroTik, Aruba, APC and Liebert run when you scan them (and the
-> APC and Liebert daemons write `apcguard.jsonl` and `liebertguard.jsonl`).
+> Extended Monitoring rotation; MikroTik, Aruba, APC, Liebert and Linux run when you scan them
+> (and the APC, Liebert and Linux daemons write `apcguard.jsonl`, `liebertguard.jsonl` and
+> `linuxguard.jsonl`).
 
 #### Dell Guard (standalone daemon)
 Dell **SmartFabric OS10** SSRF-egress sensor for **CVE-2025-22474** (CWE-918, CVSS 6.8,

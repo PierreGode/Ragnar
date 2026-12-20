@@ -30593,6 +30593,318 @@ def _liebert_selftest():
             'total': len(scenarios), 'scenarios': scenarios}
 
 
+# --------------------------------------------------------------------------
+# Linux Guard: passive Linux kernel network-stack CVE guard
+# --------------------------------------------------------------------------
+# The vendored engine (python/linuxguard.py, stdlib only) judges the Linux kernel's
+# generic network stack - IPv4/IPv6 headers, fragment reassembly, TCP setup and
+# tunnel error handling - for three remote-triggerable CVEs with a fixed wire shape:
+#   * CVE-2026-98432, the IPv4 TCP-options use-after-free: a SYN carrying Record
+#     Route / Timestamp options, a fragmented SYN, a TCP header split across
+#     fragments, a burst of options SYNs, and both on one 4-tuple (the published
+#     trigger sequence); a host whose SYN-ACK echoes the options is reachable
+#     (exposure, "verify the kernel", MPTCP makes it the exploit's setup);
+#   * CVE-2026-139281, the IPv6 conntrack offset wrap: a first fragment whose last
+#     pre-Fragment extension header starts past byte 255;
+#   * CVE-2026-43037, the ip4ip6_err stack overflow: an ICMPv6 Packet Too Big /
+#     Address Unreachable behind a Destination Options or Routing header quoting
+#     IPv4-in-IPv6, critical when the computed options-echo copy passes 40 bytes;
+#     IPv4-in-IPv6 traffic itself marks the endpoints as the population (exposure).
+# In-app we capture one bounded window with tcpdump and replay the pcap through the
+# engine with packet timestamps as its clock. The engine itself never filters; the
+# capture filter only keeps what it can act on - IPv4 TCP with IP options or a
+# fragment bit, and IPv6 whose first header is an extension header or IPv4-in-IPv6,
+# read from fixed header bytes (ip[0], ip[6:2], ip6[6]) so libpcap's IPv6
+# extension-header blind spot never applies - untagged, 802.1Q and QinQ. Never
+# transmits. The kernel version is not on the wire, so exposure findings say
+# "verify this host's kernel" and carry the fixed-in list.
+_LINUX_GUARD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 'data', 'linux_guard.json')
+_linux_guard_lock = threading.Lock()
+_LINUX_GUARD_PY_DIR = _APC_PY_DIR
+_LINUX_GUARD_NAMES = {
+    'LNX-001': 'SYN-ACK echoes IP options — TCP-options use-after-free reachable (verify kernel)',
+    'LNX-002': 'Options-echoing SYN-ACK with MPTCP — the published exploit setup (verify kernel)',
+    'LNX-003': 'IPv4-in-IPv6 tunnel endpoint — ip4ip6_err population (verify kernel)',
+    'LNX-101': 'TCP SYN with Record Route / Timestamp IP options',
+    'LNX-102': 'Fragmented IPv4 TCP SYN',
+    'LNX-103': 'TCP header split across IPv4 fragments',
+    'LNX-104': 'Repeated IP-options SYNs to one listener',
+    'LNX-110': 'IP-options SYN plus fragmented duplicate SYN — published trigger sequence',
+    'LNX-201': 'IPv6 first fragment, pre-Fragment header past byte 255 — conntrack offset wrap',
+    'LNX-301': 'ICMPv6 error into an ip4ip6 tunnel behind DestOpts/Routing — options-echo path',
+    'LNX-302': 'ICMPv6 error into an ip4ip6 tunnel — options-echo copy overflows 40 bytes',
+}
+_LINUX_GUARD_CVES = ('CVE-2026-98432', 'CVE-2026-139281', 'CVE-2026-43037')
+_LINUX_GUARD_V4 = '(ip proto 6 and ((ip[0] & 0xf) != 5 or (ip[6:2] & 0x3fff) != 0))'
+_LINUX_GUARD_CORE = '(%s or %s or (ip6 and ip6[6] = 4))' % (_LINUX_GUARD_V4,
+                                                           _GUARD_IP6_EXTHDR_BPF)
+# libpcap's first `vlan` shifts every later offset, so the untagged test comes first,
+# then one tag, then two.
+_LINUX_GUARD_BPF = '%s or (vlan and (%s or (vlan and %s)))' % (
+    _LINUX_GUARD_CORE, _LINUX_GUARD_CORE, _LINUX_GUARD_CORE)
+
+
+def _linux_guard_module():
+    if _LINUX_GUARD_PY_DIR not in sys.path:
+        sys.path.insert(0, _LINUX_GUARD_PY_DIR)
+    import linuxguard
+    return linuxguard
+
+
+def _linux_guard_map_finding(f):
+    """Engine finding -> the guard finding shape. The detail stays flat (the card prints
+    key=value): the ip4ip6 copy lengths come out of the per-endianness views."""
+    code = f.get('code', '')
+    ev = f.get('evidence') or {}
+    detail = {'dst': f.get('dst')}
+    for k, v in ev.items():
+        if k == 'views' and isinstance(v, dict):
+            for view, short in (('little_endian', 'le'), ('big_endian', 'be')):
+                cl = (v.get(view) or {}).get('copylen')
+                if cl is not None:
+                    detail['copy_len_' + short] = cl
+        elif isinstance(v, (list, tuple)):
+            detail[k] = ','.join(str(x) for x in v)
+        elif isinstance(v, (str, int, float, bool)) or v is None:
+            detail[k] = v
+    detail['fixed_in'] = f.get('fixed_in')
+    return {'code': code, 'name': _LINUX_GUARD_NAMES.get(code, f.get('title') or code),
+            'severity': f.get('severity') if f.get('severity') in _GUARD_SEVERITY_RANK
+            else 'MEDIUM',
+            'klass': f.get('class') if f.get('class') in ('EXPOSURE', 'ATTACK') else 'ATTACK',
+            'cves': [f['cve']] if f.get('cve') else [],
+            'src': f.get('src'), 'detail': detail}
+
+
+def _linux_guard_analyze_pcap(path):
+    """Replay a pcap / pcapng through linuxguard.Engine. Returns (findings, frames)."""
+    lg = _linux_guard_module()
+    eng = lg.Engine()
+    raw, n = [], 0
+    for ts, lt, frame in lg.read_pcap(path):
+        n += 1
+        try:
+            raw.extend(eng.process(frame, ts, lt))
+        except Exception:
+            continue          # one malformed frame must never kill the scan
+    return [_linux_guard_map_finding(f) for f in raw], n
+
+
+def do_linux_guard(interface=None, seconds=20, quick=False):
+    """Passive Linux kernel network-stack guard (detection-only). Captures a few
+    seconds of IPv4 TCP with IP options or fragments and IPv6 behind extension headers
+    or carrying IPv4, and replays them through the vendored linuxguard: the TCP-options
+    use-after-free CVE-2026-98432, the IPv6 conntrack offset wrap CVE-2026-139281 and
+    the ip4ip6_err stack overflow CVE-2026-43037. Never transmits."""
+    iface, iface_error = _lan_guard_iface(interface, 'Linux Guard')
+    if iface_error:
+        return iface_error
+    seconds = _clamp_int(seconds, 20, 5, 60)
+    if not _have('tcpdump'):
+        return {'success': False, 'interface': iface,
+                'error': 'tcpdump is not installed. Click Install to add it.',
+                'missing_tool': 'tcpdump'}
+    try:
+        lg = _linux_guard_module()
+    except Exception as e:
+        return {'success': False, 'interface': iface, 'error': 'linuxguard module: %s' % e}
+    tmpdir = tempfile.mkdtemp(prefix='linuxguard-')
+    pcap = os.path.join(tmpdir, 'cap.pcap')
+    try:
+        res = _run(['timeout', str(seconds), 'tcpdump', '-i', iface, '-nn', '-s', '0',
+                    '-c', '20000', '-w', pcap, _LINUX_GUARD_BPF], timeout=seconds + 8)
+        if not os.path.exists(pcap):
+            err = (res.get('err') or 'capture failed').strip()
+            return {'success': False, 'interface': iface, 'error': err[:200]}
+        try:
+            findings, frames = _linux_guard_analyze_pcap(pcap)
+        except (OSError, ValueError) as e:
+            return {'success': False, 'interface': iface, 'error': str(e)[:200]}
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    result = _guard_finish('linux_guard', iface, seconds, findings, range(frames))
+    result['fixed_in'] = dict(getattr(lg, 'FIXED', {}) or {})
+    result['engine'] = getattr(lg, 'VERSION', '')
+    if not quick:
+        _guard_record_event(_LINUX_GUARD_PATH, _linux_guard_lock, result)
+    _guard_emit_jsonl('linux_guard', result)
+    return result
+
+
+def _linux_guard_selftest():
+    """Linux Guard: the vendored module tier (raw-byte fixtures, every code emitted,
+    boundary pairs, cooldown, the AST passive guard; run in its own interpreter) plus
+    the in-app adapter: pcap replay, mapping, verdicts, dual-stack, 802.1Q / QinQ, and a
+    real tcpdump pass through the capture filter."""
+    scenarios = []
+
+    def sc(name, ok, expect='', got=''):
+        scenarios.append({'name': name, 'pass': bool(ok), 'expect': expect, 'got': str(got)})
+
+    try:
+        lg = _linux_guard_module()
+        import linuxguard_selftest as B          # the module tier's own frame builders
+    except Exception as e:
+        return {'success': False, 'scenarios': [
+            {'name': 'linuxguard import failed: %s' % e, 'pass': False,
+             'expect': 'import', 'got': 'error'}]}
+
+    # 1. The module's own tier. Prints 'linuxguard self-test: N/M passed'.
+    res = _run([sys.executable or 'python3', '-I',
+                os.path.join(_LINUX_GUARD_PY_DIR, 'linuxguard_selftest.py')], timeout=120)
+    out = (res.get('out') or '') + (res.get('err') or '')
+    m = re.search(r'self-test:\s+(\d+)/(\d+)\s+passed', out)
+    if m:
+        passed, total = int(m.group(1)), int(m.group(2))
+        for i in range(passed):
+            scenarios.append({'name': 'linuxguard check %d' % (i + 1), 'pass': True,
+                              'expect': 'pass', 'got': 'pass'})
+        for ln in out.splitlines():
+            if ln.strip().startswith('FAIL'):
+                sc(ln.strip()[4:].strip(), False, 'pass', 'FAIL')
+        if passed != total and not any(not s['pass'] for s in scenarios):
+            sc('linuxguard module self-test', False, '%d/%d' % (total, total),
+               '%d/%d' % (passed, total))
+    else:
+        sc('linuxguard module self-test', False, 'N/N passed',
+           'rc %s %s' % (res.get('rc'), out.strip()[-160:]))
+
+    # 2. In-app adapter. Distinct sources per case so no cooldown masks one.
+    syn = B.tcp(flags=B.SYN)
+    d8 = [(lg.NH_DEST, 8)]
+    pre296 = [(lg.NH_DEST, 256), (lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))]
+    # The second fragmented SYN carries no IP options: only the fragment bits admit its
+    # first fragment, which holds the TCP flags the engine needs.
+    attack = ([B.eth(0x0800, B.ipv4(syn, options=B.RR))] + B.frags4(syn, 16, options=B.RR)
+              + B.frags4(B.tcp(sport=40400, flags=B.SYN), 8, ident=21, src='192.0.2.80')
+              + [B.v6(pre296, 17, B.UDP),
+                 B.icmp6_err(2, 0, d8, B.quoted_4in6(B.inner4(200)), src='2001:db8:ff::30'),
+                 B.v6(pre296, 17, B.UDP, src='2001:db8:ff::40',
+                      vlans=((0x88A8, 100), (0x8100, 200))),
+                 B.eth(0x0800, B.ipv4(B.tcp(sport=40100, flags=B.SYN), options=B.TS,
+                                      src='192.0.2.50'), vlans=((0x8100, 7),))])
+    exposure = [B.eth(0x0800, B.ipv4(B.tcp(22, 40000, B.SYNACK), options=B.RR,
+                                     src=B.B4, dst=B.A4)),
+                B.eth(0x0800, B.ipv4(B.tcp(8443, 40001, B.SYNACK, opts=B.MPTCP_CAP),
+                                     options=B.RR, src='198.51.100.21', dst=B.A4)),
+                B.v6([], lg.NH_IPIP, B.inner4(0), src='2001:db8:ff::50')]
+    benign = [B.eth(0x0800, B.ipv4(syn, src='192.0.2.60')),
+              B.eth(0x0800, B.ipv4(B.tcp(22, 40000, B.SYNACK), src=B.B4, dst=B.A4)),
+              B.eth(0x0800, B.ipv4(B.tcp(flags=B.SYN), options=B.RA, src='192.0.2.61')),
+              B.v6([(lg.NH_DEST, 208), (lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, B.UDP,
+                   src='2001:db8:ff::60'),
+              B.icmp6_err(2, 0, [], B.quoted_4in6(B.inner4(200)), src='2001:db8:ff::61')]
+    tmpdir = tempfile.mkdtemp(prefix='linuxguard-st-')
+
+    def write(path, frames, linktype=1, times=None):
+        with open(path, 'wb') as fh:
+            fh.write(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, linktype))
+            for i, fr in enumerate(frames):
+                t = times[i] if times else 1000 + i * 0.01
+                fh.write(struct.pack('<IIII', int(t), int(round((t % 1) * 1e6)),
+                                     len(fr), len(fr)) + fr)
+    try:
+        p0 = os.path.join(tmpdir, 'benign.pcap')
+        write(p0, benign)
+        f0, n0 = _linux_guard_analyze_pcap(p0)
+        sc('linux-benign-silent', not f0 and _guard_verdict(f0) == 'clean' and n0 == len(benign),
+           'clean, %d frames' % len(benign), '%s %d' % ([f['code'] for f in f0], n0))
+
+        p1 = os.path.join(tmpdir, 'attack.pcap')
+        write(p1, attack)
+        f1, n1 = _linux_guard_analyze_pcap(p1)
+        codes = sorted({f['code'] for f in f1})
+        sc('linux-attack-codes', codes == ['LNX-101', 'LNX-102', 'LNX-103', 'LNX-110',
+                                           'LNX-201', 'LNX-301', 'LNX-302'],
+           'the Horn sequence, the offset wrap and the ip4ip6 overflow', codes)
+        f110 = next((f for f in f1 if f['code'] == 'LNX-110'), {})
+        sc('linux-lnx110-mapping', f110.get('severity') == 'CRITICAL'
+           and f110.get('klass') == 'ATTACK' and f110.get('cves') == ['CVE-2026-98432']
+           and f110.get('src') == B.A4 and f110['detail'].get('dst') == B.B4
+           and '6.18.56' in (f110['detail'].get('fixed_in') or ''),
+           'CRITICAL ATTACK CVE-2026-98432 src=attacker, fixed-in list',
+           {k: f110.get(k) for k in ('severity', 'klass', 'src')})
+        sc('linux-verdict-attack', _guard_verdict(f1) == 'attack', 'attack', _guard_verdict(f1))
+        f201 = [f for f in f1 if f['code'] == 'LNX-201']
+        sc('linux-lnx201-plain-and-qinq',
+           sorted(f['src'] for f in f201) == ['2001:db8:ff::40', B.A6]
+           and all(f['detail'].get('pre_fragment_header_offset') == 296
+                   and f['detail'].get('wrapped_offset') == 40 for f in f201),
+           'both frames, offset 296 wraps to 40', [(f['src'], f['detail']) for f in f201])
+        f302 = next((f for f in f1 if f['code'] == 'LNX-302'), {})
+        sc('linux-lnx302-flat-detail',
+           f302.get('detail', {}).get('copy_len_le') == 200
+           and f302.get('detail', {}).get('overflow_views') == 'little_endian'
+           and all(not isinstance(v, (dict, list)) for f in f1 for v in f['detail'].values()),
+           'copy_len_le=200, every detail value flat', f302.get('detail'))
+        sc('linux-vlan-ts-option', any(f['code'] == 'LNX-101' and f['src'] == '192.0.2.50'
+                                       for f in f1), 'Timestamp SYN under 802.1Q', '')
+        sc('linux-plain-fragmented-syn',
+           sorted({f['code'] for f in f1 if f['src'] == '192.0.2.80'}) == ['LNX-102', 'LNX-103'],
+           'option-free SYN in 8-byte fragments -> LNX-102 + LNX-103 (split header, offset 1)',
+           sorted(f['code'] for f in f1 if f['src'] == '192.0.2.80'))
+
+        p2 = os.path.join(tmpdir, 'exposure.pcap')
+        write(p2, exposure)
+        f2, _ = _linux_guard_analyze_pcap(p2)
+        sc('linux-exposure-only', sorted(f['code'] for f in f2) == ['LNX-001', 'LNX-002', 'LNX-003']
+           and all(f['klass'] == 'EXPOSURE' for f in f2) and _guard_verdict(f2) == 'exposure'
+           and next(f for f in f2 if f['code'] == 'LNX-001')['src'] == B.B4,
+           'LNX-001/002/003 EXPOSURE -> exposure, src = the answering host',
+           [(f['code'], f['klass'], f['src']) for f in f2])
+
+        # The pcap's link type reaches the engine: raw-IP frames (DLT 101, no Ethernet
+        # header) parse only when it is passed through.
+        rsyn = B.ipv4(B.tcp(sport=40200, flags=B.SYN), options=B.RR, src='192.0.2.70')
+        p3 = os.path.join(tmpdir, 'rawip.pcap')
+        write(p3, [rsyn], linktype=101)
+        f3, _ = _linux_guard_analyze_pcap(p3)
+        sc('linux-linktype-passthrough', [f['code'] for f in f3] == ['LNX-101'],
+           'raw-IP pcap -> LNX-101', [f['code'] for f in f3])
+        # The pcap's own timestamps are the engine clock: the same options SYN 30 s later is
+        # inside the 60 s cooldown, 70 s later it reports again.
+        osyn = B.eth(0x0800, B.ipv4(B.tcp(sport=40300, flags=B.SYN), options=B.RR,
+                                    src='192.0.2.71'))
+        p5 = os.path.join(tmpdir, 'clock.pcap')
+        write(p5, [osyn, osyn, osyn], times=[1000.0, 1030.0, 1070.0])
+        f5, _ = _linux_guard_analyze_pcap(p5)
+        sc('linux-pcap-clock-cooldown', [f['code'] for f in f5] == ['LNX-101', 'LNX-101'],
+           'reported at 0 s and 70 s, suppressed at 30 s', [f['code'] for f in f5])
+
+        sc('linux-tables-cover-codes', set(_LINUX_GUARD_NAMES) == set(lg.REGISTRY)
+           and set(_LINUX_GUARD_CVES) == set(lg.FIXED)
+           and {v[0] for v in lg.REGISTRY.values()} <= set(_GUARD_SEVERITY_RANK)
+           and {v[1] for v in lg.REGISTRY.values()} <= {'EXPOSURE', 'ATTACK'},
+           'every code named, every CVE and severity mapped', '')
+
+        if _have('tcpdump'):
+            pall = os.path.join(tmpdir, 'all.pcap')
+            write(pall, benign + attack + exposure)
+            fall, _ = _linux_guard_analyze_pcap(pall)
+            pout = os.path.join(tmpdir, 'out.pcap')
+            r = _run(['tcpdump', '-nn', '-r', pall, '-w', pout, _LINUX_GUARD_BPF], timeout=20)
+            try:
+                f4, n4 = _linux_guard_analyze_pcap(pout)
+            except (OSError, ValueError):
+                f4, n4 = [], 0
+            # Of the benign frames the Router-Alert SYN (IP options) and the 248-byte
+            # chain (DestOpts first) pass; the option-free SYN / SYN-ACK and the plain
+            # Packet Too Big (next header 58) are dropped - the engine is silent on them.
+            want = len(attack) + len(exposure) + 2
+            sc('linux-tcpdump-bpf-replay',
+               n4 == want and sorted((f['code'], f['src']) for f in f4)
+               == sorted((f['code'], f['src']) for f in fall),
+               '%d frames admitted, every finding kept' % want,
+               '%d frames %s' % (n4, (r.get('err') or '').strip()[-80:] if n4 != want else ''))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    failed = sum(1 for s in scenarios if not s['pass'])
+    return {'success': failed == 0, 'passed': len(scenarios) - failed,
+            'total': len(scenarios), 'scenarios': scenarios}
+
+
 def _guard_rec(proto=None, src='10.0.0.9', sport=40000, dst='10.0.0.1',
                dport=None, payload=b'', dissect='', vlan_tags=0, ipver=4,
                ip_raw=b''):
@@ -35457,6 +35769,7 @@ def do_routing_selftest():
               'aruba_guard': _aruba_selftest(),
               'apc_guard': _apc_selftest(),
               'liebert_guard': _liebert_selftest(),
+              'linux_guard': _linux_guard_selftest(),
               'dell_guard': _dell_selftest(),
               'bgp_speaker': bgp_speaker.selftest(), 'path_asymmetry': path_asymmetry.selftest(),
               'bgp_tap': _bgptap_selftest(), 'bgpsec': _bgpsec_selftest(),
@@ -37900,6 +38213,15 @@ def register_network_diagnostics(app, logger=None):
         port = _clamp_int(request.args.get('port'), 80, 1, 65535)
         _log(f"net/liebert-guard iface={iface or 'default-route'} secs={secs} port={port}")
         return jsonify(do_liebert_guard(interface=iface, seconds=secs, port=port))
+
+    @app.route('/api/net/linux-guard', methods=['GET'])
+    def net_linux_guard():
+        iface = (request.args.get('interface') or '').strip() or None
+        if iface is not None and not _valid_iface(iface):
+            return _bad('Invalid interface')
+        secs = _clamp_int(request.args.get('seconds'), 20, 5, 60)
+        _log(f"net/linux-guard iface={iface or 'default-route'} secs={secs}")
+        return jsonify(do_linux_guard(interface=iface, seconds=secs))
 
     @app.route('/api/net/dell-guard', methods=['GET', 'POST'])
     def net_dell_guard():
@@ -40789,7 +41111,8 @@ def _cli(argv=None):
                            ('mikrotik', 'MikroTik RouterOS (CCR/CRS)'),
                            ('aruba', 'HPE Aruba ArubaOS (PAPI)'),
                            ('apc', 'APC / Schneider NMC (Ripple20)'),
-                           ('liebert', 'Vertiv Liebert power cards (RomPager / RDU101)')):
+                           ('liebert', 'Vertiv Liebert power cards (RomPager / RDU101)'),
+                           ('linux', 'Linux kernel network stack (IPv4 options / IPv6 fragments / ip4ip6)')):
         gp = sub.add_parser('%s-guard' % _gname,
                             help='passive %s CVE guard (posture/exposure/attack)' % _ghelp)
         gp.add_argument('--iface', '-i', default=None, help='interface (default: route)')
@@ -41916,6 +42239,7 @@ def _cli(argv=None):
         'aruba-guard': (do_aruba_guard, 'Aruba'),
         'apc-guard': (do_apc_guard, 'APC'),
         'liebert-guard': (do_liebert_guard, 'Liebert'),
+        'linux-guard': (do_linux_guard, 'Linux'),
     }
     if args.cmd in _GUARD_CLI:
         fn, label = _GUARD_CLI[args.cmd]
@@ -41953,6 +42277,7 @@ def _cli(argv=None):
         'aruba-guard-selftest': (_aruba_selftest, 'Aruba'),
         'apc-guard-selftest': (_apc_selftest, 'APC'),
         'liebert-guard-selftest': (_liebert_selftest, 'Liebert'),
+        'linux-guard-selftest': (_linux_guard_selftest, 'Linux'),
     }
     if args.cmd in _GUARD_SELFTEST_CLI:
         fn, label = _GUARD_SELFTEST_CLI[args.cmd]
