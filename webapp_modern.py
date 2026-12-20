@@ -23909,6 +23909,39 @@ def rubber_ducky_payload_sources_sync():
         return jsonify({'ok': False, 'error': str(e), 'results': []}), 500
 
 
+@app.route('/api/rubber-ducky/detect-os', methods=['POST'])
+def rubber_ducky_detect_os():
+    """Probe the plugged-in host's OS class via HID NumLock LED reflection.
+
+    Sends a NUMLOCK press (and a restore press) to the selected unit's HID
+    gadget and reads the LED output report back. Windows/Linux reflect the
+    toggle; macOS ignores NumLock. Result is a hint for payload selection —
+    ``windows_or_linux`` vs ``unknown`` (``likely_macos``) — never proof.
+    """
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        from python.rubber_ducky import detect_host_os
+        data = request.get_json(silent=True) or {}
+        device = data.get('device') or '/dev/hidg0'
+        try:
+            timeout = float(data.get('timeout', 0.6))
+        except (TypeError, ValueError):
+            timeout = 0.6
+        timeout = max(0.1, min(timeout, 3.0))
+        result = detect_host_os(device, timeout=timeout)
+        if result.get('success'):
+            logger.info(
+                f"OS probe on {device}: os={result.get('os')} "
+                f"likely_macos={result.get('likely_macos')} reports={result.get('reports')}")
+        else:
+            logger.warning(f"OS probe on {device} failed: {result.get('error')}")
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error detecting host OS: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 
 # Reverse shell generator + catch listener (Pentest-tab tool)
 @app.route('/api/revshell/generate', methods=['POST'])

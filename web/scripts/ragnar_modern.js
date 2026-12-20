@@ -26044,6 +26044,92 @@ async function rubberDuckyRefreshDevices() {
     }
 }
 
+async function rubberDuckyDetectOS() {
+    /**Probe the host OS via HID NumLock LED reflection, then auto-select a
+       matching script. The probe is a hint, not proof: windows_or_linux when
+       the host reflects the NumLock toggle, unknown (likely macOS) when not. */
+    const statusEl = document.getElementById('rubber-ducky-detect-status');
+    const btn = document.getElementById('rubber-ducky-detect-btn');
+    const devSel = document.getElementById('rubber-ducky-device-select');
+    const device = (devSel && devSel.value) || '/dev/hidg0';
+    const setStatus = (msg, cls) => {
+        if (!statusEl) return;
+        statusEl.textContent = msg;
+        statusEl.className = 'text-xs mt-2 ' + (cls || 'text-gray-400');
+    };
+    if (btn) { btn.disabled = true; btn.classList.add('opacity-50', 'cursor-not-allowed'); }
+    setStatus('Probing host (NumLock LED reflection)…', 'text-gray-400');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/detect-os', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ device })
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || data.success === false) throw new Error(data.error || ('unexpected ' + r.status + ' response'));
+        const picked = rubberDuckyAutoSelectForOS(data);
+        let msg;
+        if (data.os === 'windows_or_linux') {
+            msg = 'Host reflects NumLock LED state → Windows or Linux.';
+        } else if (data.likely_macos) {
+            msg = 'No NumLock LED reflection → likely macOS (or the host swallowed the key).';
+        } else {
+            msg = 'LED report without a NumLock toggle → OS unknown.';
+        }
+        if (picked) msg += ` Auto-selected ${picked}.`;
+        else msg += ' No matching script in the list — selection left unchanged.';
+        setStatus(msg, 'text-emerald-300');
+    } catch (e) {
+        setStatus('OS detection failed: ' + e.message, 'text-red-300');
+    } finally {
+        if (btn) { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
+    }
+}
+
+function rubberDuckyAutoSelectForOS(detected) {
+    /**Pick a script already in the dropdown whose name matches the detected
+       OS family. Bundled payloads are named windows-…/linux-…/macos-… (with
+       underscores); library installs are source_category_name. Returns the picked name. */
+    const sel = document.getElementById('rubber-ducky-script-select');
+    if (!sel || !detected) return null;
+    const names = [...sel.options].map(o => o.value).filter(Boolean);
+    if (!names.length) return null;
+    const families = {
+        windows: ['windows', 'win32'],
+        linux: ['linux'],
+        macos: ['macos', 'mac_', 'osx', 'darwin'],
+    };
+    const familyOf = (name) => {
+        const low = name.toLowerCase();
+        for (const fam of Object.keys(families)) {
+            if (families[fam].some(tok => low.includes(tok))) return fam;
+        }
+        return null;
+    };
+    const current = sel.value;
+    const currentFam = familyOf(current);
+    let wanted = [];
+    if (detected.os === 'windows_or_linux') {
+        // The LED probe cannot split Windows from Linux; keep a matching
+        // script if one is already picked, else prefer Windows payloads.
+        if (currentFam === 'windows' || currentFam === 'linux') return null;
+        wanted = ['windows', 'linux'];
+    } else if (detected.likely_macos) {
+        if (currentFam === 'macos') return null;
+        wanted = ['macos'];
+    } else {
+        return null;
+    }
+    for (const fam of wanted) {
+        const hit = names.find(n => familyOf(n) === fam);
+        if (hit) {
+            sel.value = hit;
+            rubberDuckyOnScriptSelect();
+            return hit;
+        }
+    }
+    return null;
+}
+
 async function rubberDuckyOnScriptSelect() {
     /**Load and preview selected script*/
     try {

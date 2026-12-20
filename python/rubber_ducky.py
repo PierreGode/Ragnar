@@ -12,6 +12,7 @@ import io
 import os
 import re
 import json
+import select
 import subprocess
 import threading
 import time
@@ -1128,8 +1129,10 @@ class RubberDuckyScript:
         try:
             # Open the gadget node once and stream every report through it.
             # Re-opening per keystroke would truncate/reset the endpoint; a
-            # single unbuffered handle is both correct and faster.
-            with open(device_path, 'wb', buffering=0) as fh:
+            # single unbuffered handle is both correct and faster. r+b (not
+            # wb) so host LED output reports remain readable on the same fd
+            # for OS probing (see detect_host_os).
+            with open(device_path, 'r+b', buffering=0) as fh:
                 self._fh = fh
                 try:
                     while True:
@@ -1666,6 +1669,164 @@ class RubberDuckyScript:
         elif key in self._held_keys:
             self._held_keys.remove(key)
         fh.write(self._report(None, 0))
+
+
+# ---------------------------------------------------------------------------
+# Host OS probing via HID lock-key LED reflection.
+#
+# The boot-keyboard report descriptor defines a 1-byte LED output report
+# (NumLock/CapsLock/ScrollLock bits), so a host that honours NUM_LOCK answers
+# a NumLock press by toggling the NumLock bit and returning the new LED state
+# on the gadget's interrupt-OUT endpoint, readable from /dev/hidg0. Windows
+# and Linux reflect it; macOS has no NumLock concept and ignores the key.
+# That separates "macOS or unknown" from "Windows or Linux" — it cannot split
+# Windows from Linux (that needs the DHCP fingerprint, a later phase).
+# ---------------------------------------------------------------------------
+LED_NUMLOCK = 0x01
+LED_CAPSLOCK = 0x02
+LED_SCROLLLOCK = 0x04
+
+
+def _led_report_bytes(value: int) -> bytes:
+    return bytes([value & 0xFF])
+
+
+def _classify_led_reports(reports) -> Dict:
+    """Classify a sequence of LED report bytes (ints) from a lock-key probe."""
+    ints = [r & 0xFF for r in reports]
+    num_bits = [1 if r & LED_NUMLOCK else 0 for r in ints]
+    toggled = len(set(num_bits)) > 1
+    responded = bool(ints)
+    if toggled:
+        os_class = 'windows_or_linux'
+        likely_macos = False
+        evidence = ['NUMLOCK LED report toggled in response to probe '
+                    '(Windows/Linux reflect NumLock state; macOS ignores it)']
+    elif responded:
+        # A report came back but the NumLock bit never changed between the
+        # probe press and the restore press: some other lock state moved.
+        os_class = 'unknown'
+        likely_macos = False
+        evidence = ['LED report received, but the NumLock bit did not toggle']
+    else:
+        os_class = 'unknown'
+        likely_macos = True
+        evidence = ['no LED report within timeout after NUMLOCK probe '
+                    '(consistent with macOS, which ignores NumLock; also '
+                    'possible if the host swallowed the key)']
+    return {
+        'responded': responded,
+        'toggled': toggled,
+        'reports': ints,
+        'os': os_class,
+        'likely_macos': likely_macos,
+        'evidence': evidence,
+    }
+
+
+def _drain_led_reports(fd, max_bytes: int = 64) -> List[int]:
+    """Non-blocking drain of any already-queued LED reports."""
+    reports = []
+    try:
+        while True:
+            ready, _, _ = select.select([fd], [], [], 0)
+            if not ready:
+                break
+            chunk = os.read(fd, max_bytes)
+            if not chunk:
+                break
+            reports.extend(chunk)
+    except (OSError, ValueError):
+        pass
+    return reports
+
+
+def _collect_led_reports(fd, timeout: float) -> List[int]:
+    """Collect LED report bytes arriving within *timeout* seconds."""
+    reports = []
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            ready, _, _ = select.select([fd], [], [], remaining)
+        except (OSError, ValueError):
+            break
+        if not ready:
+            break
+        try:
+            chunk = os.read(fd, 64)
+        except OSError:
+            break
+        if not chunk:
+            break
+        reports.extend(chunk)
+    return reports
+
+
+def _write_key_report(fd, keycode: int) -> None:
+    press = bytes([0, 0, keycode, 0, 0, 0, 0, 0])
+    os.write(fd, press)
+    time.sleep(0.01)
+    os.write(fd, bytes(8))
+
+
+def probe_lock_keys(fd, timeout: float = 0.6, settle: float = 0.05) -> Dict:
+    """Send NUMLOCK probe+restore presses on an open gadget fd and collect
+    LED output reports. Two presses leave the host's NumLock state unchanged.
+    """
+    _drain_led_reports(fd)
+    reports: List[int] = []
+    try:
+        _write_key_report(fd, HID_KEYCODES['NUMLOCK'])
+        if settle:
+            time.sleep(settle)
+        reports.extend(_collect_led_reports(fd, timeout))
+        # Restore press: returns NumLock to its original state (and gives a
+        # second LED report whose NumLock bit should flip back).
+        _write_key_report(fd, HID_KEYCODES['NUMLOCK'])
+        if settle:
+            time.sleep(settle)
+        reports.extend(_collect_led_reports(fd, timeout))
+    except OSError as e:
+        result = _classify_led_reports(reports)
+        result.update({'success': False, 'error': str(e)})
+        return result
+    result = _classify_led_reports(reports)
+    result['success'] = True
+    return result
+
+
+def detect_host_os(device_path: str = '/dev/hidg0', timeout: float = 0.6) -> Dict:
+    """Probe the connected host's OS class from the HID gadget node.
+
+    Returns ``os`` as ``windows_or_linux`` when the host reflects NumLock LED
+    state, otherwise ``unknown`` with ``likely_macos`` set. This is a hint for
+    payload auto-selection, never proof of the exact OS.
+    """
+    base = {'success': False, 'device': device_path, 'os': 'unknown',
+            'likely_macos': False, 'responded': False, 'toggled': False,
+            'reports': [], 'evidence': []}
+    if not os.path.exists(device_path):
+        base['error'] = f'HID gadget node not found: {device_path}'
+        return base
+    fd = None
+    try:
+        fd = os.open(device_path, os.O_RDWR | os.O_NONBLOCK)
+        result = probe_lock_keys(fd, timeout=timeout)
+        base.update(result)
+        base['device'] = device_path
+        return base
+    except OSError as e:
+        base['error'] = str(e)
+        return base
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def hid_gadget_ready() -> bool:

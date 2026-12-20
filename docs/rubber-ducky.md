@@ -137,6 +137,32 @@ leaving the Pentest tab. `.ducky` files open as editable text in the Files tab
 (like `.txt`/`.json`), so you can tweak a script in place. Selecting a script
 shows a human-readable **preview** of every action before you run it.
 
+## Dynamic host OS detection (Phase 1: HID LED reflection)
+
+**Detect host OS** (Rubber Ducky panel) probes the plugged-in host before you
+run a payload: it presses NUM_LOCK on `/dev/hidg0`, reads the 1-byte LED
+output report the host returns, then presses NUM_LOCK again to restore the
+host's original state. Windows and Linux reflect the NumLock toggle;
+macOS has no NumLock concept and ignores the key.
+
+- **`windows_or_linux`** — LED NumLock bit toggled → the UI auto-selects a
+  `windows_*`/`linux_*` script (keeping an already-matching selection).
+- **`unknown` + `likely_macos`** — no LED report within the timeout: likely
+  macOS, but also possible if the host/VM/KVM swallowed the key. The UI
+  auto-selects a `macos_*` script when one is installed.
+
+This is a hint for payload selection, not proof of the exact OS — the LED
+probe cannot split Windows from Linux. API: `POST /api/rubber-ducky/detect-os`
+(`{device}` optional). The executor opens the gadget `r+b` so LED reports are
+readable on the same handle payloads stream through.
+
+> **Phase 2 (not implemented):** zero-keystroke DHCP fingerprinting. That
+> needs an RNDIS gadget function beside the existing ECM one (Windows does
+> not bind ECM) plus a DHCP server on the gadget interfaces so the host's
+> DHCPDISCOVER (Option 60 `MSFT 5.0`, Option 55 list, Option 12 hostname)
+> can be fingerprinted. It changes gadget networking, so it would land only
+> behind an explicit opt-in.
+
 ## Payload library & inline editor
 
 The card has two helpers under the status line:
@@ -254,6 +280,7 @@ as typing on the physically connected host.
 | `scripts/hid_gadget.sh` | On-demand gadget control (`status`/`up`/`down`) |
 | `/api/rubber-ducky/{scripts,devices,preview,execute}` | Script endpoints |
 | `/api/rubber-ducky/{library,library/install,save}` | Payload library + inline-editor endpoints |
+| `/api/rubber-ducky/detect-os` | `POST` HID NumLock LED-reflection OS probe (`windows_or_linux` vs `unknown`/`likely_macos`) |
 | `/api/rubber-ducky/payload-sources` (alias `/api/rubber-ducky/payloads`) | Multi-source payload libraries (`GET` list, `/install` `{source, rel}`, `/sync`); sync alias `/api/rubber-ducky/sources/sync`. Hak5 endpoints below stay as-is |
 | `/api/rubber-ducky/gadget/{status,enable,disable}` | On-demand gadget control endpoints |
 | `/etc/ragnar/hid_gadget.enabled` | Opt-in marker (persists the gadget across updates) |

@@ -55,10 +55,16 @@ class PayloadSourcesBase(unittest.TestCase):
         self.hak5_dirs = mock.patch.object(
             rd, "_hak5_candidate_dirs", lambda: [self.root / "missing-hak5"])
         self.hak5_dirs.start()
+        # Pin discovery to the temp tree: on a real box the boot auto-sync may
+        # have cloned the small libraries into $HOME, which must not leak in.
+        self.bases_patch = mock.patch.object(
+            rd, "_payload_source_bases", lambda: [self.bases])
+        self.bases_patch.start()
         rd._hak5_compat_cache.clear()
         rd._payload_sync_last.clear()
 
     def tearDown(self):
+        self.bases_patch.stop()
         self.hak5_dirs.stop()
         self.dir.stop()
         self.env.stop()

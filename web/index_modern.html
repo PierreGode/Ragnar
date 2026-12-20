@@ -5349,8 +5349,10 @@
                     <div>
                         <label class="text-xs uppercase tracking-wide text-gray-400">&nbsp;</label>
                         <button id="rubber-ducky-execute-btn" onclick="rubberDuckyExecute()" class="mt-1 w-full bg-yellow-600 hover:bg-yellow-700 text-white py-2 px-3 rounded font-semibold tracking-wide">Execute Script</button>
+                        <button id="rubber-ducky-detect-btn" onclick="rubberDuckyDetectOS()" class="mt-2 w-full bg-slate-700 hover:bg-slate-600 text-white py-1.5 px-3 rounded text-xs" title="Send a NumLock probe and read the host's LED reflection to guess its OS, then auto-select a matching script">Detect host OS</button>
                     </div>
                 </div>
+                <p id="rubber-ducky-detect-status" class="text-xs text-gray-400 mt-2 hidden" role="status" aria-live="polite"></p>
 
                 <!-- USB HID Gadget on-demand control -->
                 <div class="mt-4 bg-slate-900/40 border border-slate-700 rounded p-3">
@@ -10516,7 +10518,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261219-wordlists-credentials-v28"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261219-os-detect-v29"></script>
 
 
 
