@@ -20,14 +20,15 @@ HID_DESC='\x05\x01\x09\x06\xa1\x01\x05\x07\x19\xe0\x29\xe7\x15\x00\x25\x01\x75\x
 udc_name() { ls /sys/class/udc 2>/dev/null | head -1; }
 
 emit_status() {
-    local udc bound hid node state
+    local udc bound hid node rndis state
     [ -n "$(udc_name)" ] && udc=true || udc=false
     { [ -d "$GDIR" ] && [ -n "$(cat "$GDIR/UDC" 2>/dev/null)" ]; } && bound=true || bound=false
     [ -L "$CFG/hid.usb0" ] && hid=true || hid=false
     [ -e /dev/hidg0 ] && node=true || node=false
+    [ -L "$CFG/rndis.usb1" ] && rndis=true || rndis=false
     state=$(cat /sys/class/udc/*/state 2>/dev/null | head -1)
-    printf '{"ok":true,"udc":%s,"bound":%s,"hid_linked":%s,"hidg0":%s,"state":"%s"}\n' \
-        "$udc" "$bound" "$hid" "$node" "${state:-unknown}"
+    printf '{"ok":true,"udc":%s,"bound":%s,"hid_linked":%s,"hidg0":%s,"rndis_linked":%s,"state":"%s"}\n' \
+        "$udc" "$bound" "$hid" "$node" "$rndis" "${state:-unknown}"
 }
 
 fail() { printf '{"ok":false,"error":"%s"}\n' "$1"; exit 1; }
@@ -44,6 +45,16 @@ ensure_hid_function() {
     printf "$HID_DESC" > "$HIDF/report_desc"
 }
 
+# RNDIS (phase-2 OS detection): linked live only when the opt-in marker
+# exists, so default boxes keep the plain ECM gadget untouched.
+RNDISF="$GDIR/functions/rndis.usb1"
+ensure_rndis_function() {
+    [ -f /etc/ragnar/rndis_gadget.enabled ] || return 1
+    [ -d "$RNDISF" ] || mkdir -p "$RNDISF" || return 1
+    [ -L "$CFG/rndis.usb1" ] || ln -s "$RNDISF" "$CFG/" || return 1
+    return 0
+}
+
 case "${1:-status}" in
     status)
         emit_status
@@ -57,6 +68,11 @@ case "${1:-status}" in
         unbind
         ensure_hid_function || fail "could not create HID function"
         [ -L "$CFG/hid.usb0" ] || ln -s "$HIDF" "$CFG/" || fail "could not link HID function"
+        # Phase-2 opt-in: also link RNDIS so a Windows host gets networking
+        # (and its DHCPDISCOVER can be fingerprinted) without a reboot.
+        if [ -f /etc/ragnar/rndis_gadget.enabled ]; then
+            ensure_rndis_function || fail "could not link RNDIS function"
+        fi
         rebind || fail "bind failed (UDC busy?)"
         emit_status
         ;;

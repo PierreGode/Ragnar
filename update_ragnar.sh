@@ -880,6 +880,82 @@ else
     echo -e "  ${GREEN}·${NC} HID keyboard gadget not enabled (opt in with RAGNAR_HID_GADGET=1)"
 fi
 
+echo -e "${BLUE}Step 6.66b: RNDIS USB gadget + gadget DHCP (host OS detection phase 2)...${NC}"
+# OPT-IN only: enable with RAGNAR_RNDIS_GADGET=1 or the marker file
+# /etc/ragnar/rndis_gadget.enabled. Adds rndis.usb1 beside ecm.usb0 (Windows
+# binds RNDIS, macOS/Linux keep ECM) and a dedicated DHCP-only dnsmasq on
+# usb0/usb1 (port=0: no DNS, never clashes with the system/AP dnsmasq).
+if [ "${RAGNAR_RNDIS_GADGET:-0}" = "1" ] || [ -f /etc/ragnar/rndis_gadget.enabled ]; then
+    mkdir -p /etc/ragnar && touch /etc/ragnar/rndis_gadget.enabled
+    if [ -f "$GADGET_SH" ] && ! grep -q 'rndis.usb1' "$GADGET_SH"; then
+        cp "$GADGET_SH" "${GADGET_SH}.ragnar-$(date +%Y%m%d-%H%M%S)"
+        if python3 - "$GADGET_SH" <<'PYEOF'
+import sys
+path = sys.argv[1]
+block = r'''
+# RNDIS network function — only when opted in (host OS detection phase 2).
+if [ -f /etc/ragnar/rndis_gadget.enabled ]; then
+    if [ ! -d functions/rndis.usb1 ]; then
+        mkdir -p functions/rndis.usb1
+    fi
+    if [ -L configs/c.1/rndis.usb1 ]; then
+        rm configs/c.1/rndis.usb1
+    fi
+    ln -s functions/rndis.usb1 configs/c.1/
+fi
+'''
+anchor = 'ln -s functions/ecm.usb0 configs/c.1/\n'
+s = open(path).read()
+if 'rndis.usb1' in s:
+    sys.exit(0)
+if anchor not in s:
+    sys.exit(3)
+open(path, 'w').write(s.replace(anchor, anchor + block, 1))
+sys.exit(0)
+PYEOF
+        then
+            echo -e "  ${GREEN}✓${NC} Added RNDIS function to USB gadget (reboot to expose usb1)"
+        else
+            echo -e "  ${YELLOW}!${NC} Could not patch $GADGET_SH automatically; reinstall to enable RNDIS"
+        fi
+    elif [ -f "$GADGET_SH" ]; then
+        echo -e "  ${GREEN}✓${NC} RNDIS gadget function already present"
+    fi
+    cat > /etc/ragnar/dnsmasq-gadget.conf << 'GADGETDHCP'
+# Ragnar gadget DHCP (host OS detection phase 2) — dedicated instance below.
+bind-interfaces
+interface=usb0
+interface=usb1
+dhcp-range=172.20.2.50,172.20.2.200,255.255.255.0,12h
+dhcp-leasefile=/var/lib/misc/dnsmasq-gadget.leases
+log-dhcp
+GADGETDHCP
+    cat > /etc/systemd/system/ragnar-gadget-dhcp.service << 'GADGETSVC'
+[Unit]
+Description=Ragnar gadget DHCP (usb0/usb1, host OS detection)
+After=network.target usb-gadget.service
+Requires=usb-gadget.service
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/ragnar/dnsmasq-gadget.conf --port=0
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+GADGETSVC
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable ragnar-gadget-dhcp.service >/dev/null 2>&1 || true
+    if ip link show usb1 >/dev/null 2>&1; then
+        systemctl restart ragnar-gadget-dhcp.service >/dev/null 2>&1 || true
+        echo -e "  ${GREEN}✓${NC} Gadget DHCP (dnsmasq, usb0/usb1) enabled"
+    else
+        echo -e "  ${YELLOW}!${NC} Gadget DHCP installed; starts on reboot once usb1 exists"
+    fi
+else
+    echo -e "  ${GREEN}·${NC} RNDIS gadget not enabled (opt in with RAGNAR_RNDIS_GADGET=1)"
+fi
+
 echo -e "${BLUE}Step 6.7: Refreshing kiosk wrapper (if installed)...${NC}"
 # Existing kiosk installs keep a COPY of the wrapper at /usr/local/bin; the
 # active copy only updates when kiosk is re-installed. Refresh it here so the

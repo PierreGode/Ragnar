@@ -26068,12 +26068,19 @@ async function rubberDuckyDetectOS() {
         if (!r.ok || data.success === false) throw new Error(data.error || ('unexpected ' + r.status + ' response'));
         const picked = rubberDuckyAutoSelectForOS(data);
         let msg;
-        if (data.os === 'windows_or_linux') {
-            msg = 'Host reflects NumLock LED state → Windows or Linux.';
+        const ev = (data.evidence && data.evidence[0]) ? ' (' + data.evidence[0] + ')' : '';
+        if (data.os === 'windows') {
+            msg = 'Host OS: Windows' + ev + '.';
+        } else if (data.os === 'linux') {
+            msg = 'Host OS: Linux' + ev + '.';
+        } else if (data.os === 'macos') {
+            msg = 'Host OS: macOS' + ev + '.';
+        } else if (data.os === 'windows_or_linux') {
+            msg = 'Host reflects NumLock LED state → Windows or Linux (DHCP fingerprint inconclusive).';
         } else if (data.likely_macos) {
             msg = 'No NumLock LED reflection → likely macOS (or the host swallowed the key).';
         } else {
-            msg = 'LED report without a NumLock toggle → OS unknown.';
+            msg = 'OS signals inconclusive.';
         }
         if (picked) msg += ` Auto-selected ${picked}.`;
         else msg += ' No matching script in the list — selection left unchanged.';
@@ -26108,7 +26115,10 @@ function rubberDuckyAutoSelectForOS(detected) {
     const current = sel.value;
     const currentFam = familyOf(current);
     let wanted = [];
-    if (detected.os === 'windows_or_linux') {
+    if (detected.os === 'windows' || detected.os === 'linux' || detected.os === 'macos') {
+        if (currentFam === detected.os) return null;
+        wanted = [detected.os];
+    } else if (detected.os === 'windows_or_linux') {
         // The LED probe cannot split Windows from Linux; keep a matching
         // script if one is already picked, else prefer Windows payloads.
         if (currentFam === 'windows' || currentFam === 'linux') return null;

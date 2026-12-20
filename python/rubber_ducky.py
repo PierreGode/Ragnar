@@ -1798,26 +1798,28 @@ def probe_lock_keys(fd, timeout: float = 0.6, settle: float = 0.05) -> Dict:
     return result
 
 
-def detect_host_os(device_path: str = '/dev/hidg0', timeout: float = 0.6) -> Dict:
-    """Probe the connected host's OS class from the HID gadget node.
+def detect_host_os(device_path: str = '/dev/hidg0', timeout: float = 0.6,
+                   include_dhcp: bool = True, dhcp_max_age: float = 1800) -> Dict:
+    """Probe the connected host's OS from HID gadget + DHCP fingerprint.
 
-    Returns ``os`` as ``windows_or_linux`` when the host reflects NumLock LED
-    state, otherwise ``unknown`` with ``likely_macos`` set. This is a hint for
-    payload auto-selection, never proof of the exact OS.
+    Phase 1 signal: NUMLOCK LED reflection (below). Phase 2 signal: the most
+    recent DHCPDISCOVER seen by the passive observer on the gadget
+    interfaces (usb0/usb1) — fused with the LED result. ``os`` is one of
+    ``windows``/``linux``/``macos``/``windows_or_linux``/``unknown`` with a
+    ``confidence`` and human-readable ``evidence``. Still a hint for payload
+    auto-selection, never proof of the exact OS.
     """
     base = {'success': False, 'device': device_path, 'os': 'unknown',
-            'likely_macos': False, 'responded': False, 'toggled': False,
-            'reports': [], 'evidence': []}
+            'confidence': 'low', 'likely_macos': False, 'responded': False,
+            'toggled': False, 'reports': [], 'evidence': [],
+            'led': None, 'dhcp': None}
     if not os.path.exists(device_path):
         base['error'] = f'HID gadget node not found: {device_path}'
         return base
     fd = None
     try:
         fd = os.open(device_path, os.O_RDWR | os.O_NONBLOCK)
-        result = probe_lock_keys(fd, timeout=timeout)
-        base.update(result)
-        base['device'] = device_path
-        return base
+        led = probe_lock_keys(fd, timeout=timeout)
     except OSError as e:
         base['error'] = str(e)
         return base
@@ -1827,6 +1829,308 @@ def detect_host_os(device_path: str = '/dev/hidg0', timeout: float = 0.6) -> Dic
                 os.close(fd)
             except OSError:
                 pass
+
+    dhcp = None
+    if include_dhcp:
+        try:
+            dhcp = get_dhcp_observer().latest(max_age=dhcp_max_age)
+        except Exception:
+            dhcp = None
+    fused = fuse_os_evidence(led, dhcp)
+    base.update(fused)
+    base['success'] = bool(led.get('success'))
+    base['device'] = device_path
+    base['led'] = {k: led.get(k) for k in
+                   ('success', 'responded', 'toggled', 'reports', 'os', 'likely_macos')}
+    if led.get('error'):
+        base['error'] = led['error']
+    return base
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: DHCPDISCOVER fingerprinting on the gadget interfaces.
+#
+# Passive AF_PACKET observer on usb0 (ECM) / usb1 (RNDIS): parses BOOTP/DHCP
+# DISCOVER packets and classifies the sender from Option 60 (vendor class),
+# Option 55 (parameter request list) and Option 12 (hostname). Windows sends
+# vendor class "MSFT 5.0"; that plus the NumLock LED reflection separates
+# Windows / Linux / macOS. Heuristics are deliberately conservative — weak
+# signals land in ``guess`` (low confidence), not ``os``.
+# ---------------------------------------------------------------------------
+
+def parse_dhcp_discover(payload: bytes) -> Optional[Dict]:
+    """Parse a BOOTP/DHCP payload (UDP data, port 67). None if not DHCP."""
+    if len(payload) < 240:
+        return None
+    if payload[236:240] != b'\x63\x82\x53\x63':  # magic cookie
+        return None
+    op = payload[0]
+    hlen = payload[2]
+    mac = ':'.join(f'{b:02x}' for b in payload[28:28 + min(hlen, 6)]) if hlen else ''
+    options: Dict[int, bytes] = {}
+    i = 240
+    while i < len(payload):
+        code = payload[i]
+        if code == 0:      # padding
+            i += 1
+            continue
+        if code == 255:    # end
+            break
+        if i + 1 >= len(payload):
+            break
+        ln = payload[i + 1]
+        options[code] = payload[i + 2:i + 2 + ln]
+        i += 2 + ln
+
+    def _text(code):
+        raw = options.get(code)
+        return raw.decode('utf-8', 'replace').strip('\x00') if raw else ''
+
+    return {
+        'op': op,
+        'mac': mac,
+        'message_type': options[53][0] if options.get(53) else None,
+        'vendor_class': _text(60),
+        'hostname': _text(12),
+        'prl': list(options[55]) if 55 in options else [],
+        'requested_ip': '.'.join(str(b) for b in options[50]) if 50 in options else '',
+    }
+
+
+def classify_dhcp_fingerprint(fp: Dict) -> Dict:
+    """Heuristic OS classification from parsed DHCPDISCOVER options."""
+    if not fp:
+        return {'os': 'unknown', 'guess': None, 'confidence': 'low',
+                'scores': {}, 'evidence': ['no DHCP fingerprint']}
+    scores = {'windows': 0, 'macos': 0, 'linux': 0}
+    strong = {'windows': False, 'macos': False, 'linux': False}
+    evidence = []
+    vc_raw = fp.get('vendor_class') or ''
+    vc = vc_raw.lower()
+    prl = set(fp.get('prl') or [])
+    if 'msft' in vc:
+        scores['windows'] += 3
+        strong['windows'] = True
+        evidence.append(f"DHCP Option 60 vendor class {vc_raw!r} (Microsoft)")
+    if 'apple' in vc:
+        scores['macos'] += 3
+        strong['macos'] = True
+        evidence.append(f"DHCP Option 60 vendor class {vc_raw!r} (Apple)")
+    if any(tok in vc for tok in ('dhcpcd', 'dhclient', 'isc', 'systemd', 'udhcpc', 'busybox')):
+        scores['linux'] += 3
+        strong['linux'] = True
+        evidence.append(f"DHCP Option 60 vendor class {vc_raw!r} (Linux DHCP client)")
+    if 249 in prl or 250 in prl:
+        scores['windows'] += 2
+        strong['windows'] = True
+        evidence.append('DHCP Option 55 includes 249/250 (Microsoft classless routes)')
+    if 43 in prl:
+        scores['windows'] += 1
+        evidence.append('DHCP Option 55 includes 43 (vendor-specific)')
+    if 252 in prl:
+        scores['linux'] += 1
+        evidence.append('DHCP Option 55 includes 252 (proxy auto-discovery, common on Linux)')
+    if 119 in prl:
+        scores['linux'] += 1
+        scores['macos'] += 1
+        evidence.append('DHCP Option 55 includes 119 (domain search list)')
+    if fp.get('hostname'):
+        evidence.append(f"DHCP Option 12 hostname {fp['hostname']!r}")
+    ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+    top_os, top_score = ranked[0]
+    second = ranked[1][1] if len(ranked) > 1 else 0
+    guess = top_os if top_score > 0 and top_score > second else None
+    if top_score >= 3 and top_score > second:
+        os_class, confidence = top_os, 'high'
+    elif top_score >= 2 and top_score > second and strong.get(top_os):
+        os_class, confidence = top_os, 'medium'
+    else:
+        os_class, confidence = 'unknown', 'low'
+    if os_class == 'unknown':
+        evidence.append('DHCP options inconclusive')
+    return {'os': os_class, 'guess': guess, 'confidence': confidence,
+            'scores': scores, 'evidence': evidence}
+
+
+def fuse_os_evidence(led: Optional[Dict], dhcp: Optional[Dict]) -> Dict:
+    """Fuse the LED-reflection result with a DHCP fingerprint record."""
+    led = led or {}
+    evidence = list(led.get('evidence') or [])
+    led_os = led.get('os') or 'unknown'
+    likely_macos = bool(led.get('likely_macos'))
+    os_class, confidence = led_os, ('medium' if led_os == 'windows_or_linux' else 'low')
+    if dhcp:
+        evidence.extend(dhcp.get('evidence') or [])
+        d_os = dhcp.get('os') or 'unknown'
+        d_guess = dhcp.get('guess')
+        d_conf = dhcp.get('confidence') or 'low'
+        if led_os == 'windows_or_linux':
+            if d_os == 'windows':
+                os_class, confidence = 'windows', 'high'
+            elif d_os == 'linux':
+                os_class, confidence = 'linux', 'high' if d_conf == 'high' else 'medium'
+            elif d_os == 'macos':
+                os_class, confidence = 'unknown', 'low'
+                evidence.append('LED and DHCP signals conflict — treating as unknown')
+            elif d_guess in ('windows', 'linux'):
+                os_class, confidence = d_guess, 'low'
+            # else stay windows_or_linux from the LED probe alone
+        else:
+            if d_os in ('windows', 'linux', 'macos'):
+                os_class, confidence = d_os, d_conf
+            elif d_guess == 'macos' and likely_macos:
+                os_class, confidence = 'macos', 'low'
+            elif d_guess in ('windows', 'linux'):
+                os_class, confidence = d_guess, 'low'
+            elif likely_macos and d_os == 'macos':
+                os_class, confidence = 'macos', 'medium'
+    return {
+        'responded': bool(led.get('responded')),
+        'toggled': bool(led.get('toggled')),
+        'reports': list(led.get('reports') or []),
+        'os': os_class,
+        'confidence': confidence,
+        'likely_macos': likely_macos,
+        'dhcp': dhcp,
+        'evidence': evidence,
+    }
+
+
+class DhcpFingerprintObserver:
+    """Passive DHCPDISCOVER listener on the gadget interfaces (usb0/usb1).
+
+    Read-only packet capture (AF_PACKET). Stores the latest fingerprint per
+    client MAC with its OS classification; ``detect_host_os`` fuses the
+    freshest record with the LED probe. No packets are sent or answered —
+    DHCP service itself is dnsmasq's job (installer opt-in, phase 2).
+    """
+
+    def __init__(self, interfaces=('usb0', 'usb1')):
+        self.interfaces = tuple(interfaces)
+        self._lock = threading.Lock()
+        self._latest: Dict[str, Dict] = {}
+        self._stop = threading.Event()
+        self._threads: List[threading.Thread] = []
+        self._started = False
+        self.start_error: Optional[str] = None
+
+    # -- packet handling (pure/partly pure, unit-testable) -------------------
+    def _process_frame(self, data: bytes, iface: str) -> Optional[Dict]:
+        """Parse one Ethernet frame; record DISCOVERs. Returns record or None."""
+        try:
+            if len(data) < 14 + 20 + 8:
+                return None
+            ethertype = int.from_bytes(data[12:14], 'big')
+            if ethertype != 0x0800:  # IPv4 only
+                return None
+            ip = data[14:]
+            ihl = (ip[0] & 0x0F) * 4
+            if ip[0] >> 4 != 4 or ihl < 20 or len(ip) < ihl + 8:
+                return None
+            if ip[9] != 17:  # UDP
+                return None
+            udp = ip[ihl:]
+            sport = int.from_bytes(udp[0:2], 'big')
+            dport = int.from_bytes(udp[2:4], 'big')
+            if dport != 67 or sport not in (68, 0):
+                return None
+            fp = parse_dhcp_discover(udp[8:])
+            if not fp:
+                return None
+            verdict = classify_dhcp_fingerprint(fp)
+            record = {
+                'iface': iface,
+                'mac': fp.get('mac') or '',
+                'hostname': fp.get('hostname') or '',
+                'vendor_class': fp.get('vendor_class') or '',
+                'prl': fp.get('prl') or [],
+                'message_type': fp.get('message_type'),
+                'os': verdict['os'],
+                'guess': verdict['guess'],
+                'confidence': verdict['confidence'],
+                'scores': verdict['scores'],
+                'evidence': verdict['evidence'],
+                'ts': time.time(),
+            }
+            if record['message_type'] == 1 and record['mac']:  # DISCOVER only
+                with self._lock:
+                    self._latest[record['mac']] = record
+                    # Bound memory: keep at most 16 recent clients.
+                    while len(self._latest) > 16:
+                        oldest = min(self._latest, key=lambda m: self._latest[m]['ts'])
+                        del self._latest[oldest]
+                return record
+            return None
+        except Exception:
+            return None
+
+    def latest(self, max_age: float = 1800) -> Optional[Dict]:
+        """Newest fingerprint record younger than *max_age* seconds."""
+        now = time.time()
+        with self._lock:
+            records = [r for r in self._latest.values() if now - r.get('ts', 0) <= max_age]
+        if not records:
+            return None
+        return max(records, key=lambda r: r.get('ts', 0))
+
+    # -- capture loop ---------------------------------------------------------
+    def _loop(self, sock, iface):
+        import select as _select
+        while not self._stop.is_set():
+            try:
+                ready, _, _ = _select.select([sock], [], [], 1.0)
+            except (OSError, ValueError):
+                return
+            if not ready:
+                continue
+            try:
+                data = sock.recv(65535)
+            except OSError:
+                return
+            if data:
+                self._process_frame(data, iface)
+
+    def start(self) -> bool:
+        """Bind AF_PACKET sockets on gadget interfaces. False if unavailable."""
+        if self._started:
+            return True
+        try:
+            import socket as _socket
+            for iface in self.interfaces:
+                try:
+                    sock = _socket.socket(_socket.AF_PACKET, _socket.SOCK_RAW,
+                                            _socket.htons(0x0800))
+                    sock.bind((iface, 0x0800))
+                except OSError:
+                    continue
+                t = threading.Thread(target=self._loop, args=(sock, iface),
+                                     name=f'dhcp-observer-{iface}', daemon=True)
+                t.start()
+                self._threads.append(t)
+        except Exception as e:  # pragma: no cover - environment dependent
+            self.start_error = str(e)
+            return False
+        self._started = bool(self._threads)
+        if not self._started:
+            self.start_error = 'no gadget interface available for AF_PACKET capture'
+        return self._started
+
+    def stop(self):
+        self._stop.set()
+        self._started = False
+
+
+_dhcp_observer = None
+_dhcp_observer_lock = threading.Lock()
+
+
+def get_dhcp_observer() -> DhcpFingerprintObserver:
+    """Process-wide singleton DHCP fingerprint observer."""
+    global _dhcp_observer
+    with _dhcp_observer_lock:
+        if _dhcp_observer is None:
+            _dhcp_observer = DhcpFingerprintObserver()
+        return _dhcp_observer
 
 
 def hid_gadget_ready() -> bool:

@@ -23932,9 +23932,12 @@ def rubber_ducky_detect_os():
         timeout = max(0.1, min(timeout, 3.0))
         result = detect_host_os(device, timeout=timeout)
         if result.get('success'):
+            dhcp = result.get('dhcp') or {}
             logger.info(
                 f"OS probe on {device}: os={result.get('os')} "
-                f"likely_macos={result.get('likely_macos')} reports={result.get('reports')}")
+                f"confidence={result.get('confidence')} "
+                f"likely_macos={result.get('likely_macos')} reports={result.get('reports')} "
+                f"dhcp_os={dhcp.get('os')} dhcp_mac={dhcp.get('mac')}")
         else:
             logger.warning(f"OS probe on {device} failed: {result.get('error')}")
         return jsonify(result), (200 if result.get('success') else 400)
@@ -33792,6 +33795,19 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
                         logger.info(f"Payload library {r.get('source')} skipped: {r.get('error')}")
             except Exception as _ps_err:
                 logger.warning(f"Payload libraries boot sync error: {_ps_err}")
+            # Passive DHCP fingerprint observer for host OS detection
+            # (usb0/usb1 gadget interfaces). Best-effort: needs CAP_NET_RAW
+            # (the service runs as root); a failure just disables phase-2
+            # evidence, the LED probe still works.
+            try:
+                from python.rubber_ducky import get_dhcp_observer
+                obs = get_dhcp_observer()
+                if obs.start():
+                    logger.info("DHCP fingerprint observer listening on gadget interfaces")
+                else:
+                    logger.info(f"DHCP fingerprint observer unavailable: {obs.start_error}")
+            except Exception as _dhcp_err:
+                logger.warning(f"DHCP fingerprint observer start error: {_dhcp_err}")
         socketio.start_background_task(_boot_ragnar_scripts)
 
         # Synchronize counts in the background so the web server binds

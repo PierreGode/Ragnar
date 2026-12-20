@@ -156,12 +156,33 @@ probe cannot split Windows from Linux. API: `POST /api/rubber-ducky/detect-os`
 (`{device}` optional). The executor opens the gadget `r+b` so LED reports are
 readable on the same handle payloads stream through.
 
-> **Phase 2 (not implemented):** zero-keystroke DHCP fingerprinting. That
-> needs an RNDIS gadget function beside the existing ECM one (Windows does
-> not bind ECM) plus a DHCP server on the gadget interfaces so the host's
-> DHCPDISCOVER (Option 60 `MSFT 5.0`, Option 55 list, Option 12 hostname)
-> can be fingerprinted. It changes gadget networking, so it would land only
-> behind an explicit opt-in.
+## Dynamic host OS detection (Phase 2: RNDIS + DHCP fingerprinting)
+
+Phase 2 adds a zero-keystroke signal: a passive packet observer listens on
+the gadget interfaces (`usb0` ECM / `usb1` RNDIS) for DHCPDISCOVER packets
+and fingerprints the sender (Option 60 vendor class — `MSFT 5.0` means
+Windows — Option 55 parameter-request list, Option 12 hostname). The result
+is fused with the LED probe: LED `windows_or_linux` + DHCP MSFT ⇒ **Windows**
+(high), + Linux DHCP client ⇒ **Linux**, LED silent + Apple vendor class ⇒
+**macOS**; conflicting signals degrade to `unknown` with both evidences kept.
+
+This needs a network identity for the host, so it's **opt-in and off by
+default** (`RAGNAR_RNDIS_GADGET=1` at install/update time, or the marker
+`/etc/ragnar/rndis_gadget.enabled`):
+
+- `rndis.usb1` is added beside `ecm.usb0` in the composite gadget — Windows
+  binds RNDIS, macOS/Linux keep ECM; the ECM netdev keeps its `usb0` name.
+- A dedicated DHCP-only dnsmasq (`ragnar-gadget-dhcp.service`, `--port=0`,
+  conf at `/etc/ragnar/dnsmasq-gadget.conf`) serves `172.20.2.50–200` on
+  `usb0`/`usb1` only. It never touches wlan0/eth0/Tailscale and its DNS is
+  disabled, so it cannot clash with the system/AP dnsmasq.
+- `scripts/hid_gadget.sh up` links RNDIS live when the marker is present;
+  otherwise a reboot applies the gadget change.
+
+Verify after enabling: `ip link` shows `usb1`, and
+`systemctl status ragnar-gadget-dhcp` is active. Without the opt-in the
+observer still runs passively (e.g. a macOS/Linux host DHCP-discovering on
+ECM), it just sees no Windows traffic — Windows needs the RNDIS function.
 
 ## Payload library & inline editor
 

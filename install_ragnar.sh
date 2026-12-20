@@ -2125,6 +2125,17 @@ configure_usb_gadget() {
         echo "blacklist g_ether" > /etc/modprobe.d/ragnar-no-g_ether.conf
     fi
 
+    # Opt-in RNDIS gadget function (Phase 2 host OS detection). OFF by default:
+    # macOS/Linux bind the ECM function above; Windows needs RNDIS. With both
+    # present the host binds whichever driver it has. Also enables a dedicated
+    # DHCP-only dnsmasq on the gadget interfaces (see below) so the host's
+    # DHCPDISCOVER can be fingerprinted. Enable with RAGNAR_RNDIS_GADGET=1.
+    if [ "${RAGNAR_RNDIS_GADGET:-0}" = "1" ]; then
+        log "INFO" "RNDIS USB gadget (host OS detection phase 2) enabled"
+        mkdir -p /etc/ragnar
+        touch /etc/ragnar/rndis_gadget.enabled
+    fi
+
     # Modify config.txt
     # echo "dtoverlay=dwc2" >> /boot/firmware/config.txt
 
@@ -2176,6 +2187,19 @@ if [ -f /etc/ragnar/hid_gadget.enabled ]; then
     ln -s functions/hid.usb0 configs/c.1/
 fi
 
+# RNDIS network function — only when opted in (host OS detection phase 2).
+# Windows hosts bind this; macOS/Linux keep using ECM above. Instance usb1 so
+# the ECM netdev keeps the usb0 name existing setups rely on.
+if [ -f /etc/ragnar/rndis_gadget.enabled ]; then
+    if [ ! -d functions/rndis.usb1 ]; then
+        mkdir -p functions/rndis.usb1
+    fi
+    if [ -L configs/c.1/rndis.usb1 ]; then
+        rm configs/c.1/rndis.usb1
+    fi
+    ln -s functions/rndis.usb1 configs/c.1/
+fi
+
 max_retries=10
 retry_count=0
 
@@ -2212,6 +2236,40 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 EOF
+
+    # Gadget DHCP (only with the RNDIS opt-in): a dedicated dnsmasq instance
+    # bound to the gadget interfaces, DHCP-only (port=0 disables its DNS so it
+    # never clashes with the system/AP dnsmasq on UDP 53). Serves whichever
+    # gadget netdev the host bound (ECM usb0 or RNDIS usb1) in 172.20.2.0/24.
+    if [ -f /etc/ragnar/rndis_gadget.enabled ]; then
+        mkdir -p /etc/ragnar
+        cat > /etc/ragnar/dnsmasq-gadget.conf << 'GADGETDHCP'
+# Ragnar gadget DHCP (host OS detection phase 2) — dedicated instance below.
+bind-interfaces
+interface=usb0
+interface=usb1
+dhcp-range=172.20.2.50,172.20.2.200,255.255.255.0,12h
+dhcp-leasefile=/var/lib/misc/dnsmasq-gadget.leases
+log-dhcp
+GADGETDHCP
+        cat > /etc/systemd/system/ragnar-gadget-dhcp.service << 'GADGETSVC'
+[Unit]
+Description=Ragnar gadget DHCP (usb0/usb1, host OS detection)
+After=network.target usb-gadget.service
+Requires=usb-gadget.service
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/ragnar/dnsmasq-gadget.conf --port=0
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+GADGETSVC
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl enable ragnar-gadget-dhcp.service >/dev/null 2>&1 || true
+        systemctl start ragnar-gadget-dhcp.service >/dev/null 2>&1 || true
+    fi
 
     # Configure network interface
     cat >> /etc/network/interfaces << EOF
