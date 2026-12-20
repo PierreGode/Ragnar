@@ -4,6 +4,58 @@
 
 ### 2026-12-20
 
+#### feat(net): Linux Guard v2 — every interface type (Wi-Fi managed and monitor mode, USB, tunnels, modems), multi-interface daemon
+*branch `feature/linux-guard-v2`*
+
+- **Linux Guard v2:** the drop's `python/linuxguard.py` and `python/linuxguard_selftest.py`, vendored byte-identical (still v0.1.0-dev, still stdlib only, still never transmits). Same eleven codes and same three CVEs; what changed is where it can listen:
+  - **Every link type.** Wired and USB NICs, the USB gadget, bridges and veths decode as Ethernet. Wi-Fi in managed mode gives this unit's own traffic, already decrypted by the kernel. Wi-Fi in monitor mode gives radiotap / 802.11 data frames (QoS, 4-address, HT control, FCS trimmed; protected, null-data and A-MSDU frames are skipped). tun, WireGuard, Tailscale, PPP and LTE/5G modems decode as raw IP. Anything else (IPoIB) is skipped and named once, never guessed as Ethernet.
+  - **One sensor, many interfaces:** `--iface eth0,usb0,wlan1` or `any`. Each packet's link type comes from its own `sockaddr_ll`, and every finding carries its `iface`. An interface that is unplugged or torn down is closed and reopened by name when it returns, while the others keep capturing. A permanent socket fault (no `CAP_NET_RAW`, `AF_PACKET` blocked) now fails loudly instead of idling.
+  - **IPv6 bounded by its payload length**, so Ethernet padding and a trailing 802.11 FCS never reach the parsers.
+  - Every finding carries `fixed_in_note`: the fixed-in list is upstream stable numbers, and distro and vendor kernels backport under their own.
+- **Ragnar:**
+  - **The card is no longer LAN-only.** It lists every interface (wired, USB, Wi-Fi, tunnels, modems). Auto picks a wired link with carrier, else the default-route interface. The scan reads the interface's ARPHRD from sysfs and maps it through the engine's own table to a pcap link type, shown on the result line ("Interface: tun0 (raw IP)"). An interface the engine does not decode is refused with its ARPHRD.
+  - **Capture filter per link type:** the VLAN-aware form on Ethernet framing; on raw IP and 802.11 the same filter without the VLAN terms, which libpcap rejects there ("no VLAN support for Raw IP").
+  - The card text says the fixed-in list is upstream stable releases and that distro kernels carry the fixes under their own numbers. The result carries `fixed_in_note` and `link_type`.
+  - **Daemon unit** `scripts/linuxguard@.service`: takes one interface, a comma-separated set (written `\x2c` in the unit name; `systemd-escape` prints it) or `any`.
+    - `BindsTo` the device is gone, because the module now handles interfaces coming and going itself.
+    - Options load from a shared `/etc/ragnar/linuxguard/linuxguard.conf` and then the per-instance `<instance>.env`, which wins.
+    - It passes the set unescaped (`%I`). The author's unit passes `%i`, which hands the module `eth1\x2cusb0`.
+  - The result's `link_type` is read from the pcap tcpdump wrote. gre and ip6tnl interfaces come out as Linux cooked, although their ARPHRD maps to raw IP; the engine decodes both, and the replay follows the file.
+  - Self-test: the `linux_guard` suite is 73 → **93** checks (the module's 73 plus 20 adapter scenarios). New scenarios: a monitor-mode radiotap capture (QoS data SYN, a PTB with the FCS kept, a protected frame that stays silent), the ARPHRD-to-link-type map, interface pick against every interface on the box, and real `tcpdump` passes through the raw-IP, radiotap and Linux-cooked captures, each checking the file's link type.
+- **Validation:**
+  - **Module tiers** on this Pi (all match the README):
+    - self-test 73/73;
+    - conformance 89/89;
+    - scapy cross-check 51,875/51,875 (seed 20261219, 1500 random per family including 802.11 / radiotap; 312 scapy divergences adjudicated by tshark, all on the module's side);
+    - fuzz 29/29;
+    - **bite 42/42 mutations caught** (1,711 s);
+    - README verifier 42/43 run with its `--skip-bite` flag. The one miss is `systemd-analyze` warning about an unrelated unit on this box, as in v1; the module's unit verifies silently. Its own bite step gives the bite a fixed 900 s, which is less than the 1,711 s the bite takes on this Pi, so the bite's two checks were read from the logged run: exit 0, and 42/42 matches the README.
+  - **Sealed network-namespace lab** with a real kernel peer passed **10/10** in 4 of 6 runs. The other 2 failed only the reopen check, and that is upstream gap 1 below: the module logged `tun0 link down; still listening`. hping3 is not installed here, so scapy sent the four shapes the lab script sends with it. Checks passed:
+    - the raw-IP `tun0` decoded live alongside the veth in one sensor;
+    - every finding tagged with its interface;
+    - `tun0` deleted while the veth kept capturing;
+    - `tun0` reopened by name when it came back;
+    - the v1 checks: real TCP and MPTCP listener echoes, benign traffic silent, control sources silent.
+
+    **Lab bite 5/5** mutations caught. Each mutation fails the lab every time, so the flaky reopen check cannot fake a catch.
+  - **Ragnar's own capture in the same lab:** on the veth, the eleven codes (14 findings, Ethernet); on `tun0`, the seven attack codes the tun carries (raw IP). All 18 JSON-lines records (deduplicated by code and source) carry `iface`.
+  - **Ragnar adapter:** self-test 93/93, and **25/25 mutations caught**: the 17 from v1, plus filter always or never VLAN-aware, link-type map bypassed, every interface forced to Ethernet, unknown interface accepted, undecodable link type accepted, and the pcap-header link-type reader dead or big-endian only.
+  - **Unit** in a sealed network namespace with a veth and a tun in one instance (`linuxguard@lgtA\x2clgtun0`), **5/5**:
+    - runs as `ragnar`, `CapEff` = `cap_net_raw` only;
+    - shared and per-instance option files applied;
+    - Ethernet and raw-IP findings live with their `iface`;
+    - the veth kept capturing while the tun was deleted, and the tun was reopened when it came back;
+    - `systemd-analyze security` 1.2;
+    - torn down afterwards.
+  - **Live on this box:** `wlan0` (managed Wi-Fi, Ethernet framing) and `tailscale0` (raw IP) each captured cleanly, and Auto picked `wlan0`. v1 refused both, since this box has no wired carrier.
+  - **Suites:** Detector Self-Test 64 suites, all passing. pytest: 2199 passed, 3 failed, the same three as #1157 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Rendered** in Chromium at 1000 px and 390 px from the `tun0` lab result: no page overflow.
+- **Upstream gaps found, reported and not patched** (the engine stays byte-identical; reproducers kept with the drop):
+  - An interface that goes **down before it is removed** is never reopened. The kernel reports `ENETDOWN` once, at the down. If the module reads it while sysfs still shows the old ifindex, it logs `link down; still listening` and keeps the dead socket. That always happens after `ip link set <if> down`. On a plain removal it is a race: 1 of 6 delete cycles in the reproducer, 1 of 2 in the unit test, and 2 of 6 runs of the drop's own lab. The docs say to restart the instance when that is the interface's last journal line.
+  - The author's unit passes `%i`, so the README's own `systemctl enable --now linuxguard@eth1,usb0,wlan1` hands the module the escaped name and it retries a non-existent interface forever. Ragnar's unit uses `%I`.
+- **Not changed:** the CVE index (567 named / 460 detected / 75 KEV; Linux Guard 3 / 3 / 0), the visibility matrix, and the Ragnarmobile catalog. The app already offers every interface for capture tools, and the route is the same.
+- **Docs:** [nettools.md › Linux Guard](nettools.md#linux-guard), [Watchtower](watchtower.md), [CREDITS.md](CREDITS.md)
+
 #### feat(net): Linux Guard — passive guard for the Linux kernel's own network stack (3 CVEs); visibility matrix with Linux Guard
 *branch `feature/linux-guard`*
 

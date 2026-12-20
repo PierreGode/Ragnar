@@ -55,6 +55,10 @@ FIXED = {
 }
 
 
+FIXED_NOTE = ("upstream stable versions; distro and vendor kernels (RHEL, Ubuntu, Raspberry Pi OS, OpenWrt, "
+              "appliances) backport fixes under their own version numbers: check the distro or vendor advisory")
+
+
 def code_band(code):
     """Numeric band; >=100 is attack class (LESSON AK: never string-compare)."""
     return int(code.split("-")[1])
@@ -74,6 +78,66 @@ IP_OPTIONS_DATA_FIXED_SIZE = 40  # replyopts buffer in __ip_options_echo
 
 
 # ---------------------------------------------------------------- link layer
+LLC_SNAP = (b"\xaa\xaa\x03\x00\x00\x00", b"\xaa\xaa\x03\x00\x00\xf8")
+
+
+def strip_radiotap(buf):
+    """Radiotap -> (802.11 frame with any FCS trimmed) or None."""
+    if len(buf) < 8 or buf[0] != 0:
+        return None
+    rlen = struct.unpack_from("<H", buf, 2)[0]
+    if rlen < 8 or rlen > len(buf):
+        return None
+    # walk the present-bitmask words (bit 31 = another word follows)
+    pos, present = 4, []
+    while pos + 4 <= rlen:
+        w = struct.unpack_from("<I", buf, pos)[0]
+        present.append(w)
+        pos += 4
+        if not w & 0x80000000:
+            break
+    flags = 0
+    if present:
+        p0 = present[0]
+        if p0 & 0x1:                      # TSFT: u64, 8-byte aligned
+            pos = (pos + 7) & ~7
+            pos += 8
+        if p0 & 0x2 and pos < rlen:       # Flags: u8
+            flags = buf[pos]
+    frame = buf[rlen:]
+    if flags & 0x10:                      # FCS at end
+        frame = frame[:-4] if len(frame) >= 4 else b""
+    return frame
+
+
+def dot11_l3(buf, off=0):
+    """802.11 data frame -> (ethertype, offset) or (None, None).
+    Protected (encrypted) frames, null/no-data subtypes and A-MSDU are not decodable."""
+    if len(buf) < off + 24:
+        return None, None
+    fc0, fc1 = buf[off], buf[off + 1]
+    if (fc0 >> 2) & 3 != 2:               # not a data frame
+        return None, None
+    sub = fc0 >> 4
+    if sub & 0x4 or fc1 & 0x40:           # no-data subtype, or protected
+        return None, None
+    hlen = 24
+    if fc1 & 0x03 == 0x03:                # ToDS+FromDS: 4-address
+        hlen += 6
+    if sub & 0x8:                         # QoS data
+        if len(buf) < off + hlen + 2:
+            return None, None
+        if buf[off + hlen] & 0x80:        # A-MSDU present
+            return None, None
+        hlen += 2
+        if fc1 & 0x80:                    # +HTC
+            hlen += 4
+    p = off + hlen
+    if len(buf) < p + 8 or bytes(buf[p:p + 6]) not in LLC_SNAP:
+        return None, None
+    return struct.unpack_from("!H", buf, p + 6)[0], p + 8
+
+
 def l3_from_frame(buf, linktype):
     """Return (ethertype, offset) or (None, None). Skips up to two VLAN tags."""
     if linktype == 1:  # Ethernet
@@ -101,6 +165,8 @@ def l3_from_frame(buf, linktype):
             return None, None
         v = buf[0] >> 4
         return (ETH_P_IP if v == 4 else ETH_P_IPV6 if v == 6 else None), 0
+    if linktype == 105:  # IEEE 802.11 (no radiotap)
+        return dot11_l3(buf, 0)
     if linktype == 228:
         return ETH_P_IP, 0
     if linktype == 229:
@@ -276,7 +342,7 @@ class Engine:
             "class": klass, "cve": cve, "title": title,
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts)),
             "src": src, "dst": dst, "confidence": confidence,
-            "fixed_in": FIXED[cve], "evidence": evidence,
+            "fixed_in": FIXED[cve], "fixed_in_note": FIXED_NOTE, "evidence": evidence,
         }
         self.findings.append(f)
         return f
@@ -285,6 +351,11 @@ class Engine:
     def process(self, frame, ts, linktype=1):
         start = len(self.findings)
         self._expire(ts)
+        if linktype == 127:  # radiotap: strip it (and any FCS), then decode 802.11
+            frame = strip_radiotap(frame)
+            if frame is None:
+                return []
+            linktype = 105
         et, off = l3_from_frame(frame, linktype)
         if et == ETH_P_IP:
             ip = parse_ipv4(frame, off)
@@ -405,6 +476,10 @@ class Engine:
 
     # ------------------------------------------------------------ IPv6
     def _ipv6(self, pkt, ts):
+        if len(pkt) >= 40:  # bound by payload length: Ethernet padding, trailing FCS
+            plen = struct.unpack_from("!H", pkt, 4)[0]
+            if plen and 40 + plen <= len(pkt):
+                pkt = pkt[:40 + plen]
         w = walk_ipv6(pkt)
         if not w:
             return
@@ -514,21 +589,64 @@ def read_pcap(path):
 # ---------------------------------------------------------------- live capture
 ETH_P_ALL = 0x0003
 SOL_PACKET, PACKET_ADD_MEMBERSHIP, PACKET_MR_PROMISC = 263, 1, 1
+# ARPHRD -> pcap linktype. Ethernet-framed: eth*, usb NICs, usb gadget (usb0), wlan in managed mode, bridges,
+# bonds, VLANs, veth, loopback. Raw IP: tun, WireGuard, PPP, LTE/5G modems (raw-ip, rmnet), kernel ipip/sit/gre/ip6tnl.
+# 802.11: wlan in monitor mode (radiotap, or bare 802.11).
+ARPHRD_LINKTYPE = {1: 1, 772: 1, 0xFFFE: 101, 512: 101, 519: 101, 768: 101, 769: 101, 776: 101, 778: 101,
+                   803: 127, 801: 105}
 
 
-def live(iface, engine, out, timeout=None, promisc=True):
+def sysfs_ifindex(name):
+    try:
+        with open("/sys/class/net/%s/ifindex" % name) as fh:
+            return int(fh.read())
+    except (OSError, ValueError):
+        return None
+
+
+def open_iface(name, promisc):
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_ALL))
-    s.bind((iface, 0))
-    if promisc:
-        try:  # sysfs read: no helper socket, so RestrictAddressFamilies can stay AF_PACKET-only
-            with open("/sys/class/net/%s/ifindex" % iface) as fh:
-                ifindex = int(fh.read())
-        except OSError:
-            ifindex = socket.if_nametoindex(iface)
-        mreq = struct.pack("iHH8s", ifindex, PACKET_MR_PROMISC, 0, b"")
-        s.setsockopt(SOL_PACKET, PACKET_ADD_MEMBERSHIP, mreq)
-    s.settimeout(0.5)
+    if name != "any":
+        s.bind((name, 0))
+        if promisc:
+            try:  # sysfs read: no helper socket, so RestrictAddressFamilies can stay AF_PACKET-only
+                with open("/sys/class/net/%s/ifindex" % name) as fh:
+                    ifindex = int(fh.read())
+            except OSError:
+                ifindex = socket.if_nametoindex(name)
+            mreq = struct.pack("iHH8s", ifindex, PACKET_MR_PROMISC, 0, b"")
+            try:
+                s.setsockopt(SOL_PACKET, PACKET_ADD_MEMBERSHIP, mreq)
+            except OSError:
+                pass  # some link types (tun, wireguard) have no promiscuous mode
+    s.setblocking(False)
+    return s
+
+
+def live(ifaces, engine, out, timeout=None, promisc=True, reopen_every=5.0):
+    """Receive-only capture on one or more interfaces (or "any"). The link type is taken from
+    each packet's own sockaddr_ll, so mixed eth/usb/wlan/tun sets decode correctly.
+    Interfaces may go down or disappear (USB unplug, Wi-Fi drop, tunnel teardown): a down link
+    is logged and kept, a removed interface is closed and reopened by name when it returns,
+    and the other interfaces keep capturing throughout."""
+    import errno
+    import select
+    # Only an absent interface is worth retrying. Anything else (no CAP_NET_RAW, AF_PACKET blocked by
+    # RestrictAddressFamilies or seccomp) is a permanent fault: fail loudly instead of idling as a dead sensor.
+    retryable = (errno.ENODEV, errno.ENXIO, errno.ENETDOWN, errno.EADDRNOTAVAIL)
+    socks, last_try, idx = {}, {}, {}
+    for n in ifaces:
+        try:
+            socks[n] = open_iface(n, promisc)
+            idx[n] = sysfs_ifindex(n)
+        except OSError as e:
+            if e.errno not in retryable:
+                raise
+            socks[n] = None
+            last_try[n] = time.time()
+            sys.stderr.write("linuxguard: %s unavailable (%s); will retry\n" % (n, e.strerror))
     stop = {"v": False}
+    warned, down = set(), set()
 
     def _stop(*_):
         stop["v"] = True
@@ -536,21 +654,66 @@ def live(iface, engine, out, timeout=None, promisc=True):
     signal.signal(signal.SIGINT, _stop)
     t_end = time.time() + timeout if timeout else None
     while not stop["v"] and (t_end is None or time.time() < t_end):
-        try:
-            frame = s.recv(65535)
-        except socket.timeout:
+        now = time.time()
+        for n, sk in socks.items():
+            if sk is None and now - last_try.get(n, 0) >= reopen_every:
+                last_try[n] = now
+                try:
+                    socks[n] = open_iface(n, promisc)
+                    idx[n] = sysfs_ifindex(n)
+                    sys.stderr.write("linuxguard: %s is back; capturing\n" % n)
+                except OSError as e:
+                    if e.errno not in retryable:
+                        raise
+        active = {sk: n for n, sk in socks.items() if sk is not None}
+        if not active:
+            time.sleep(0.5)
             continue
-        for f in engine.process(frame, time.time(), 1):
-            out.write(json.dumps(f) + "\n")
-            out.flush()
-    s.close()
+        ready, _, _ = select.select(list(active), [], [], 0.5)
+        for s in ready:
+            name = active[s]
+            try:
+                frame, addr = s.recvfrom(65535)
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError as e:
+                # ENETDOWN means "link down" OR "device unregistered" (the kernel then unbinds the socket
+                # for good). Tell them apart by the interface's current index.
+                cur = sysfs_ifindex(name) if name != "any" else idx.get(name)
+                gone = name != "any" and (cur is None or cur != idx.get(name))
+                if e.errno == errno.ENETDOWN and not gone:
+                    if name not in down:
+                        down.add(name)
+                        sys.stderr.write("linuxguard: %s link down; still listening\n" % name)
+                    continue
+                s.close()
+                socks[name] = None
+                last_try[name] = time.time()
+                sys.stderr.write("linuxguard: %s went away (%s); will reopen when it returns\n" % (name, e.strerror))
+                continue
+            down.discard(name)
+            lt = ARPHRD_LINKTYPE.get(addr[3])
+            if lt is None:
+                if addr[3] not in warned:
+                    warned.add(addr[3])
+                    sys.stderr.write("linuxguard: %s has unsupported link type ARPHRD %d; its frames are skipped\n"
+                                     % (addr[0], addr[3]))
+                continue
+            for f in engine.process(frame, time.time(), lt):
+                f["iface"] = addr[0]
+                out.write(json.dumps(f) + "\n")
+                out.flush()
+    for sk in socks.values():
+        if sk is not None:
+            sk.close()
 
 
 # ---------------------------------------------------------------- CLI
 def main(argv=None):
     ap = argparse.ArgumentParser(prog=MODULE, description="Ragnar Linux Guard — passive kernel network-stack CVE detector")
     src = ap.add_mutually_exclusive_group()
-    src.add_argument("--iface", help="live capture interface (AF_PACKET, receive-only)")
+    src.add_argument("--iface", help="live capture interface(s), comma-separated, or 'any' (AF_PACKET, receive-only; "
+                                     "Ethernet, USB, Wi-Fi managed or monitor mode, tun/WireGuard/PPP/modem)")
     src.add_argument("--pcap", help="replay a pcap/pcapng file")
     src.add_argument("--self-test", action="store_true")
     src.add_argument("--list-codes", action="store_true")
@@ -578,7 +741,7 @@ def main(argv=None):
                 for f in eng.process(frame, ts, lt):
                     out.write(json.dumps(f) + "\n")
         elif a.iface:
-            live(a.iface, eng, out, a.timeout, not a.no_promisc)
+            live([i for i in a.iface.split(",") if i], eng, out, a.timeout, not a.no_promisc)
         else:
             ap.error("one of --iface, --pcap, --self-test, --list-codes is required")
     finally:

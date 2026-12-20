@@ -30615,9 +30615,14 @@ def _liebert_selftest():
 # capture filter only keeps what it can act on - IPv4 TCP with IP options or a
 # fragment bit, and IPv6 whose first header is an extension header or IPv4-in-IPv6,
 # read from fixed header bytes (ip[0], ip[6:2], ip6[6]) so libpcap's IPv6
-# extension-header blind spot never applies - untagged, 802.1Q and QinQ. Never
-# transmits. The kernel version is not on the wire, so exposure findings say
-# "verify this host's kernel" and carry the fixed-in list.
+# extension-header blind spot never applies. Never transmits. The kernel version is
+# not on the wire, so exposure findings say "verify this host's kernel" and carry the
+# fixed-in list (upstream stable numbers; distro kernels backport under their own).
+# v2: the guard is not LAN-only. The engine decodes Ethernet framing (wired NICs, USB
+# NICs and the USB gadget, Wi-Fi in managed mode, bridges, veth, loopback), raw IP
+# (tun, WireGuard, Tailscale, PPP, LTE/5G modems) and 802.11 / radiotap (Wi-Fi in
+# monitor mode). tcpdump writes the interface's own link type and the filter follows
+# it: untagged + 802.1Q + QinQ on Ethernet; libpcap has no `vlan` on raw IP.
 _LINUX_GUARD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  'data', 'linux_guard.json')
 _linux_guard_lock = threading.Lock()
@@ -30643,6 +30648,73 @@ _LINUX_GUARD_CORE = '(%s or %s or (ip6 and ip6[6] = 4))' % (_LINUX_GUARD_V4,
 # then one tag, then two.
 _LINUX_GUARD_BPF = '%s or (vlan and (%s or (vlan and %s)))' % (
     _LINUX_GUARD_CORE, _LINUX_GUARD_CORE, _LINUX_GUARD_CORE)
+
+
+_LINUX_GUARD_LT_NAMES = {1: 'Ethernet', 101: 'raw IP', 105: '802.11', 127: '802.11 + radiotap',
+                         113: 'Linux cooked', 276: 'Linux cooked v2'}
+
+
+def _pcap_file_linktype(path):
+    """Link type in a classic pcap file header (what tcpdump actually wrote: gre and
+    ip6tnl interfaces come out as Linux cooked, not raw IP), or None."""
+    try:
+        with open(path, 'rb') as fh:
+            hdr = fh.read(24)
+    except OSError:
+        return None
+    if len(hdr) < 24:
+        return None
+    for order in ('<', '>'):
+        if struct.unpack(order + 'I', hdr[:4])[0] in (0xa1b2c3d4, 0xa1b23c4d):
+            return struct.unpack(order + 'I', hdr[20:24])[0] & 0x0fffffff
+    return None
+
+
+def _linux_guard_bpf(linktype):
+    """Capture filter for a pcap link type: the VLAN-aware form on Ethernet framing,
+    the core form on raw IP and 802.11 (libpcap has no `vlan` on raw IP)."""
+    return _LINUX_GUARD_BPF if linktype == 1 else _LINUX_GUARD_CORE
+
+
+def _linux_guard_linktype(arphrd):
+    """pcap link type for an interface's ARPHRD, through the engine's own map; None when
+    the engine does not decode it (e.g. IPoIB)."""
+    return _linux_guard_module().ARPHRD_LINKTYPE.get(arphrd)
+
+
+def _linux_guard_iface(interface=None):
+    """Interface + pcap link type for a Linux Guard scan, or an error dict. The link type
+    comes from the interface's ARPHRD (/sys/class/net/<if>/type) through the engine's own
+    map. With no choice: a wired link with carrier first, else the default-route one."""
+    iface = interface or _capture_iface(None)
+    if not iface:
+        return None, None, {'success': False,
+                            'error': 'Linux Guard: no interface with a link is up. Pick one.'}
+    if iface not in _list_iface_names(include_virtual=True):
+        return None, None, {'success': False, 'error': f'unknown interface: {iface}'}
+    try:
+        with open(f'/sys/class/net/{iface}/type') as fh:
+            arphrd = int(fh.read().strip())
+    except (OSError, ValueError):
+        arphrd = None
+    lt, err = _linux_guard_iface_linktype(iface, arphrd)
+    return (None, None, err) if err else (iface, lt, None)
+
+
+def _linux_guard_iface_linktype(iface, arphrd):
+    """(link type, None) for an interface's ARPHRD, or (None, error dict) when the engine
+    does not decode that link type."""
+    try:
+        lt = _linux_guard_linktype(arphrd)
+    except Exception as e:
+        return None, {'success': False, 'interface': iface,
+                      'error': 'linuxguard module: %s' % e}
+    if lt is None:
+        return None, {
+            'success': False, 'interface': iface,
+            'error': f'Linux Guard reads Ethernet, Wi-Fi (managed or monitor), USB, tunnel and '
+                     f'modem interfaces; {iface} is ARPHRD {arphrd}. Pick one of those.'}
+    return lt, None
 
 
 def _linux_guard_module():
@@ -30697,7 +30769,7 @@ def do_linux_guard(interface=None, seconds=20, quick=False):
     or carrying IPv4, and replays them through the vendored linuxguard: the TCP-options
     use-after-free CVE-2026-98432, the IPv6 conntrack offset wrap CVE-2026-139281 and
     the ip4ip6_err stack overflow CVE-2026-43037. Never transmits."""
-    iface, iface_error = _lan_guard_iface(interface, 'Linux Guard')
+    iface, linktype, iface_error = _linux_guard_iface(interface)
     if iface_error:
         return iface_error
     seconds = _clamp_int(seconds, 20, 5, 60)
@@ -30705,15 +30777,13 @@ def do_linux_guard(interface=None, seconds=20, quick=False):
         return {'success': False, 'interface': iface,
                 'error': 'tcpdump is not installed. Click Install to add it.',
                 'missing_tool': 'tcpdump'}
-    try:
-        lg = _linux_guard_module()
-    except Exception as e:
-        return {'success': False, 'interface': iface, 'error': 'linuxguard module: %s' % e}
+    lg = _linux_guard_module()
     tmpdir = tempfile.mkdtemp(prefix='linuxguard-')
     pcap = os.path.join(tmpdir, 'cap.pcap')
     try:
         res = _run(['timeout', str(seconds), 'tcpdump', '-i', iface, '-nn', '-s', '0',
-                    '-c', '20000', '-w', pcap, _LINUX_GUARD_BPF], timeout=seconds + 8)
+                    '-c', '20000', '-w', pcap, _linux_guard_bpf(linktype)],
+                   timeout=seconds + 8)
         if not os.path.exists(pcap):
             err = (res.get('err') or 'capture failed').strip()
             return {'success': False, 'interface': iface, 'error': err[:200]}
@@ -30721,10 +30791,13 @@ def do_linux_guard(interface=None, seconds=20, quick=False):
             findings, frames = _linux_guard_analyze_pcap(pcap)
         except (OSError, ValueError) as e:
             return {'success': False, 'interface': iface, 'error': str(e)[:200]}
+        linktype = _pcap_file_linktype(pcap) or linktype
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     result = _guard_finish('linux_guard', iface, seconds, findings, range(frames))
     result['fixed_in'] = dict(getattr(lg, 'FIXED', {}) or {})
+    result['fixed_in_note'] = getattr(lg, 'FIXED_NOTE', '')
+    result['link_type'] = _LINUX_GUARD_LT_NAMES.get(linktype, str(linktype))
     result['engine'] = getattr(lg, 'VERSION', '')
     if not quick:
         _guard_record_event(_LINUX_GUARD_PATH, _linux_guard_lock, result)
@@ -30871,6 +30944,58 @@ def _linux_guard_selftest():
         f5, _ = _linux_guard_analyze_pcap(p5)
         sc('linux-pcap-clock-cooldown', [f['code'] for f in f5] == ['LNX-101', 'LNX-101'],
            'reported at 0 s and 70 s, suppressed at 30 s', [f['code'] for f in f5])
+        # Wi-Fi in monitor mode: radiotap + 802.11 data. A QoS data options SYN, an
+        # ip4ip6 PTB with the FCS kept, and a protected (encrypted) frame that stays silent.
+        def l3(fr):
+            return B.l3_of(fr)[1]
+        rt = [B.radiotap(B.dot11(l3(B.eth(0x0800, B.ipv4(B.tcp(sport=40500, flags=B.SYN),
+                                                         options=B.RR, src='192.0.2.90'))),
+                                 0x0800, fc0=0x88, qos=0)),
+              B.radiotap(B.dot11(l3(B.icmp6_err(2, 0, d8, B.quoted_4in6(B.inner4(200)),
+                                                src='2001:db8:ff::90')), 0x86DD), fcs=True),
+              B.radiotap(B.dot11(l3(B.eth(0x0800, B.ipv4(B.tcp(sport=40501, flags=B.SYN),
+                                                         options=B.RR, src='192.0.2.91'))),
+                                 0x0800, fc1=0x42))]
+        p6 = os.path.join(tmpdir, 'radiotap.pcap')
+        write(p6, rt, linktype=127)
+        f6, _ = _linux_guard_analyze_pcap(p6)
+        sc('linux-radiotap-monitor-mode',
+           sorted((f['code'], f['src']) for f in f6) == [
+               ('LNX-101', '192.0.2.90'), ('LNX-301', '2001:db8:ff::90'),
+               ('LNX-302', '2001:db8:ff::90')],
+           'QoS data SYN -> LNX-101, PTB with FCS -> LNX-301/302, protected frame silent',
+           sorted((f['code'], f['src']) for f in f6))
+        lt_map = {a: _linux_guard_linktype(a) for a in (1, 772, 65534, 512, 519, 803, 801, 32)}
+        sc('linux-iface-linktype-map',
+           lt_map == {1: 1, 772: 1, 65534: 101, 512: 101, 519: 101, 803: 127, 801: 105, 32: None},
+           'Ethernet/loopback -> 1, tun/PPP/raw-ip -> 101, radiotap -> 127, 802.11 -> 105, '
+           'IPoIB refused', lt_map)
+        # Every interface on this box gets the link type of its own ARPHRD; loopback and
+        # unknown names are refused.
+        picks, pick_ok = [], True
+        for name in _list_iface_names(include_virtual=True):
+            try:
+                with open(f'/sys/class/net/{name}/type') as fh:
+                    want_lt = _linux_guard_linktype(int(fh.read().strip()))
+            except (OSError, ValueError):
+                continue
+            got = _linux_guard_iface(name)
+            pick_ok &= (got[:2] == (name, want_lt) and got[2] is None) if want_lt else \
+                (got[0] is None and 'ARPHRD' in got[2].get('error', ''))
+            picks.append((name, got[1]))
+        refused = [_linux_guard_iface(n)[2] or {} for n in ('lo', 'lg-no-such-if0')]
+        ib = _linux_guard_iface_linktype('ib0', 32)
+        tun = _linux_guard_iface_linktype('tun0', 65534)
+        sc('linux-iface-pick',
+           pick_ok and all('unknown interface' in r.get('error', '') for r in refused)
+           and ib[0] is None and 'ARPHRD 32' in (ib[1] or {}).get('error', '')
+           and tun == (101, None),
+           'each interface -> its ARPHRD link type; loopback, unknown names and IPoIB refused',
+           picks)
+        sc('linux-bpf-per-linktype',
+           'vlan' in _linux_guard_bpf(1) and all('vlan' not in _linux_guard_bpf(t)
+                                                 for t in (101, 105, 127)),
+           'VLAN-aware on Ethernet only (libpcap has no vlan on raw IP)', '')
 
         sc('linux-tables-cover-codes', set(_LINUX_GUARD_NAMES) == set(lg.REGISTRY)
            and set(_LINUX_GUARD_CVES) == set(lg.FIXED)
@@ -30883,7 +31008,7 @@ def _linux_guard_selftest():
             write(pall, benign + attack + exposure)
             fall, _ = _linux_guard_analyze_pcap(pall)
             pout = os.path.join(tmpdir, 'out.pcap')
-            r = _run(['tcpdump', '-nn', '-r', pall, '-w', pout, _LINUX_GUARD_BPF], timeout=20)
+            r = _run(['tcpdump', '-nn', '-r', pall, '-w', pout, _linux_guard_bpf(1)], timeout=20)
             try:
                 f4, n4 = _linux_guard_analyze_pcap(pout)
             except (OSError, ValueError):
@@ -30897,6 +31022,33 @@ def _linux_guard_selftest():
                == sorted((f['code'], f['src']) for f in fall),
                '%d frames admitted, every finding kept' % want,
                '%d frames %s' % (n4, (r.get('err') or '').strip()[-80:] if n4 != want else ''))
+            # The raw-IP (tun / WireGuard / modem) and radiotap filters compile and keep
+            # every finding of their own captures.
+            # A gre / ip6tnl interface: tcpdump writes Linux cooked (113) although the
+            # ARPHRD maps to raw IP. The replay follows the file, and so does the label.
+            sll = [struct.pack('!HHH8sH', 0, 778, 0, b'', 0x0800)
+                   + B.l3_of(B.eth(0x0800, B.ipv4(B.tcp(sport=40120, flags=B.SYN),
+                                                  options=B.RR, src='192.0.2.120')))[1]]
+            p7 = os.path.join(tmpdir, 'cooked.pcap')
+            write(p7, sll, linktype=113)
+            f7, _ = _linux_guard_analyze_pcap(p7)
+            for lt_, flt_, src_, f_ in ((101, 101, p3, f3), (127, 127, p6, f6),
+                                        (113, 101, p7, f7)):
+                out_ = os.path.join(tmpdir, 'out%d.pcap' % lt_)
+                r_ = _run(['tcpdump', '-nn', '-r', src_, '-w', out_, _linux_guard_bpf(flt_)],
+                          timeout=20)
+                try:
+                    g_, n_ = _linux_guard_analyze_pcap(out_)
+                except (OSError, ValueError):
+                    g_, n_ = [], 0
+                sc('linux-tcpdump-bpf-replay-%s' % _LINUX_GUARD_LT_NAMES[lt_].replace(' ', '-')
+                   .replace('+', '').replace('--', '-'),
+                   n_ > 0 and _pcap_file_linktype(out_) == lt_
+                   and sorted((f['code'], f['src']) for f in g_)
+                   == sorted((f['code'], f['src']) for f in f_) and bool(f_),
+                   'filter compiles on this link type, every finding kept, file link type read',
+                   '%d frames lt %s %s' % (n_, _pcap_file_linktype(out_),
+                                           (r_.get('err') or '').strip()[-80:]))
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

@@ -28,7 +28,8 @@ ARP-poisoning or an evil-twin. Unlike the daemons, the guards need no systemd
 unit — Cisco, Juniper, Arista and Comware feed Watchtower automatically whenever
 **Extended Monitoring** is on, and MikroTik, Aruba, APC, Liebert and Linux on every scan.
 APC Guard, Liebert Guard and Linux Guard also have opt-in continuous daemons
-(`apcguard@<iface>`, `liebert_guard@<iface>`, `linuxguard@<iface>`) that write
+(`apcguard@<iface>`, `liebert_guard@<iface>`, `linuxguard@<iface>` — one interface
+or a set, each finding tagged with its `iface`) that write
 `/var/log/ragnar/apcguard.jsonl`, `/var/log/ragnar/liebertguard.jsonl` and
 `/var/log/ragnar/linuxguard.jsonl`. Watchtower
 reads APC's native `title` and Liebert's `note` as the headline, and for Liebert's

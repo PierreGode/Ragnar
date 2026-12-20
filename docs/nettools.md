@@ -5902,7 +5902,15 @@ It judges three remote-triggerable kernel CVEs whose trigger has a fixed shape o
 kernel service that speaks a protocol another module owns stays with that module (ksmbd → SMB
 Watch, xfrm / IKE → IPsec Watch, kernel ICMPv6 / NDP → ICMP Watch and RA Guard), and local
 privilege escalations never cross the wire, so they are out of scope. Vendored as
-`python/linuxguard.py` v0.1.0-dev, stdlib only.
+`python/linuxguard.py` v0.1.0-dev (v2 drop), stdlib only.
+
+It reads any interface a Linux box has: wired and USB NICs, the USB gadget (`usb0`), bridges
+and veths decode as Ethernet with up to two VLAN tags; Wi-Fi in managed mode gives this unit's
+own traffic, already decrypted by the kernel; Wi-Fi in monitor mode gives radiotap / 802.11
+data frames (QoS, 4-address, HT control, FCS trimmed; protected, null-data and A-MSDU frames
+skipped, so monitor mode reads open networks); tun, WireGuard, Tailscale, PPP and LTE/5G
+modems decode as raw IP. The link type comes from the interface itself, so one daemon covers a
+mixed set and every daemon finding names its interface.
 
 | Code | Severity | Class | CVE | Meaning |
 |---|---|---|---|---|
@@ -5937,7 +5945,11 @@ privilege escalations never cross the wire, so they are out of scope. Vendored a
   because big-endian kernels read the other byte.
 
 The kernel version is not on the wire, so exposure findings say **verify this host's kernel**,
-and every finding lists the fixed releases:
+and every finding lists the fixed releases. These are upstream stable numbers: distro and vendor
+kernels (RHEL, Ubuntu, Raspberry Pi OS, OpenWrt, appliances) backport the fixes under their own
+version numbers, so check that vendor's advisory. RHEL 9, for example, stays on 5.14.0 and
+carries the fix in a Red Hat build. Daemon findings repeat this as `fixed_in_note`; the in-app
+scan result carries it once, and the card says it.
 
 | CVE | Fixed in |
 |---|---|
@@ -5949,45 +5961,72 @@ None of the three is on the CISA KEV catalog (2026.12.18). The attack shapes hav
 legitimate form; `LNX-101` also fires on scanners that check for the mitigation, which is why it
 is MEDIUM. A tap that drops non-first fragments silences `LNX-102`, `LNX-103` and `LNX-110`.
 
-**Capture.** The in-app scan keeps only what the engine can act on: IPv4 TCP with IP options or
-a fragment bit, and IPv6 whose first header is an extension header or IPv4-in-IPv6, untagged,
-802.1Q and QinQ. The filter reads fixed header bytes (`ip[0]`, `ip[6:2]`, `ip6[6]`), never a
-transport test, so libpcap's IPv6 extension-header blind spot cannot hide a chain. The packets
-are replayed through the engine with their capture timestamps. The opt-in daemon reads every frame
-unfiltered at full MTU.
+**Capture.** The card lists every interface. Auto picks a wired link with carrier, else the
+default-route interface (often `wlan0`). The scan reads the interface's ARPHRD from
+`/sys/class/net/<if>/type` and maps it through the engine's own table to a pcap link type
+(reported as `link_type`); an interface the engine does not decode (IPoIB, for example) is
+refused with its ARPHRD. The capture keeps only what the engine can act on: IPv4 TCP with IP
+options or a fragment bit, and IPv6 whose first header is an extension header or IPv4-in-IPv6.
+On Ethernet framing that covers untagged, 802.1Q and QinQ; raw-IP and 802.11 captures use the
+same filter without the VLAN terms, which libpcap does not support there. The filter reads fixed
+header bytes (`ip[0]`, `ip[6:2]`, `ip6[6]`), never a transport test, so libpcap's IPv6
+extension-header blind spot cannot hide a chain. The packets are replayed through the engine
+with their capture timestamps. The opt-in daemon reads every frame unfiltered at full MTU.
 
 - Endpoint: `GET /api/net/linux-guard` `{interface, seconds (5-60)}` · binary: `tcpdump`
 - CLI: `python3 network_diagnostics.py linux-guard [--iface I] [--seconds N] [--json]`
-- Self-test: `linux-guard-selftest` — the module's own 60-check tier in its own interpreter
+- Self-test: `linux-guard-selftest` — the module's own 73-check tier in its own interpreter
   (raw-byte fixtures with exact code sets, every code emitted, the 248/256, copy-40/41 and
-  endianness boundaries, cooldown, the passive-only AST check), and the in-app adapter: pcap
-  replay, finding mapping, verdicts, dual-stack, 802.1Q / QinQ, flat detail, and a real
-  `tcpdump` pass through the capture filter that must keep every finding.
+  endianness boundaries, cooldown, 802.11 / radiotap and raw-IP fixtures, the IPv6
+  payload-length bound, live fault handling, the passive-only AST check), and the in-app
+  adapter: pcap replay, finding mapping, verdicts, dual-stack, 802.1Q / QinQ, flat detail, a
+  monitor-mode radiotap capture, the ARPHRD-to-link-type map and interface pick on this box,
+  and real `tcpdump` passes through the Ethernet, raw-IP and radiotap filters that must keep
+  every finding.
 
 **Continuous mode (opt-in daemon).** `scripts/linuxguard@.service` runs the module on one
-interface and streams findings to `/var/log/ragnar/linuxguard.jsonl`, which Watchtower tails.
+interface, a comma-separated set, or `any`, and streams findings (each with its `iface`) to
+`/var/log/ragnar/linuxguard.jsonl`, which Watchtower tails. A unit name cannot hold a comma, so
+a set is written with `\x2c`; `systemd-escape --template=linuxguard@.service eth0,wlan0` prints
+it. An interface that is unplugged or torn down is reopened by name when it returns while the
+others keep capturing, so the unit is not bound to one device. Prefer explicit interfaces to
+`any`: a forwarded packet is seen on both of its interfaces there, which can double
+`LNX-104`'s count. When a watched interface goes down before it is removed, the module can
+keep listening on the old socket (always after `ip link set <if> down`; on a plain removal it
+is a race, lost in one to two removals in six on this Pi). If the journal's last line for an interface is `link down; still
+listening` and the interface is back, `systemctl restart` the instance.
 It keeps the author's hardening (`CAP_NET_RAW` only, `AF_PACKET`/`AF_UNIX` only,
 `MemoryDenyWriteExecute=yes`, `@system-service` syscall filter) and adds `IPAddressDeny=any`,
 the other guard units' Protect*/Restrict* set and memory and task caps. It runs as the shared
-`ragnar` user with the repo checkout path, instead of a dedicated system user. Verified on this
-project's Raspberry Pi 5 (ARM64) on a sealed veth: `CapEff` = `cap_net_raw` only, findings live,
-`systemd-analyze security` exposure 1.2.
+`ragnar` user with the repo checkout path, instead of a dedicated system user, and passes the
+interface set unescaped (`%I`). Options go in `/etc/ragnar/linuxguard/linuxguard.conf` for every
+instance, or `<instance>.env` for one (that file wins). Verified on this project's Raspberry Pi 5
+(ARM64) in a sealed network namespace with a veth and a tun in one instance: `CapEff` =
+`cap_net_raw` only, the shared and per-instance option files applied, Ethernet and raw-IP
+findings live with their `iface`, the tun deleted while the veth kept capturing and reopened
+by name when it came back, `systemd-analyze security` exposure 1.2.
 
 ```
 sudo cp scripts/linuxguard@.service /etc/systemd/system/
 sudo install -d /etc/ragnar/linuxguard
-echo 'LINUXGUARD_ARGS="--syn-burst 20 --cooldown 60"' | sudo tee /etc/ragnar/linuxguard/eth1.env   # optional
+echo 'LINUXGUARD_ARGS="--syn-burst 20 --cooldown 60"' | sudo tee /etc/ragnar/linuxguard/linuxguard.conf   # optional
 sudo systemctl daemon-reload && sudo systemctl enable --now linuxguard@eth1
+sudo systemctl enable --now 'linuxguard@eth0\x2cwlan0\x2ctailscale0'   # several interfaces
 ```
 
-**Validation.** The module's tiers on the Pi 5: self-test 60/60, conformance 77/77 (independent
-scapy fixtures; offsets agree with tshark's dissection), scapy cross-check 48,428/48,428 (299
-scapy Timestamp-option mis-parses adjudicated by tshark, all on the module's side), fuzz and scale
-21/21, and bite 32/32 mutations caught. The sealed network-namespace lab with a real kernel peer
-passed 6/6, with scapy sending the three probe shapes the lab script sends with hping3: a real TCP
-listener's SYN-ACK echo gives `LNX-001`, a real MPTCP listener's gives `LNX-002`, and benign TCP
-and fragmented ICMP stay silent. Ragnar's own `tcpdump` capture ran in the same lab and produced
-the same eleven codes.
+**Validation.** The module's tiers on the Pi 5: self-test 73/73, conformance 89/89 (independent
+scapy fixtures, including radiotap, bare 802.11 and raw-IP captures; offsets agree with tshark's
+dissection), scapy cross-check 51,875/51,875 (an 802.11 / radiotap random family included; 312
+scapy divergences adjudicated by tshark, all on the module's side), fuzz and scale 29/29, bite
+42/42 mutations caught, and the README verifier 42/43 with `--skip-bite` (the miss is `systemd-analyze` warning about an unrelated unit on this
+box; the bite's own result, 42/42, matches the README). The sealed network-namespace lab with a
+real kernel peer passed 10/10 (in 4 of 6 runs; the other 2 failed only the reopen check, the
+down-before-removal case above), with scapy sending the probe shapes the lab script sends with
+hping3: a real TCP listener's SYN-ACK echo gives `LNX-001`, a real MPTCP listener's gives
+`LNX-002`, benign TCP and fragmented ICMP stay silent, a raw-IP `tun0` decodes live alongside
+the veth in one sensor, and `tun0` is deleted and reopened by name while the veth keeps
+capturing; the lab caught 5/5 lab mutations. Ragnar's own `tcpdump` capture ran in the same lab:
+the eleven codes on the veth (Ethernet) and the seven attack codes on `tun0` (raw IP).
 
 > **Watchtower feed.** All nine in-app vendor guards append their findings as JSON-lines to
 > `/var/log/ragnar/<guard>.jsonl` (time-window deduplicated) on every scan, so
