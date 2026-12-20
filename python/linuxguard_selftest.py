@@ -114,6 +114,40 @@ def v6(headers, final_nh, payload, src=A6, dst=B6, vlans=()):
 UDP = struct.pack("!HHHH", 1, 53, 24, 0) + b"A" * 16
 
 
+# ---------------------------------------------------------------- 802.11 / radiotap / raw IP builders
+LLC = b"\xaa\xaa\x03\x00\x00\x00"
+
+
+def dot11(l3, et, fc0=0x08, fc1=0x02, qos=None, four_addr=False):
+    """802.11 data frame carrying an L3 packet via LLC/SNAP."""
+    if four_addr:
+        fc1 |= 0x03
+    hdr = bytes([fc0, fc1]) + b"\x00\x00" + b"\x02\x00\x00\x00\x00\x02" + b"\x02\x00\x00\x00\x00\x01" \
+        + b"\x02\x00\x00\x00\x00\x03" + b"\x10\x00"
+    if four_addr:
+        hdr += b"\x02\x00\x00\x00\x00\x04"
+    if qos is not None:
+        hdr += bytes([qos, 0])
+        if fc1 & 0x80:
+            hdr += b"\x00\x00\x00\x00"
+    return hdr + LLC + struct.pack("!H", et) + l3
+
+
+def radiotap(frame, fcs=False):
+    """Radiotap with TSFT + Flags present (exercises the 8-byte TSFT alignment)."""
+    rt = b"\x00\x00" + struct.pack("<H", 17) + struct.pack("<I", 0x3) + b"\x00" * 8 + bytes([0x10 if fcs else 0])
+    return rt + frame + (b"\xde\xad\xbe\xef" if fcs else b"")
+
+
+def l3_of(frame):
+    """L3 bytes of an Ethernet fixture frame (padding cut by the L3 length field)."""
+    et = struct.unpack_from("!H", frame, 12)[0]
+    p = frame[14:]
+    if et == 0x0800:
+        return et, p[:struct.unpack_from("!H", p, 2)[0]]
+    return et, p[:40 + struct.unpack_from("!H", p, 4)[0]]
+
+
 def inner4(byte41=200, byte_at=None):
     p = bytearray(ipv4(b"\x00" * 60, proto=17, src="192.0.2.1", dst="198.51.100.1"))
     p[41] = byte41
@@ -202,6 +236,28 @@ def cases():
     C.append(("43037 big-endian view only: lastopt=256, BE copy 80",
               [BE_FRAME], {"LNX-301", "LNX-302"}))
     C.append(("43037 IPv4-in-IPv6 data traffic -> exposure", [v6([], lg.NH_IPIP, inner4(0))], {"LNX-003"}))
+    # ---- link types: 802.11 (105), radiotap (127), raw IP (101)
+    synrr = eth(0x0800, ipv4(tcp(flags=SYN), options=RR))
+    f201 = v6([(lg.NH_DEST, 256), (lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, UDP)
+    f302 = icmp6_err(2, 0, [(lg.NH_DEST, 8)], quoted_4in6(inner4(200)))
+    C.append(("linktype 105: 802.11 data, SYN+RR", [dot11(l3_of(synrr)[1], 0x0800)], {"LNX-101"}, 105))
+    C.append(("linktype 127: radiotap QoS data FromDS, SYN+RR", [radiotap(dot11(l3_of(synrr)[1], 0x0800, fc0=0x88, qos=0))], {"LNX-101"}, 127))
+    C.append(("linktype 127: radiotap 4-address QoS+HTC, 139281 shape",
+              [radiotap(dot11(l3_of(f201)[1], 0x86DD, fc0=0x88, fc1=0x80, qos=0, four_addr=True))], {"LNX-201"}, 127))
+    C.append(("linktype 127: radiotap with FCS, 43037 shape", [radiotap(dot11(l3_of(f302)[1], 0x86DD), fcs=True)], {"LNX-301", "LNX-302"}, 127))
+    C.append(("linktype 127: protected (encrypted) frame is undecodable -> silent",
+              [radiotap(dot11(l3_of(synrr)[1], 0x0800, fc1=0x42))], set(), 127))
+    C.append(("linktype 127: null-data subtype -> silent", [radiotap(dot11(l3_of(synrr)[1], 0x0800, fc0=0x48))], set(), 127))
+    C.append(("linktype 127: A-MSDU -> silent", [radiotap(dot11(l3_of(synrr)[1], 0x0800, fc0=0x88, qos=0x80))], set(), 127))
+    C.append(("linktype 101: raw IP (tun/WireGuard/modem), Horn sequence",
+              [l3_of(synrr)[1]] + [l3_of(f)[1] for f in frags4(tcp(flags=SYN), 16, options=RR)],
+              {"LNX-101", "LNX-102", "LNX-103", "LNX-110"}, 101))
+    C.append(("linktype 101: raw IP, 139281 + 43037", [l3_of(f201)[1], l3_of(f302)[1]], {"LNX-201", "LNX-301", "LNX-302"}, 101))
+    # IPv6 bounded by payload length: trailing bytes beyond the packet must not be read as the copy length
+    short_inner = bytes(ipv4(b"\x00" * 20, proto=17, src="192.0.2.1", dst="198.51.100.1"))   # 40 bytes; index 41 is past the end
+    tail = icmp6_err(2, 0, [(lg.NH_DEST, 8)], quoted_4in6(short_inner))
+    C.append(("IPv6 bounded by payload length: copy index past the packet, not into trailing bytes",
+              [tail[:len(tail)] + b"\xc8" * 8], {"LNX-301"}))
     C.append(("43037 IPv4-in-IPv6 behind encap-limit DestOpts -> exposure", [v6([(lg.NH_DEST, 8)], lg.NH_IPIP, inner4(0))], {"LNX-003"}))
     return C
 
@@ -224,11 +280,12 @@ def passive_guard():
 def run(verbose=True):
     ok = fail = 0
     emitted = set()
-    for name, frames, want in cases():
+    for name, frames, want, *lt in cases():
+        lt = lt[0] if lt else 1
         eng = lg.Engine()
         got = set()
         for i, fr in enumerate(frames):
-            for f in eng.process(fr, 1000.0 + i * 0.01, 1):
+            for f in eng.process(fr, 1000.0 + i * 0.01, lt):
                 got.add(f["code"])
                 for k in ("code", "severity", "class", "cve", "title", "src", "dst", "evidence", "fixed_in"):
                     assert k in f, (name, k)
@@ -259,6 +316,50 @@ def run(verbose=True):
     else:
         fail += 1
         print("FAIL endianness view", f302 and f302[0]["evidence"])
+    # radiotap FCS is trimmed only when the Flags field says so
+    body = b"\x08\x02" + b"\x00" * 30
+    if lg.strip_radiotap(radiotap(body, fcs=True)) == body and lg.strip_radiotap(radiotap(body)) == body:
+        ok += 1
+    else:
+        fail += 1
+        print("FAIL radiotap FCS trimming")
+    # unsupported link types in live capture are reported, never silently decoded as Ethernet
+    if lg.ARPHRD_LINKTYPE.get(1) == 1 and lg.ARPHRD_LINKTYPE.get(0xFFFE) == 101 and lg.ARPHRD_LINKTYPE.get(803) == 127 \
+            and 32 not in lg.ARPHRD_LINKTYPE:
+        ok += 1
+    else:
+        fail += 1
+        print("FAIL ARPHRD map")
+    # live(): a permanent socket fault must raise, an absent interface must be retried (not raised)
+    import errno as _errno
+    orig = lg.open_iface
+    try:
+        def boom(name, promisc):
+            raise OSError(_errno.EAFNOSUPPORT, "Address family not supported")
+        lg.open_iface = boom
+        try:
+            lg.live(["x0"], lg.Engine(), open(os.devnull, "w"), timeout=0.2)
+            raised = False
+        except OSError:
+            raised = True
+        def absent(name, promisc):
+            raise OSError(_errno.ENODEV, "No such device")
+        lg.open_iface = absent
+        try:
+            lg.live(["x0"], lg.Engine(), open(os.devnull, "w"), timeout=0.2)
+            retried = True
+        except OSError:
+            retried = False
+    finally:
+        lg.open_iface = orig
+        import signal as _sig
+        _sig.signal(_sig.SIGTERM, _sig.SIG_DFL)
+        _sig.signal(_sig.SIGINT, _sig.default_int_handler)
+    if raised and retried:
+        ok += 1
+    else:
+        fail += 1
+        print("FAIL live fault handling: permanent raised=%s absent retried=%s" % (raised, retried))
     bad = passive_guard()
     if bad:
         fail += 1

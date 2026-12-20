@@ -9552,8 +9552,10 @@ const _GUARD_KLASS_STYLE = {
 function _guardFillIfaces(selId) {
     const sel = document.getElementById(selId);
     if (!sel || sel.dataset.filled === '1') return Promise.resolve();
+    // LAN-only guards hide Wi-Fi; a select marked data-all-ifaces (Linux Guard) lists every type.
+    const allIfaces = sel.dataset.allIfaces === '1';
     return fetchAPI('/api/net/interfaces').then(x => {
-        (x.interfaces || []).filter(i => i.type !== 'wifi').forEach(i => {
+        (x.interfaces || []).filter(i => allIfaces || i.type !== 'wifi').forEach(i => {
             const o = document.createElement('option');
             o.value = i.name;
             const tag = i.type === 'wifi' ? ' (WiFi)' : i.type === 'ethernet' ? ' (LAN)' : (i.type ? ' (' + i.type + ')' : '');
@@ -9573,7 +9575,8 @@ function _renderGuardResult(d) {
     const [cls, label] = _GUARD_VERDICT_STYLE[d.verdict] || _GUARD_VERDICT_STYLE.unknown;
     const cc = d.class_counts || {};
     let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
-    html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')} · ${d.packet_count} pkts · ${d.finding_count} finding(s)`;
+    const lt = d.link_type ? ` (${escapeHtml(d.link_type)})` : '';
+    html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')}${lt} · ${d.packet_count} pkts · ${d.finding_count} finding(s)`;
     const bits = [];
     if (cc.POSTURE) bits.push(cc.POSTURE + ' posture');
     if (cc.EXPOSURE) bits.push(cc.EXPOSURE + ' exposure');

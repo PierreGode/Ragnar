@@ -483,7 +483,8 @@ enrollment pages (no CVE).
   SYN-ACK echoes the options flagged as reachable), the IPv6 conntrack offset wrap
   (CVE-2026-139281, a pre-Fragment header past byte 255) and the `ip4ip6_err` stack overflow
   (CVE-2026-43037, an ICMPv6 error into an ip4ip6 tunnel whose options-echo copy passes 40
-  bytes).
+  bytes). It reads wired, USB, Wi-Fi (managed or monitor mode), tunnel and modem interfaces,
+  and its daemon watches a mixed set in one sensor.
 - **Cisco Guard**, **Aruba Guard**, **Juniper Guard**, **Comware Guard** and the standalone
   **Dell Guard** (SmartFabric OS10 SSRF egress, CVE-2025-22474) are described in
   [nettools.md › Vendor CVE Guards](nettools.md#vendor-cve-guards); every CVE they track is
