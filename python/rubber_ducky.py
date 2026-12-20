@@ -12,6 +12,8 @@ import io
 import os
 import re
 import json
+import subprocess
+import threading
 import time
 import random
 import tempfile
@@ -2124,6 +2126,512 @@ def install_hak5_payload(rel: str) -> Dict:
     except Exception as e:
         logger.error(f"Error installing Hak5 payload {rel}: {e}")
         return {'success': False, 'error': str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Additional DuckyScript payload libraries (multi-source payload library).
+#
+# Hak5's repo is huge and requires a manual clone, so it stays the primary
+# source; these smaller community collections are discovered the same way
+# (env override, sibling of the Ragnar checkout, home, /home/pi, /home/ragnar)
+# and can be cloned/updated on demand from the dashboard.
+#
+# Layouts:
+#   flat          — <source>/**/*.txt                 (UndedInside/DuckyScriptPayloads)
+#   payload_dirs  — <source>/payloads/<Name>/payload.txt
+#                   or <source>/<OS>/<Cat>/<Name>/payload.txt
+#                                                     (dsymbol/ducky-payloads,
+#                                                      aleff-github/my-flipper-shits)
+# ---------------------------------------------------------------------------
+PAYLOAD_SOURCE_SPECS = (
+    {
+        'id': 'hak5',
+        'name': 'Hak5 USB Rubber Ducky',
+        'short': 'Hak5',
+        'repo_url': 'https://github.com/hak5/usbrubberducky-payloads.git',
+        'env': 'HAK5_DUCKY_DIR',
+        'clone_dir': 'usbrubberducky-payloads',
+        'layout': 'hak5',
+        'prefix': HAK5_INSTALL_PREFIX,
+        'auto_clone': False,
+    },
+    {
+        'id': 'duckyscript',
+        'name': 'DuckyScriptPayloads (UndedInside)',
+        'short': 'DuckyScriptPayloads',
+        'repo_url': 'https://github.com/UndedInside/DuckyScriptPayloads.git',
+        'env': 'DUCKYSCRIPT_PAYLOADS_DIR',
+        'clone_dir': 'DuckyScriptPayloads',
+        'layout': 'flat',
+        'prefix': 'duckyscript_',
+        'auto_clone': True,
+    },
+    {
+        'id': 'dsymbol',
+        'name': 'ducky-payloads (dsymbol)',
+        'short': 'dsymbol',
+        'repo_url': 'https://github.com/dsymbol/ducky-payloads.git',
+        'env': 'DSYMBOL_DUCKY_DIR',
+        'clone_dir': 'ducky-payloads',
+        'layout': 'payload_dirs',
+        'prefix': 'dsymbol_',
+        'auto_clone': True,
+    },
+    {
+        'id': 'flipper',
+        'name': 'Flipper BadUSB payloads (my-flipper-shits)',
+        'short': 'Flipper',
+        'repo_url': 'https://github.com/aleff-github/my-flipper-shits.git',
+        'env': 'FLIPPER_PAYLOADS_DIR',
+        'clone_dir': 'my-flipper-shits',
+        'layout': 'payload_dirs',
+        'prefix': 'flipper_',
+        'auto_clone': False,
+    },
+)
+
+_payload_sync_lock = threading.Lock()
+_payload_sync_last = {}  # source id -> (monotonic ts, status dict)
+PAYLOAD_SYNC_MIN_INTERVAL = 30
+
+
+def _payload_source_spec(source_id) -> Optional[Dict]:
+    sid = str(source_id or '').strip().lower()
+    for spec in PAYLOAD_SOURCE_SPECS:
+        if spec['id'] == sid:
+            return spec
+    return None
+
+
+def _payload_source_bases() -> List[Path]:
+    """Parent directories searched for <base>/<clone_dir> checkouts."""
+    ragnar_root = Path(__file__).resolve().parent.parent
+    bases = []
+    root_env = os.environ.get('RAGNAR_PAYLOAD_SOURCES_DIR')
+    if root_env:
+        bases.append(Path(root_env).expanduser())
+    bases += [
+        ragnar_root.parent,      # sibling of the Ragnar checkout
+        Path.home(),
+        Path('/home/ragnar'),
+        Path('/home/pi'),
+    ]
+    return bases
+
+
+def _payload_source_candidate_dirs(spec) -> List[Path]:
+    candidates = []
+    env = os.environ.get(spec['env'])
+    if env:
+        candidates.append(Path(env).expanduser())
+    for base in _payload_source_bases():
+        candidates.append(base / spec['clone_dir'])
+    return candidates
+
+
+def _payload_source_repo_dir(spec) -> Optional[Path]:
+    """Return the existing checkout root for ``spec``, or None."""
+    if spec['layout'] == 'hak5':
+        for c in _hak5_candidate_dirs():
+            try:
+                if (c / HAK5_LIBRARY_SUBDIR).is_dir():
+                    return c.resolve()
+            except Exception:
+                continue
+        return None
+    layout = spec['layout']
+    for c in _payload_source_candidate_dirs(spec):
+        try:
+            if not c.is_dir():
+                continue
+            if layout == 'flat':
+                for p in c.rglob('*.txt'):
+                    if p.is_file() and not p.name.lower().startswith('readme'):
+                        return c.resolve()
+            else:
+                if (c / 'payloads').is_dir():
+                    return c.resolve()
+                if next(c.rglob('payload.txt'), None) is not None:
+                    return c.resolve()
+        except Exception:
+            continue
+    return None
+
+
+def _payload_scan_root(spec, repo: Path) -> Optional[Path]:
+    if spec['layout'] == 'hak5':
+        sub = repo / HAK5_LIBRARY_SUBDIR
+        return sub.resolve() if sub.is_dir() else None
+    if spec['layout'] == 'payload_dirs':
+        sub = repo / 'payloads'
+        if sub.is_dir() and next(sub.rglob('payload.txt'), None) is not None:
+            return sub.resolve()
+        return repo.resolve()
+    return repo.resolve()
+
+
+def payload_source_dir(source_id) -> Optional[Path]:
+    """Locate the scan root of a cloned payload source, or None."""
+    spec = _payload_source_spec(source_id)
+    if not spec:
+        return None
+    if spec['layout'] == 'hak5':
+        return hak5_library_dir()
+    repo = _payload_source_repo_dir(spec)
+    return _payload_scan_root(spec, repo) if repo else None
+
+
+def _payload_install_name(prefix: str, parts, rel_key: str = '') -> str:
+    """Build a collision-free ``<prefix><label>.ducky`` file name.
+
+    Long path labels are truncated with a short hash of the install key so two
+    deeply nested payloads that share a prefix cannot overwrite each other.
+    """
+    joined = '_'.join(str(p) for p in parts if str(p))
+    cleaned = re.sub(r'[^A-Za-z0-9._-]+', '_', joined).strip('._-') or 'payload'
+    if len(cleaned) > 160:
+        digest = hashlib.sha1((rel_key or joined).encode('utf-8')).hexdigest()[:8]
+        cleaned = cleaned[:151] + '_' + digest
+    return _safe_script_name(f"{prefix}{cleaned}.ducky") or ''
+
+
+def _payload_description(path: Path) -> str:
+    description = _first_comment(path)
+    if description.lower().startswith('title:'):
+        description = description[6:].strip()
+    return description
+
+
+def _payload_extra_files(parent: Path) -> List[str]:
+    try:
+        return [p.name for p in parent.iterdir()
+                if p.is_file()
+                and p.name != 'payload.txt'
+                and p.name.lower() not in ('readme.md', 'readme.txt')]
+    except OSError:
+        return []
+
+
+def _payload_source_entry(spec) -> Dict:
+    """List one payload source (also handles the legacy Hak5 layout)."""
+    sid = spec['id']
+    base = {
+        'id': sid,
+        'name': spec['name'],
+        'short': spec['short'],
+        'repo_url': spec['repo_url'],
+        'prefix': spec['prefix'],
+    }
+    if spec['layout'] == 'hak5':
+        raw = list_hak5_payloads()
+        payloads = []
+        for p in raw.get('payloads', []):
+            item = dict(p)
+            item.update({'source': sid, 'source_name': spec['name'],
+                         'source_short': spec['short']})
+            payloads.append(item)
+        base.update({
+            'available': bool(raw.get('available')),
+            'root': raw.get('repo'),
+            'payloads': payloads,
+            'count': len(payloads),
+            'compatible': sum(1 for p in payloads if p.get('compat') == 'ok'),
+        })
+        return base
+
+    root = payload_source_dir(sid)
+    if not root:
+        base.update({'available': False, 'root': None, 'payloads': [],
+                     'count': 0, 'compatible': 0})
+        return base
+
+    payloads = []
+    layout = spec['layout']
+    try:
+        if layout == 'flat':
+            entries = sorted(root.rglob('*.txt'))
+        else:
+            entries = sorted(root.rglob('payload.txt'))
+    except OSError as e:
+        logger.error(f"Error walking payload source {sid} at {root}: {e}")
+        entries = []
+
+    for src in entries:
+        try:
+            rel_path = src.relative_to(root)
+            if any(part.startswith('.') for part in rel_path.parts):
+                continue
+            if layout == 'flat':
+                if src.name.lower().startswith('readme'):
+                    continue
+                rel_key = rel_path.as_posix()
+                stem_parts = rel_path.with_suffix('').parts
+                if len(stem_parts) >= 2:
+                    category = stem_parts[0]
+                    name_parts = stem_parts[1:]
+                else:
+                    category = 'general'
+                    name_parts = stem_parts
+                label = '/'.join(name_parts)
+                name = name_parts[-1] if name_parts else src.stem
+                extra_files = []
+            else:
+                rel_dir = src.parent.relative_to(root)
+                parts = rel_dir.parts
+                if not parts:
+                    continue
+                rel_key = rel_dir.as_posix()
+                if len(parts) >= 2:
+                    category = parts[0]
+                    name_parts = parts[1:]
+                else:
+                    category = 'general'
+                    name_parts = parts
+                label = '/'.join(name_parts)
+                name = name_parts[-1]
+                extra_files = _payload_extra_files(src.parent)
+            info = _hak5_compat(src)
+            payloads.append({
+                'category': category,
+                'name': name,
+                'label': label,
+                'rel': rel_key,
+                'description': _payload_description(src),
+                'size': src.stat().st_size,
+                'extra_files': extra_files,
+                'install_name': _payload_install_name(
+                    spec['prefix'], name_parts, f"{sid}:{rel_key}"),
+                'source': sid,
+                'source_name': spec['name'],
+                'source_short': spec['short'],
+                **info,
+            })
+        except Exception as e:
+            logger.error(f"Error reading payload {src} from {sid}: {e}")
+
+    base.update({
+        'available': True,
+        'root': str(root),
+        'payloads': payloads,
+        'count': len(payloads),
+        'compatible': sum(1 for p in payloads if p.get('compat') == 'ok'),
+    })
+    return base
+
+
+def list_payload_source(source_id) -> Dict:
+    spec = _payload_source_spec(source_id)
+    if not spec:
+        return {'id': str(source_id or ''), 'available': False, 'root': None,
+                'payloads': [], 'count': 0, 'compatible': 0,
+                'error': f'Unknown payload source: {source_id}'}
+    return _payload_source_entry(spec)
+
+
+def list_payload_sources() -> Dict:
+    """Aggregate every registered payload library for the dashboard."""
+    sources = []
+    for spec in PAYLOAD_SOURCE_SPECS:
+        try:
+            sources.append(_payload_source_entry(spec))
+        except Exception as e:
+            logger.error(f"Error listing payload source {spec['id']}: {e}")
+            sources.append({
+                'id': spec['id'], 'name': spec['name'], 'short': spec['short'],
+                'repo_url': spec['repo_url'], 'prefix': spec['prefix'],
+                'available': False, 'root': None, 'payloads': [],
+                'count': 0, 'compatible': 0, 'error': str(e),
+            })
+    payloads = [p for s in sources for p in s.get('payloads', [])]
+    return {
+        'sources': sources,
+        'payloads': payloads,
+        'count': len(payloads),
+        'compatible': sum(1 for p in payloads if p.get('compat') == 'ok'),
+        'available_sources': sum(1 for s in sources if s.get('available')),
+    }
+
+
+def install_payload_from_source(source_id, rel) -> Dict:
+    """Copy one payload from a registered source into files/rubber-ducky/."""
+    spec = _payload_source_spec(source_id)
+    if not spec:
+        return {'success': False, 'error': f'Unknown payload source: {source_id}'}
+    if spec['layout'] == 'hak5':
+        result = install_hak5_payload(rel)
+        result['source'] = 'hak5'
+        return result
+
+    if not isinstance(rel, str) or not rel.strip():
+        return {'success': False, 'error': 'Invalid payload path'}
+    root = payload_source_dir(spec['id'])
+    if not root:
+        return {'success': False, 'error': f"{spec['name']} library not found"}
+    try:
+        root = root.resolve()
+        rel_clean = Path(rel)
+        if rel_clean.is_absolute() or '..' in rel_clean.parts:
+            return {'success': False, 'error': 'Invalid payload path'}
+        if spec['layout'] == 'flat':
+            src = (root / rel_clean).resolve()
+            try:
+                rel_inside = src.relative_to(root)
+            except ValueError:
+                return {'success': False, 'error': 'Invalid payload path'}
+            if not src.is_file() or src.suffix.lower() != '.txt' or src.name.lower().startswith('readme'):
+                return {'success': False, 'error': f"{spec['name']} payload not found: {rel}"}
+            stem_parts = rel_inside.with_suffix('').parts
+            name_parts = stem_parts[1:] if len(stem_parts) >= 2 else stem_parts
+            rel_key = rel_inside.as_posix()
+        else:
+            src = (root / rel_clean / 'payload.txt').resolve()
+            try:
+                rel_dir = src.parent.relative_to(root)
+            except ValueError:
+                return {'success': False, 'error': 'Invalid payload path'}
+            if not src.is_file():
+                return {'success': False, 'error': f"{spec['name']} payload not found: {rel}"}
+            parts = rel_dir.parts
+            if not parts:
+                return {'success': False, 'error': 'Invalid payload path'}
+            name_parts = parts[1:] if len(parts) >= 2 else parts
+            rel_key = rel_dir.as_posix()
+    except (OSError, ValueError):
+        return {'success': False, 'error': 'Invalid payload path'}
+
+    dst_name = _payload_install_name(spec['prefix'], name_parts, f"{spec['id']}:{rel_key}")
+    if not dst_name:
+        return {'success': False, 'error': 'Invalid payload name'}
+    try:
+        body = src.read_text(encoding='utf-8', errors='replace')
+        header = (f"REM Installed from the {spec['name']} payload library: "
+                  f"{rel_key}\n")
+        DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+        (DEFAULT_SCRIPTS_DIR / dst_name).write_text(header + body, encoding='utf-8')
+        return {'success': True, 'name': dst_name,
+                'compat': _hak5_compat(src)['compat'],
+                'source': spec['id']}
+    except Exception as e:
+        logger.error(f"Error installing payload {rel} from {spec['id']}: {e}")
+        return {'success': False, 'error': str(e)}
+
+
+def _run_git(args, cwd, timeout):
+    """Run git non-interactively (safe.directory=* survives user mismatch)."""
+    return subprocess.run(
+        ['git', '-c', 'safe.directory=*'] + list(args),
+        cwd=str(cwd), timeout=timeout, capture_output=True, text=True,
+        env=dict(os.environ, GIT_TERMINAL_PROMPT='0'),
+    )
+
+
+def _payload_clone_target(spec) -> Path:
+    env = os.environ.get(spec['env'])
+    if env:
+        return Path(env).expanduser()
+    if spec['layout'] == 'hak5':
+        return Path(__file__).resolve().parent.parent.parent / spec['clone_dir']
+    return Path(__file__).resolve().parent.parent.parent / spec['clone_dir']
+
+
+def _sync_one_payload_source(spec, timeout=45):
+    repo = _payload_source_repo_dir(spec)
+    if repo:
+        if not (repo / '.git').exists():
+            return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                    'action': 'skip',
+                    'error': 'folder exists but is not a git checkout'}
+        try:
+            r = _run_git(['pull', '--ff-only'], repo, timeout)
+            if r.returncode != 0:
+                return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                        'action': 'pull',
+                        'error': (r.stderr or r.stdout).strip()[:300]}
+            out = r.stdout or ''
+            return {'source': spec['id'], 'ok': True, 'dir': str(repo),
+                    'action': 'pull', 'changed': 'up to date' not in out.lower()}
+        except subprocess.TimeoutExpired:
+            return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                    'action': 'pull', 'error': f'git timed out after {timeout}s'}
+        except FileNotFoundError:
+            return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                    'action': 'pull', 'error': 'git not installed'}
+        except Exception as e:
+            return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                    'action': 'pull', 'error': str(e)}
+
+    target = _payload_clone_target(spec)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        return {'source': spec['id'], 'ok': False, 'dir': str(target),
+                'action': 'clone', 'error': str(e)}
+    try:
+        # Shallow clone keeps initial sync small; a later pull still updates.
+        r = _run_git(['clone', '--depth', '1', spec['repo_url'], str(target)],
+                     target.parent, timeout)
+        if r.returncode != 0:
+            return {'source': spec['id'], 'ok': False, 'dir': str(target),
+                    'action': 'clone',
+                    'error': (r.stderr or r.stdout).strip()[:300]}
+        return {'source': spec['id'], 'ok': True, 'dir': str(target),
+                'action': 'clone', 'changed': True}
+    except subprocess.TimeoutExpired:
+        return {'source': spec['id'], 'ok': False, 'dir': str(target),
+                'action': 'clone', 'error': f'git timed out after {timeout}s'}
+    except FileNotFoundError:
+        return {'source': spec['id'], 'ok': False, 'dir': str(target),
+                'action': 'clone', 'error': 'git not installed'}
+    except Exception as e:
+        return {'source': spec['id'], 'ok': False, 'dir': str(target),
+                'action': 'clone', 'error': str(e)}
+
+
+def sync_payload_sources(source=None, timeout=45, auto=False) -> Dict:
+    """Clone missing / ``git pull`` existing payload libraries (best-effort).
+
+    ``source`` limits the sync to one registry id. ``auto=True`` only touches
+    small auto-clone libraries and checkouts that already exist, and is
+    throttled so opening the dashboard repeatedly does not spawn git each time.
+    """
+    timeout = max(5, min(int(timeout or 45), 120))
+    results = []
+    if source:
+        spec = _payload_source_spec(source)
+        if not spec:
+            return {'ok': False, 'results': [],
+                    'error': f'Unknown payload source: {source}'}
+        specs = [spec]
+    else:
+        specs = list(PAYLOAD_SOURCE_SPECS)
+
+    with _payload_sync_lock:
+        now = time.monotonic()
+        for spec in specs:
+            if auto and not spec.get('auto_clone'):
+                try:
+                    if _payload_source_repo_dir(spec) is None:
+                        continue
+                except Exception:
+                    continue
+            if auto:
+                cached = _payload_sync_last.get(spec['id'])
+                if cached and (now - cached[0]) < PAYLOAD_SYNC_MIN_INTERVAL:
+                    results.append(dict(cached[1], throttled=True))
+                    continue
+            try:
+                status = _sync_one_payload_source(spec, timeout=timeout)
+            except Exception as e:  # defensive: sync must never raise
+                status = {'source': spec['id'], 'ok': False,
+                          'action': 'error', 'error': str(e)}
+            _payload_sync_last[spec['id']] = (now, status)
+            results.append(status)
+    return {
+        'ok': bool(results) and all(r.get('ok') for r in results),
+        'results': results,
+        'count': len(results),
+        'ok_count': sum(1 for r in results if r.get('ok')),
+    }
 
 
 def save_script(name: str, content: str) -> Dict:

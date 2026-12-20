@@ -436,8 +436,34 @@ class DatabaseManager:
                 cursor.execute("ALTER TABLE zap_target_credentials ADD COLUMN cookie_value_encrypted TEXT")
                 logger.info("Migrated zap_target_credentials table with new auth columns")
 
+            # ================================================================
+            # Credential Attempt Progress Table (parallel/resumable connectors)
+            # ================================================================
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS credential_progress (
+                    protocol TEXT NOT NULL,
+                    ip TEXT NOT NULL,
+                    wordlist_hash TEXT NOT NULL,
+                    total_attempts INTEGER DEFAULT 0,
+                    next_index INTEGER DEFAULT 0,
+                    attempts_done INTEGER DEFAULT 0,
+                    successes INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'pending',
+                    paused_until REAL DEFAULT 0,
+                    last_error TEXT,
+                    meta_json TEXT DEFAULT '{}',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    completed_at TIMESTAMP,
+                    PRIMARY KEY (protocol, ip, wordlist_hash)
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_credential_progress_host
+                ON credential_progress(protocol, ip)
+            """)
+
             conn.commit()
-            logger.info("Database schema initialized successfully (includes WiFi, Scan, and ZAP Credentials tables)")
+            logger.info("Database schema initialized successfully (includes WiFi, Scan, ZAP Credentials, and Credential Progress tables)")
         
         # Perform CSV migration if needed (non-fatal if it fails)
         try:
@@ -2800,6 +2826,129 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"Failed to check ZAP credentials for {target_host}: {e}")
             return {'exists': False, 'error': str(e)}
+
+    # =========================================================================
+    # Credential Attempt Progress (parallel + resumable connectors)
+    # =========================================================================
+
+    def get_credential_progress(self, protocol: str, ip: str, wordlist_hash: str) -> Optional[Dict]:
+        """Return persisted progress for one (protocol, ip, wordlist) or None."""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT protocol, ip, wordlist_hash, total_attempts, next_index,
+                           attempts_done, successes, status, paused_until, last_error,
+                           meta_json, updated_at, completed_at
+                    FROM credential_progress
+                    WHERE protocol = ? AND ip = ? AND wordlist_hash = ?
+                """, (protocol, ip, wordlist_hash))
+                row = cursor.fetchone()
+                return dict(row) if row else None
+        except Exception as e:
+            logger.error(f"Failed to get credential progress ({protocol}/{ip}): {e}")
+            return None
+
+    def save_credential_progress(self, protocol: str, ip: str, wordlist_hash: str,
+                                 total_attempts: int = 0, next_index: int = 0,
+                                 attempts_done: Optional[int] = None,
+                                 successes: int = 0, status: str = 'pending',
+                                 paused_until: float = 0.0,
+                                 last_error: Optional[str] = None,
+                                 meta_json: str = '{}',
+                                 completed_at: Optional[str] = None) -> bool:
+        """Insert or update persisted progress for one credential run."""
+        try:
+            if attempts_done is None:
+                attempts_done = next_index
+            now = datetime.now().isoformat()
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    INSERT INTO credential_progress (
+                        protocol, ip, wordlist_hash, total_attempts, next_index,
+                        attempts_done, successes, status, paused_until, last_error,
+                        meta_json, updated_at, completed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(protocol, ip, wordlist_hash) DO UPDATE SET
+                        total_attempts = excluded.total_attempts,
+                        next_index = excluded.next_index,
+                        attempts_done = excluded.attempts_done,
+                        successes = excluded.successes,
+                        status = excluded.status,
+                        paused_until = excluded.paused_until,
+                        last_error = excluded.last_error,
+                        meta_json = excluded.meta_json,
+                        updated_at = excluded.updated_at,
+                        completed_at = excluded.completed_at
+                """, (
+                    protocol, ip, wordlist_hash, int(total_attempts), int(next_index),
+                    int(attempts_done), int(successes), status, float(paused_until or 0.0),
+                    last_error, meta_json or '{}', now, completed_at,
+                ))
+            return True
+        except Exception as e:
+            logger.error(f"Failed to save credential progress ({protocol}/{ip}): {e}")
+            return False
+
+    def get_all_credential_progress(self, protocol: Optional[str] = None,
+                                    ip: Optional[str] = None,
+                                    status: Optional[str] = None,
+                                    limit: int = 500) -> List[Dict]:
+        """List persisted credential progress rows, newest first."""
+        try:
+            clauses = []
+            params = []
+            if protocol:
+                clauses.append("protocol = ?")
+                params.append(protocol)
+            if ip:
+                clauses.append("ip = ?")
+                params.append(ip)
+            if status:
+                clauses.append("status = ?")
+                params.append(status)
+            where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            try:
+                limit = max(1, min(int(limit), 2000))
+            except (TypeError, ValueError):
+                limit = 500
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(f"""
+                    SELECT protocol, ip, wordlist_hash, total_attempts, next_index,
+                           attempts_done, successes, status, paused_until, last_error,
+                           meta_json, updated_at, completed_at
+                    FROM credential_progress
+                    {where}
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                """, (*params, limit))
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            logger.error(f"Failed to list credential progress: {e}")
+            return []
+
+    def reset_credential_progress(self, protocol: Optional[str] = None,
+                                  ip: Optional[str] = None) -> int:
+        """Delete persisted progress rows (all, or filtered). Returns rows removed."""
+        try:
+            clauses = []
+            params = []
+            if protocol:
+                clauses.append("protocol = ?")
+                params.append(protocol)
+            if ip:
+                clauses.append("ip = ?")
+                params.append(ip)
+            where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(f"DELETE FROM credential_progress {where}", params)
+                return cursor.rowcount or 0
+        except Exception as e:
+            logger.error(f"Failed to reset credential progress: {e}")
+            return 0
 
     def _normalize_target_host(self, target: str) -> str:
         """

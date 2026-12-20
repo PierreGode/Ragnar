@@ -73,6 +73,8 @@ from threat_intelligence import ThreatIntelligenceFusion
 from lynis_parser import parse_lynis_dat
 from actions.lynis_pentest_ssh import LynisPentestSSH
 from actions.connector_utils import CredentialChecker
+from actions import credential_engine
+import wordlist_manager
 from db_manager import get_db, DatabaseManager
 from auth_manager import AuthManager
 try:
@@ -11533,6 +11535,10 @@ def _apply_config_update(data):
                 # Also set as attribute on shared_data for immediate access
                 setattr(shared_data, key, value)
 
+        # Re-resolve active wordlist paths if the selection keys changed.
+        if any(k in data for k in (wordlist_manager.USERS_CONFIG_KEY, wordlist_manager.PASSWORDS_CONFIG_KEY)):
+            shared_data._refresh_wordlist_paths()
+
         # Idempotent; still run whenever the key is posted so a hand-edited
         # ref_width/ref_height self-heals back to the profile on any save.
         if epd_type_present:
@@ -12282,7 +12288,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 1,
                     'memory_warning_threshold': 90,
                     'memory_critical_threshold': 99,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 1,
+                    'credential_rate_limit': 1.0
                 }
             },
             'pi_4_1gb': {
@@ -12298,7 +12306,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 2,
                     'memory_warning_threshold': 75,
                     'memory_critical_threshold': 90,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 2,
+                    'credential_rate_limit': 2.0
                 }
             },
             'pi_4_2gb': {
@@ -12314,7 +12324,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 3,
                     'memory_warning_threshold': 75,
                     'memory_critical_threshold': 90,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 3,
+                    'credential_rate_limit': 3.0
                 }
             },
             'pi_4_4gb': {
@@ -12330,7 +12342,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 4,
                     'memory_warning_threshold': 80,
                     'memory_critical_threshold': 92,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 4,
+                    'credential_rate_limit': 5.0
                 }
             },
             'pi_4_8gb': {
@@ -12346,7 +12360,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 6,
                     'memory_warning_threshold': 80,
                     'memory_critical_threshold': 92,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 6,
+                    'credential_rate_limit': 8.0
                 }
             },
             'pi_5_2gb': {
@@ -12362,7 +12378,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 4,
                     'memory_warning_threshold': 75,
                     'memory_critical_threshold': 90,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 4,
+                    'credential_rate_limit': 5.0
                 }
             },
             'pi_5_4gb': {
@@ -12378,7 +12396,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 6,
                     'memory_warning_threshold': 80,
                     'memory_critical_threshold': 92,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 6,
+                    'credential_rate_limit': 8.0
                 }
             },
             'pi_5_8gb': {
@@ -12394,7 +12414,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 8,
                     'memory_warning_threshold': 82,
                     'memory_critical_threshold': 93,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 8,
+                    'credential_rate_limit': 10.0
                 }
             },
             'pi_5_16gb': {
@@ -12410,7 +12432,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 10,
                     'memory_warning_threshold': 85,
                     'memory_critical_threshold': 94,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 8,
+                    'credential_rate_limit': 12.0
                 }
             }
         }
@@ -12555,6 +12579,194 @@ def apply_hardware_profile():
     except Exception as e:
         logger.error(f"Error applying hardware profile: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+# ============================================================================
+# WORDLIST MANAGER + CREDENTIAL PROGRESS API (operator-supplied data only)
+# ============================================================================
+
+def _wordlist_error_response(exc):
+    return jsonify({'success': False, 'error': str(exc)}), getattr(exc, 'status', 400)
+
+
+@app.route('/api/wordlists', methods=['GET'])
+def api_wordlists():
+    """List wordlists with size/line metadata and the active selection."""
+    try:
+        payload = wordlist_manager.list_wordlists(shared_data)
+        payload['success'] = True
+        payload['credential_settings'] = credential_engine.describe_settings(shared_data)
+        return jsonify(payload)
+    except Exception as e:
+        logger.error(f"Failed to list wordlists: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/preview', methods=['GET'])
+def api_wordlist_preview():
+    """Preview the first N lines of a wordlist."""
+    try:
+        name = request.args.get('name', '')
+        limit = request.args.get('limit', wordlist_manager.PREVIEW_DEFAULT_LIMIT)
+        payload = wordlist_manager.read_wordlist_preview(shared_data, name, limit)
+        payload['success'] = True
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to preview wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/upload', methods=['POST'])
+def api_wordlist_upload():
+    """Upload a plain UTF-8 .txt wordlist (multipart file or JSON content)."""
+    try:
+        if request.files.get('file'):
+            upload = request.files['file']
+            raw = upload.stream.read(wordlist_manager.MAX_WORDLIST_BYTES + 1)
+            filename = upload.filename or ''
+            explicit_name = (request.form.get('name') or '').strip() or None
+            overwrite = str(request.form.get('overwrite', '')).strip().lower() in (
+                '1', 'true', 'yes', 'on'
+            )
+            meta = wordlist_manager.save_uploaded_wordlist(
+                shared_data, raw, filename=filename, name=explicit_name,
+                overwrite=overwrite,
+            )
+        else:
+            data = request.get_json(silent=True) or {}
+            content = data.get('content')
+            if content is None:
+                return jsonify({'success': False, 'error': 'No file or content provided'}), 400
+            raw = content.encode('utf-8') if isinstance(content, str) else bytes(content)
+            meta = wordlist_manager.save_uploaded_wordlist(
+                shared_data, raw, name=data.get('name'),
+                overwrite=bool(data.get('overwrite', False)),
+            )
+        logger.info(f"Stored wordlist '{meta.get('name')}' ({meta.get('line_count')} lines)")
+        payload = wordlist_manager.list_wordlists(shared_data)
+        payload.update({'success': True, 'file': meta})
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to upload wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/select', methods=['POST'])
+def api_wordlist_select():
+    """Select the active 'users' or 'passwords' wordlist."""
+    try:
+        data = request.get_json(silent=True) or {}
+        payload = wordlist_manager.select_wordlist(shared_data, data.get('role'), data.get('name'))
+        shared_data.save_config()
+        try:
+            socketio.emit('config_updated', shared_data.config)
+        except Exception:
+            pass
+        payload['success'] = True
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to select wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/delete', methods=['POST'])
+def api_wordlist_delete():
+    """Delete an inactive wordlist (active selections are protected)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        payload = wordlist_manager.delete_wordlist(shared_data, data.get('name'))
+        payload['success'] = True
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to delete wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/mutate', methods=['POST'])
+def api_wordlist_mutate():
+    """Derive a new password wordlist using explicit operator-chosen rules."""
+    try:
+        data = request.get_json(silent=True) or {}
+        meta = wordlist_manager.mutate_wordlist(
+            shared_data, data.get('source'), data.get('name'),
+            data.get('rules') or {}, bool(data.get('overwrite', False)),
+        )
+        payload = wordlist_manager.list_wordlists(shared_data)
+        payload.update({'success': True, 'file': meta})
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to mutate wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/credentials/progress', methods=['GET'])
+def api_credential_progress():
+    """Show persisted per-host credential-attempt progress."""
+    try:
+        db = getattr(shared_data, 'db', None)
+        rows = []
+        if db is not None and hasattr(db, 'get_all_credential_progress'):
+            rows = db.get_all_credential_progress(
+                protocol=request.args.get('protocol') or None,
+                ip=request.args.get('ip') or None,
+                status=request.args.get('status') or None,
+                limit=request.args.get('limit', 200),
+            )
+        now = time.time()
+        progress = []
+        for row in rows:
+            item = dict(row)
+            try:
+                total = int(item.get('total_attempts') or 0)
+            except (TypeError, ValueError):
+                total = 0
+            try:
+                done = int(item.get('next_index') or item.get('attempts_done') or 0)
+            except (TypeError, ValueError):
+                done = 0
+            item['percent'] = round((done / total) * 100, 1) if total else 0.0
+            try:
+                item['paused_remaining'] = max(
+                    0.0, round(float(item.get('paused_until') or 0) - now, 1)
+                )
+            except (TypeError, ValueError):
+                item['paused_remaining'] = 0.0
+            progress.append(item)
+        return jsonify({
+            'success': True,
+            'progress': progress,
+            'settings': credential_engine.describe_settings(shared_data),
+            'active_wordlists': wordlist_manager.get_active_names(shared_data),
+        })
+    except Exception as e:
+        logger.error(f"Failed to load credential progress: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/credentials/progress/reset', methods=['POST'])
+def api_credential_progress_reset():
+    """Clear persisted credential-attempt progress (all, or one host/protocol)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        cleared = credential_engine.reset_credential_progress(
+            shared_data,
+            protocol=data.get('protocol') or None,
+            ip=data.get('ip') or None,
+        )
+        return jsonify({'success': True, 'cleared': cleared})
+    except Exception as e:
+        logger.error(f"Failed to reset credential progress: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 def load_persistent_network_data():
@@ -23638,6 +23850,65 @@ def rubber_ducky_hak5_install():
         return jsonify({'error': str(e)}), 500
 
 
+@app.route('/api/rubber-ducky/payload-sources', methods=['GET'])
+@app.route('/api/rubber-ducky/payloads', methods=['GET'])
+def rubber_ducky_payload_sources():
+    """List every registered DuckyScript payload library (Hak5 + community clones)."""
+    try:
+        from python.rubber_ducky import list_payload_sources
+        data = list_payload_sources()
+        data['success'] = True
+        return jsonify(data)
+    except Exception as e:
+        logger.error(f"Error listing payload libraries: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/install', methods=['POST'])
+@app.route('/api/rubber-ducky/payloads/install', methods=['POST'])
+def rubber_ducky_payload_sources_install():
+    """Install one payload from any registered library into files/rubber-ducky/."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        from python.rubber_ducky import install_payload_from_source
+        data = request.get_json(silent=True) or {}
+        result = install_payload_from_source(data.get('source'), data.get('rel'))
+        if result.get('success'):
+            logger.info(f"Installed payload {result.get('name')} from {result.get('source')}")
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error installing payload: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/sync', methods=['POST'])
+@app.route('/api/rubber-ducky/sources/sync', methods=['POST'])
+def rubber_ducky_payload_sources_sync():
+    """Clone missing / git-pull existing payload libraries (best-effort)."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        from python.rubber_ducky import sync_payload_sources
+        data = request.get_json(silent=True) or {}
+        source = data.get('source') or None
+        auto = bool(data.get('auto'))
+        timeout = data.get('timeout', 45)
+        try:
+            timeout = max(5, min(int(timeout), 120))
+        except (TypeError, ValueError):
+            timeout = 45
+        result = sync_payload_sources(source=source, timeout=timeout, auto=auto)
+        if not result.get('ok') and source and result.get('error'):
+            return jsonify(result), 400
+        return jsonify(result)
+    except Exception as e:
+        logger.warning(f"Payload library sync error: {e}")
+        return jsonify({'ok': False, 'error': str(e), 'results': []}), 500
+
+
 
 # Reverse shell generator + catch listener (Pentest-tab tool)
 @app.route('/api/revshell/generate', methods=['POST'])
@@ -33475,6 +33746,19 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
                     logger.info(f"RagnarScripts sync skipped: {st.get('error')}")
             except Exception as _rs_err:
                 logger.warning(f"RagnarScripts boot sync error: {_rs_err}")
+            # Pull the small community DuckyScript libraries + any already
+            # cloned payload sources in the background (never fatal; big Hak5
+            # / Flipper clones only happen on an explicit dashboard Pull).
+            try:
+                from python.rubber_ducky import sync_payload_sources
+                ps = sync_payload_sources(auto=True, timeout=20)
+                for r in ps.get('results', []):
+                    if r.get('ok'):
+                        logger.info(f"Payload library {r.get('action')} ok: {r.get('source')}")
+                    elif not r.get('throttled'):
+                        logger.info(f"Payload library {r.get('source')} skipped: {r.get('error')}")
+            except Exception as _ps_err:
+                logger.warning(f"Payload libraries boot sync error: {_ps_err}")
         socketio.start_background_task(_boot_ragnar_scripts)
 
         # Synchronize counts in the background so the web server binds

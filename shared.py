@@ -471,9 +471,11 @@ class SharedData:
         # Files directly under vulnerabilities_dir (kept in sync via _update_output_paths)
         self.vuln_summary_file = os.path.join(self.vulnerabilities_dir, 'vulnerability_summary.csv')
         self.vuln_scan_progress_file = os.path.join(self.vulnerabilities_dir, 'scan_progress.json')
-        # Files directly under dictionarydir
+        # Files directly under dictionarydir (resolved from the active
+        # wordlist_users/wordlist_passwords selection).
         self.usersfile = os.path.join(self.dictionarydir, "users.txt")
         self.passwordsfile = os.path.join(self.dictionarydir, "passwords.txt")
+        self._refresh_wordlist_paths()
         # Files directly under crackedpwddir
         self._refresh_credential_files()
         self.crackedpwd_dir = self.crackedpwddir
@@ -554,6 +556,23 @@ class SharedData:
             self.vulnerabilities_dir = vulnerabilities_dir
             self.vuln_summary_file = os.path.join(vulnerabilities_dir, 'vulnerability_summary.csv')
             self.vuln_scan_progress_file = os.path.join(vulnerabilities_dir, 'scan_progress.json')
+
+    def _refresh_wordlist_paths(self):
+        """Keep usersfile/passwordsfile aligned with the active wordlist selection.
+
+        Configuration stores plain ``*.txt`` filenames; wordlist_manager
+        validates them and falls back to the built-in files when a selection
+        is invalid or missing, so connectors never leave the dictionary dir.
+        """
+        try:
+            import wordlist_manager
+            active = wordlist_manager.get_active_names(self)
+            users_name = active.get("users") or "users.txt"
+            passwords_name = active.get("passwords") or "passwords.txt"
+        except Exception:
+            users_name, passwords_name = "users.txt", "passwords.txt"
+        self.usersfile = os.path.join(self.dictionarydir, users_name)
+        self.passwordsfile = os.path.join(self.dictionarydir, passwords_name)
 
     def _refresh_credential_files(self):
         """Keep credential CSV paths aligned with the active credential directory."""
@@ -667,6 +686,16 @@ class SharedData:
             "enable_attacks": False,
             "release_gate_enabled": False,
             "release_gate_message": "",
+            # Credential testing (explicit operator-supplied wordlists only).
+            "wordlist_users": "users.txt",
+            "wordlist_passwords": "passwords.txt",
+            "credential_workers": 1,              # per-host workers (Pi Zero always clamped to 1)
+            "credential_rate_limit": 1.0,         # global attempts/second across all connectors
+            "credential_max_attempts_per_user": 5,  # stop a user after N failures (0 = unlimited)
+            "credential_error_backoff_base": 1.0,   # seconds before retrying after a connection error
+            "credential_error_backoff_max": 30.0,
+            "credential_error_threshold": 5,        # consecutive connection errors before pausing
+            "credential_lockout_pause": 60.0,       # seconds to pause attempts after the threshold
             "retry_success_actions": True,
             "retry_failed_actions": True,
             "blacklistcheck": True,
@@ -1799,6 +1828,7 @@ class SharedData:
                     for key, value in self.config.items():
                         setattr(self, key, value)
                     self._remove_legacy_attributes()
+                    self._refresh_wordlist_paths()
             else:
                 logger.warning("Configuration file not found, creating new one with default values...")
                 self.save_config()

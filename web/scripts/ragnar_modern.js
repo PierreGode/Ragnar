@@ -1484,9 +1484,19 @@ async function ragnarScriptsAutoSync() {
     try {
         await fetch('/api/ragnar-scripts/sync', { method: 'POST' });
     } catch (e) { return; /* offline / best-effort */ }
+    // Also pull the small auto-clone DuckyScript libraries + any existing
+    // payload source checkouts in the background. Best-effort; does not block
+    // the listing below if the network is offline.
+    try {
+        await fetch('/api/rubber-ducky/payload-sources/sync', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ auto: true })
+        });
+    } catch (e) { /* offline / best-effort */ }
     // Re-list so freshly-pulled scripts appear: the ducky Payload Library (which
     // now folds in the RagnarScripts payloads) and the console install section.
     if (document.getElementById('rubber-ducky-library') && typeof rubberDuckyLoadLibrary === 'function') rubberDuckyLoadLibrary();
+    if (document.getElementById('rubber-ducky-hak5') && typeof rubberDuckyLoadHak5 === 'function') rubberDuckyLoadHak5(true);
     const s = document.getElementById('sc-library');
     if (s && s.open && typeof scLoadLibrary === 'function') scLoadLibrary();
 }
@@ -1599,6 +1609,10 @@ function showConfigSubtab(name) {
         _setSubtabActive(document.getElementById('cfg-subtab-' + key), key === name);
     });
     try { localStorage.setItem('cfg-subtab', name); } catch (e) { /* ignore */ }
+    if (name === 'security') {
+        try { loadWordlists(); } catch (e) { /* ignore */ }
+        try { loadCredentialProgress(); } catch (e) { /* ignore */ }
+    }
 }
 
 function showNetworkSubtab(name, layer) {
@@ -18041,6 +18055,273 @@ async function loadSecurityConfig() {
     }
 }
 
+// ============================================================================
+// WORDLIST MANAGER + CREDENTIAL PROGRESS (Config → Security)
+// Operator-supplied wordlists only; attempts are explicit runs of the
+// connectors, this card only manages the lists and shows saved progress.
+// ============================================================================
+
+function _wlStatus(msg, ok) {
+    const el = document.getElementById('wl-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'text-xs mt-2 ' + (msg ? (ok ? 'text-emerald-300' : 'text-red-300') : 'hidden');
+}
+
+function _credStatus(msg, ok) {
+    const el = document.getElementById('cred-progress-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'text-xs mt-2 ' + (msg ? (ok ? 'text-emerald-300' : 'text-red-300') : 'hidden');
+}
+
+function _wlBytes(n) {
+    if (!n && n !== 0) return '—';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function renderWordlists(data) {
+    const listEl = document.getElementById('wl-list');
+    if (!listEl) return;
+    const active = (data && data.active) || {};
+    const au = document.getElementById('wl-active-users');
+    const ap = document.getElementById('wl-active-passwords');
+    if (au) au.textContent = active.users || '—';
+    if (ap) ap.textContent = active.passwords || '—';
+    const files = (data && data.files) || [];
+    const srcSel = document.getElementById('wl-mutate-source');
+    if (srcSel) {
+        const keep = srcSel.value;
+        srcSel.innerHTML = files.map(f => `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name)}</option>`).join('')
+            || '<option value="">(no wordlists)</option>';
+        if (files.some(f => f.name === keep)) srcSel.value = keep;
+    }
+    if (!files.length) {
+        listEl.innerHTML = '<p class="text-gray-500 py-2">No wordlists yet — upload a plain <code>.txt</code> list.</p>';
+        return;
+    }
+    listEl.innerHTML = '';
+    files.forEach(f => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-2 py-2';
+        const badges = [];
+        if (f.is_active_users) badges.push('<span class="text-[10px] uppercase bg-blue-900/60 text-blue-300 px-1.5 py-0.5 rounded">users</span>');
+        if (f.is_active_passwords) badges.push('<span class="text-[10px] uppercase bg-emerald-900/60 text-emerald-300 px-1.5 py-0.5 rounded">passwords</span>');
+        const info = document.createElement('div');
+        info.className = 'min-w-0';
+        info.innerHTML = `<span class="text-gray-200 font-mono truncate">${escapeHtml(f.name)}</span> ${badges.join(' ')}`
+            + `<div class="text-[11px] text-gray-500">${_wlBytes(f.size_bytes)} · ${f.line_count} lines${f.modified_at ? ' · ' + escapeHtml(f.modified_at) : ''}</div>`;
+        row.appendChild(info);
+        const actions = document.createElement('div');
+        actions.className = 'flex items-center gap-1 shrink-0';
+        const mk = (label, fn, title) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded';
+            b.textContent = label;
+            if (title) b.title = title;
+            b.onclick = fn;
+            return b;
+        };
+        actions.appendChild(mk('Preview', () => previewWordlist(f.name)));
+        if (!f.is_active_users) actions.appendChild(mk('Use users', () => selectWordlist('users', f.name)));
+        if (!f.is_active_passwords) actions.appendChild(mk('Use passwords', () => selectWordlist('passwords', f.name)));
+        if (!f.is_active_users && !f.is_active_passwords) {
+            const del = mk('Delete', () => deleteWordlist(f.name));
+            del.className = 'text-xs bg-red-900/60 hover:bg-red-800 text-red-100 px-2 py-1 rounded';
+            actions.appendChild(del);
+        }
+        row.appendChild(actions);
+        listEl.appendChild(row);
+    });
+}
+
+async function loadWordlists() {
+    const listEl = document.getElementById('wl-list');
+    if (!listEl) return;
+    try {
+        const data = await fetchAPI('/api/wordlists');
+        renderWordlists(data);
+        const s = data.credential_settings;
+        const setEl = document.getElementById('cred-settings');
+        const wEl = document.getElementById('cred-workers');
+        const rEl = document.getElementById('cred-rate');
+        if (s) {
+            if (wEl && document.activeElement !== wEl) wEl.value = s.configured_workers != null ? s.configured_workers : s.workers;
+            if (rEl && document.activeElement !== rEl) rEl.value = s.rate_limit;
+            if (setEl) setEl.textContent = `Effective: ${s.workers} worker(s)${s.pi_zero_clamped ? ' (Pi Zero clamp)' : ''} · ${s.rate_limit}/s · max ${s.max_attempts_per_user} fails/user · error threshold ${s.error_threshold} · lockout pause ${s.lockout_pause}s`;
+        }
+    } catch (e) {
+        listEl.innerHTML = `<p class="text-red-400 py-2">Failed to load wordlists: ${escapeHtml(e.message)}</p>`;
+    }
+}
+
+async function previewWordlist(name) {
+    const box = document.getElementById('wl-preview');
+    try {
+        const data = await fetchAPI('/api/wordlists/preview?name=' + encodeURIComponent(name) + '&limit=50');
+        _wlStatus(`Previewing ${data.name} — ${data.line_count} lines total${data.truncated ? ', first ' + data.lines.length + ' shown' : ''}.`, true);
+        if (box) {
+            box.classList.remove('hidden');
+            box.textContent = (data.lines || []).join('\n');
+        }
+    } catch (e) {
+        _wlStatus('Preview failed: ' + e.message, false);
+    }
+}
+
+async function selectWordlist(role, name) {
+    try {
+        await postAPI('/api/wordlists/select', { role, name });
+        _wlStatus(`Active ${role} wordlist is now ${name}.`, true);
+        if (typeof showNotification === 'function') showNotification(`Active ${role} wordlist: ${name}`, 'success');
+        await loadWordlists();
+    } catch (e) {
+        _wlStatus('Select failed: ' + e.message, false);
+    }
+}
+
+async function deleteWordlist(name) {
+    if (!window.confirm(`Delete wordlist ${name}? This cannot be undone.`)) return;
+    try {
+        const data = await postAPI('/api/wordlists/delete', { name });
+        _wlStatus(`Deleted ${name}.`, true);
+        renderWordlists(data);
+    } catch (e) {
+        _wlStatus('Delete failed: ' + e.message, false);
+    }
+}
+
+async function uploadWordlist() {
+    const fileEl = document.getElementById('wl-upload-file');
+    const nameEl = document.getElementById('wl-upload-name');
+    const owEl = document.getElementById('wl-upload-overwrite');
+    const file = fileEl && fileEl.files && fileEl.files[0];
+    if (!file) { _wlStatus('Choose a .txt file to upload first.', false); return; }
+    const fd = new FormData();
+    fd.append('file', file);
+    const nm = nameEl ? nameEl.value.trim() : '';
+    if (nm) fd.append('name', nm);
+    if (owEl && owEl.checked) fd.append('overwrite', 'true');
+    try {
+        const r = await fetch('/api/wordlists/upload', { method: 'POST', body: fd });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || data.success === false) throw new Error(data.error || ('unexpected ' + r.status + ' response'));
+        _wlStatus(`Uploaded ${data.file ? data.file.name : file.name}${data.file ? ' (' + data.file.line_count + ' lines)' : ''}.`, true);
+        if (typeof showNotification === 'function') showNotification('Wordlist uploaded', 'success');
+        if (fileEl) fileEl.value = '';
+        renderWordlists(data);
+    } catch (e) {
+        _wlStatus('Upload failed: ' + e.message, false);
+    }
+}
+
+async function mutateWordlistUI() {
+    const sourceEl = document.getElementById('wl-mutate-source');
+    const nameEl = document.getElementById('wl-mutate-name');
+    const sufEl = document.getElementById('wl-mutate-suffixes');
+    const val = id => { const el = document.getElementById(id); return !!(el && el.checked); };
+    const suffixes = sufEl ? sufEl.value.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const rules = {
+        capitalize: val('wl-mutate-capitalize'),
+        uppercase: val('wl-mutate-uppercase'),
+        leet: val('wl-mutate-leet'),
+        append_digits: val('wl-mutate-digits'),
+        append_years: val('wl-mutate-years'),
+        suffixes,
+    };
+    try {
+        const data = await postAPI('/api/wordlists/mutate', {
+            source: sourceEl ? sourceEl.value : '',
+            name: nameEl ? nameEl.value.trim() : '',
+            rules,
+        });
+        _wlStatus(`Created ${data.file ? data.file.name : 'wordlist'}${data.file ? ' (' + data.file.line_count + ' lines)' : ''}. Select it as passwords to use it.`, true);
+        if (typeof showNotification === 'function') showNotification('Mutated wordlist created', 'success');
+        renderWordlists(data);
+    } catch (e) {
+        _wlStatus('Mutate failed: ' + e.message, false);
+    }
+}
+
+async function saveCredentialSettings() {
+    const wEl = document.getElementById('cred-workers');
+    const rEl = document.getElementById('cred-rate');
+    const payload = {};
+    if (wEl && wEl.value !== '') payload.credential_workers = parseInt(wEl.value, 10);
+    if (rEl && rEl.value !== '') payload.credential_rate_limit = parseFloat(rEl.value);
+    try {
+        await postAPI('/api/config', payload);
+        _credStatus('Pacing saved. It applies to the next connector run.', true);
+        if (typeof showNotification === 'function') showNotification('Credential pacing saved', 'success');
+        await loadWordlists();
+        await loadCredentialProgress();
+    } catch (e) {
+        _credStatus('Save failed: ' + e.message, false);
+    }
+}
+
+function renderCredentialProgress(data) {
+    const listEl = document.getElementById('cred-progress-list');
+    if (!listEl) return;
+    const rows = (data && data.progress) || [];
+    const s = data && data.settings;
+    const setEl = document.getElementById('cred-settings');
+    if (setEl && s) setEl.textContent = `Effective: ${s.workers} worker(s)${s.pi_zero_clamped ? ' (Pi Zero clamp)' : ''} · ${s.rate_limit}/s · max ${s.max_attempts_per_user} fails/user · error threshold ${s.error_threshold} · lockout pause ${s.lockout_pause}s`;
+    if (!rows.length) {
+        listEl.innerHTML = '<p class="text-gray-500 py-2">No saved progress — runs start fresh and save progress as they go.</p>';
+        return;
+    }
+    listEl.innerHTML = '';
+    rows.forEach(p => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-2 py-2';
+        const paused = p.paused_remaining > 0 ? ` · paused ${p.paused_remaining}s` : '';
+        const info = document.createElement('div');
+        info.className = 'min-w-0';
+        info.innerHTML = `<span class="text-gray-200 font-mono">${escapeHtml(p.protocol || '')} ${escapeHtml(p.ip || '')}</span>`
+            + `<div class="text-[11px] text-gray-500">${escapeHtml(p.status || '')} · ${p.attempts_done != null ? p.attempts_done : (p.next_index || 0)}/${p.total_attempts || 0} (${p.percent != null ? p.percent : 0}%) · ${p.successes || 0} success(es)${paused}${p.last_error ? ' · ' + escapeHtml(p.last_error) : ''}</div>`;
+        row.appendChild(info);
+        const bar = document.createElement('div');
+        bar.className = 'w-24 shrink-0';
+        bar.innerHTML = `<div class="h-1.5 bg-slate-800 rounded overflow-hidden"><div class="h-full bg-emerald-500" style="width:${Math.min(100, Math.max(0, p.percent || 0))}%"></div></div>`;
+        row.appendChild(bar);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded shrink-0';
+        btn.textContent = 'Clear';
+        btn.onclick = () => resetCredentialProgressUI(p.protocol, p.ip);
+        row.appendChild(btn);
+        listEl.appendChild(row);
+    });
+}
+
+async function loadCredentialProgress() {
+    const listEl = document.getElementById('cred-progress-list');
+    if (!listEl) return;
+    try {
+        const data = await fetchAPI('/api/credentials/progress?limit=100');
+        renderCredentialProgress(data);
+    } catch (e) {
+        listEl.innerHTML = `<p class="text-red-400 py-2">Failed to load progress: ${escapeHtml(e.message)}</p>`;
+    }
+}
+
+async function resetCredentialProgressUI(protocol, ip) {
+    const what = protocol ? `${protocol} ${ip || ''}` : 'all saved progress';
+    if (!window.confirm(`Clear ${what}? The next run will start fresh.`)) return;
+    try {
+        const body = protocol ? { protocol, ip: ip || undefined } : {};
+        const data = await postAPI('/api/credentials/progress/reset', body);
+        _credStatus(`Cleared ${data.cleared != null ? data.cleared : 0} progress row(s).`, true);
+        await loadCredentialProgress();
+    } catch (e) {
+        _credStatus('Clear failed: ' + e.message, false);
+    }
+}
+
 async function handleAuthSetup(event) {
     event.preventDefault();
     const statusEl = document.getElementById('setup-status');
@@ -24953,22 +25234,27 @@ async function rubberDuckyInstallRagnar(name) {
     }
 }
 
-// Hak5 library cache, keyed by the unit it was fetched from: the list belongs
-// to whichever unit is selected in "Run on", so switching units must refetch.
-// Hak5 library cache, keyed by the unit it was fetched from: the list belongs
-// to whichever unit is selected in "Run on", so switching units must refetch.
-// compatFilter: 'runnable' (default) | 'all' | 'unsupported'. installedOnly is a
-// separate toggle. installedScripts holds the file names currently in
-// files/rubber-ducky/ (filled by rubberDuckyRefreshScripts). confirmRel is the
-// payload whose row is showing the inline "Install anyway?" confirmation.
+// hak5State keeps its historical name but now holds every payload library
+// source (Hak5 official + community clones). payloads is the aggregated list;
+// sources is the per-library metadata (availability, count, repo URL).
+// compatFilter: 'runnable' (default) | 'all' | 'unsupported'. installedOnly is
+// a separate toggle. sourceFilter is '' (all) or a source id. installedScripts
+// holds the file names currently in files/rubber-ducky/ (filled by
+// rubberDuckyRefreshScripts). confirmRel is "source:rel" for the payload whose
+// row is showing the inline "Install anyway?" confirmation.
 const hak5State = {
-    unit: null, available: false, payloads: [], repo: '', compatible: 0, loading: false,
+    unit: null, available: false, payloads: [], sources: [], sourceFilter: '',
+    repo: '', compatible: 0, loading: false, syncing: false,
     compatFilter: 'runnable', installedOnly: false, installedScripts: new Set(), confirmRel: null,
     statusTimer: null,
 };
 
 function _hak5IsRunnable(p) {
     return p.compat === 'ok';
+}
+
+function _hak5Key(p) {
+    return `${p.source || 'hak5'}:${p.rel || ''}`;
 }
 
 function _hak5InstallName(p) {
@@ -24988,7 +25274,9 @@ function _hak5IsInstalled(p) {
 function _hak5MatchesSearch(p, q, cat) {
     if (cat && p.category !== cat) return false;
     if (!q) return true;
-    return ((p.label || p.name) + ' ' + (p.description || '') + ' ' + p.category).toLowerCase().includes(q);
+    return ((p.label || p.name) + ' ' + (p.description || '') + ' '
+        + (p.category || '') + ' ' + (p.source_short || p.source_name || p.source || ''))
+        .toLowerCase().includes(q);
 }
 
 function rubberDuckyHak5SetCompat(mode) {
@@ -25006,11 +25294,22 @@ function rubberDuckyHak5ToggleInstalled() {
     rubberDuckyHak5Render();
 }
 
+function rubberDuckyHak5SourceChange() {
+    const sel = document.getElementById('rubber-ducky-hak5-source');
+    hak5State.sourceFilter = sel ? sel.value : '';
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+}
+
 function rubberDuckyHak5ResetFilters() {
     const search = document.getElementById('rubber-ducky-hak5-search');
     const sel = document.getElementById('rubber-ducky-hak5-category');
+    const src = document.getElementById('rubber-ducky-hak5-source');
     if (search) search.value = '';
     if (sel) sel.value = '';
+    if (src) src.value = '';
+    hak5State.sourceFilter = '';
     hak5State.installedOnly = false;
     hak5State.compatFilter = hak5State.payloads.some(_hak5IsRunnable) ? 'runnable' : 'all';
     hak5State.confirmRel = null;
@@ -25052,8 +25351,53 @@ function _hak5SetRefreshBusy(busy) {
     icon.classList.toggle('animate-spin', !!busy);
 }
 
+async function rubberDuckySyncPayloadSources() {
+    /**Clone missing / git-pull existing payload libraries (selected source or all).*/
+    if (hak5State.syncing) return;
+    hak5State.syncing = true;
+    const btn = document.getElementById('rubber-ducky-hak5-sync');
+    const srcSel = document.getElementById('rubber-ducky-hak5-source');
+    const source = (srcSel && srcSel.value) || undefined;
+    if (btn) {
+        btn.disabled = true;
+        btn.classList.add('opacity-50', 'cursor-not-allowed');
+    }
+    rubberDuckyHak5Status(source
+        ? `Pulling ${source} payload library…`
+        : 'Pulling payload libraries… (first clone can take a minute)', 'ok');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/sync', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(source ? { source } : {})
+        });
+        const data = await _rdJson(r);
+        if (!r.ok && !data.results) throw new Error(data.error || `unexpected ${r.status} response`);
+        const results = data.results || [];
+        const okCount = results.filter(x => x.ok).length;
+        const fails = results.filter(x => !x.ok);
+        hak5State.syncing = false;
+        if (btn) {
+            btn.disabled = false;
+            btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+        await rubberDuckyLoadHak5(true);
+        let msg = `${okCount} source${okCount === 1 ? '' : 's'} up to date`;
+        if (fails.length) {
+            msg += ' · ' + fails.map(x => `${x.source}: ${x.error || x.action}`).join('; ');
+        }
+        rubberDuckyHak5Status(msg, fails.length ? 'warn' : 'ok');
+    } catch (e) {
+        hak5State.syncing = false;
+        if (btn) {
+            btn.disabled = false;
+            btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+        rubberDuckyHak5Status('Pull failed: ' + e.message, 'error');
+    }
+}
+
 async function rubberDuckyLoadHak5(force) {
-    /**Fetch the cloned Hak5 payload library for the selected unit, then render.*/
+    /**Fetch the cloned payload libraries for the selected unit, then render.*/
     const box = document.getElementById('rubber-ducky-hak5');
     if (!box) return;
     if (!force && hak5State.unit === duckyState.unit && hak5State.payloads.length) {
@@ -25065,17 +25409,20 @@ async function rubberDuckyLoadHak5(force) {
     _hak5SetRefreshBusy(true);
     box.innerHTML = '<p class="text-gray-500">Loading…</p>';
     try {
-        const r = await rdFetch('/api/rubber-ducky/hak5');
+        const r = await rdFetch('/api/rubber-ducky/payload-sources');
         const data = await _rdJson(r);
+        if (!r.ok || data.success === false) throw new Error(data.error || `unexpected ${r.status} response`);
         hak5State.unit = duckyState.unit;
-        hak5State.available = !!data.available;
+        hak5State.sources = data.sources || [];
         hak5State.payloads = data.payloads || [];
-        hak5State.repo = data.repo || '';
+        hak5State.available = !!data.available_sources;
+        hak5State.repo = '';
         hak5State.compatible = data.compatible || 0;
     } catch (e) {
         hak5State.unit = duckyState.unit;
-        hak5State.available = false;
+        hak5State.sources = [];
         hak5State.payloads = [];
+        hak5State.available = false;
         box.innerHTML = `<p class="text-red-400">Error: ${escapeHtml(e.message)}</p>`;
         hak5State.loading = false;
         _hak5SetRefreshBusy(false);
@@ -25117,24 +25464,53 @@ function _hak5UpdatePills(base) {
     }
 }
 
+function _hak5PopulateSourceSelect() {
+    const srcSel = document.getElementById('rubber-ducky-hak5-source');
+    if (!srcSel) return '';
+    const opts = ['<option value="">All sources</option>'];
+    (hak5State.sources || []).forEach(s => {
+        const label = `${s.short || s.name || s.id}`
+            + (s.available ? ` (${s.count || 0})` : ' — not pulled');
+        opts.push(`<option value="${escapeHtml(s.id)}">${escapeHtml(label)}</option>`);
+    });
+    srcSel.innerHTML = opts.join('');
+    const valid = (hak5State.sources || []).some(s => s.id === hak5State.sourceFilter);
+    srcSel.value = valid ? hak5State.sourceFilter : '';
+    hak5State.sourceFilter = srcSel.value;
+    return srcSel.value;
+}
+
 function rubberDuckyHak5Render() {
-    /**Filter + draw the Hak5 list (search, category, compatibility pills and
-       the Installed toggle drive it).*/
+    /**Filter + draw the payload libraries (source, category, search,
+       compatibility pills and the Installed toggle drive it).*/
     const box = document.getElementById('rubber-ducky-hak5');
     if (!box) return;
     const countEl = document.getElementById('rubber-ducky-hak5-count');
     const filtersEl = document.getElementById('rubber-ducky-hak5-filters');
+    const source = _hak5PopulateSourceSelect();
+    const srcMeta = (hak5State.sources || []).find(s => s.id === source);
+    if (source && srcMeta && !srcMeta.available) {
+        if (countEl) countEl.textContent = '';
+        if (filtersEl) filtersEl.classList.add('hidden');
+        box.innerHTML = `<p class="text-gray-500">${escapeHtml(srcMeta.name || source)} is not cloned yet. `
+            + `Press <strong>Pull</strong> to clone <code class="bg-slate-800 px-1 rounded">${escapeHtml(srcMeta.repo_url || '')}</code>.</p>`;
+        return;
+    }
     if (!hak5State.available) {
         if (countEl) countEl.textContent = '';
         if (filtersEl) filtersEl.classList.add('hidden');
-        box.innerHTML = '<p class="text-gray-500">No Hak5 library clone found on this unit. '
-            + 'Clone <span class="text-gray-400">hak5/usbrubberducky-payloads</span> into <code class="bg-slate-800 px-1 rounded">~/usbrubberducky-payloads</code>.</p>';
+        box.innerHTML = '<p class="text-gray-500">No payload libraries cloned yet. Press '
+            + '<strong>Pull</strong> to clone them (the Hak5 official library is the big one and takes a bit; '
+            + 'the community libraries are small). Once cloned they appear here with per-payload compatibility.</p>';
         return;
     }
     if (filtersEl) filtersEl.classList.remove('hidden');
+    const scoped = source
+        ? hak5State.payloads.filter(p => p.source === source)
+        : hak5State.payloads;
     const sel = document.getElementById('rubber-ducky-hak5-category');
     if (sel) {
-        const cats = [...new Set(hak5State.payloads.map(p => p.category))].sort();
+        const cats = [...new Set(scoped.map(p => p.category).filter(Boolean))].sort();
         const keep = sel.value;
         sel.innerHTML = '<option value="">All categories</option>'
             + cats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
@@ -25143,7 +25519,7 @@ function rubberDuckyHak5Render() {
     const q = ((document.getElementById('rubber-ducky-hak5-search') || {}).value || '').trim().toLowerCase();
     const cat = ((document.getElementById('rubber-ducky-hak5-category') || {}).value || '');
     // Payloads matching search + category, before the compatibility/installed pills.
-    const base = hak5State.payloads.filter(p => _hak5MatchesSearch(p, q, cat));
+    const base = scoped.filter(p => _hak5MatchesSearch(p, q, cat));
     _hak5UpdatePills(base);
 
     const mode = hak5State.compatFilter;
@@ -25190,10 +25566,12 @@ function rubberDuckyHak5Render() {
 function _hak5BuildRow(p) {
     const ok = _hak5IsRunnable(p);
     const installed = _hak5IsInstalled(p);
+    const ckey = _hak5Key(p);
     const row = document.createElement('div');
     row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-2'
         + (ok ? '' : ' opacity-80');
 
+    const sourceBadge = `<span class="text-[10px] uppercase tracking-wide bg-indigo-900/60 text-indigo-300 px-1.5 py-0.5 rounded shrink-0" title="${escapeHtml(p.source_name || '')}">${escapeHtml(p.source_short || p.source || 'library')}</span>`;
     const unsupportedBadge = ok ? ''
         : '<span class="text-[10px] uppercase tracking-wide bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded shrink-0" title="Uses DuckyScript this executor does not implement, so it will not run">Unsupported</span>';
     const installedBadge = installed
@@ -25208,7 +25586,7 @@ function _hak5BuildRow(p) {
 
     const info = document.createElement('div');
     info.className = 'min-w-0';
-    info.innerHTML = `<div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(p.label || p.name)}</span>${unsupportedBadge}${installedBadge}</div>`
+    info.innerHTML = `<div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(p.label || p.name)}</span>${sourceBadge}${unsupportedBadge}${installedBadge}</div>`
         + `<div class="text-gray-500 truncate">${escapeHtml(p.description || '')}</div>`
         + errorNote
         + `<div class="text-[10px] text-gray-600 flex items-center gap-1.5 flex-wrap">${metaBits.join('<span>·</span>')}</div>`;
@@ -25226,23 +25604,23 @@ function _hak5BuildRow(p) {
         return b;
     };
 
-    if (!ok && hak5State.confirmRel === p.rel) {
+    if (!ok && hak5State.confirmRel === ckey) {
         const ask = document.createElement('span');
         ask.className = 'text-[11px] text-amber-300';
         ask.textContent = 'Install anyway?';
         actions.appendChild(ask);
         actions.appendChild(mkBtn('Confirm', 'bg-amber-700 hover:bg-amber-600 text-white',
-            () => { hak5State.confirmRel = null; rubberDuckyInstallHak5(p.rel); }));
+            () => { hak5State.confirmRel = null; rubberDuckyInstallHak5(p); }));
         actions.appendChild(mkBtn('Cancel', 'bg-slate-800 hover:bg-slate-700 text-gray-300 border border-slate-600',
             () => { hak5State.confirmRel = null; rubberDuckyHak5Render(); }));
     } else if (installed) {
         actions.appendChild(mkBtn('Select', 'bg-slate-700 hover:bg-slate-600 text-white',
             () => rubberDuckyHak5SelectInstalled(p), 'Select this script in the runner'));
         actions.appendChild(mkBtn('Reinstall', 'bg-slate-800 hover:bg-slate-700 text-gray-400 border border-slate-700',
-            () => rubberDuckyHak5RequestInstall(p), 'Copy it from the Hak5 library again'));
+            () => rubberDuckyHak5RequestInstall(p), 'Copy it from the payload library again'));
     } else if (ok) {
         actions.appendChild(mkBtn('Install', 'bg-slate-700 hover:bg-slate-600 text-white',
-            () => rubberDuckyInstallHak5(p.rel)));
+            () => rubberDuckyInstallHak5(p)));
     } else {
         actions.appendChild(mkBtn('Install anyway', 'bg-transparent hover:bg-slate-800 text-amber-300 border border-amber-700/60',
             () => rubberDuckyHak5RequestInstall(p), 'Copies it, but it will not run on this executor'));
@@ -25255,11 +25633,11 @@ function rubberDuckyHak5RequestInstall(p) {
     /**Unsupported payloads get an inline two-step confirmation instead of window.confirm().*/
     rubberDuckyHak5ClearStatus();
     if (!_hak5IsRunnable(p)) {
-        hak5State.confirmRel = p.rel;
+        hak5State.confirmRel = _hak5Key(p);
         rubberDuckyHak5Render();
         return;
     }
-    rubberDuckyInstallHak5(p.rel);
+    rubberDuckyInstallHak5(p);
 }
 
 function rubberDuckyHak5SelectInstalled(p) {
@@ -25277,22 +25655,30 @@ function rubberDuckyHak5SelectInstalled(p) {
     rubberDuckyHak5Status(`Selected ${name}.`, 'ok');
 }
 
-async function rubberDuckyInstallHak5(rel) {
-    /**Copy one Hak5 payload in, select it, and report inline (no popups).
+async function rubberDuckyInstallHak5(payloadOrRel) {
+    /**Copy one library payload in, select it, and report inline (no popups).
        Unsupported payloads reach here only after the inline confirmation.*/
-    const p = hak5State.payloads.find(x => x.rel === rel);
+    const p = (payloadOrRel && typeof payloadOrRel === 'object')
+        ? payloadOrRel
+        : hak5State.payloads.find(x => x.rel === payloadOrRel);
     rubberDuckyHak5ClearStatus();
+    if (!p) {
+        rubberDuckyHak5Status('Unknown payload — reload the library and try again.', 'error');
+        return;
+    }
     try {
-        const r = await rdFetch('/api/rubber-ducky/hak5/install', {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/install', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rel })
+            body: JSON.stringify({ source: p.source || 'hak5', rel: p.rel })
         });
         const data = await _rdJson(r);
         if (!r.ok || !data.success) throw new Error(data.error || 'install failed');
+        hak5State.confirmRel = null;
         await rubberDuckyRefreshScripts();
         const sel = document.getElementById('rubber-ducky-script-select');
         if (sel) { sel.value = data.name; rubberDuckyOnScriptSelect(); }
-        if (p && !_hak5IsRunnable(p)) {
+        rubberDuckyHak5Render();
+        if (!_hak5IsRunnable(p)) {
             rubberDuckyHak5Status(`Installed ${data.name} and selected it. It is unsupported, so running it will fail.`, 'warn');
         } else {
             rubberDuckyHak5Status(`Installed ${data.name} and selected it.`, 'ok');

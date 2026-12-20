@@ -153,6 +153,33 @@ The card has two helpers under the status line:
 
   **Install** copies the chosen payload into `files/rubber-ducky/` to run or
   edit; your own scripts there are never touched.
+
+- **Payload libraries** — the larger multi-source library panel below, with
+  source, category, search, compatibility and Installed filters. It aggregates:
+  - **Hak5 USB Rubber Ducky** (`hak5/usbrubberducky-payloads`, nested
+    `payloads/library/<category>/<name>/payload.txt`)
+  - **DuckyScriptPayloads** (`UndedInside/DuckyScriptPayloads`, flat `.txt`)
+  - **dsymbol** (`dsymbol/ducky-payloads`, `<name>/payload.txt` + companions)
+  - **Flipper BadUSB** (`aleff-github/my-flipper-shits`, nested
+    `<OS>/<Category>/<Name>/payload.txt`)
+
+  **Pull** clones missing libraries with a shallow `git clone --depth 1` or
+  `git pull --ff-only`s existing checkouts. The small community libraries (and
+  already-cloned sources) are also pulled in the background when Ragnar boots
+  or the Dashboard/Pentest tab opens; the big Hak5 and Flipper clones only run
+  when you press **Pull**. Clone locations are the sibling of the Ragnar
+  checkout (`/home/ragnar/<repo>`) or `~/<repo>`, and each can be overridden
+  with `HAK5_DUCKY_DIR`, `DUCKYSCRIPT_PAYLOADS_DIR`, `DSYMBOL_DUCKY_DIR` or
+  `FLIPPER_PAYLOADS_DIR` (or point `RAGNAR_PAYLOAD_SOURCES_DIR` at a folder that
+  contains the checkouts). Installing a payload writes it to
+  `files/rubber-ducky/` as `<source>_<name>.ducky` with a `REM` provenance line;
+
+  > **Not a source:** [Raspiducky](https://github.com/arrase/Raspiducky) is a Go
+  > USB-HID appliance, not a payload collection — its "Payload Library" is local
+  > storage on the device (`/var/lib/raspiducky`) seeded with three demo scripts,
+  > with no DuckyScript repo to clone/pull, so it is not registered here.
+  rows that fail to parse on this executor are badged **Unsupported** and
+  require an explicit "Install anyway".
 - **Editor** — write a script inline: **New** clears it, **Edit selected**
   loads the chosen script, **Save Script** writes it to `files/rubber-ducky/`
   (name must end in `.ducky`/`.txt`) and selects it. Pairs with the
@@ -227,6 +254,7 @@ as typing on the physically connected host.
 | `scripts/hid_gadget.sh` | On-demand gadget control (`status`/`up`/`down`) |
 | `/api/rubber-ducky/{scripts,devices,preview,execute}` | Script endpoints |
 | `/api/rubber-ducky/{library,library/install,save}` | Payload library + inline-editor endpoints |
+| `/api/rubber-ducky/payload-sources` (alias `/api/rubber-ducky/payloads`) | Multi-source payload libraries (`GET` list, `/install` `{source, rel}`, `/sync`); sync alias `/api/rubber-ducky/sources/sync`. Hak5 endpoints below stay as-is |
 | `/api/rubber-ducky/gadget/{status,enable,disable}` | On-demand gadget control endpoints |
 | `/etc/ragnar/hid_gadget.enabled` | Opt-in marker (persists the gadget across updates) |
 

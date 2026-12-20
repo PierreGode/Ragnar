@@ -5487,23 +5487,31 @@
                     </div>
                 </div>
 
-                <!-- Hak5 payload library: nested payloads/library/<cat>/<name>/payload.txt.
-                     Kept separate from the flat Payload Library above because the clone is
-                     ~260 payloads and needs its own search + category filter. -->
+                <!-- Multi-source DuckyScript payload libraries: Hak5's nested
+                     payloads/library/<cat>/<name>/payload.txt plus smaller community
+                     collections (flat .txt files and <name>/payload.txt dirs). Kept
+                     separate from the flat Payload Library above because the full
+                     list needs its own source/search/category filters. -->
                 <div class="mt-4 bg-slate-900/40 border border-slate-700 rounded p-3">
                     <div class="flex items-center justify-between mb-2">
-                        <span class="text-xs uppercase tracking-wide text-gray-400">Hak5 Payload Library</span>
+                        <span class="text-xs uppercase tracking-wide text-gray-400">Payload Libraries</span>
                         <span id="rubber-ducky-hak5-count" class="text-[11px] text-gray-500"></span>
                     </div>
                     <div class="flex flex-wrap items-center gap-2 mb-2">
-                        <input id="rubber-ducky-hak5-search" type="search" placeholder="Search name or description…"
+                        <input id="rubber-ducky-hak5-search" type="search" placeholder="Search name, description or category…"
                                oninput="rubberDuckyHak5Render()"
                                class="flex-1 min-w-[10rem] bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400">
+                        <select id="rubber-ducky-hak5-source" onchange="rubberDuckyHak5SourceChange()"
+                                class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"
+                                title="Payload library source">
+                            <option value="">All sources</option>
+                        </select>
                         <select id="rubber-ducky-hak5-category" onchange="rubberDuckyHak5Render()"
                                 class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400">
                             <option value="">All categories</option>
                         </select>
-                        <button id="rubber-ducky-hak5-refresh" onclick="rubberDuckyLoadHak5(true)" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Refresh the Hak5 library"><span class="inline-block">↺</span></button>
+                        <button id="rubber-ducky-hak5-sync" onclick="rubberDuckySyncPayloadSources()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Clone or git-pull payload libraries (selected source, or all when All sources is chosen)">Pull</button>
+                        <button id="rubber-ducky-hak5-refresh" onclick="rubberDuckyLoadHak5(true)" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Reload the payload libraries"><span class="inline-block">↺</span></button>
                     </div>
                     <div id="rubber-ducky-hak5-filters" class="flex flex-wrap items-center gap-1.5 mb-2" role="group" aria-label="Compatibility filter">
                         <div class="inline-flex rounded border border-slate-700 overflow-hidden">
@@ -5523,10 +5531,16 @@
                     </div>
                     <p id="rubber-ducky-hak5-status" class="hidden text-[11px] mt-2" role="status" aria-live="polite"></p>
                     <p class="text-[11px] text-gray-500 mt-2">
-                        From the cloned <span class="text-gray-400">hak5/usbrubberducky-payloads</span> library. Install copies one payload into
-                        <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code> as <code class="bg-slate-800 px-1 rounded">hak5_&lt;name&gt;.ducky</code>.
+                        From cloned DuckyScript libraries: <span class="text-gray-400">Hak5 USB Rubber Ducky</span>,
+                        <span class="text-gray-400">DuckyScriptPayloads</span> (UndedInside),
+                        <span class="text-gray-400">ducky-payloads</span> (dsymbol) and
+                        <span class="text-gray-400">Flipper BadUSB</span> (my-flipper-shits).
+                        <strong>Pull</strong> clones missing libraries (shallow) and git-pulls existing checkouts.
+                        Install copies one payload into <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code> as
+                        <code class="bg-slate-800 px-1 rounded">&lt;source&gt;_&lt;name&gt;.ducky</code>.
                         Payloads badged <span class="text-amber-300">Unsupported</span> failed to parse on this executor,
                         so they install but will not run.
+                        (Raspiducky ships no payload collection to pull — just scripts you load onto it — so it isn't a source here.)
                     </p>
                 </div>
 
@@ -9863,6 +9877,61 @@
                     </div>
                 </div>
                 
+                <!-- Credential wordlists + attempt progress (operator-supplied data only) -->
+                <div class="mb-8">
+                    <div class="glass rounded-lg p-4">
+                        <div class="flex items-center justify-between mb-1">
+                            <h3 class="text-xl font-semibold text-Ragnar-400">Credential Wordlists &amp; Attempts</h3>
+                            <button onclick="loadWordlists(); loadCredentialProgress();" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">Refresh</button>
+                        </div>
+                        <p class="text-sm text-gray-400 mb-3">Wordlists you supply for credential testing against your own / authorised targets (SSH, FTP, SMB, RDP, Telnet, SQL). Nothing is bundled or downloaded. The active lists are re-read on every connector run; interrupted runs resume from saved progress below instead of restarting.</p>
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <div>
+                                <p class="text-xs text-gray-400">Active — users: <span id="wl-active-users" class="text-gray-200 font-mono">—</span> · passwords: <span id="wl-active-passwords" class="text-gray-200 font-mono">—</span></p>
+                                <div id="wl-list" class="mt-2 divide-y divide-slate-800 text-sm"><p class="text-gray-500 py-2">Loading…</p></div>
+                                <p id="wl-status" class="text-xs mt-2 hidden" role="status" aria-live="polite"></p>
+                                <div class="mt-3 space-y-2">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <input id="wl-upload-file" type="file" accept=".txt,text/plain" class="text-xs text-gray-300">
+                                        <input id="wl-upload-name" type="text" placeholder="Name (optional)" class="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white">
+                                        <label class="text-xs text-gray-400 flex items-center gap-1"><input id="wl-upload-overwrite" type="checkbox"> Overwrite</label>
+                                        <button onclick="uploadWordlist()" class="text-xs bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-2 py-1 rounded">Upload</button>
+                                    </div>
+                                    <p class="text-[11px] text-gray-500">Plain UTF-8 <code>.txt</code> only — max 5 MB / 250,000 lines.</p>
+                                    <pre id="wl-preview" class="hidden bg-slate-950/70 border border-slate-700 rounded p-2 text-xs text-gray-300 max-h-48 overflow-auto whitespace-pre-wrap"></pre>
+                                </div>
+                            </div>
+                            <div>
+                                <h4 class="font-medium text-lg mb-2">Derive passwords (mutation)</h4>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <select id="wl-mutate-source" class="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white" title="Source wordlist"></select>
+                                    <input id="wl-mutate-name" type="text" placeholder="New list name" class="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white">
+                                    <input id="wl-mutate-suffixes" type="text" placeholder="Suffixes e.g. 1,2024,!" class="bg-slate-800 border border-slate-600 rounded px-2 py-1 text-xs text-white">
+                                    <label class="text-xs text-gray-400 flex items-center gap-1"><input type="checkbox" id="wl-mutate-capitalize"> Capitalise</label>
+                                    <label class="text-xs text-gray-400 flex items-center gap-1"><input type="checkbox" id="wl-mutate-uppercase"> Uppercase</label>
+                                    <label class="text-xs text-gray-400 flex items-center gap-1"><input type="checkbox" id="wl-mutate-leet"> Leet</label>
+                                    <label class="text-xs text-gray-400 flex items-center gap-1"><input type="checkbox" id="wl-mutate-digits"> +0–9</label>
+                                    <label class="text-xs text-gray-400 flex items-center gap-1"><input type="checkbox" id="wl-mutate-years"> +years</label>
+                                    <button onclick="mutateWordlistUI()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">Mutate</button>
+                                </div>
+                                <h4 class="font-medium text-lg mt-4 mb-2">Attempt pacing</h4>
+                                <div class="flex flex-wrap items-center gap-2 text-xs text-gray-300">
+                                    <label>Workers <input id="cred-workers" type="number" min="1" max="16" step="1" class="w-16 bg-slate-800 border border-slate-600 rounded px-2 py-1 text-white"></label>
+                                    <label>Rate /s <input id="cred-rate" type="number" min="0.1" max="50" step="0.1" class="w-20 bg-slate-800 border border-slate-600 rounded px-2 py-1 text-white"></label>
+                                    <button onclick="saveCredentialSettings()" class="text-xs bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-2 py-1 rounded">Save pacing</button>
+                                </div>
+                                <p id="cred-settings" class="text-xs text-gray-500 mt-1">Loading…</p>
+                                <div class="flex items-center justify-between mt-4 mb-2">
+                                    <h4 class="font-medium text-lg">Saved progress</h4>
+                                    <button onclick="resetCredentialProgressUI()" class="text-xs bg-red-900/60 hover:bg-red-800 text-red-100 px-2 py-1 rounded" title="Clear all saved credential-attempt progress (next run starts fresh)">Clear all progress</button>
+                                </div>
+                                <div id="cred-progress-list" class="divide-y divide-slate-800 text-sm"><p class="text-gray-500 py-2">Loading…</p></div>
+                                <p id="cred-progress-status" class="text-xs mt-2 hidden" role="status" aria-live="polite"></p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 </div><!-- /cfg-sub-security -->
 
                 <div id="cfg-sub-integrations" class="cfg-subview hidden">
@@ -10447,7 +10516,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261218-usability-v31"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261219-wordlists-credentials-v28"></script>
 
 
 
