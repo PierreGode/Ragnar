@@ -290,6 +290,8 @@ NAMES = {
     'CVE-2024-38077': 'MadLicense', 'CVE-2026-54121': 'Certighost',
     'CVE-2025-29969': 'EventLogin', 'CVE-2026-41089': 'LongLogon',
     'CVE-2020-0601': 'CurveBall', 'CVE-2017-15361': 'ROCA',
+    'CVE-2026-111943': 'eMudhra recoverable EC CA key',
+    'CVE-2026-111944': 'eMudhra recoverable EC CA key',
     'CVE-2021-26855': 'ProxyLogon SSRF', 'CVE-2021-26857': 'ProxyLogon UM deserialization',
     'CVE-2021-26858': 'ProxyLogon post-auth file write',
     'CVE-2021-27065': 'ProxyLogon post-auth file write (OAB reset)',

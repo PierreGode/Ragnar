@@ -2,6 +2,63 @@
 
 ## Releases
 
+### 2026-12-21
+
+#### feat(net): Cert Watch v4 — P-256 CA distrust (Chrome/Edge 2027-03-15), recoverable EC CA keys (eMudhra, 2 CVEs), bundled Chrome Root Store; fix SAN hostname matching
+*branch `feature/cert-watch-v4`*
+
+- **Cert Watch v4:** the drop's `python/certwatch.py` and `python/certwatch_selftest.py`, vendored byte-identical (certwatch 1.0). New in the passive daemon:
+  - **P-256 CA distrust** (`P256_CA_ISSUER`, `P256_CA_UPPER`). From 2027-03-15 Chrome 164 and Edge block a public site whose CA chain carries an ECDSA P-256 key. certwatch rebuilds the presented chain by signature, backtracking, against the Chrome Root Store. A certificate that expires before the cutoff is INFO, one valid past it is WARN, and after the cutoff it is CRITICAL (upper CAs stop at WARN). The leaf key never counts, and private PKI is exempt.
+  - **Recoverable EC private keys** (`EC_KEY_RECOVERABLE`, CRITICAL; **CVE-2026-111943 / CVE-2026-111944**, the eMudhra intermediate CAs of October 2026, whose P-384 private keys were tiny integers). The public point is compared against the small multiples of the base point up to `--ec-scalar-bound` (default 1024), on every certificate in the chain, anchored or not.
+  - `DSA_IN_CHAIN` now covers the whole chain, with corrected wording (it can panic Go programs that validate the chain, CVE-2025-58188).
+  - **Bundled Chrome Root Store v46** (95 roots, 3 of them P-256) in `python/data/root_store.certs` with a dated, sha256-checked manifest `root_store.json`. certwatch finds it next to itself, so it works with no setup and is refreshed with Ragnar updates. Records carry `chain_anchor`, `chain_complete`, `p256_ca` and the store's version, date, age and integrity.
+  - The separate updater `python/ragnar_rootstore_update.py` (runs with an empty capability set; `--check`, `--offline`; atomic write, refuses downgrades and stores under 60 roots) with a weekly `scripts/ragnar-rootstore-update.timer` for the `/opt/ragnar` daemon deployment. Also added: `python/ragnar_syslog_selftest.py`, which `ragnar_syslog.py --selftest` imports and which was missing.
+- **On-demand Cert Watch card** (Diagnostics): the author's on-demand patch, applied as shipped:
+  - the card now fetches the chain on both the verified and the unverified path (Python 3.13+);
+  - a new **P-256 CA distrusted** verdict (amber badge), ranked after hostname-mismatch and before weak-crypto. A certificate that expires before the cutoff keeps its verdict and gets a renewal note;
+  - the recoverable-key check on the server certificate, and the corrected DSA wording;
+  - IPv6: a bracketed literal with no port (`[2001:db8::1]`) is accepted, and targets print as `[v6]:port`.
+
+  Ragnar adds:
+  - the recoverable-key and DSA checks on **every CA certificate of the fetched chain**. The eMudhra keys were on intermediates, which the patch's server-certificate check misses;
+  - one chain analyzer per process instead of a root-store reload per target;
+  - "CA chain not checked (no Chrome Root Store found)" instead of reading every chain as private PKI when the store is missing;
+  - the results table shows the first reason and puts the rest (renewal note, chain findings, "not checked") behind a "+N more" toggle;
+  - the certificate-CVE badge reads "certificate CVE (key or curve flaw)". The card text covers the new checks and the IPv6 target forms.
+- **Fix — hostname matching never read the SAN.** `_tls_get_san` asked `cryptography` for `x509.SubjectAltName`, which does not exist (`SubjectAlternativeName`). The error was swallowed, so since TLS Watch first shipped the card matched on the CN alone:
+  - `google.com` (bare name 50th in its SAN list, CN `*.google.com`) and `wikipedia.org` graded **hostname-mismatch**;
+  - an IP-only SAN such as `1.1.1.1` could not match;
+  - a CN outside the SAN list was accepted.
+
+  The self-test now has two scenarios that fail without the fix.
+- **Validation:**
+  - **Drop tiers** on this Pi 5 (Python 3.13.5, cryptography 51.0.0, OpenSSL 3.5.9):
+    - self-test 151/151;
+    - OpenSSL cross-check 94/94;
+    - forwarder self-test 65/65;
+    - README verifier 76/76;
+    - systemd units: all four verify silently in isolation. The unit verifier scored 65/68 on the box, the 3 misses being warnings about unrelated units installed here.
+    - sealed network-namespace lab 22/22 with the DSA case skipped, as the README predicts. The README's 19 leaves out the three IPv6 cases, which ran here.
+    - on-demand tier against Ragnar's `network_diagnostics.py` 33/33 (with the IPv6 server address fixed, see below), including the real `AF_INET6` handshake, IPv6 findings identical to IPv4.
+  - **Ragnar adapter:**
+    - Cert Watch self-test 16 → **35** scenarios, all passing, plus the end-to-end leg. New: distrusted P-256 issuer, renewal note, P-384 chain and P-256 server key silent, private-PKI note, verdict rank, recoverable key on an intermediate and on the server certificate, DSA intermediate, no-chain and no-store notes, the bundled store (95 roots, digest ok, loaded once), IPv6 target parsing and printing, a real handshake against a local server sending a P-256 intermediate over 127.0.0.1 and `[::1]`, and the two SAN scenarios.
+    - **22/22 mutations caught**: the patch's code and Ragnar's additions, plus the SAN fix reverted.
+  - **Live:** google.com, wikipedia.org, www.digicert.com, letsencrypt.org and 1.1.1.1 grade valid. github.com (Sectigo DV E36) and cloudflare.com (GTS WE1) are valid with the P-256 renewal note: both issuers are P-256, and both current certificates expire before 2027-03-15.
+  - Watchtower ingests v4 records: `EC_KEY_RECOVERABLE` → critical, `P256_CA_ISSUER` → medium. Its self-test is 40/40.
+  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing. pytest: 2199 passed, 3 failed, the same three as #1157 and #1158 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Rendered** in Chromium at 1000 px and 390 px (live results plus lab-built distrust and recoverable-key rows): no page overflow, both new badges, and the toggle fits a phone.
+- **Upstream gaps found, reported and not patched:**
+  - `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`, which OpenSSL 3.5 rejects as malformed; it needs `[::1]:<port>`. The check self-skips where IPv6 is off, so it fails on any host with IPv6. With the bracket form it passes 33/33.
+  - The on-demand patch keeps only the P-256 codes from `ChainAnalyzer`, so chain-wide `EC_KEY_RECOVERABLE` and `DSA_IN_CHAIN` are dropped, although the README says the on-demand tool runs the same check. Ragnar adds the chain checks.
+  - The patch builds a new `ChainAnalyzer`, reloading the root store, for every target. Ragnar keeps one per process.
+  - "needs Python 3.13+ for the chain" is also shown on 3.13 when a server presents no chain.
+  - The four units' `Documentation=` lines carry a `https://github.com/<you>/...` placeholder.
+  - The small-scalar tables for the recoverable-key check take 0.9 s on a Pi 5 for P-256 and P-384, once per process. This was not measured upstream for a Pi Zero 2 W.
+- **CVE index:** 567 named / 460 detected → **569 / 462** (KEV unchanged at 75, catalog 2026.12.18). Cert Watch 4 → 6 named and detected, 1 on KEV (CurveBall).
+- **Module visibility matrix:** counts edited in place, with no new render. The header 460 → **462 CVEs** · 75 KEV, and the Cert Watch card on L6 "4 CVEs" → **"6 CVEs"**. Only the master, its docs copy and the L6 band changed; token `20261221-cert-watch-v4-matrix`.
+- **Not changed:** the Ragnarmobile catalog (the app's Cert Watch entry calls the same route and shows the verdict as text) and the language packs (new card text falls back to English, as for the modules ported since 2026-12-10).
+- **Docs:** [certwatch.md](certwatch.md) (the v4 README, plus an "In Ragnar" section), [certwatch-cve-preflight.md](certwatch-cve-preflight.md), [certwatch-root-store.md](certwatch-root-store.md), [nettools.md › Cert Watch](nettools.md#cert-watch) (also corrects its self-test command, `cert-selftest`, not `tls-selftest`), [CREDITS.md](CREDITS.md), [CVE.md](CVE.md)
+
 ### 2026-12-20
 
 #### feat(net): Linux Guard v2 — every interface type (Wi-Fi managed and monitor mode, USB, tunnels, modems), multi-interface daemon

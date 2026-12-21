@@ -1,0 +1,8 @@
+{
+  "source": "https://raw.githubusercontent.com/chromium/chromium/main/net/data/ssl/chrome_root_store/root_store.certs",
+  "version": 46,
+  "retrieved": "2026-12-21",
+  "sha256": "88fdf305210c64f1946e650175017f6f6bfd2df94c275ecb4568dc37dca8dd81",
+  "roots": 95,
+  "note": "Chrome Root Store, bundled. Refresh with ragnar_rootstore_update.py."
+}

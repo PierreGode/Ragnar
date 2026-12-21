@@ -11672,8 +11672,19 @@ _TLS_WEAK_CIPHER_RE = re.compile(r'RC4|RC2|(?<![A-Z0-9])DES|3DES|NULL|EXPORT|MD5
                                  r'ANON|_anon', re.IGNORECASE)
 # Severity order used for the per-target verdict and the overall roll-up.
 _TLS_PRIORITY = ['cert-cve', 'expired', 'not-yet-valid', 'self-signed', 'untrusted',
-                 'hostname-mismatch', 'weak-crypto', 'deprecated-tls', 'expiring',
+                 'hostname-mismatch', 'ca-distrust', 'weak-crypto', 'deprecated-tls', 'expiring',
                  'valid']
+
+
+def _tls_hostport(host, port):
+    """Render host:port unambiguously (RFC 3986).
+
+    A bare IPv6 address joined to a port by a colon cannot be split back
+    apart: "2001:db8::1:443" is itself a valid IPv6 address. Mirrors
+    certwatch.hostport(); the on-demand test asserts the two agree so they
+    cannot drift.
+    """
+    return f'[{host}]:{port}' if ':' in str(host) else f'{host}:{port}'
 
 
 def _tls_is_ip(s):
@@ -11695,10 +11706,16 @@ def _tls_parse_targets(text):
         tok = re.sub(r'^[a-zA-Z]+://', '', tok)   # drop scheme
         tok = tok.split('/')[0]                    # drop path
         host, port = tok, 443
-        # [v6]:port or host:port (but not bare IPv6 with colons)
+        # [v6]:port, [v6], or host:port (but not bare IPv6 with colons)
         m = re.match(r'^\[(.+)\]:(\d+)$', tok)
         if m:
             host, port = m.group(1), int(m.group(2))
+        elif re.match(r'^\[(.+)\]$', tok):
+            # Bracketed IPv6 with no port -- the form you get by pasting from a
+            # browser's address bar. Left bracketed, it is not recognised as an
+            # IP literal, so it would be sent as SNI (never valid for an IP)
+            # and would not resolve.
+            host = tok[1:-1]
         elif tok.count(':') == 1:
             h, p = tok.rsplit(':', 1)
             if p.isdigit():
@@ -11762,7 +11779,7 @@ def _tls_get_san(cert):
     """Return (dns_names, ip_strings) from the SubjectAltName extension."""
     try:
         from cryptography import x509
-        ext = cert.extensions.get_extension_for_class(x509.SubjectAltName).value
+        ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         dns = ext.get_values_for_type(x509.DNSName)
         ips = [str(ip) for ip in ext.get_values_for_type(x509.IPAddress)]
         return dns, ips
@@ -11819,6 +11836,107 @@ def _tls_key_desc(cert):
         return '?', False
 
 
+def _tls_chain_cve_findings(chain):
+    """Recoverable EC private keys (CVE-2026-111943 / CVE-2026-111944) and DSA keys
+    (CVE-2025-58188) on the CA certificates of the presented chain. The leaf is
+    graded by _tls_cve_findings, which runs without a chain too; this covers
+    the intermediates, which is where the eMudhra keys of October 2026 were.
+    Uses certwatch's own recoverable_ec_scalar, so there is one implementation."""
+    out = []
+    if not chain or len(chain) < 2:
+        return out
+    try:
+        if _SNMP_PY_DIR not in sys.path:
+            sys.path.insert(0, _SNMP_PY_DIR)
+        from certwatch import recoverable_ec_scalar
+        from cryptography import x509 as _x509
+        from cryptography.hazmat.primitives.asymmetric import dsa as _dsa
+    except Exception:
+        return out
+    for pos, d in enumerate(chain[1:], start=1):
+        try:
+            c = _x509.load_der_x509_certificate(d)
+        except Exception:
+            continue
+        try:
+            cn = c.subject.rfc4514_string()
+        except Exception:
+            cn = '?'
+        try:
+            k = recoverable_ec_scalar(c)
+        except Exception:
+            k = None
+        if k is not None:
+            out.append(('cert-cve', f"chain certificate {pos} ({cn}): EC private key "
+                        f"is recoverable from the public certificate (private scalar = "
+                        f"{k}) — anyone can forge certificates under this CA "
+                        f"(CVE-2026-111943 / CVE-2026-111944, as in the eMudhra CAs "
+                        f"of Oct 2026)"))
+        try:
+            if isinstance(c.public_key(), _dsa.DSAPublicKey):
+                out.append(('weak-crypto', f"chain certificate {pos} ({cn}): DSA key; "
+                            f"can panic Go programs that validate the chain "
+                            f"(CVE-2025-58188, Go before 1.24.8 and 1.25.0-1.25.1)"))
+        except Exception:
+            pass
+    return out
+
+
+def _tls_ca_distrust_findings(chain, der):
+    """P-256 CA distrust (Chrome 164 / Edge, 2027-03-15) on the presented chain.
+
+    One classifier: certwatch.ChainAnalyzer is imported rather than copied, so
+    the passive daemon and this tool cannot drift apart. Because this tool
+    fetches the chain itself, it covers TLS 1.3 sites that the passive module
+    cannot see.
+
+    Returns ([(verdict_key, reason), ...], note). WARN and CRITICAL become the
+    'ca-distrust' verdict; INFO (the certificate expires before the cutoff)
+    stays a renewal NOTE and must not change the verdict -- over 99% of
+    affected certificates are in that group.
+    """
+    if not chain:
+        # Chain unavailable (Python < 3.13, or the peer sent nothing extra).
+        # Never report this as clean: it is unchecked, not clean.
+        return [], 'CA chain not checked (needs Python 3.13+ for the chain)'
+    # One analyzer per process, kept on this function so it stays self-contained
+    # (the drop's on-demand tier loads it on its own): the bundled Chrome Root
+    # Store (python/data/root_store.certs, refreshed with Ragnar updates) loads
+    # once, not per target.
+    analyzer = getattr(_tls_ca_distrust_findings, 'analyzer', None)
+    if analyzer is None:
+        try:
+            if _SNMP_PY_DIR not in sys.path:
+                sys.path.insert(0, _SNMP_PY_DIR)
+            from certwatch import ChainAnalyzer
+            analyzer = ChainAnalyzer()
+        except Exception:
+            return [], 'CA chain not checked (certwatch classifier unavailable)'
+        _tls_ca_distrust_findings.analyzer = analyzer
+    if not analyzer.store:
+        # Without the bundled store every chain would read as private PKI.
+        return [], 'CA chain not checked (no Chrome Root Store found)'
+    try:
+        res = analyzer.analyze(list(chain))
+    except Exception:
+        return [], 'CA chain not checked (classifier error)'
+    out, note = [], None
+    for f in res.get('findings', []):
+        code = getattr(f, 'code', None) or f.get('code')
+        sev = getattr(f, 'severity', None) or f.get('severity')
+        detail = getattr(f, 'detail', None) or f.get('detail', '')
+        if code not in ('P256_CA_ISSUER', 'P256_CA_UPPER'):
+            continue
+        if sev == 'INFO':
+            note = f'renewal note: {detail}'
+        else:
+            out.append(('ca-distrust', detail))
+    if not res.get('chain_complete') and not out:
+        note = note or ('CA chain does not reach a Chrome root '
+                        '(private PKI or incomplete) — P-256 rule not applied')
+    return out, note
+
+
 def _tls_cve_findings(der, cert):
     """Cert-CONTENT CVE detectors, run on the presented leaf (the active Cert Watch
     half of the passive certwatch daemon's four cert-bytes CVEs). Reuses certwatch's
@@ -11855,11 +11973,30 @@ def _tls_cve_findings(der, cert):
                             f"published factorable range"))
     except Exception:
         pass
-    # CVE-2025-58188 — a DSA key in the chain panics Go crypto/x509 chain validation.
+    # CVE-2026-111943 class — an EC private key recoverable from the public
+    # certificate (the eMudhra intermediates of Oct 2026 had P-384 scalars
+    # under 256, one of them 4). Imported from certwatch so there is one
+    # implementation, and mapped to 'cert-cve': the private key is public.
+    try:
+        from certwatch import recoverable_ec_scalar
+        _k = recoverable_ec_scalar(cert)
+        if _k is not None:
+            out.append(('cert-cve', f"EC private key is recoverable from the "
+                        f"public certificate (private scalar = {_k}) — anyone "
+                        f"can forge certificates with it (CVE-2026-111943 "
+                        f"class, as in the eMudhra CAs of Oct 2026)"))
+    except Exception:
+        pass
+
+    # CVE-2025-58188 — a DSA key in the presented chain can panic Go programs
+    # that validate it (narrower than 'panics chain validation': the unsafe
+    # cast in alreadyInChain() needs a DSA issuer candidate sharing a subject
+    # with a certificate already in the chain).
     try:
         if isinstance(pk, dsa.DSAPublicKey):
-            out.append(('weak-crypto', "DSA public key — panics Go crypto/x509 chain "
-                        "validation (CVE-2025-58188, Go <1.24.8 / 1.25.0-1.25.2)"))
+            out.append(('weak-crypto', "DSA key in the presented chain; can panic "
+                        "Go programs that validate it (CVE-2025-58188, Go before "
+                        "1.24.8 and 1.25.0-1.25.1)"))
     except Exception:
         pass
     # CVE-2020-0601 CurveBall / CVE-2022-0778 — explicit EC parameters, read from the
@@ -11890,7 +12027,7 @@ def _tls_cve_findings(der, cert):
     return out
 
 
-def _tls_classify(der, check_name, trusted, verify_reason, proto, cipher, now):
+def _tls_classify(der, check_name, trusted, verify_reason, proto, cipher, now, chain=None):
     """Pure classifier over one presented certificate + connection facts. Returns a
     per-target result dict. Separated from the network I/O so the self-test can drive
     it with synthetic certs. `check_name` is the host/SNI we connected to."""
@@ -11956,12 +12093,22 @@ def _tls_classify(der, check_name, trusted, verify_reason, proto, cipher, now):
     # ROCA / DSA-in-chain) — the active half of the passive certwatch detectors.
     findings += _tls_cve_findings(der, cert)
 
+    # P-256 CA distrust across the whole presented chain. INFO comes back as a
+    # note, not a finding, so a certificate that expires before the cutoff keeps
+    # its 'valid' verdict with a renewal note attached.
+    ca_findings, ca_note = _tls_ca_distrust_findings(chain, der)
+    findings += ca_findings
+    # Recoverable EC keys and DSA keys on the CA certificates of the chain.
+    findings += _tls_chain_cve_findings(chain)
+
     if findings:
         verdict = min((k for k, _ in findings), key=_TLS_PRIORITY.index)
         reasons = [r for _, r in findings]
     else:
         verdict = 'valid'
         reasons = [f"valid — trusted chain, hostname matches, {days_left} days left"]
+    if ca_note:
+        reasons.append(ca_note)
 
     return {
         'verdict': verdict, 'reasons': reasons,
@@ -11974,12 +12121,48 @@ def _tls_classify(der, check_name, trusted, verify_reason, proto, cipher, now):
     }
 
 
+def _tls_unverified_chain(ss):
+    """Every certificate the peer presented, leaf first, as DER.
+
+    get_unverified_chain() is public from Python 3.13 (Ragnar asks for Debian
+    Trixie, which ships it). MEASURED on 3.13.18: it returns a list of raw DER
+    bytes, not certificate objects -- but other builds hand back objects with
+    public_bytes(), so both shapes are accepted. Returns None when the
+    interpreter has no such method, which the caller must report as
+    "chain not checked" rather than as clean.
+    """
+    getter = getattr(ss, 'get_unverified_chain', None)
+    if getter is None:
+        return None
+    try:
+        raw = getter() or []
+    except Exception:
+        return None
+    out = []
+    for c in raw:
+        if isinstance(c, (bytes, bytearray)):
+            out.append(bytes(c))
+            continue
+        pb = getattr(c, 'public_bytes', None)
+        if pb is None:
+            continue
+        try:
+            out.append(pb(ssl.ENCODING_DER))
+        except Exception:
+            try:
+                out.append(pb())
+            except Exception:
+                continue
+    return out or None
+
+
 def _tls_grade_connection(host, port, sni, timeout):
     """Do the TLS handshake(s) for one target and return the connection facts:
     reachability, chain-trust result, and the presented cert (DER) + negotiated
     protocol/cipher — fetched even when the cert fails validation."""
     res = {'reachable': False, 'error': None, 'trusted': False,
-           'verify_reason': None, 'der': None, 'proto': None, 'cipher': None}
+           'verify_reason': None, 'der': None, 'proto': None, 'cipher': None,
+           'chain': None}
     server_name = sni or host
     if _tls_is_ip(server_name):
         server_name = None   # SNI must not be an IP literal
@@ -11993,6 +12176,7 @@ def _tls_grade_connection(host, port, sni, timeout):
             with vctx.wrap_socket(raw, server_hostname=server_name) as ss:
                 res.update(reachable=True, trusted=True,
                            der=ss.getpeercert(binary_form=True),
+                           chain=_tls_unverified_chain(ss),
                            proto=ss.version(),
                            cipher=ss.cipher()[0] if ss.cipher() else None)
                 return res
@@ -12018,6 +12202,7 @@ def _tls_grade_connection(host, port, sni, timeout):
         with socket.create_connection((host, port), timeout=timeout) as raw:
             with uctx.wrap_socket(raw, server_hostname=server_name) as ss:
                 res.update(reachable=True, der=ss.getpeercert(binary_form=True),
+                           chain=_tls_unverified_chain(ss),
                            proto=ss.version(),
                            cipher=ss.cipher()[0] if ss.cipher() else None)
     except Exception as e:
@@ -12028,7 +12213,8 @@ def _tls_grade_connection(host, port, sni, timeout):
 
 def _tls_check_target(host, port, sni, now):
     """Grade one target end to end: connect, then classify the presented cert."""
-    base = {'target': f'{host}:{port}', 'host': host, 'port': port, 'sni': sni}
+    base = {'target': _tls_hostport(host, port), 'host': host, 'port': port,
+            'sni': sni}
     try:
         conn = _tls_grade_connection(host, port, sni, _TLS_CONNECT_TIMEOUT)
     except Exception as e:                       # never let one target crash the run
@@ -12040,7 +12226,8 @@ def _tls_check_target(host, port, sni, now):
     try:
         graded = _tls_classify(conn['der'], sni or host, conn['trusted'],
                                conn.get('verify_reason'), conn.get('proto'),
-                               conn.get('cipher'), now)
+                               conn.get('cipher'), now,
+                               chain=conn.get('chain'))
     except Exception as e:
         return {**base, 'verdict': 'unreachable', 'status': 'unreachable',
                 'reasons': [f'certificate parse error: {str(e)[:100]}']}
@@ -12228,6 +12415,210 @@ def do_cert_watch(targets='', interface=None, seconds=8, discover=False, learn=T
     }
 
 
+
+def _cert_selftest_v4(scenarios, now, cw):
+    """Cert Watch v4 legs of _cert_selftest: a synthetic Chrome-anchored chain
+    through a test root store (synthetic chains cannot anchor in the real one)."""
+    import tempfile
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa, dsa
+
+    def sc(name, ok, expect, got):
+        scenarios.append({'name': name, 'expect': expect, 'got': got, 'pass': bool(ok)})
+
+    def nm(cn):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+    def cert(subject, issuer, pub, sign_key, days, ca, sans=None):
+        b = (x509.CertificateBuilder().subject_name(nm(subject)).issuer_name(nm(issuer))
+             .public_key(pub).serial_number(x509.random_serial_number())
+             .not_valid_before(now - timedelta(days=1))
+             .not_valid_after(now + timedelta(days=days))
+             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), True))
+        if sans:
+            b = b.add_extension(x509.SubjectAlternativeName(
+                [x509.DNSName(x) for x in sans]), False)
+        return b.sign(sign_key, hashes.SHA256())
+
+    def der(c):
+        return c.public_bytes(serialization.Encoding.DER)
+
+    root_k = ec.generate_private_key(ec.SECP384R1())
+    root = cert('ST Root P-384', 'ST Root P-384', root_k.public_key(), root_k, 3650, True)
+    int256_k = ec.generate_private_key(ec.SECP256R1())
+    int256 = cert('ST Issuing P-256', 'ST Root P-384', int256_k.public_key(), root_k,
+                  2000, True)
+    int384_k = ec.generate_private_key(ec.SECP384R1())
+    int384 = cert('ST Issuing P-384', 'ST Root P-384', int384_k.public_key(), root_k,
+                  2000, True)
+
+    def leaf(issuer_cn, issuer_k, days, key=None):
+        k = key or rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        return cert('host.test', issuer_cn, k.public_key(), issuer_k, days, False,
+                    sans=['host.test'])
+
+    d = tempfile.mkdtemp(prefix='certst-')
+    fn = _tls_ca_distrust_findings
+    saved = getattr(fn, 'analyzer', None)
+    try:
+        pem = os.path.join(d, 'root_store.certs')
+        with open(pem, 'wb') as fh:
+            fh.write(root.public_bytes(serialization.Encoding.PEM))
+        fn.analyzer = cw.ChainAnalyzer(store=cw.RootStore.load(pem))
+
+        def grade(chain_certs, check='host.test'):
+            ders = [der(c) for c in chain_certs]
+            return _tls_classify(ders[0], check, True, None, 'TLSv1.3',
+                                 'TLS_AES_256_GCM_SHA384', now, chain=ders)
+
+        # The cutoff (2027-03-15) is ~84 days out today: 200 days = past it.
+        r = grade([leaf('ST Issuing P-256', int256_k, 200), int256])
+        sc('ca-distrust-p256-issuer', r['verdict'] == 'ca-distrust'
+           and any('P-256' in x for x in r['reasons']), 'ca-distrust', r['verdict'])
+        if now < datetime(2027, 3, 15, tzinfo=timezone.utc) - timedelta(days=40):
+            r = grade([leaf('ST Issuing P-256', int256_k, 30), int256])
+            sc('ca-distrust-info-stays-valid', r['verdict'] == 'valid'
+               and any(x.startswith('renewal note') for x in r['reasons']),
+               'valid + renewal note', (r['verdict'], r['reasons'][-1][:60]))
+        # Rank: after hostname-mismatch, before weak-crypto.
+        weak = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        r = grade([leaf('ST Issuing P-256', int256_k, 200, key=weak), int256])
+        r2 = grade([leaf('ST Issuing P-256', int256_k, 200), int256], check='other.test')
+        sc('ca-distrust-rank', r['verdict'] == 'ca-distrust'
+           and r2['verdict'] == 'hostname-mismatch',
+           'ca-distrust over weak-crypto; hostname-mismatch over ca-distrust',
+           (r['verdict'], r2['verdict']))
+        r = grade([leaf('ST Issuing P-384', int384_k, 200), int384])
+        sc('ca-distrust-p384-chain-silent', r['verdict'] == 'valid'
+           and not any('P-256' in x for x in r['reasons']), 'valid', r['verdict'])
+        p256_leaf = ec.generate_private_key(ec.SECP256R1())
+        r = grade([leaf('ST Issuing P-384', int384_k, 200, key=p256_leaf), int384])
+        sc('ca-distrust-p256-leaf-key-ignored', r['verdict'] == 'valid',
+           'valid (the server key never counts)', r['verdict'])
+        priv_k = ec.generate_private_key(ec.SECP256R1())
+        priv = cert('Corp Issuing P-256', 'Corp Root', priv_k.public_key(), priv_k,
+                    2000, True)
+        r = grade([leaf('Corp Issuing P-256', priv_k, 200), priv])
+        sc('ca-distrust-private-pki-note', r['verdict'] == 'valid'
+           and any('does not reach a Chrome root' in x for x in r['reasons']),
+           'valid + not-applied note', r['verdict'])
+        # Recoverable EC keys: the leaf (the patch's leaf check) and an intermediate
+        # (the chain check), the eMudhra shape: P-384 with private scalar 4.
+        weak_int_k = ec.derive_private_key(4, ec.SECP384R1())
+        weak_int = cert('ST Weak Issuing', 'ST Root P-384', weak_int_k.public_key(),
+                        root_k, 2000, True)
+        r = grade([leaf('ST Weak Issuing', weak_int_k, 200), weak_int])
+        sc('ec-recoverable-intermediate-cert-cve', r['verdict'] == 'cert-cve'
+           and any('chain certificate 1' in x and 'scalar = 4' in x for x in r['reasons']),
+           'cert-cve on chain cert 1', r['verdict'])
+        weak_leaf_k = ec.derive_private_key(7, ec.SECP256R1())
+        r = grade([leaf('ST Issuing P-384', int384_k, 200, key=weak_leaf_k), int384])
+        sc('ec-recoverable-leaf-cert-cve', r['verdict'] == 'cert-cve'
+           and any('scalar = 7' in x for x in r['reasons'])
+           and not any('chain certificate' in x for x in r['reasons']),
+           'cert-cve on the leaf, once', r['verdict'])
+        dsa_k = dsa.generate_private_key(key_size=2048)
+        dsa_int = cert('ST DSA Issuing', 'ST Root P-384', dsa_k.public_key(), root_k,
+                       2000, True)
+        r = grade([leaf('ST DSA Issuing', dsa_k, 200), dsa_int])
+        sc('dsa-intermediate-weak-crypto', r['verdict'] == 'weak-crypto'
+           and any('chain certificate 1' in x and 'CVE-2025-58188' in x
+                   for x in r['reasons']), 'weak-crypto on chain cert 1', r['verdict'])
+        # No chain (older Python, or nothing presented): a note, never silence.
+        r = _tls_classify(der(leaf('ST Issuing P-256', int256_k, 200)), 'host.test',
+                          True, None, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384', now)
+        sc('no-chain-note-not-clean', r['verdict'] == 'valid'
+           and any('not checked' in x for x in r['reasons']), 'valid + not checked',
+           r['reasons'][-1][:60])
+        # Live: a local TLS server sends leaf + P-256 intermediate; the real
+        # handshake path must fetch the chain and hand it to the classifier.
+        # The leaf is not in the system store, so the verdict is 'untrusted' and
+        # the P-256 finding rides along in the reasons. IPv4, then IPv6 on ::1.
+        import ssl as _ssl, threading as _thr
+        lk = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        lc = cert('host.test', 'ST Issuing P-256', lk.public_key(), int256_k, 200, False,
+                  sans=['host.test'])
+        cp, kp = os.path.join(d, 'chain.pem'), os.path.join(d, 'leaf.key')
+        with open(cp, 'wb') as fh:
+            fh.write(lc.public_bytes(serialization.Encoding.PEM)
+                     + int256.public_bytes(serialization.Encoding.PEM))
+        with open(kp, 'wb') as fh:
+            fh.write(lk.private_bytes(serialization.Encoding.PEM,
+                                      serialization.PrivateFormat.TraditionalOpenSSL,
+                                      serialization.NoEncryption()))
+        sctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+        sctx.load_cert_chain(cp, kp)
+        for fam, host in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+            name = 'live-chain-fetch-' + ('ipv4' if fam == socket.AF_INET else 'ipv6')
+            try:
+                ls = socket.socket(fam, socket.SOCK_STREAM)
+                ls.bind((host, 0))
+            except OSError as e:
+                sc(name, True, 'skipped without an IPv6 loopback', f'skipped: {e}')
+                continue
+            ls.listen(4)
+            port = ls.getsockname()[1]
+
+            def _serve(ls=ls):
+                while True:
+                    try:
+                        conn, _ = ls.accept()
+                    except OSError:
+                        return
+                    try:
+                        with sctx.wrap_socket(conn, server_side=True) as t:
+                            t.recv(16)
+                    except Exception:
+                        pass
+            _thr.Thread(target=_serve, daemon=True).start()
+            try:
+                r = _tls_check_target(host, port, 'host.test', now)
+            finally:
+                ls.close()
+            sc(name, r.get('status') == 'graded' and r.get('verdict') == 'untrusted'
+               and any('P-256' in x for x in r.get('reasons', []))
+               and r.get('target') == _tls_hostport(host, port),
+               'untrusted + P-256 issuer finding off a real handshake',
+               (r.get('verdict'), r.get('target'), [x[:50] for x in r.get('reasons', [])]))
+
+        # No root store: every chain would read as private, so it says so.
+        fn.analyzer = cw.ChainAnalyzer(
+            store=cw.RootStore.load(os.path.join(d, 'absent.certs')))
+        r = grade([leaf('ST Issuing P-256', int256_k, 200), int256])
+        sc('no-store-note', r['verdict'] == 'valid'
+           and any('no Chrome Root Store' in x for x in r['reasons']),
+           'valid + no store note', r['reasons'][-1][:60])
+    finally:
+        if saved is None:
+            fn.__dict__.pop('analyzer', None)
+        else:
+            fn.analyzer = saved
+        shutil.rmtree(d, ignore_errors=True)
+
+    # The bundled store ships with Ragnar (python/data) and passes its own digest.
+    probe = [der(root)]
+    fn(probe, None)
+    an = getattr(fn, 'analyzer', None)
+    fn(probe, None)
+    st = an.store if an is not None else None
+    sc('bundled-chrome-root-store', st is not None and st.count >= 60
+       and st.integrity == 'ok' and (st.version or 0) >= 46
+       and getattr(fn, 'analyzer', None) is an,
+       '>= 60 roots, digest ok, v46+, loaded once per process',
+       (st.count, st.integrity, st.version) if st is not None else None)
+    # IPv6 targets: a bracketed literal with no port, and unambiguous rendering
+    # that agrees with certwatch.hostport().
+    got = _tls_parse_targets('[2001:db8::1] [2001:db8::2]:8443 https://[::1]/x host.test')
+    sc('ipv6-bracket-targets', got == [('2001:db8::1', 443), ('2001:db8::2', 8443),
+                                       ('::1', 443), ('host.test', 443)],
+       'brackets stripped, ports kept', got)
+    hp = [(_tls_hostport(h, p), cw.hostport(h, p))
+          for h, p in (('2001:db8::1', 443), ('192.0.2.1', 8443), ('host.test', 443))]
+    sc('ipv6-hostport-rfc3986', hp[0][0] == '[2001:db8::1]:443'
+       and all(a == b for a, b in hp), '[v6]:port, same as certwatch.hostport', hp)
+
 def _cert_selftest():
     """Self-test the TLS/cert grader (no root, no network for the classifier legs).
     Builds synthetic certs with `cryptography` and drives the real classifier, then
@@ -12301,6 +12692,13 @@ def _cert_selftest():
     # 10. wildcard SAN matches sub-domain -> valid.
     _, d = make('*.lan', -2, 200, sans=['*.lan'])
     run('wildcard-match', d, 'nas.lan', True, 'valid')
+    # 10b. The SAN list is read, not just the CN: a name listed only in the SAN
+    # matches (google.com sits 50th in its own certificate, CN *.google.com), and
+    # when a SAN is present the CN is not a fallback (RFC 6125).
+    _, d = make('*.example.test', -2, 200, sans=['*.example.test', 'example.test'])
+    run('san-name-beyond-cn', d, 'example.test', True, 'valid')
+    _, d = make('legacy.test', -2, 200, sans=['current.test'])
+    run('cn-ignored-when-san-present', d, 'legacy.test', True, 'hostname-mismatch')
 
     # 11-16. Cert-content CVE detectors (CurveBall / CVE-2022-0778 / ROCA / DSA),
     # reusing the passive certwatch fixtures. Skips cleanly if they are unavailable.
@@ -12320,6 +12718,10 @@ def _cert_selftest():
         _cve_ok = True
     except Exception:
         _cve_ok = False
+    # The cert-content CVE and P-256 legs need the vendored certwatch module; a
+    # missing module is a broken install, not a pass.
+    scenarios.append({'name': 'certwatch-module-importable', 'expect': True,
+                      'got': _cve_ok, 'pass': _cve_ok})
     if _cve_ok:
         # CVE-2017-15361 ROCA — the detector fn (a full cert needs a real ROCA key).
         _rp = _cw.roca_fingerprint(ROCA_MODULUS)
@@ -12367,6 +12769,15 @@ def _cert_selftest():
         _clean = not any('CVE-' in r for r in _rok.get('reasons', []))
         scenarios.append({'name': 'no-cert-cve-on-healthy-cert', 'expect': True,
                           'got': _clean, 'pass': _clean})
+
+    # 17-29 (v4). P-256 CA distrust, recoverable EC keys and DSA across the chain,
+    # the unchecked-chain notes, the bundled Chrome Root Store, and IPv6 targets.
+    if _cve_ok:
+        try:
+            _cert_selftest_v4(scenarios, now, _cw)
+        except Exception as e:
+            scenarios.append({'name': 'cert-v4-scenarios', 'expect': 'ran',
+                              'got': f'{type(e).__name__}: {e}'[:120], 'pass': False})
 
     # End-to-end: real local TLS server with a self-signed cert, graded live.
     e2e = {'ran': False, 'reason': 'skipped'}

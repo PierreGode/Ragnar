@@ -2491,16 +2491,18 @@ and runs in two phases:
   **IP:port + SNI**), so you don't have to type them. Best-effort; the SNI is still in
   the clear in the ClientHello even under TLS 1.3. Needs Scapy's TLS layer for SNI,
   else falls back to server IP:port.
-- **Active grading** — connect to each target (typed as `host` / `host:port`, and/or
-  discovered), fetch the presented certificate **even when it fails validation** (an
+- **Active grading** — connect to each target (typed as `host` / `host:port`, an
+  IPv6 literal `[2001:db8::1]` / `[2001:db8::1]:8443`, and/or discovered), fetch the
+  presented certificate and the chain behind it **even when they fail validation** (an
   unverified fallback fetch), and grade it. Chain trust is checked against the system
   CA store; hostname matching (wildcard-aware, SAN then CN) is done independently so
   *why* a cert is bad is unambiguous.
 
 Per-target verdicts, worst first: **expired** · **not-yet-valid** · **self-signed** ·
 **untrusted** (chain doesn't build to a trusted CA — private CA or missing
-intermediate) · **hostname-mismatch** · **weak-crypto** (SHA-1/MD5 signature,
-RSA < 2048, or a weak/anon/NULL/RC4/DES cipher) · **deprecated-tls** (SSLv3 / TLS 1.0 /
+intermediate) · **hostname-mismatch** · **ca-distrust** (P-256 CA distrusted by Chrome/Edge
+from 2027-03-15, see below) · **weak-crypto** (SHA-1/MD5 signature, RSA < 2048, a
+weak/anon/NULL/RC4/DES cipher, or a DSA key on a CA certificate) · **deprecated-tls** (SSLv3 / TLS 1.0 /
 TLS 1.1 negotiated) · **expiring** (valid but < 21 days left) · **valid**. Each result
 carries the subject / issuer / SAN, validity dates + days-remaining, key type + size,
 signature algorithm, and the negotiated protocol + cipher. A learned **fingerprint
@@ -2508,6 +2510,27 @@ baseline** (`data/cert_watch.json`, per `host:port`) flags a certificate that
 **changed** between scans — a rotation, or a possible **MITM** — and *Trust current*
 re-learns. Targets are always explicit (typed, or discovered on your own segment), and
 runs are capped — this is device-hygiene auditing of your own network, not a scanner.
+
+**Certificate CVEs** (verdict **certificate CVE**) are read from the certificate
+bytes: CurveBall explicit EC parameters (CVE-2020-0601), a non-prime EC field
+(CVE-2022-0778), the ROCA RSA fingerprint (CVE-2017-15361), a DSA key that can panic
+Go programs validating the chain (CVE-2025-58188), and an **EC private key that is
+recoverable from the public certificate** (CVE-2026-111943 / CVE-2026-111944, the
+eMudhra intermediate CAs of October 2026, whose P-384 private keys were tiny
+integers; the public point is compared against the small multiples of the curve's
+base point up to 1024). The recoverable-key and DSA checks cover every certificate the
+server presents, intermediates included.
+
+**P-256 CA distrust.** From **2027-03-15** Chrome 164 and Edge stop trusting a public
+site whose CA chain carries an ECDSA P-256 key (issuing or upper CA). Cert Watch
+rebuilds the presented chain by signature against the bundled **Chrome Root Store**
+(v46, 95 roots, `python/data/`, refreshed with Ragnar updates; 3 roots are P-256) and
+marks a certificate still valid past the cutoff **P-256 CA distrusted**; one that
+expires earlier keeps its verdict with a renewal note. The server's own key does not
+count, and private PKI is exempt: a chain that does not reach a Chrome root says so
+instead. This works on TLS 1.3 too, because Cert Watch fetches the chain itself
+(Python 3.13+). The results table shows each target's first reason inline and the
+rest behind a *+N more* toggle.
 
 Uses Python's `ssl` + the `cryptography` library (no external binary for grading;
 `tcpdump` is only needed for the optional discovery phase). Every result carries a
@@ -2520,18 +2543,24 @@ Small **CLI** (no web app needed):
 ```
 python3 network_diagnostics.py cert-watch router.local 192.168.1.1:443 nas:5001
 python3 network_diagnostics.py cert-watch --discover --iface eth0    # find + grade
-python3 network_diagnostics.py tls-selftest    # self-test the grader, no root
+python3 network_diagnostics.py cert-selftest   # self-test the grader, no root
 ```
 
-`tls-selftest` drives the real classifier with synthetic certs built by
-`cryptography` (valid / expired / not-yet-valid / self-signed / untrusted /
-hostname-mismatch / weak-crypto / deprecated-tls / expiring / wildcard-match), then
-runs an **end-to-end** leg that starts a local TLS server with a self-signed cert and
-grades it through the real handshake path — no root, no network.
+`cert-selftest` drives the real classifier with synthetic certs built by
+`cryptography`: valid / expired / not-yet-valid / self-signed / untrusted /
+hostname-mismatch / weak-crypto / deprecated-tls / expiring / wildcard-match, the five
+certificate CVEs (the recoverable EC key both as the server's key and as an
+intermediate's), and a test CA chain anchored through a lab root store for the P-256
+rule (distrusted, renewal note, P-384 and private chains untouched, the verdict rank,
+no chain, no store). It checks the bundled Chrome Root Store and the IPv6 target forms,
+and grades a local TLS server that sends a P-256 intermediate over IPv4 and IPv6,
+and checks that hostnames match against the SAN list (35 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
+server through the real handshake path — no root, no network.
 
 - Endpoint: `POST /api/net/cert-watch` `{targets, discover, interface, seconds}`,
   `POST /api/net/cert-baseline` `{action: reset}` · Python: `cryptography` ·
-  binary: `tcpdump` (discovery only)
+  binary: `tcpdump` (discovery only). The passive tap daemon, the root-store
+  updater and their units: [certwatch.md](certwatch.md)
 
 ## 🔌 Switch, routing & protocol watchers
 

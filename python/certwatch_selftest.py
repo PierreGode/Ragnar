@@ -710,6 +710,597 @@ def test_cve_detectors():
           cw.parse_explicit_ec_params(truncated) is None)
 
 
+def _rsa_key():
+    from cryptography.hazmat.primitives.asymmetric import rsa as _r
+    return _r.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+_CHAIN_KEYS = {}
+
+
+def _chain_key(f):
+    """The private key of the fixture root, so a new CA can be signed by it."""
+    return _CHAIN_KEYS["root384"]
+
+
+def _chain_ikey(f):
+    return _CHAIN_KEYS["int384"]
+
+
+def _chain_fixtures():
+    """Build the eleven chains from the preflight matrix, with real signatures."""
+    import datetime as _dt
+    from cryptography.hazmat.primitives.asymmetric import ec as _ec, rsa as _rsa
+    from cryptography.hazmat.primitives import hashes as _h
+    from cryptography.x509.oid import NameOID as _NO
+
+    now = _dt.datetime.now(_dt.timezone.utc)
+
+    def nm(cn):
+        return x509.Name([x509.NameAttribute(_NO.COMMON_NAME, cn)])
+
+    def mkkey(kind):
+        if kind == "p256":
+            return _ec.generate_private_key(_ec.SECP256R1())
+        if kind == "p384":
+            return _ec.generate_private_key(_ec.SECP384R1())
+        if kind == "dsa":
+            from cryptography.hazmat.primitives.asymmetric import dsa as _dsa
+            return _dsa.generate_private_key(key_size=2048)
+        return _rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def ca(cn, k, icn=None, ik=None):
+        return (x509.CertificateBuilder().subject_name(nm(cn))
+                .issuer_name(nm(icn or cn)).public_key(k.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - _dt.timedelta(days=30))
+                .not_valid_after(now + _dt.timedelta(days=3650))
+                .add_extension(x509.BasicConstraints(True, None), True)
+                .sign(ik or k, _h.SHA256()))
+
+    def leaf(cn, k, icn, ik, days=200):
+        return (x509.CertificateBuilder().subject_name(nm(cn))
+                .issuer_name(nm(icn)).public_key(k.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - _dt.timedelta(days=1))
+                .not_valid_after(now + _dt.timedelta(days=days))
+                .add_extension(x509.SubjectAlternativeName(
+                    [x509.DNSName(cn)]), False)
+                .add_extension(x509.BasicConstraints(False, None), True)
+                .sign(ik, _h.SHA256()))
+
+    k = {n: mkkey(n) for n in ("p256", "p384", "rsa")}
+    f = {}
+    f["root384"] = ca("Test Root P-384", k["p384"])
+    _CHAIN_KEYS["root384"] = k["p384"]
+    rk256 = mkkey("p256")
+    f["root256"] = ca("Test Root P-256", rk256)
+    ik256, ik384 = mkkey("p256"), mkkey("p384")
+    f["int256"] = ca("Test Int P-256", ik256, "Test Root P-384", k["p384"])
+    f["int384u"] = ca("Test Int P-384", ik384, "Test Root P-256", rk256)
+    f["int384"] = ca("Test Int P-384b", ik384, "Test Root P-384", k["p384"])
+    _CHAIN_KEYS["int384"] = ik384
+    f["cross"] = ca("Test Root P-256", rk256, "Test Root P-384", k["p384"])
+    f["leaf_i256"] = leaf("a.example.com", k["rsa"], "Test Int P-256", ik256)
+    f["leaf_i384u"] = leaf("b.example.com", k["rsa"], "Test Int P-384", ik384)
+    f["leaf_i384"] = leaf("d.example.com", mkkey("p256"),
+                          "Test Int P-384b", ik384)
+    f["leaf_short"] = leaf("s.example.com", k["rsa"], "Test Int P-256",
+                           ik256, days=10)
+    f["unrelated"] = ca("Unrelated P-256 CA", mkkey("p256"))
+    f["forged"] = ca("Test Int P-256", mkkey("p256"), "Test Root P-384",
+                     k["p384"])
+    f["appliance"] = ca("appliance.local", mkkey("p256"))
+    # A cross-certificate that LOOKS like the way up but dead-ends: same
+    # subject and key as the real root, signed by a CA that is neither
+    # presented nor in the store. A greedy walk commits to it and reports the
+    # chain as private; only backtracking finds the root in the store. This is
+    # the shape that made a greedy walk anchor 36 of 408 real CCADB
+    # intermediates instead of 349.
+    zk = mkkey("p384")
+    f["deadend_cross"] = ca("Test Root P-384", k["p384"], "Unknown Issuer Z", zk)
+
+    dsak = mkkey("dsa")
+    f["dsa_leaf"] = leaf("dsa.example.com", dsak, "Test Int P-256", ik256)
+    f["dsa_int"] = ca("Test DSA Int", dsak, "Test Root P-384", k["p384"])
+    f["leaf_under_dsa"] = leaf("u.example.com", k["rsa"], "Test DSA Int", dsak)
+    return f
+
+
+def _store_of(certs):
+    """A RootStore built from the given certificates (a test 'Chrome' store)."""
+    import tempfile, os
+    fd, p = tempfile.mkstemp(suffix=".pem")
+    with os.fdopen(fd, "wb") as fh:
+        for c in certs:
+            fh.write(c.public_bytes(serialization.Encoding.PEM))
+    return cw.RootStore.load(p), p
+
+
+def test_p256_ca_chain():
+    """CVE-less posture check: P-256 CA keys distrusted by Chrome 164/Edge."""
+    print("[P-256 CA chain check]")
+    import os
+    f = _chain_fixtures()
+    D = serialization.Encoding.DER
+    store384, p1 = _store_of([f["root384"]])
+    store256, p2 = _store_of([f["root256"]])
+
+    def codes(fixtures, store, cutoff=cw.P256_CUTOFF_DEFAULT, now=None):
+        an = cw.ChainAnalyzer(store=store, cutoff=cutoff)
+        r = an.analyze([c.public_bytes(D) for c in fixtures], now=now)
+        return [x.code for x in r["findings"]], r
+
+    try:
+        # ---- the eleven chains ----
+        c, r = codes([f["leaf_i256"], f["int256"]], store384)
+        check("1 P-256 intermediate, root not sent -> ISSUER",
+              c == ["P256_CA_ISSUER"], str(c))
+        check("1 anchor recorded", r["chain_anchor"] == "Test Root P-384",
+              str(r["chain_anchor"]))
+        check("1 chain_complete true", r["chain_complete"] is True)
+
+        c, _ = codes([f["leaf_i256"], f["int256"], f["root384"]], store384)
+        check("2 P-256 intermediate, root sent -> ISSUER",
+              c == ["P256_CA_ISSUER"], str(c))
+
+        c, _ = codes([f["leaf_i256"], f["root384"], f["int256"]], store384)
+        check("3 chain out of order -> ISSUER (wire order ignored)",
+              c == ["P256_CA_ISSUER"], str(c))
+
+        c, r = codes([f["leaf_i384u"], f["int384u"]], store256)
+        check("4 P-256 root not sent -> UPPER", c == ["P256_CA_UPPER"], str(c))
+        check("4 root found in the bundled store, not on the wire",
+              r["chain_anchor"] == "Test Root P-256", str(r["chain_anchor"]))
+
+        c, _ = codes([f["leaf_i384u"], f["int384u"], f["cross"]], store384)
+        check("5 cross-certificate carrying a P-256 root key -> UPPER",
+              c == ["P256_CA_UPPER"], str(c))
+
+        c, _ = codes([f["leaf_i384"], f["int384"]], store384)
+        check("6 P-256 SERVER key under P-384 CAs -> silent", c == [], str(c))
+
+        c, _ = codes([f["leaf_i384"], f["int384"], f["unrelated"]], store384)
+        check("7 unrelated P-256 CA in the list -> silent", c == [], str(c))
+
+        c, r = codes([f["leaf_i256"], f["int256"]], store256)
+        check("8 private PKI with a P-256 intermediate -> silent",
+              c == [], str(c))
+        check("8 private chain records no anchor",
+              r["chain_anchor"] is None and r["chain_complete"] is False)
+
+        c, _ = codes([f["leaf_i256"], f["forged"]], store384)
+        check("9 forged issuer name, bad signature -> silent", c == [], str(c))
+
+        c, _ = codes([f["appliance"]], store384)
+        check("10 self-signed P-256 appliance -> silent", c == [], str(c))
+
+        c, _ = codes([f["leaf_i256"]], store384)
+        check("11 leaf only, intermediate missing -> silent (missed)",
+              c == [], str(c))
+
+        # ---- 12: backtracking is required, not optional ----
+        c, r = codes([f["leaf_i256"], f["int256"], f["deadend_cross"]],
+                     store384)
+        check("12 dead-end cross-certificate: still anchors (backtracking)",
+              r["chain_complete"] is True
+              and r["chain_anchor"] == "Test Root P-384",
+              f'complete={r["chain_complete"]} anchor={r["chain_anchor"]}')
+        check("12 dead-end cross-certificate: finding still fires",
+              c == ["P256_CA_ISSUER"], str(c))
+
+        # ---- all six severity cells ----
+        cut = cw._parse_cutoff(cw.P256_CUTOFF_DEFAULT)
+        before = cut - dt.timedelta(days=1)
+        after = cut + dt.timedelta(seconds=1)
+
+        def sev(fixtures, store, now, code):
+            _, r = codes(fixtures, store, now=now)
+            for x in r["findings"]:
+                if x.code == code:
+                    return x.severity
+            return None
+
+        issuer_set = [f["leaf_i256"], f["int256"]]
+        upper_set = [f["leaf_i384u"], f["int384u"]]
+        short_set = [f["leaf_short"], f["int256"]]
+
+        check("ISSUER, cert expires before cutoff -> INFO",
+              sev(short_set, store384, before, "P256_CA_ISSUER") == cw.SEV_INFO,
+              str(sev(short_set, store384, before, "P256_CA_ISSUER")))
+        check("ISSUER, cert valid past cutoff -> WARN",
+              sev(issuer_set, store384, before, "P256_CA_ISSUER") == cw.SEV_WARN,
+              str(sev(issuer_set, store384, before, "P256_CA_ISSUER")))
+        check("ISSUER, seen on/after cutoff -> CRITICAL",
+              sev(issuer_set, store384, after, "P256_CA_ISSUER") == cw.SEV_CRIT,
+              str(sev(issuer_set, store384, after, "P256_CA_ISSUER")))
+        check("UPPER, cert expires before cutoff -> INFO",
+              sev([f["leaf_short"], f["int384u"]], store256, before,
+                  "P256_CA_UPPER") in (cw.SEV_INFO, None),
+              "expected INFO")
+        check("UPPER, cert valid past cutoff -> WARN",
+              sev(upper_set, store256, before, "P256_CA_UPPER") == cw.SEV_WARN,
+              str(sev(upper_set, store256, before, "P256_CA_UPPER")))
+        check("UPPER, seen on/after cutoff -> WARN (never CRITICAL)",
+              sev(upper_set, store256, after, "P256_CA_UPPER") == cw.SEV_WARN,
+              str(sev(upper_set, store256, after, "P256_CA_UPPER")))
+
+        # cutoff boundary to the second
+        one_before = cut - dt.timedelta(seconds=1)
+        check("cutoff boundary: one second before is not yet CRITICAL",
+              sev(issuer_set, store384, one_before, "P256_CA_ISSUER")
+              == cw.SEV_WARN)
+        check("cutoff boundary: exactly at the cutoff is CRITICAL",
+              sev(issuer_set, store384, cut, "P256_CA_ISSUER") == cw.SEV_CRIT)
+
+        # configurable cutoff: Google may bring the date forward
+        an = cw.ChainAnalyzer(store=store384, cutoff="2026-01-01T00:00:00Z")
+        r = an.analyze([c_.public_bytes(D) for c_ in issuer_set])
+        check("--p256-cutoff honoured (brought forward -> CRITICAL)",
+              any(x.severity == cw.SEV_CRIT for x in r["findings"]),
+              str([(x.code, x.severity) for x in r["findings"]]))
+
+        # ---- record fields ----
+        _, r = codes(issuer_set, store384)
+        check("p256_ca names subject, position and depth",
+              isinstance(r["p256_ca"], list)
+              and r["p256_ca"][0]["position"] == "issuer"
+              and r["p256_ca"][0]["depth"] == 1,
+              str(r["p256_ca"]))
+        # A synthetic test store carries no Version: header, so this is
+        # asserted against the real bundled store, where a version exists.
+        real = cw.RootStore.load()
+        if real and real.version is not None:
+            an2 = cw.ChainAnalyzer(store=real)
+            rr = an2.analyze([f["leaf_i256"].public_bytes(D),
+                              f["int256"].public_bytes(D)])
+            check("root store version recorded in the record",
+                  rr.get("root_store_version") == real.version,
+                  str(rr.get("root_store_version")))
+            check("bundled store has the 3 known P-256 roots",
+                  sum(1 for lst in real.by_subject.values()
+                      for c_ in lst if cw.is_p256(c_)) == 3,
+                  "expected exactly 3")
+        else:
+            skip("root store version in record", "no bundled store present")
+
+        # the Windows date only when the P-256 key is the ROOT itself
+        _, r = codes(upper_set, store256)
+        det = " ".join(x.detail for x in r["findings"])
+        check("Windows root date added when the P-256 CA is the root",
+              cw.WINDOWS_ROOT_CUTOFF in det, det[:90])
+        _, r = codes(issuer_set, store384)
+        det = " ".join(x.detail for x in r["findings"])
+        check("Windows date absent when only an intermediate is P-256",
+              cw.WINDOWS_ROOT_CUTOFF not in det, det[:90])
+
+        # ---- missing root store must not read as clean ----
+        empty, pe = _store_of([])
+        c, r = codes(issuer_set, empty)
+        check("no root store -> no P-256 finding (cannot anchor)", c == [])
+        check("no root store -> chain_complete false, not silently clean",
+              r["chain_complete"] is False)
+        os.unlink(pe)
+
+        # ---- DSA across the whole presented chain (CVE-2025-58188) ----
+        c, _ = codes([f["dsa_leaf"], f["int256"]], store384)
+        check("DSA on the server certificate -> DSA_IN_CHAIN",
+              "DSA_IN_CHAIN" in c, str(c))
+        c, r = codes([f["leaf_under_dsa"], f["dsa_int"]], store384)
+        check("DSA on an INTERMEDIATE -> DSA_IN_CHAIN (was missed before)",
+              "DSA_IN_CHAIN" in c, str(c))
+        d = [x.detail for x in r["findings"] if x.code == "DSA_IN_CHAIN"][0]
+        check("DSA finding names the position", "position 1" in d, d[:80])
+        check("DSA wording is the narrower Go range (1.25.0-1.25.1)",
+              "1.25.0-1.25.1" in d and "1.24.8" in d, d[:120])
+        check("DSA wording no longer claims plain 'panics ... validation'",
+              "can panic Go programs that validate it" in d, d[:120])
+        c, _ = codes([f["leaf_i384"], f["int384"], f["dsa_int"]], store384)
+        check("DSA on an unrelated certificate in the list -> reported",
+              "DSA_IN_CHAIN" in c, str(c))
+        c, _ = codes([f["leaf_i384"], f["int384"]], store384)
+        check("no DSA anywhere -> no DSA finding", "DSA_IN_CHAIN" not in c,
+              str(c))
+        c, r = codes([f["leaf_under_dsa"], f["dsa_int"]], store256)
+        check("DSA fires on a PRIVATE chain too (Go, not a browser)",
+              "DSA_IN_CHAIN" in c, str(c))
+    finally:
+        for p in (p1, p2):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
+
+def test_p256_dual_stack_parity():
+    """The same chain must yield the same findings over IPv4 and IPv6.
+
+    The P-256 check reads certificate bytes, so it is address-family agnostic
+    by construction -- but 'by construction' is the claim being tested, not a
+    reason to skip testing it. The IPv6 case is driven behind a Destination
+    Options extension header, the shape that the capture filter used to drop.
+    """
+    print("[P-256 dual-stack parity]")
+    try:
+        from scapy.layers.l2 import Ether
+        from scapy.layers.inet import IP, TCP
+        from scapy.layers.inet6 import IPv6, IPv6ExtHdrDestOpt
+    except Exception as e:
+        skip("P-256 dual-stack parity", f"scapy unavailable: {e}")
+        return
+    import os
+    f = _chain_fixtures()
+    D = serialization.Encoding.DER
+    store, spath = _store_of([f["root384"]])
+    try:
+        ders = [f["leaf_i256"].public_bytes(D), f["int256"].public_bytes(D)]
+        blob = tls_record(server_hello() + certificate_msg(ders))
+        hello = tls_record(client_hello("a.example.com"))
+
+        def capture(v6):
+            recs = []
+            tri = cw.CertTriage(warn_days=30,
+                                chain=cw.ChainAnalyzer(store=store))
+            tracker = cw.FlowTracker(tri, emit=recs.append)
+            snf = cw.Sniffer(tracker, ports=(443,))
+            if v6:
+                c2s = (Ether() / IPv6(src="2001:db8::1", dst="2001:db8::2")
+                       / IPv6ExtHdrDestOpt()
+                       / TCP(sport=40001, dport=443, flags="PA") / hello)
+                s2c = (Ether() / IPv6(src="2001:db8::2", dst="2001:db8::1")
+                       / IPv6ExtHdrDestOpt()
+                       / TCP(sport=443, dport=40001, flags="PA") / blob)
+            else:
+                c2s = (Ether() / IP(src="10.0.0.1", dst="10.0.0.2")
+                       / TCP(sport=40001, dport=443, flags="PA") / hello)
+                s2c = (Ether() / IP(src="10.0.0.2", dst="10.0.0.1")
+                       / TCP(sport=443, dport=40001, flags="PA") / blob)
+            snf._handle(c2s)
+            snf._handle(s2c)
+            return recs
+
+        v4, v6 = capture(False), capture(True)
+        check("IPv4: chain record produced", len(v4) == 1, str(len(v4)))
+        check("IPv6 behind Destination Options: chain record produced",
+              len(v6) == 1, str(len(v6)))
+        if v4 and v6:
+            c4 = sorted(x["code"] for x in v4[0]["findings"])
+            c6 = sorted(x["code"] for x in v6[0]["findings"])
+            check("findings identical across address families", c4 == c6,
+                  f"v4={c4} v6={c6}")
+            check("P256_CA_ISSUER present on both",
+                  "P256_CA_ISSUER" in c4 and "P256_CA_ISSUER" in c6)
+            for field in ("chain_anchor", "chain_complete", "p256_ca"):
+                check(f"{field} identical across address families",
+                      v4[0].get(field) == v6[0].get(field),
+                      f"v4={v4[0].get(field)} v6={v6[0].get(field)}")
+            check("IPv6 server rendered in RFC 3986 bracket form",
+                  v6[0]["server"].startswith("["), v6[0]["server"])
+    finally:
+        try:
+            os.unlink(spath)
+        except OSError:
+            pass
+
+
+def test_root_store_manifest():
+    """Gate 2: the bundled store's age must be bounded and visible.
+
+    Staleness is asymmetric. A root Chrome ADDED that this copy lacks only
+    costs a miss. A root Chrome REMOVED that this copy still holds makes a
+    dead chain read as public -- a false alarm. So every record carries the
+    store's version, date and age, and a digest mismatch is surfaced rather
+    than silently trusted.
+    """
+    print("[root store manifest (gate 2)]")
+    import json as _json
+    import os
+    import tempfile
+    f = _chain_fixtures()
+    D = serialization.Encoding.DER
+
+    d = tempfile.mkdtemp(prefix="cwman_")
+    pem_p = os.path.join(d, "root_store.certs")
+    man_p = os.path.join(d, "root_store.json")
+    with open(pem_p, "wb") as fh:
+        fh.write(f["root384"].public_bytes(serialization.Encoding.PEM))
+    blob = open(pem_p, "rb").read()
+    import hashlib as _h
+    digest = _h.sha256(blob).hexdigest()
+
+    def write_manifest(**kw):
+        m = {"source": "test", "version": 46, "roots": 1,
+             "retrieved": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
+             "sha256": digest}
+        m.update(kw)
+        with open(man_p, "w") as fh:
+            _json.dump(m, fh)
+
+    try:
+        # fresh and intact
+        write_manifest()
+        st = cw.RootStore.load(pem_p)
+        check("manifest read: version", st.version == 46, str(st.version))
+        check("manifest read: date", bool(st.retrieved), str(st.retrieved))
+        check("manifest read: age 0 for a copy taken today",
+              st.age_days == 0, str(st.age_days))
+        check("manifest read: digest verifies", st.integrity == "ok",
+              str(st.integrity))
+
+        an = cw.ChainAnalyzer(store=st)
+        r = an.analyze([f["leaf_i256"].public_bytes(D),
+                        f["int256"].public_bytes(D)])
+        for field, want in (("root_store_version", 46),
+                            ("root_store_age_days", 0),
+                            ("root_store_integrity", "ok")):
+            check(f"record carries {field}", r.get(field) == want,
+                  f"{field}={r.get(field)}")
+        check("record carries root_store_date", bool(r.get("root_store_date")))
+
+        # aged copy
+        old = (dt.datetime.now(dt.timezone.utc)
+               - dt.timedelta(days=200)).strftime("%Y-%m-%d")
+        write_manifest(retrieved=old)
+        st = cw.RootStore.load(pem_p)
+        check("age computed for an old copy", st.age_days == 200,
+              str(st.age_days))
+        r = cw.ChainAnalyzer(store=st).analyze(
+            [f["leaf_i256"].public_bytes(D), f["int256"].public_bytes(D)])
+        check("stale store still reports its age on the record",
+              r.get("root_store_age_days") == 200,
+              str(r.get("root_store_age_days")))
+        check("stale store still produces findings (age is advisory)",
+              any(x.code == "P256_CA_ISSUER" for x in r["findings"]))
+
+        # tampered copy
+        write_manifest(sha256="0" * 64)
+        st = cw.RootStore.load(pem_p)
+        check("digest mismatch detected", st.integrity == "mismatch",
+              str(st.integrity))
+        r = cw.ChainAnalyzer(store=st).analyze(
+            [f["leaf_i256"].public_bytes(D), f["int256"].public_bytes(D)])
+        check("record surfaces the mismatch rather than hiding it",
+              r.get("root_store_integrity") == "mismatch",
+              str(r.get("root_store_integrity")))
+
+        # no manifest at all -> age unknown, not assumed fresh
+        os.unlink(man_p)
+        st = cw.RootStore.load(pem_p)
+        check("no manifest: age is unknown, not assumed fresh",
+              st.age_days is None and st.retrieved is None,
+              f"age={st.age_days} date={st.retrieved}")
+        check("no manifest: integrity unknown, not claimed ok",
+              st.integrity is None, str(st.integrity))
+        check("no manifest: store still loads and works", st.count == 1)
+
+        # the shipped store, if present, must carry a manifest
+        real = cw.RootStore.load()
+        if real:
+            check("the bundled store ships with a manifest",
+                  real.retrieved is not None and real.integrity == "ok",
+                  f"date={real.retrieved} integrity={real.integrity}")
+            check("the bundled store is not already stale",
+                  real.age_days is not None and real.age_days <= 90,
+                  f"age={real.age_days}d")
+        else:
+            skip("bundled store manifest", "no bundled store present")
+    finally:
+        import shutil as _sh
+        _sh.rmtree(d, ignore_errors=True)
+
+
+def test_recoverable_ec_keys():
+    """CVE-2026-111943 class: EC private keys recoverable from the certificate.
+
+    Eight eMudhra intermediate CAs (Oct 2026) carried ECDSA P-384 keys whose
+    private scalar was a tiny integer -- all under 256, one of them 4 -- so the
+    private key could be computed from the public certificate in under a
+    second. Detected generically by the shape of the defect, not by a
+    fingerprint blocklist, so the next ceremony that repeats it is caught too.
+    """
+    print("[recoverable EC private keys]")
+    import os
+    from cryptography.hazmat.primitives.asymmetric import ec as _ec
+    f = _chain_fixtures()
+    D = serialization.Encoding.DER
+    store, spath = _store_of([f["root384"]])
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def nm(cn):
+        from cryptography.x509.oid import NameOID as _NO
+        return x509.Name([x509.NameAttribute(_NO.COMMON_NAME, cn)])
+
+    def ca_with_key(cn, key, issuer_cn, issuer_key):
+        return (x509.CertificateBuilder().subject_name(nm(cn))
+                .issuer_name(nm(issuer_cn)).public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - dt.timedelta(days=30))
+                .not_valid_after(now + dt.timedelta(days=900))
+                .add_extension(x509.BasicConstraints(True, None), True)
+                .sign(issuer_key, hashes.SHA256()))
+
+    def leaf_with_key(cn, key, issuer_cn, issuer_key):
+        return (x509.CertificateBuilder().subject_name(nm(cn))
+                .issuer_name(nm(issuer_cn)).public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - dt.timedelta(days=1))
+                .not_valid_after(now + dt.timedelta(days=200))
+                .add_extension(x509.SubjectAlternativeName(
+                    [x509.DNSName(cn)]), False)
+                .sign(issuer_key, hashes.SHA256()))
+
+    try:
+        # --- the exact eMudhra shape: a P-384 CA whose scalar is 4 ---
+        weak = _ec.derive_private_key(4, _ec.SECP384R1())
+        inter = ca_with_key("Weak Int G3B", weak, "Test Root P-384",
+                            _chain_key(f))
+        leaf = leaf_with_key("victim.example.com", _rsa_key(), "Weak Int G3B",
+                             weak)
+        an = cw.ChainAnalyzer(store=store)
+        r = an.analyze([leaf.public_bytes(D), inter.public_bytes(D)])
+        codes = [x.code for x in r["findings"]]
+        check("P-384 CA with scalar 4 -> EC_KEY_RECOVERABLE",
+              "EC_KEY_RECOVERABLE" in codes, str(codes))
+        det = [x for x in r["findings"] if x.code == "EC_KEY_RECOVERABLE"][0]
+        check("finding is CRITICAL (the private key is public)",
+              det.severity == cw.SEV_CRIT, det.severity)
+        check("finding names the recovered scalar", "scalar = 4" in det.detail,
+              det.detail[-80:])
+        check("finding names the position in the chain",
+              "position 1" in det.detail, det.detail[-80:])
+
+        # --- the direct helper ---
+        check("recoverable_ec_scalar returns the scalar",
+              cw.recoverable_ec_scalar(inter) == 4,
+              str(cw.recoverable_ec_scalar(inter)))
+        check("recoverable_ec_scalar is None for a genuine EC key",
+              cw.recoverable_ec_scalar(f["int384"]) is None)
+        check("recoverable_ec_scalar is None for RSA",
+              cw.recoverable_ec_scalar(f["leaf_i256"]) is None)
+        check("bound 0 disables the check",
+              cw.recoverable_ec_scalar(inter, bound=0) is None)
+        check("bound below the scalar does not find it",
+              cw.recoverable_ec_scalar(inter, bound=3) is None)
+
+        # --- a different curve gets its own table ---
+        w256 = _ec.derive_private_key(7, _ec.SECP256R1())
+        l256 = leaf_with_key("weak256.example.com", w256, "Test Int P-384b",
+                             _chain_ikey(f))
+        r2 = an.analyze([l256.public_bytes(D), f["int384"].public_bytes(D)])
+        check("P-256 leaf with scalar 7 is caught (per-curve table)",
+              "EC_KEY_RECOVERABLE" in [x.code for x in r2["findings"]],
+              str([x.code for x in r2["findings"]]))
+
+        # --- genuine keys stay silent ---
+        r3 = an.analyze([f["leaf_i384"].public_bytes(D),
+                         f["int384"].public_bytes(D)])
+        check("genuine EC chain raises no recoverable-key finding",
+              "EC_KEY_RECOVERABLE" not in [x.code for x in r3["findings"]],
+              str([x.code for x in r3["findings"]]))
+
+        # --- not gated on reaching a Chrome root ---
+        empty, pe = _store_of([])
+        r4 = cw.ChainAnalyzer(store=empty).analyze(
+            [leaf.public_bytes(D), inter.public_bytes(D)])
+        check("fires on a private/unanchored chain too (the key is public "
+              "either way)",
+              "EC_KEY_RECOVERABLE" in [x.code for x in r4["findings"]],
+              str([x.code for x in r4["findings"]]))
+        os.unlink(pe)
+
+        # --- survives --no-chain ---
+        t = cw.CertTriage(warn_days=30)
+        rr = t.triage(inter.public_bytes(D))
+        check("fires with chain analysis off (it is a CVE, not posture)",
+              "EC_KEY_RECOVERABLE" in [x["code"] for x in rr["findings"]],
+              str([x["code"] for x in rr["findings"]]))
+    finally:
+        try:
+            os.unlink(spath)
+        except OSError:
+            pass
+
+
 def run():
     print("=" * 64)
     print("certwatch self-test")
@@ -720,6 +1311,10 @@ def run():
     test_packet_path()
     test_ipv6_extension_headers()
     test_cve_detectors()
+    test_p256_ca_chain()
+    test_p256_dual_stack_parity()
+    test_root_store_manifest()
+    test_recoverable_ec_keys()
     print("-" * 64)
     total = _PASS + _FAIL
     print(f"RESULT: {_PASS}/{total} passed"

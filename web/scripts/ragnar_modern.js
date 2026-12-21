@@ -10023,13 +10023,14 @@ async function runRadiusWatch() {
 
 // ---- Cert Watch (active certificate & TLS hygiene checker) ------------------
 const _CERT_VERDICT_STYLE = {
-    'cert-cve':         ['bg-red-950/60 border-red-800 text-red-300', '🛑 certificate CVE (CurveBall / non-prime field / ROCA)'],
+    'cert-cve':         ['bg-red-950/60 border-red-800 text-red-300', '🛑 certificate CVE (key or curve flaw)'],
     valid:              ['bg-green-950/40 border-green-900 text-green-400', '✓ valid'],
     clean:              ['bg-green-950/40 border-green-900 text-green-400', '✓ All certificates valid, trusted and in-date'],
     expiring:           ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ expiring soon'],
     'deprecated-tls':   ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ deprecated TLS'],
     'weak-crypto':      ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ weak crypto'],
     'hostname-mismatch':['bg-red-950/60 border-red-800 text-red-300', '🛑 hostname mismatch'],
+    'ca-distrust':      ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ P-256 CA distrusted (Chrome/Edge 2027-03-15)'],
     untrusted:          ['bg-red-950/60 border-red-800 text-red-300', '🛑 untrusted chain'],
     'self-signed':      ['bg-red-950/60 border-red-800 text-red-300', '🛑 self-signed'],
     'not-yet-valid':    ['bg-red-950/60 border-red-800 text-red-300', '🛑 not yet valid'],
@@ -10093,7 +10094,12 @@ async function runCertWatch() {
                     const exp = graded ? `${escapeHtml(t.not_after || '?')} <span class="${t.days_left < 0 ? 'text-red-300' : t.days_left <= 21 ? 'text-amber-300' : 'text-gray-500'}">(${t.days_left}d)</span>` : '—';
                     const keysig = graded ? `${escapeHtml(t.key || '?')} / ${escapeHtml((t.sig_alg || '').toUpperCase())}` : '—';
                     const proto = graded ? escapeHtml(t.proto || '?') : '—';
-                    const finding = escapeHtml((t.reasons || [])[0] || '');
+                    const rs = t.reasons || [];
+                    // First reason inline; the rest (chain findings, the P-256 renewal
+                    // note, "CA chain not checked") behind a "+N more" toggle.
+                    const finding = escapeHtml(rs[0] || '') + (rs.length > 1
+                        ? `<details class="mt-1"><summary class="cursor-pointer text-gray-500">+${rs.length - 1} more</summary><ul class="list-disc pl-5 whitespace-normal max-w-xs">${rs.slice(1).map(r => '<li>' + escapeHtml(r) + '</li>').join('')}</ul></details>`
+                        : '');
                     const sni = t.sni ? ` <span class="text-gray-500">SNI ${escapeHtml(t.sni)}</span>` : '';
                     return `<tr class="border-t border-slate-800 align-top">
                         <td class="px-2 py-1 font-mono text-gray-200">${escapeHtml(t.target)}${sni}${t.cert_changed ? ' <span class="text-red-300">⟳changed</span>' : ''}</td>

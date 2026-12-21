@@ -10,8 +10,8 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **567** distinct CVE IDs
-- **460** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **569** distinct CVE IDs
+- **462** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **98** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
@@ -43,7 +43,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 57 |
 | 2024 | 73 |
 | 2025 | 60 |
-| 2026 | 107 |
+| 2026 | 109 |
 
 ## By detector
 
@@ -59,7 +59,7 @@ detector works is in [nettools.md](nettools.md).
 | BGP Path Watch | 15 | 0 | 0 |
 | BLE Pentest (active) | 6 | 0 | 0 |
 | CDP Watch | 27 | 27 | 1 |
-| Cert Watch | 4 | 4 | 1 |
+| Cert Watch | 6 | 6 | 1 |
 | CFM Watch | 4 | 2 | 0 |
 | Cisco Guard | 38 | 38 | 3 |
 | Comware Guard | 2 | 2 | 0 |
@@ -762,6 +762,8 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/CVE-2026-109618) |  | detected | yes | HTTP Watch | — |
 | [CVE-2026-109619](https://nvd.nist.gov/vuln/detail/CVE-2026-109619) |  | detected | yes | HTTP Watch | — |
 | [CVE-2026-111497](https://nvd.nist.gov/vuln/detail/CVE-2026-111497) |  | detected | yes | HTTP Watch | — |
+| [CVE-2026-111943](https://nvd.nist.gov/vuln/detail/CVE-2026-111943) | eMudhra recoverable EC CA key | detected |  | Cert Watch | — |
+| [CVE-2026-111944](https://nvd.nist.gov/vuln/detail/CVE-2026-111944) | eMudhra recoverable EC CA key | detected |  | Cert Watch | — |
 | [CVE-2026-114938](https://nvd.nist.gov/vuln/detail/CVE-2026-114938) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-115560](https://nvd.nist.gov/vuln/detail/CVE-2026-115560) |  | context only |  | HTTP Watch | — |
 | [CVE-2026-119977](https://nvd.nist.gov/vuln/detail/CVE-2026-119977) | WordPress upgrade staging race | detected | yes | HTTP Watch | — |

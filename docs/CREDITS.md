@@ -14,7 +14,7 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **460 CVEs detected from the wire**, out of **567** distinct CVE IDs named in Ragnar's
+- **462 CVEs detected from the wire**, out of **569** distinct CVE IDs named in Ragnar's
   code. The other 107 are named but not detected: 98 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
@@ -25,8 +25,8 @@ behind them is Solarflere's work.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
   **CVE-2026-154269** (Drupal's JSON:API access bypass, a filter or sort path that goes on past
   `target_id`).
-- **Weighted to the current threat wave:** just over half of the named IDs (297 of 567) are
-  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 107 from 2026. Another 134 are
+- **Weighted to the current threat wave:** just over half of the named IDs (299 of 569) are
+  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 109 from 2026. Another 134 are
   from 2020–2022 (38 / 53 / 43).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
@@ -242,13 +242,17 @@ finding code is documented in [nettools.md](nettools.md).
   **CVE-2026-47291** (the `http.sys` per-request buffer-reference-array integer overflow,
   MSRC 9.8 — a run of client application_data records with no server response, the
   non-full ones the primary signal, reachable over TLS and HTTP/1.x only).
-- **Cert Watch**, the passive X.509 triage daemon, reads four CVEs from the certificate's own
+- **Cert Watch**, the passive X.509 triage daemon, reads six CVEs from the certificate's own
   bytes: **CurveBall** (CVE-2020-0601 — explicit EC parameters matching a standard curve
   except the base point, read from the original DER because `cryptography` normalizes it
   away), **CVE-2022-0778** (explicit EC parameters declaring a non-prime field — the OpenSSL
   `BN_mod_sqrt` infinite loop), **ROCA** (CVE-2017-15361 — the Infineon RSA key-generation
-  fingerprint) and **CVE-2025-58188** (a DSA public key that panics Go's `crypto/x509` chain
-  validation). Handshake-level CVEs stay with TLS Watch.
+  fingerprint), **CVE-2025-58188** (a DSA public key that can panic Go programs validating the
+  chain) and the eMudhra pair **CVE-2026-111943 / CVE-2026-111944** (intermediate CAs whose
+  P-384 private keys were tiny integers, found by comparing the public point against the small
+  multiples of the base point). The recoverable-key and DSA checks cover every certificate in
+  the chain, and the same detectors run in the on-demand Cert Watch card. Handshake-level CVEs
+  stay with TLS Watch.
 - **The same cryptographic weakness is named everywhere it appears:** **SWEET32**
   (CVE-2016-2183) in TLS, SSH and IKE; **D(HE)at** (CVE-2002-20001 / CVE-2022-40735 /
   CVE-2024-41996) across TLS, SSH and IPsec; and **Logjam / weak DH** (CVE-2015-4000) in IKE.
