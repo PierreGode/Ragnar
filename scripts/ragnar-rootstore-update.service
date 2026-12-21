@@ -1,0 +1,44 @@
+[Unit]
+Description=Refresh certwatch's bundled Chrome Root Store (Ragnar)
+Documentation=https://github.com/<you>/ragnar/tree/lcdhat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Deliberately NOT the scanner. certwatch holds CAP_NET_RAW and never
+# transmits; this fetches over the network and never touches the capture
+# path. Keeping them in separate units is what makes the passive guarantee
+# enforceable rather than a promise -- note the empty capability set below.
+ExecStart=/usr/bin/python3 /opt/ragnar/ragnar_rootstore_update.py \
+    --dir /opt/ragnar/data
+
+User=certwatch
+Group=certwatch
+
+# No capture capabilities at all: this process must never be able to sniff.
+AmbientCapabilities=
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# It writes the store, and nothing else.
+ReadWritePaths=/opt/ragnar/data
+# Outbound TLS only; no raw sockets.
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=128M
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
