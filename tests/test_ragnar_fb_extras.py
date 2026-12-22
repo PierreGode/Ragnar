@@ -650,34 +650,22 @@ class PortraitZeroTilesAndChrome(unittest.TestCase):
         img = self._dash()
         px = img.load()
         bands, start = [], None
-        for y in range(246, 440):
-            on = px[307, y] != fx.COLORS["bg"] or px[160, y] != fx.COLORS["bg"]
+        for y in range(230, 430):          # left column: Hosts, Ports, Creds, Zombies, Coins
+            on = px[12, y] != fx.COLORS["bg"]
             if on and start is None:
                 start = y
             elif not on and start is not None:
                 bands.append((start, y))
                 start = None
-        self.assertGreaterEqual(len(bands), 4, bands)
+        self.assertEqual(len(bands), 5, bands)
 
-        def content_brightness(band):
-            # Right side of the tile: the numeral (labels are not muted).
-            best = 0
-            for y in range(band[0] + 2, band[1] - 2):
-                for x in range(255, 306):
-                    best = max(best, sum(px[x, y]))
-            return best
+        def brightest(band, x0, x1):
+            return max(sum(px[x, y]) for y in range(band[0] + 2, band[1] - 2) for x in range(x0, x1))
 
-        def border(band):
-            y = (band[0] + band[1]) // 2
-            return sum(px[307, y])
-
-        ports, creds, loot = bands[0], bands[1], bands[3]
-        self.assertLess(content_brightness(creds), content_brightness(ports) * 0.75,
-                        (content_brightness(creds), content_brightness(ports)))
-        self.assertLess(border(creds), border(ports))
-        # Loot (0) is in the left column, row 4.
-        loot_border = sum(px[12, (loot[0] + loot[1]) // 2])
-        self.assertLess(loot_border, sum(px[12, (ports[0] + ports[1]) // 2]))
+        ports, creds = bands[1], bands[2]            # Ports 32 (live), Creds 0
+        self.assertLess(brightest(creds, 105, 156), brightest(ports, 105, 156) * 0.75)    # the numeral
+        self.assertLess(brightest(creds, 36, 100), brightest(ports, 36, 100) * 0.8)       # the label steps back too
+        self.assertLess(sum(px[12, (creds[0] + creds[1]) // 2]), sum(px[12, (ports[0] + ports[1]) // 2]))
 
     def test_header_footer_match_tile_rail(self):
         img = self._dash()
@@ -742,8 +730,12 @@ class PortraitUnifiedFooter(unittest.TestCase):
         """Column spans (x0, x1, y0, y1) of the chips in the footer chip row."""
         px = img.load()
         top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        y_lo = top + 40
-        cols = [x for x in range(0, x_max) if any(px[x, y] != fx.COLORS["bg"] for y in range(y_lo, 480))]
+        y_lo = top + 25
+
+        def chipish(c):      # chips are coloured; the Wi-Fi name beside them is grey
+            return c != fx.COLORS["bg"] and max(c) - min(c) > 40
+
+        cols = [x for x in range(0, x_max) if any(chipish(px[x, y]) for y in range(y_lo, 480))]
         spans, start, prev = [], None, None
         for x in cols:
             if start is None:
@@ -756,7 +748,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
             spans.append((start, prev))
         out = []
         for a, b in spans:
-            ys = [y for y in range(y_lo, 480) for x in range(a, b + 1) if px[x, y] != fx.COLORS["bg"]]
+            ys = [y for y in range(y_lo, 480) for x in range(a, b + 1) if chipish(px[x, y])]
             out.append((a, b, min(ys), max(ys)))
         return out
 
@@ -796,25 +788,38 @@ class PortraitUnifiedFooter(unittest.TestCase):
         self.assertLess(chips[0][1] + 4, chips[1][0])
         self.assertLessEqual(chips[1][1], 277)
 
-    def test_ssid_and_page_label_match_the_ip_brightness(self):
+    def test_ssid_clock_and_page_dots_match_the_ip_brightness(self):
         luma = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
         self.assertLessEqual(abs(luma(fx.PORTRAIT_FOOTER_TEXT) - luma(fx.COLORS["b5"])), 20)
         self.assertGreater(luma(fx.PORTRAIT_FOOTER_TEXT), luma(fx.COLORS["dim"]) + 25)
         img = self._dash()
         px = img.load()
         top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        row = range(top + 19, top + 36)
-        ssid = [1 for y in row for x in range(36, 160) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
-        page = [1 for y in row for x in range(200, 308) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
+        row_a, row_b = range(top + 2, top + 21), range(top + 26, top + 44)
+        ssid = [1 for y in row_b for x in range(140, 282) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
+        clock = [1 for y in row_a for x in range(256, 308) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
+        dot = [1 for y in row_a for x in range(200, 250) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
         self.assertTrue(ssid, "SSID uses the lifted colour")
-        self.assertTrue(page, "page label uses the lifted colour")
-        self.assertFalse([1 for y in row for x in range(36, 308) if px[x, y] == fx.COLORS["dim"]])
+        self.assertTrue(clock, "clock uses the lifted colour")
+        self.assertTrue(dot, "current page dot is filled in the lifted colour")
+        self.assertFalse([1 for y in list(row_a) + list(row_b) for x in range(36, 308) if px[x, y] == fx.COLORS["dim"]])
+
+    def test_page_indicator_is_dots_with_the_current_page_filled(self):
+        for page, filled in ((fx.PAGE_DASHBOARD, 0), (fx.PAGE_NETWORK, 1), (fx.PAGE_SYSTEM, 2)):
+            img = Image.new("RGB", (60, 12), fx.COLORS["bg"])
+            d = ImageDraw.Draw(img)
+            left = fx.draw_page_dots(d, 58, 6, fx.PAGES.index(page) + 1, 3, (255, 255, 255), (110, 120, 130))
+            px = img.load()
+            centres = [left + k * (fx.PAGE_DOT + fx.PAGE_DOT_GAP) + fx.PAGE_DOT // 2 for k in range(3)]
+            self.assertEqual([px[c, 6] == (255, 255, 255) for c in centres],
+                             [k == filled for k in range(3)], page)
+            self.assertLessEqual(58 - left, 36, "dots are narrower than the old 'Dashboard 1/3'")
 
     def test_divider_separates_network_lines_from_chips(self):
         img = self._dash()
         px = img.load()
         top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        rule_y = top + 38
+        rule_y = top + 23
         self.assertTrue(all(px[x, rule_y] == fx.PORTRAIT_FOOTER_RULE for x in range(12, 308)))
         for a0, a1, y0, y1 in self._chip_spans(img):
             self.assertGreater(y0, rule_y + 2)
@@ -830,7 +835,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
             img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
             px = img.load()
-            ys = range(301, 336)
+            ys = range(239, 270)          # Known hosts: right column, first row
             lab = [x for y in ys for x in range(190, 312) if px[x, y] == fx.CARD_LABEL]
             num = [x for y in ys for x in range(190, 312) if px[x, y] == fx.COLORS["teal"]]
             self.assertTrue(lab and num, known)
@@ -878,7 +883,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         px = img.load()
-        col = [px[12, y] for y in range(240, 340)]            # left edge of the left-hand tiles
+        col = [px[307, y] for y in range(240, 345)]           # right edge of the right-hand tiles
         self.assertTrue([c for c in col if c[0] > c[2] + 15], "live Vulns border picks up red")
 
     def test_portrait_bubble_tail_carries_the_outline(self):
@@ -908,6 +913,127 @@ class PortraitUnifiedFooter(unittest.TestCase):
                 starts.append(min(xs))
         self.assertTrue(starts)
         self.assertLessEqual(max(starts) - min(starts), 8, starts)
+
+    # ---- 2026-12-22: grouped tiles, level progress, "+N" deltas, two-row bottom block.
+
+    def _shared(self, **stats):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        for k, v in stats.items():
+            setattr(sh, k, v)
+        return sh
+
+    def test_tiles_are_grouped_by_meaning_with_a_wider_gap_between_groups(self):
+        keys = [k for g in fx.PORTRAIT_TILE_GROUPS for k in g]
+        self.assertEqual(sorted(keys), sorted(t[0] for t in fx.TILES), "every tile appears exactly once")
+        self.assertEqual(fx.PORTRAIT_TILE_GROUPS[0][:5], ("targetnbr", "networkkbnbr", "portnbr", "vulnnbr", "crednbr"))
+        self.assertEqual(fx.PORTRAIT_TILE_GROUPS[1][:2], ("zombiesnbr", "attacksnbr"))
+        self.assertEqual(fx.PORTRAIT_TILE_GROUPS[2], ("coinnbr", "levelnbr"))
+        sh = self._shared(targetnbr=5, networkkbnbr=5, portnbr=5, vulnnbr=5, crednbr=5, datanbr=5,
+                          zombiesnbr=5, attacksnbr=5, coinnbr=5, levelnbr=5)
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+        px = img.load()
+        bands, start = [], None
+        for y in range(230, 430):
+            on = px[12, y] != fx.COLORS["bg"]
+            if on and start is None:
+                start = y
+            elif not on and start is not None:
+                bands.append((start, y))
+                start = None
+        self.assertEqual(len(bands), 5, bands)
+        gaps = [bands[i + 1][0] - bands[i][1] for i in range(4)]
+        self.assertEqual(gaps[0], gaps[1])
+        self.assertEqual(gaps[2], gaps[3])
+        self.assertEqual(gaps[2] - gaps[0], fx.PORTRAIT_GROUP_GAP - 3, gaps)
+
+    def test_level_progress_is_the_real_points_fraction_or_nothing(self):
+        sh = self._shared(coinnbr=27110, points_per_level=200)
+        self.assertAlmostEqual(fx.level_progress(sh), 0.55)
+        self.assertEqual(fx.level_progress(self._shared(coinnbr=27000, points_per_level=200)), 0.0)
+
+        class Bare:
+            coinnbr = 500
+
+        self.assertIsNone(fx.level_progress(Bare()), "no points_per_level -> no bar, no invented value")
+
+        def level_bar_pixels(sd):
+            img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+            fx.render_dashboard(fx.StubDisplay(sd), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+            px = img.load()
+            return sum(1 for y in range(420, 432) for x in range(170, 304) if px[x, y] == fx.COLORS["b6"])
+
+        half = level_bar_pixels(self._shared(coinnbr=27100, points_per_level=200))
+        none = level_bar_pixels(self._shared(coinnbr=27000, points_per_level=200))
+        self.assertEqual(none, 0, "0 % draws an empty track, not a fake fill")
+        self.assertGreater(half, 100)
+
+    def test_delta_ignores_the_first_render_and_the_warm_up_window(self):
+        sh = self._shared(targetnbr=0, vulnnbr=0)
+        clock = [0.0]
+        fx._delta_clock = lambda: clock[0]
+        try:
+            self.assertEqual(fx._track_deltas(sh), {}, "first render: baseline only")
+            clock[0] = 5.0
+            sh.targetnbr = 26       # counters loading in right after a service start
+            self.assertEqual(fx._track_deltas(sh), {})
+            clock[0] = fx.DELTA_WARMUP_S + 1
+            self.assertEqual(fx._track_deltas(sh), {}, "nothing changed since the warm-up baseline")
+        finally:
+            fx._delta_clock = __import__("time").monotonic
+
+    def test_delta_lifecycle_and_rendering(self):
+        sh = self._shared(targetnbr=26, vulnnbr=59)
+        clock = [0.0]
+        fx._delta_clock = lambda: clock[0]
+        try:
+            fx._track_deltas(sh)
+            clock[0] = 100.0
+            fx._track_deltas(sh)
+            sh.targetnbr, sh.vulnnbr = 29, 58
+            clock[0] = 101.0
+            self.assertEqual(fx._track_deltas(sh), {"targetnbr": 3}, "increase shown, decrease not")
+            sh.targetnbr = 30
+            clock[0] = 102.0
+            self.assertEqual(fx._track_deltas(sh), {"targetnbr": 4}, "a further increase adds up")
+            key_with = fx.paint_key(fx.StubDisplay(sh), fx.PAGE_DASHBOARD, 320, 480)
+            img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+            fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+            px = img.load()
+            hosts_arrow = [1 for y in range(246, 270) for x in range(90, 130) if px[x, y] == fx.COLORS["b5"]]
+            self.assertTrue(hosts_arrow, "+N and arrow drawn in the Hosts tile colour")
+            clock[0] = 102.0 + fx.DELTA_HOLD_S + 1
+            self.assertEqual(fx._track_deltas(sh), {}, "expires after DELTA_HOLD_S")
+            self.assertNotEqual(key_with, fx.paint_key(fx.StubDisplay(sh), fx.PAGE_DASHBOARD, 320, 480),
+                                "the paint key changes when +N expires, so the screen repaints")
+        finally:
+            fx._delta_clock = __import__("time").monotonic
+
+    def test_first_render_has_no_delta_marks(self):
+        sh = self._shared(targetnbr=26)
+        img_a = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img_a, ImageDraw.Draw(img_a), *fx.PORTRAIT)
+        sh2 = self._shared(targetnbr=26)
+        img_b = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh2), img_b, ImageDraw.Draw(img_b), *fx.PORTRAIT)
+        from PIL import ImageChops
+        self.assertIsNone(ImageChops.difference(img_a, img_b).getbbox())
+        self.assertFalse(getattr(sh, "_fb_delta_state")["shown"])
+
+    def test_bottom_block_is_two_rows_and_gives_height_back(self):
+        self.assertLessEqual(fx.PORTRAIT_UNIFIED_FOOTER_H, 48)
+        img = self._dash()
+        px = img.load()
+        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
+        rows = []
+        for y in range(top + 1, 480):
+            has = any(px[x, y] != fx.COLORS["bg"] for x in range(0, 320))
+            if has and not (rows and rows[-1][1] == y):
+                rows.append([y, y + 1])
+            elif has:
+                rows[-1][1] = y + 1
+        # below the top rule: network row, divider, status row.
+        self.assertEqual(len(rows), 3, rows)
 
 
 if __name__ == "__main__":

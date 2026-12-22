@@ -735,9 +735,11 @@ def draw_status_bar(disp, draw, W, H, page, net=None, hdr=None, hide_url=False, 
         left2 = inset + cw + 8
     ssid = hdr.get("ssid") or net.get("ssid") or ""
     # SSID and page label are lifted to the IP's brightness, as on the dashboard footer.
-    bright = PORTRAIT_FOOTER_TEXT if getattr(draw, "mode", "RGB") == "RGB" else _c(disp, draw, "ink")
+    rgb_bar = getattr(draw, "mode", "RGB") == "RGB"
+    bright = PORTRAIT_FOOTER_TEXT if rgb_bar else _c(disp, draw, "ink")
     draw.text((left2, y2), clip_text(f, ssid, W // 2 - left2), font=f, fill=bright, anchor="lm")
-    draw.text((W - inset, y2), pg, font=f, fill=bright, anchor="rm")
+    draw_page_dots(draw, W - inset, y2, idx, len(PAGES), bright if rgb_bar else ink,
+                   PORTRAIT_DOT_OFF if rgb_bar else dim)
     draw.line((inset, bot, W - inset, bot), fill=_c(disp, draw, "frame"))
     return bot
 
@@ -1133,6 +1135,53 @@ def draw_icon(image, name, cx, cy, size, color, stroke=None):
         image.paste(0, (x0, y0), mask.point(lambda v: 255 if v > 96 else 0))
 
 
+def _track_deltas(sd, now=None):
+    """Remember each counter between renders; return {key: n} for counts that just went up.
+
+    State is kept in memory on shared_data only (nothing is written to disk). The first
+    render, and the first DELTA_WARMUP_S after it, only record a baseline, so counters that
+    load in after a restart never show as "+N". A shown +N lasts DELTA_HOLD_S.
+    """
+    now = _delta_clock() if now is None else now
+    st = getattr(sd, "_fb_delta_state", None)
+    if st is None:
+        st = {"born": now, "last": {}, "shown": {}}
+        try:
+            sd._fb_delta_state = st
+        except Exception:
+            return {}
+    warm = now - st["born"] < DELTA_WARMUP_S
+    for key, *_ in TILES:
+        try:
+            val = int(getattr(sd, key, 0) or 0)
+        except (TypeError, ValueError):
+            val = 0
+        prev = st["last"].get(key)
+        st["last"][key] = val
+        if prev is None or warm:
+            continue
+        if val > prev:
+            old = st["shown"].get(key)
+            carried = old[0] if old and old[1] > now else 0
+            st["shown"][key] = (carried + val - prev, now + DELTA_HOLD_S)
+        elif val < prev:
+            st["shown"].pop(key, None)
+    return {k: d for k, (d, until) in st["shown"].items() if until > now}
+
+
+def level_progress(sd):
+    """Fraction of the way to the next level, from the same rule shared.py levels by
+    (level = 1 + points // points_per_level). None when Ragnar has no such value."""
+    try:
+        ppl = int(getattr(sd, "points_per_level"))
+        coins = int(getattr(sd, "coinnbr", 0) or 0)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if ppl <= 0:
+        return None
+    return (max(coins, 0) % ppl) / float(ppl)
+
+
 def _tile_values(sd):
     out = []
     for key, *_ in TILES:
@@ -1180,7 +1229,7 @@ def _draw_tile(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=
 
 
 def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=None, isz=20, pad=10,
-                   radius=None, mute_zero=False, fit_label=False):
+                   radius=None, mute_zero=False, fit_label=False, delta=0, progress=None, short_label=None):
     """Wide card for portrait: icon + label left, number right, one line.
 
     mute_zero (portrait): a zero value dims the 0, its icon and the border to
@@ -1209,17 +1258,42 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     label_f, num_f = shared
     draw_icon(image, icon_name, x0 + pad + isz / 2, y0 + h / 2, isz, accent)
     label_x = x0 + pad + isz + pad * 0.7
+    delta_w = 0
+    delta_f = None
+    if delta > 0 and rgb:
+        delta_f = _font(disp, "ArialB.TTF", 11)
+        delta_w = int(delta_f.getlength("+" + short_stat(delta))) + 5 + 9   # text + gap + arrow
     if fit_label:
         # A longer label (portrait "Known hosts") steps down to the room left
         # beside this tile's own number instead of shrinking every label.
-        room = (x1 - pad - num_f.getlength(short_stat(val))) - 5 - label_x
+        room = (x1 - pad - num_f.getlength(short_stat(val))) - 5 - delta_w - label_x
         size = int(label_f.size)
         while size > 10 and label_f.getlength(label) > room:
             size -= 1
             label_f = _font(disp, "ArialB.TTF", size)
-    draw.text((label_x, y0 + h / 2), label, font=label_f, fill=CARD_LABEL if rgb else 0, anchor="lm")
+        if short_label and delta_w and label_f.getlength(label) > room:
+            label = short_label       # "+N" is showing and the long label would touch it
+            label_f = _font(disp, "ArialB.TTF", int(shared[0].size))
+    label_ink = CARD_LABEL
+    if muted and rgb:
+        label_ink = tuple(int(round(v * PORTRAIT_ZERO_LABEL_DIM)) for v in CARD_LABEL)
+    draw.text((label_x, y0 + h / 2), label, font=label_f, fill=label_ink if rgb else 0, anchor="lm")
     ink = (accent if (val > 0 or muted) else CARD_ZERO) if rgb else 0
     draw.text((x1 - pad, y0 + h / 2), short_stat(val), font=num_f, fill=ink, anchor="rm")
+    if delta_f is not None:
+        # "+N" with a small up arrow, just left of the count that went up.
+        tx = x1 - pad - num_f.getlength(short_stat(val)) - 5
+        draw.text((tx, y0 + h / 2 + 1), "+" + short_stat(delta), font=delta_f, fill=accent, anchor="rm")
+        ax = tx - delta_f.getlength("+" + short_stat(delta)) - 6
+        cy = y0 + h / 2 + 1
+        draw.polygon([(ax - 3, cy + 3), (ax + 3, cy + 3), (ax, cy - 3)], fill=accent)
+    if progress is not None and rgb:
+        # Real progress to the next level (points % points_per_level), thin bar along the bottom edge.
+        bx0, bx1, by = x0 + pad, x1 - pad, y1 - 6
+        draw.rounded_rectangle((bx0, by, bx1, by + 3), radius=1, fill=(44, 48, 58))
+        fill_w = int(round((bx1 - bx0) * max(0.0, min(1.0, progress))))
+        if fill_w > 0:
+            draw.rounded_rectangle((bx0, by, bx0 + max(fill_w, 3), by + 3), radius=1, fill=_c(disp, draw, "b6"))
 
 
 def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12, 11, 10, 9), leading=4,
@@ -1515,7 +1589,24 @@ def _draw_quiet_badge(disp, draw, label, right, top, max_w, rgb):
     return w
 
 
-PORTRAIT_UNIFIED_FOOTER_H = 64   # 3-row unified bottom block (portrait dashboard); +6 px for the divider and chip row
+PORTRAIT_UNIFIED_FOOTER_H = 46   # 2-row unified bottom block (portrait dashboard): network row, divider, status row
+PAGE_DOT = 6                    # page indicator dot diameter
+PAGE_DOT_GAP = 5
+PORTRAIT_DOT_OFF = (112, 120, 132)
+# Portrait dashboard tiles, grouped by meaning (2 columns, so each group is whole rows):
+#   findings (6 cells: Hosts, Known hosts, Ports, Vulns, Creds, Loot - loot is data pulled from hosts),
+#   activity (Zombies, Attacks), progress (Coins, Level + a real level-progress bar).
+PORTRAIT_TILE_GROUPS = (
+    ("targetnbr", "networkkbnbr", "portnbr", "vulnnbr", "crednbr", "datanbr"),
+    ("zombiesnbr", "attacksnbr"),
+    ("coinnbr", "levelnbr"),
+)
+PORTRAIT_GROUP_GAP = 7          # between groups (3 px inside a group)
+PORTRAIT_ZERO_LABEL_DIM = 0.62  # a zero tile's label also steps back
+# "+N" beside a count that just went up. Previous counts live in process memory on shared_data.
+DELTA_HOLD_S = 45.0
+DELTA_WARMUP_S = 30.0           # ignore the counters loading in right after a start
+_delta_clock = time.monotonic
 
 
 def _state_mode_chips(disp, draw, state_label, mode_label, x0, cy, max_right, rgb, state_tint, mode_tint):
@@ -1548,14 +1639,30 @@ def _state_mode_chips(disp, draw, state_label, mode_label, x0, cy, max_right, rg
     return mx + mode_w
 
 
+def draw_page_dots(draw, right, cy, idx, total, on, off):
+    """Small page indicator, current page filled and the rest outlined (shape, not just colour).
+    Returns its left edge."""
+    d, gap = PAGE_DOT, PAGE_DOT_GAP
+    x = int(right - (total * d + (total - 1) * gap))
+    left = x
+    for n in range(total):
+        box = (x, int(cy - d // 2), x + d, int(cy + d // 2))
+        if n == idx - 1:
+            draw.ellipse(box, fill=on)
+        else:
+            draw.ellipse(box, outline=off, width=1)
+        x += d + gap
+    return left
+
+
 def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_label, mode_label,
                                  state_tint="good", mode_tint="b5"):
-    """Portrait dashboard: one bottom block with the old top bar + bottom bar.
+    """Portrait dashboard: one bottom block, two rows.
 
-    Row 1: URL (left) + clock (right). Row 2: TS chip + SSID (left) + page n/3
-    (right), both as bright as the URL. A thin divider, then row 3: the state
-    chip (filled) and mode chip (outline) side by side on the left, Wi-Fi bars
-    (and battery when one is read) on the right. Returns the divider y.
+    Row 1: TS chip + dashboard URL (left), page dots + clock (right).
+    A thin divider, then row 2: the state chip (filled) and mode chip (outline) side by
+    side, with the Wi-Fi name and signal bars (and battery when one is read) on the right.
+    Returns the block's top y.
     """
     net = net or {}
     hdr = hdr or {}
@@ -1569,52 +1676,51 @@ def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_la
     url = f"{ip}:8000" if ip else "no network"
     stamp = _local_now().strftime("%I:%M %p").lstrip("0")
     idx = PAGES.index(page) + 1 if page in PAGES else 1
-    pg = f"{PAGE_TITLES.get(page, 'Dashboard')} {idx}/{len(PAGES)}"
 
-    y1 = top + 10
+    # Row 1
+    y1 = top + 11
     stamp_w = f.getlength(stamp)
     draw.text((W - inset, y1), stamp, font=f, fill=bright, anchor="rm")
-    draw.text((inset, y1), clip_text(f, url, W - 2 * inset - stamp_w - 10), font=f,
+    dots_left = draw_page_dots(draw, W - inset - stamp_w - 10, y1, idx, len(PAGES),
+                               ink if not rgb else bright, PORTRAIT_DOT_OFF if rgb else dim)
+    ts_on = bool(net.get("tailscale_ip"))
+    chip = "TS" if ts_on else "TS\u2014"
+    chip_f = _font(disp, "ArialB.TTF", 11)
+    cw = int(chip_f.getlength(chip) + 10)
+    _rrect(draw, (inset, y1 - 8, inset + cw, y1 + 8), 5, fill=_c(disp, draw, "good" if ts_on else "bad"))
+    draw.text((inset + cw / 2, y1), chip, font=chip_f, fill=(0, 0, 0), anchor="mm")
+    left1 = inset + cw + 8
+    draw.text((left1, y1), clip_text(f, url, dots_left - 10 - left1), font=f,
               fill=_c(disp, draw, "b5") if ip else dim, anchor="lm")
 
-    y2 = top + 27
-    pg_w = f.getlength(pg)
-    draw.text((W - inset, y2), pg, font=f, fill=bright, anchor="rm")
-    left2 = inset
-    if True:  # TS chip always shown, as in the old top bar
-        ts_on = bool(net.get("tailscale_ip"))
-        chip = "TS" if ts_on else "TS—"
-        chip_f = _font(disp, "ArialB.TTF", 11)
-        cw = int(chip_f.getlength(chip) + 10)
-        _rrect(draw, (inset, y2 - 8, inset + cw, y2 + 8), 5,
-               fill=_c(disp, draw, "good" if ts_on else "bad"))
-        draw.text((inset + cw / 2, y2), chip, font=chip_f, fill=(0, 0, 0), anchor="mm")
-        left2 = inset + cw + 8
-    ssid = hdr.get("ssid") or net.get("ssid") or ""
-    draw.text((left2, y2), clip_text(f, ssid, W - inset - pg_w - 10 - left2), font=f, fill=bright, anchor="lm")
-
-    # Thin divider: the network lines above, the status chips below.
-    rule_y = top + 38
+    # Thin divider: the network row above, the status row below.
+    rule_y = top + 23
     draw.line((inset, rule_y, W - inset, rule_y), fill=PORTRAIT_FOOTER_RULE if rgb else dim)
 
-    y3 = top + 51
+    # Row 2
+    y2 = top + 34
     x = W - inset
     bat = hdr.get("battery_pct")
     if bat is not None:
-        small = f
-        used = int(small.getlength(f"{int(round(bat))}%")) + 30
+        used = int(f.getlength(f"{int(round(bat))}%")) + 30
         x -= used
         col = "good" if (hdr.get("charging") or bat > 30) else ("warn" if bat > 15 else "bad")
-        draw_battery(draw, x, y3 - 5, bat, hdr.get("charging"), _c(disp, draw, col), _c(disp, draw, "frame"), ink, small)
+        draw_battery(draw, x, y2 - 5, bat, hdr.get("charging"), _c(disp, draw, col), _c(disp, draw, "frame"), ink, f)
         x -= 8
+    ssid = hdr.get("ssid") or net.get("ssid") or ""
     lvl = wifi_level(hdr.get("dbm")) if hdr.get("dbm") is not None else None
     if lvl is None and ssid:
         lvl = 2
     if lvl is not None or ssid:
         x -= 19
-        draw_wifi_bars(draw, x, y3 + 6, lvl or 0, _c(disp, draw, "good"), _c(disp, draw, "frame"))
-        x -= 10
-    _state_mode_chips(disp, draw, state_label, mode_label, inset, y3, x, rgb, state_tint, mode_tint)
+        draw_wifi_bars(draw, x, y2 + 6, lvl or 0, _c(disp, draw, "good"), _c(disp, draw, "frame"))
+        x -= 8
+    chips_right = _state_mode_chips(disp, draw, state_label, mode_label, inset, y2, x - 60, rgb,
+                                    state_tint, mode_tint)
+    if ssid:
+        room = x - chips_right - 10
+        if room >= 30:
+            draw.text((x, y2), clip_text(f, ssid, room), font=f, fill=bright, anchor="rm")
     return top
 
 
@@ -1678,10 +1784,12 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     # full-width speech bubble strip on top (same rail as the stat tiles),
     # Freydis below it standing on the band rule, and the status + mode pills
     # locked in one fixed stacked column beside her. Then 5 rows x 2 wide cards.
-    rows = 5
     gap = 3
     row_h = PORTRAIT_STAT_ROW_H
-    grid_h = rows * row_h + gap * (rows - 1)
+    group_rows = [(len(g) + 1) // 2 for g in PORTRAIT_TILE_GROUPS]
+    grid_h = (sum(group_rows) * row_h
+              + sum(max(0, n - 1) * gap for n in group_rows)
+              + (len(group_rows) - 1) * PORTRAIT_GROUP_GAP)
     band_bot = body_bot - grid_h - 8
     draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
 
@@ -1721,12 +1829,21 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     label_f = _fit_font(disp, "ArialB.TTF", 13, 10, lambda f: all(f.getlength(PORTRAIT_TILE_LABELS.get(t[0], t[1])) <= cw - 80
                                                                   or t[0] in PORTRAIT_TILE_LABELS for t in TILES))
     num_f = _fit_font(disp, "ArialB.TTF", 22, 12, lambda f: all(f.getlength(v) <= 60 for v in values))
-    for i, (key, lab, icon, tnt) in enumerate(TILES):
-        r, c = divmod(i, 2)
-        bx = inset + c * (cw + gap)
-        by = top + r * (row_h + gap)
-        _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, PORTRAIT_TILE_LABELS.get(key, lab),
-                        icon, tnt, rgb, (label_f, num_f), isz=17, pad=8, radius=6, mute_zero=True, fit_label=True)
+    deltas = _track_deltas(sd)
+    progress = level_progress(sd)
+    by_key = {t[0]: t for t in TILES}
+    y = top
+    for g, keys in enumerate(PORTRAIT_TILE_GROUPS):
+        for i, key in enumerate(keys):
+            _, lab, icon, tnt = by_key[key]
+            r, c = divmod(i, 2)
+            bx = inset + c * (cw + gap)
+            by = y + r * (row_h + gap)
+            _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, PORTRAIT_TILE_LABELS.get(key, lab),
+                            icon, tnt, rgb, (label_f, num_f), isz=17, pad=8, radius=6, mute_zero=True, fit_label=True,
+                            delta=deltas.get(key, 0), progress=progress if key == "levelnbr" else None,
+                            short_label=lab)
+        y += group_rows[g] * row_h + (group_rows[g] - 1) * gap + PORTRAIT_GROUP_GAP
 
 
 def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f, label_fill=None, dots=()):
@@ -1991,6 +2108,9 @@ def paint_key(disp, page, W, H, facts_cache=None):
     net = _net(facts_cache) or {}
     sysf = (facts_cache.get("system") if facts_cache else {}) or {}
     tiles = tuple(short_stat(getattr(sd, k, 0)) for k, *_ in TILES)
+    deltas = tuple(sorted(_track_deltas(sd).items()))
+    prog = level_progress(sd)
+    prog_r = None if prog is None else int(prog * 100)
     status = str(_status(sd) or "")
     manual = bool(getattr(sd, "manual_mode", False))
     says = str(getattr(sd, "ragnarsays", "") or "")[:80]
@@ -2004,7 +2124,7 @@ def paint_key(disp, page, W, H, facts_cache=None):
     mem_r = int((sysf.get("mem_used") or 0) // (16 * 1024 * 1024))  # 16 MiB buckets
     disk_r = int((sysf.get("disk_used") or 0) // (256 * 1024 * 1024))
     return (
-        page, int(W), int(H), tiles, status, manual, says, minute,
+        page, int(W), int(H), tiles, deltas, prog_r, status, manual, says, minute,
         hdr.get("ssid") or "", hdr.get("dbm"), hdr.get("battery_pct"), hdr.get("charging"),
         net.get("lan_ip") or "", net.get("tailscale_ip") or "", net.get("gateway") or "",
         tuple(net.get("dns") or ()),
@@ -2213,6 +2333,7 @@ class StubShared:
         self.crednbr, self.attacksnbr = 288, 22
         self.zombiesnbr, self.networkkbnbr, self.datanbr = 0, 30, 0
         self.coinnbr, self.levelnbr = 11845, 60
+        self.points_per_level = 200   # same default as shared.py
         for k, v in stats.items():
             setattr(self, k, v)
         self.fontdir = os.path.join(assets_root, "resources", "fonts") if assets_root else ""
