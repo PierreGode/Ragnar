@@ -184,7 +184,12 @@ default** (`RAGNAR_RNDIS_GADGET=1` at install/update time, or the marker
   otherwise a reboot applies the gadget change.
 - The passive observer retries binding gadget interfaces every couple of
   seconds, so a `usb1` netdev appearing after boot (or enabled live) is
-  still captured without restarting the web app.
+  still captured without restarting the web app. DHCP evidence is only
+  trusted from a gadget interface whose link is up and is at most 5 minutes
+  old; records are cleared when the interface goes down or re-attaches, so
+  a previously connected host cannot override the current one. If the HID
+  probe is unavailable, DHCP fingerprint evidence is still returned (the
+  API flags the HID error and the UI shows the DHCP-only result).
 
 Verify after enabling: `ip link` shows `usb1` with `172.20.3.1/24`, and
 `systemctl status ragnar-gadget-dhcp` is active. Without the opt-in the

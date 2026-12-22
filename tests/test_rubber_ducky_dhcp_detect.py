@@ -3,7 +3,9 @@
 import os
 import struct
 import sys
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 for cand in (os.path.join(HERE, "..", "python"), os.path.join(HERE, "..")):
@@ -66,6 +68,20 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(rd.parse_dhcp_discover(b'\x00' * 300))
         self.assertIsNone(rd.parse_dhcp_discover(b'short'))
 
+    def test_rejects_server_reply(self):
+        reply = bytearray(build_dhcp(vendor=b'MSFT 5.0'))
+        reply[0] = 2  # BOOTREPLY, not a client DISCOVER
+        self.assertIsNone(rd.parse_dhcp_discover(bytes(reply)))
+
+    def test_truncated_option_is_ignored_without_error(self):
+        payload = build_dhcp(vendor=b'MSFT 5.0', prl=[1, 3, 249])
+        # Cut in the middle of the Option 60 value.
+        truncated = payload[:240] + bytes([53, 1, 1, 60, 20]) + b'MSFT'
+        fp = rd.parse_dhcp_discover(truncated)
+        self.assertIsNotNone(fp)
+        self.assertEqual(fp['message_type'], 1)
+        self.assertEqual(fp['vendor_class'], '')
+
 
 class ClassifyTest(unittest.TestCase):
     def _classify(self, **kw):
@@ -81,9 +97,24 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(got['os'], 'macos')
         self.assertEqual(got['confidence'], 'high')
 
+    def test_apple_bsdp_vendor_is_macos_high(self):
+        # macOS commonly sends Option 60 "AAPLBSDPC" with the Apple PRL.
+        got = self._classify(vendor=b'AAPLBSDPC',
+                             prl=[1, 3, 6, 15, 119, 95, 252, 44, 46])
+        self.assertEqual(got['os'], 'macos')
+        self.assertEqual(got['confidence'], 'high')
+
     def test_linux_client_vendor(self):
         got = self._classify(vendor=b'dhcpcd-10.0', prl=[1, 3, 6, 252])
         self.assertEqual(got['os'], 'linux')
+
+    def test_isc_dhcp_vendor_is_linux(self):
+        got = self._classify(vendor=b'isc-dhcp-client', prl=[1, 3, 6])
+        self.assertEqual(got['os'], 'linux')
+
+    def test_cisco_vendor_is_not_linux(self):
+        got = self._classify(vendor=b'Cisco Systems', prl=[1, 3, 6, 15])
+        self.assertNotEqual(got['os'], 'linux')
 
     def test_weak_signals_are_guess_not_os(self):
         got = self._classify(prl=[1, 3, 6, 252, 119])
@@ -99,8 +130,24 @@ class ObserverTest(unittest.TestCase):
         self.assertIsNotNone(record)
         self.assertEqual(record['os'], 'windows')
         self.assertEqual(record['iface'], 'usb1')
-        latest = obs.latest()
+        with mock.patch.object(obs, '_carrier_state', return_value=None):
+            latest = obs.latest()
         self.assertEqual(latest['mac'], '02:11:22:33:44:55')
+
+    def test_latest_ignores_stale_records(self):
+        obs = rd.DhcpFingerprintObserver(interfaces=('usb0',))
+        frame = build_frame(build_dhcp(vendor=b'MSFT 5.0', hostname=b'WIN'))
+        record = obs._process_frame(frame, 'usb1')
+        record['ts'] = time.time() - 1000
+        self.assertIsNone(obs.latest(max_age=300))
+
+    def test_latest_drops_records_for_link_down_interface(self):
+        obs = rd.DhcpFingerprintObserver(interfaces=('usb0',))
+        frame = build_frame(build_dhcp(vendor=b'MSFT 5.0', hostname=b'WIN'))
+        obs._process_frame(frame, 'usb1')
+        with mock.patch.object(obs, '_carrier_state', return_value=False):
+            self.assertIsNone(obs.latest(max_age=300))
+        self.assertEqual(obs._latest, {})
 
     def test_non_discover_and_noise_ignored(self):
         obs = rd.DhcpFingerprintObserver()
@@ -111,13 +158,19 @@ class ObserverTest(unittest.TestCase):
         self.assertIsNone(obs._process_frame(b'\x00' * 10, 'usb0'))
         self.assertIsNone(obs.latest())
 
-    def test_start_without_gadget_interface_reports_unavailable(self):
+    def test_start_without_gadget_interface_keeps_hotplug_retry(self):
         obs = rd.DhcpFingerprintObserver(interfaces=('ragnar-no-such-usb9',))
         try:
-            self.assertFalse(obs.start())
+            self.assertTrue(obs.start())
+            self.assertTrue(obs._started)
+            self.assertIsNotNone(obs._monitor)
+            self.assertTrue(obs._monitor.is_alive())
+            self.assertEqual(obs.active_interfaces, ())
             self.assertIn('no gadget interface', obs.start_error or '')
         finally:
             obs.stop()
+        self.assertFalse(obs._started)
+        self.assertIsNone(obs._monitor)
 
 
 def _led(os_class, likely_macos=False):
@@ -158,6 +211,19 @@ class FuseTest(unittest.TestCase):
     def test_dhcp_only(self):
         got = rd.fuse_os_evidence(_led('unknown', likely_macos=True), _dhcp('windows'))
         self.assertEqual(got['os'], 'windows')
+
+    def test_missing_hid_node_still_uses_dhcp_evidence(self):
+        record = {'os': 'windows', 'guess': 'windows', 'confidence': 'high',
+                  'evidence': ['dhcp-evidence'], 'mac': '02:11:22:33:44:55'}
+        fake = mock.Mock()
+        fake.latest.return_value = record
+        with mock.patch.object(rd, 'get_dhcp_observer', return_value=fake):
+            got = rd.detect_host_os('/nonexistent/hidg-test-node')
+        self.assertFalse(got['success'])
+        self.assertIn('not found', got['error'])
+        self.assertEqual(got['os'], 'windows')
+        self.assertEqual(got['confidence'], 'high')
+        self.assertIsNotNone(got['dhcp'])
 
 
 if __name__ == '__main__':

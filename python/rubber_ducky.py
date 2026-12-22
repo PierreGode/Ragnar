@@ -1799,7 +1799,7 @@ def probe_lock_keys(fd, timeout: float = 0.6, settle: float = 0.05) -> Dict:
 
 
 def detect_host_os(device_path: str = '/dev/hidg0', timeout: float = 0.6,
-                   include_dhcp: bool = True, dhcp_max_age: float = 1800) -> Dict:
+                   include_dhcp: bool = True, dhcp_max_age: float = 300) -> Dict:
     """Probe the connected host's OS from HID gadget + DHCP fingerprint.
 
     Phase 1 signal: NUMLOCK LED reflection (below). Phase 2 signal: the most
@@ -1813,36 +1813,42 @@ def detect_host_os(device_path: str = '/dev/hidg0', timeout: float = 0.6,
             'confidence': 'low', 'likely_macos': False, 'responded': False,
             'toggled': False, 'reports': [], 'evidence': [],
             'led': None, 'dhcp': None}
-    if not os.path.exists(device_path):
-        base['error'] = f'HID gadget node not found: {device_path}'
-        return base
-    fd = None
-    try:
-        fd = os.open(device_path, os.O_RDWR | os.O_NONBLOCK)
-        led = probe_lock_keys(fd, timeout=timeout)
-    except OSError as e:
-        base['error'] = str(e)
-        return base
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
     dhcp = None
     if include_dhcp:
         try:
             dhcp = get_dhcp_observer().latest(max_age=dhcp_max_age)
         except Exception:
             dhcp = None
+    error = None
+    led = None
+    if not os.path.exists(device_path):
+        error = f'HID gadget node not found: {device_path}'
+    else:
+        fd = None
+        try:
+            fd = os.open(device_path, os.O_RDWR | os.O_NONBLOCK)
+            led = probe_lock_keys(fd, timeout=timeout)
+        except OSError as e:
+            error = str(e)
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    # Fuse even when the HID probe failed: DHCP-only evidence may still
+    # classify the host while returning success=False plus the HID error.
     fused = fuse_os_evidence(led, dhcp)
     base.update(fused)
-    base['success'] = bool(led.get('success'))
+    base['success'] = bool(led and led.get('success'))
     base['device'] = device_path
-    base['led'] = {k: led.get(k) for k in
-                   ('success', 'responded', 'toggled', 'reports', 'os', 'likely_macos')}
-    if led.get('error'):
+    if led is not None:
+        base['led'] = {k: led.get(k) for k in
+                       ('success', 'responded', 'toggled', 'reports', 'os', 'likely_macos')}
+    if error:
+        base['error'] = error
+    elif led and led.get('error'):
         base['error'] = led['error']
     return base
 
@@ -1865,6 +1871,8 @@ def parse_dhcp_discover(payload: bytes) -> Optional[Dict]:
     if payload[236:240] != b'\x63\x82\x53\x63':  # magic cookie
         return None
     op = payload[0]
+    if op != 1:           # BOOTREQUEST only (not a server reply)
+        return None
     hlen = payload[2]
     mac = ':'.join(f'{b:02x}' for b in payload[28:28 + min(hlen, 6)]) if hlen else ''
     options: Dict[int, bytes] = {}
@@ -1876,11 +1884,14 @@ def parse_dhcp_discover(payload: bytes) -> Optional[Dict]:
             continue
         if code == 255:    # end
             break
-        if i + 1 >= len(payload):
+        if i + 2 > len(payload):
             break
         ln = payload[i + 1]
-        options[code] = payload[i + 2:i + 2 + ln]
-        i += 2 + ln
+        end = i + 2 + ln
+        if end > len(payload):   # truncated option: ignore it
+            break
+        options[code] = payload[i + 2:end]
+        i = end
 
     def _text(code):
         raw = options.get(code)
@@ -1912,11 +1923,12 @@ def classify_dhcp_fingerprint(fp: Dict) -> Dict:
         scores['windows'] += 3
         strong['windows'] = True
         evidence.append(f"DHCP Option 60 vendor class {vc_raw!r} (Microsoft)")
-    if 'apple' in vc:
+    if 'apple' in vc or 'aapl' in vc:
         scores['macos'] += 3
         strong['macos'] = True
         evidence.append(f"DHCP Option 60 vendor class {vc_raw!r} (Apple)")
-    if any(tok in vc for tok in ('dhcpcd', 'dhclient', 'isc', 'systemd', 'udhcpc', 'busybox')):
+    if (any(tok in vc for tok in ('dhcpcd', 'dhclient', 'systemd', 'udhcpc', 'busybox'))
+            or re.search(r'(?<![a-z])isc(?![a-z])', vc)):
         scores['linux'] += 3
         strong['linux'] = True
         evidence.append(f"DHCP Option 60 vendor class {vc_raw!r} (Linux DHCP client)")
@@ -1982,8 +1994,6 @@ def fuse_os_evidence(led: Optional[Dict], dhcp: Optional[Dict]) -> Dict:
                 os_class, confidence = 'macos', 'low'
             elif d_guess in ('windows', 'linux'):
                 os_class, confidence = d_guess, 'low'
-            elif likely_macos and d_os == 'macos':
-                os_class, confidence = 'macos', 'medium'
     return {
         'responded': bool(led.get('responded')),
         'toggled': bool(led.get('toggled')),
@@ -2067,11 +2077,52 @@ class DhcpFingerprintObserver:
         except Exception:
             return None
 
-    def latest(self, max_age: float = 1800) -> Optional[Dict]:
-        """Newest fingerprint record younger than *max_age* seconds."""
+    def _clear_interface_records(self, iface: str):
+        """Forget fingerprints from *iface* (link down / host replugged)."""
+        with self._lock:
+            for mac in [m for m, r in self._latest.items()
+                        if r.get('iface') == iface]:
+                del self._latest[mac]
+
+    @staticmethod
+    def _carrier_state(iface: str) -> Optional[bool]:
+        """Read sysfs carrier: True/False, or None when unavailable."""
+        if not iface:
+            return None
+        try:
+            with open(f'/sys/class/net/{iface}/carrier', 'r') as fh:
+                return fh.read().strip() == '1'
+        except OSError:
+            return None
+
+    def latest(self, max_age: float = 300) -> Optional[Dict]:
+        """Newest fingerprint record from a connected gadget interface.
+
+        Records older than *max_age* are ignored, and records from an
+        interface whose link/carrier is down are dropped so a host seen
+        earlier cannot override the host that is connected now.
+        """
         now = time.time()
         with self._lock:
-            records = [r for r in self._latest.values() if now - r.get('ts', 0) <= max_age]
+            snapshot = list(self._latest.values())
+        records = []
+        down_ifaces = set()
+        carrier_cache: Dict[str, Optional[bool]] = {}
+        for r in snapshot:
+            if now - r.get('ts', 0) > max_age:
+                continue
+            iface = r.get('iface') or ''
+            if iface not in carrier_cache:
+                carrier_cache[iface] = self._carrier_state(iface)
+            if carrier_cache[iface] is False:
+                down_ifaces.add(iface)
+                continue
+            records.append(r)
+        if down_ifaces:
+            with self._lock:
+                for mac in [m for m, r in self._latest.items()
+                            if r.get('iface') in down_ifaces]:
+                    del self._latest[mac]
         if not records:
             return None
         return max(records, key=lambda r: r.get('ts', 0))
@@ -2095,10 +2146,12 @@ class DhcpFingerprintObserver:
                     self._process_frame(data, iface)
         finally:
             # Interface disappeared (gadget rebind/reboot) or socket error:
-            # forget it so the monitor can re-attach when the netdev is back.
+            # forget it and its fingerprints so the monitor can re-attach
+            # when the netdev is back without stale DHCP evidence.
             with self._sock_lock:
                 if self._sockets.get(iface) is sock:
                     del self._sockets[iface]
+            self._clear_interface_records(iface)
             try:
                 sock.close()
             except OSError:
@@ -2132,9 +2185,13 @@ class DhcpFingerprintObserver:
                     pass
                 return False
             self._sockets[iface] = sock
+        # Re-attaching means the netdev (re)appeared, likely a replug or
+        # gadget rebind: drop fingerprints left over from a previous host.
+        self._clear_interface_records(iface)
         t = threading.Thread(target=self._loop, args=(sock, iface),
                              name=f'dhcp-observer-{iface}', daemon=True)
         t.start()
+        self._threads = [th for th in self._threads if th.is_alive()]
         self._threads.append(t)
         return True
 
@@ -2148,32 +2205,62 @@ class DhcpFingerprintObserver:
                     return
                 with self._sock_lock:
                     present = iface in self._sockets
-                if not present:
-                    try:
-                        self._attach_interface(iface)
-                    except Exception:
-                        pass
+                if present:
+                    # Link down means the host is gone; drop its stale record
+                    # so it cannot override the next host's probe.
+                    carrier = self._carrier_state(iface)
+                    if carrier is False:
+                        self._clear_interface_records(iface)
+                    elif (carrier is None
+                          and not os.path.exists(f'/sys/class/net/{iface}')):
+                        # Netdev vanished without the capture loop noticing.
+                        # Drop the socket so the next pass re-attaches.
+                        with self._sock_lock:
+                            sock = self._sockets.pop(iface, None)
+                        if sock is not None:
+                            try:
+                                sock.close()
+                            except OSError:
+                                pass
+                        self._clear_interface_records(iface)
+                    continue
+                try:
+                    self._attach_interface(iface)
+                except Exception:
+                    pass
+
+    @property
+    def active_interfaces(self):
+        """Gadget interfaces currently bound by an AF_PACKET socket."""
+        with self._sock_lock:
+            return tuple(self._sockets)
 
     def start(self) -> bool:
-        """Bind AF_PACKET sockets on gadget interfaces. False if unavailable."""
-        if self._started or (self._monitor is not None and self._monitor.is_alive()):
-            return self._started
+        """Start the observer + hotplug monitor. True once running.
+
+        Gadget netdevs can be absent when the web app boots; the monitor
+        retries every 2s, so missing interfaces at startup are not fatal.
+        """
+        if self._started and self._monitor is not None and self._monitor.is_alive():
+            return True
         self._stop.clear()
+        self.start_error = None
         try:
             for iface in self.interfaces:
                 self._attach_interface(iface)
         except Exception as e:  # pragma: no cover - environment dependent
             self.start_error = str(e)
+            self._stop.set()
             return False
         monitor = threading.Thread(target=self._monitor_loop,
                                    name='dhcp-observer-monitor', daemon=True)
         monitor.start()
         self._monitor = monitor
-        with self._sock_lock:
-            self._started = bool(self._sockets)
-        if not self._started:
-            self.start_error = 'no gadget interface available for AF_PACKET capture'
-        return self._started
+        self._started = True
+        if not self.active_interfaces:
+            self.start_error = ('no gadget interface available yet; '
+                                'waiting for hotplug retry')
+        return True
 
     def stop(self):
         self._stop.set()
@@ -2185,6 +2272,11 @@ class DhcpFingerprintObserver:
                 sock.close()
             except OSError:
                 pass
+        monitor = self._monitor
+        if (monitor is not None and monitor.is_alive()
+                and monitor is not threading.current_thread()):
+            monitor.join(timeout=1.0)
+        self._monitor = None
         self._started = False
 
 

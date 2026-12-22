@@ -33803,7 +33803,11 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
                 from python.rubber_ducky import get_dhcp_observer
                 obs = get_dhcp_observer()
                 if obs.start():
-                    logger.info("DHCP fingerprint observer listening on gadget interfaces")
+                    ifaces = obs.active_interfaces
+                    if ifaces:
+                        logger.info(f"DHCP fingerprint observer listening on gadget interfaces: {', '.join(ifaces)}")
+                    else:
+                        logger.info("DHCP fingerprint observer waiting for gadget interface hotplug (usb0/usb1)")
                 else:
                     logger.info(f"DHCP fingerprint observer unavailable: {obs.start_error}")
             except Exception as _dhcp_err:

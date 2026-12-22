@@ -26065,7 +26065,11 @@ async function rubberDuckyDetectOS() {
             body: JSON.stringify({ device })
         });
         const data = await _rdJson(r);
-        if (!r.ok || data.success === false) throw new Error(data.error || ('unexpected ' + r.status + ' response'));
+        const dhcpOnly = data.success === false &&
+            ['windows', 'linux', 'macos'].includes(data.os);
+        if ((!r.ok || data.success === false) && !dhcpOnly) {
+            throw new Error(data.error || ('unexpected ' + r.status + ' response'));
+        }
         const picked = rubberDuckyAutoSelectForOS(data);
         let msg;
         const ev = (data.evidence && data.evidence[0]) ? ' (' + data.evidence[0] + ')' : '';
@@ -26084,6 +26088,7 @@ async function rubberDuckyDetectOS() {
         }
         if (picked) msg += ` Auto-selected ${picked}.`;
         else msg += ' No matching script in the list — selection left unchanged.';
+        if (dhcpOnly) msg += ' (HID probe unavailable; DHCP evidence only.)';
         setStatus(msg, 'text-emerald-300');
     } catch (e) {
         setStatus('OS detection failed: ' + e.message, 'text-red-300');
