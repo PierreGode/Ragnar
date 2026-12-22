@@ -2,6 +2,42 @@
 
 ## Releases
 
+### 2026-12-22
+
+#### docs(net): Cert Watch v6 — IPv6 test routes validated on a real IPv6 host; two upstream test bugs found
+*branch `feature/cert-watch-v6`*
+
+- **Cert Watch v6:** the module, its self-test, the bundled Chrome Root Store, the root-store updater, the forwarder, the four units and both on-demand patches are **byte-identical to v4** (certwatch 1.0). What v6 adds is test coverage for IPv6:
+  - the sealed lab runs the same topology over IPv6 (19 → 23 cases);
+  - the on-demand tier adds real-`AF_INET6` checks (30 → 38 cases);
+  - a QEMU route, `certwatch_ipv6_vm.py`, for hosts with IPv6 disabled at boot;
+  - `check_roots.py`, a summary of the root store's key types.
+
+  None of these are vendored; Ragnar keeps the drop's harnesses out of the repo, as for v1–v4.
+- **Ragnar:** [certwatch.md](certwatch.md) is the v6 README plus the "In Ragnar" section, with its validation and upstream notes updated. No code or UI change.
+- **Validation** on this Pi 5 (aarch64, Python 3.13.5, cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 151/151;
+    - OpenSSL cross-check 94/94;
+    - forwarder 65/65;
+    - README verifier 76/76;
+    - `check_roots.py`: 95 roots, 3 P-256 (Amazon Root CA 3, GlobalSign, e-Szigno Root CA 2017);
+    - the four units verify silently in isolation (the unit verifier scores 65/68 on the box, the 3 misses being warnings about unrelated units installed here).
+  - **IPv6 tiers.** With IPv6 enabled, both take the host-kernel route, and each needed a one-line change (upstream bugs below):
+    - sealed lab **23/23** (DSA case skipped, as documented); 22/23 unchanged;
+    - on-demand tier **33/33** against Ragnar's `network_diagnostics.py`, with the real `AF_INET6` handshake; 30/33 unchanged.
+    - The QEMU route reports "skip: qemu-system-x86_64 not installed" for both the on-demand test and the lab.
+  - **Ragnar:** Cert Watch self-test 35/35, Detector Self-Test 64 suites and 179/179, all passing. pytest: 2199 passed, 3 failed, the same three as #1157–#1159 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+- **Upstream gaps found, reported and not patched** (the fixes are kept with the drop in `upstream-gap/`):
+  - **Still open from v4:** `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`, which OpenSSL 3.5 rejects ("-accept argument malformed or ambiguous"); it needs `[::1]:<port>`.
+  - **New:** the lab's host-kernel IPv6 route captures the `healthy` fixture (no P-256 chain, no root store), but the new check "IPv6: chain anchored and classified" requires `P256_CA_ISSUER`. Only the QEMU route's fixture can satisfy it, so the lab fails on any host with IPv6 enabled. The author's sandbox has IPv6 off at boot, so neither host-kernel check has run there. Serving the lab's P-256 chain and root store on the host route passes 23/23.
+  - **New:** `certwatch_ipv6_vm.py` boots `qemu-system-x86_64 -M pc` with the host's own interpreter inside, so it runs on x86-64 only. On a Raspberry Pi with IPv6 disabled at boot it can only skip.
+  - The drop ships `data/network_diagnostics.py` (the on-demand test's default target: Ragnar's file from before v4 plus the on-demand patch, without the SAN fix or Ragnar's chain checks) and a `__pycache__/` of compiled files. Neither is vendored.
+  - Still open: the units' `Documentation=` placeholder `https://github.com/<you>/...`.
+- **CVE index:** regenerated, no change in counts (569 named / 462 detected / 75 KEV). The KEV catalog is now 2026.12.22.
+- **Not changed:** the visibility matrix, the card, the Ragnarmobile catalog and the language packs.
+- **Docs:** [certwatch.md](certwatch.md), [CVE.md](CVE.md)
+
 ### 2026-12-21
 
 #### feat(net): Cert Watch v4 — P-256 CA distrust (Chrome/Edge 2027-03-15), recoverable EC CA keys (eMudhra, 2 CVEs), bundled Chrome Root Store; fix SAN hostname matching
