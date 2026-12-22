@@ -509,47 +509,6 @@ class PortraitLayoutBounds(unittest.TestCase):
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         return img
 
-    def _quiet_box(self, img, x0, x1):
-        px = img.load()
-        cols = (fx.PORTRAIT_QUIET_BORDER, fx.PORTRAIT_QUIET_TEXT, fx.PORTRAIT_QUIET_FILL)
-        pts = [(x, y) for y in range(448, 480) for x in range(x0, x1) if px[x, y] in cols]
-        if not pts:
-            return None
-        return (min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts))
-
-    def test_quiet_badges_live_in_footer_inside_rail(self):
-        inset = fx.PP_AVATAR_INSET
-        for status in self.STATUSES:
-            for manual in (True, False):
-                img = self._dash(status, manual)
-                state = self._quiet_box(img, 0, 150)
-                mode = self._quiet_box(img, 170, 320)
-                self.assertTrue(state, f"state badge missing for {status}")
-                self.assertTrue(mode, f"mode badge missing for {status} manual={manual}")
-                self.assertGreaterEqual(state[0], inset, status)
-                self.assertLessEqual(mode[2], 320 - inset, status)
-                self.assertLessEqual(state[3] - state[1], fx.PORTRAIT_QUIET_H, status)
-                # No badges beside Freydis in the hero band.
-                px = img.load()
-                hero = [1 for y in range(100, 250) for x in range(200, 320)
-                        if px[x, y] in (fx.PORTRAIT_QUIET_BORDER, fx.PORTRAIT_QUIET_TEXT)]
-                self.assertFalse(hero, f"badge still in hero for {status}")
-
-    def test_quiet_badges_locked_between_idle_and_scanning(self):
-        idle = self._dash("IDLE", True)
-        scan = self._dash("Scanning", True)
-        auto = self._dash("IDLE", False)
-        self.assertEqual(self._quiet_box(idle, 0, 150)[0], fx.PP_AVATAR_INSET)
-        self.assertEqual(self._quiet_box(idle, 0, 150)[1], self._quiet_box(scan, 0, 150)[1])
-        # Mode badge is right-aligned, so MANUAL and AUTO share the right edge.
-        self.assertEqual(self._quiet_box(idle, 170, 320)[2], self._quiet_box(auto, 170, 320)[2])
-        self.assertEqual(self._quiet_box(idle, 170, 320)[1], self._quiet_box(scan, 170, 320)[1])
-
-    def test_quiet_badges_are_low_contrast(self):
-        # Muted greys only: no bright fills like the old coloured pills.
-        for col in (fx.PORTRAIT_QUIET_BORDER, fx.PORTRAIT_QUIET_TEXT):
-            self.assertLess(max(col), 190, col)
-
     def test_status_frames_fit_portrait_and_landscape(self):
         from PIL import ImageChops
         fontdir = os.path.join(HERE, "..", "resources", "fonts")
@@ -663,7 +622,7 @@ class PortraitZeroTilesAndChrome(unittest.TestCase):
         img = self._dash()
         px = img.load()
         bands, start = [], None
-        for y in range(252, 446):
+        for y in range(246, 440):
             on = px[307, y] != fx.COLORS["bg"] or px[160, y] != fx.COLORS["bg"]
             if on and start is None:
                 start = y
@@ -706,8 +665,8 @@ class PortraitZeroTilesAndChrome(unittest.TestCase):
         header = footer
         # The bubble's outline shares the frame colour, so check the rows above the bubble.
         self.assertFalse(any(px[x, y] == frame for y in range(0, 37) for x in range(320)))
-        tile_left = min(x for x in range(160) if px[x, 300] != fx.COLORS["bg"])
-        tile_right = max(x for x in range(160, 320) if px[x, 300] != fx.COLORS["bg"])
+        tile_left = min(x for x in range(160) if px[x, 280] != fx.COLORS["bg"])
+        tile_right = max(x for x in range(160, 320) if px[x, 280] != fx.COLORS["bg"])
         # draw.line end points are inclusive, so the divider ends one px past the tile edge.
         self.assertEqual(header[0], tile_left)
         self.assertLessEqual(abs(header[1] - tile_right), 1)
@@ -748,37 +707,122 @@ class PortraitUnifiedFooter(unittest.TestCase):
                 self.assertGreaterEqual(min(xs), 12, y)
                 self.assertLessEqual(max(xs), 308, y)
 
-    def _badge_boxes(self, img):
+    # ---- 2026-12-22: state + mode chips on one line, brighter footer text,
+    # divider, clearer tile label, digits visible in the bubble.
+
+    def _chip_spans(self, img, x_max=276):
+        """Column spans (x0, x1, y0, y1) of the chips in the footer chip row."""
         px = img.load()
         top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        cols = (fx.PORTRAIT_QUIET_BORDER, fx.PORTRAIT_QUIET_TEXT)
+        y_lo = top + 40
+        cols = [x for x in range(0, x_max) if any(px[x, y] != fx.COLORS["bg"] for y in range(y_lo, 480))]
+        spans, start, prev = [], None, None
+        for x in cols:
+            if start is None:
+                start = prev = x
+            elif x - prev > 3:
+                spans.append((start, prev))
+                start = x
+            prev = x
+        if start is not None:
+            spans.append((start, prev))
+        out = []
+        for a, b in spans:
+            ys = [y for y in range(y_lo, 480) for x in range(a, b + 1) if px[x, y] != fx.COLORS["bg"]]
+            out.append((a, b, min(ys), max(ys)))
+        return out
 
-        def box(x0, x1):
-            pts = [(x, y) for y in range(top + 34, 480) for x in range(x0, x1) if px[x, y] in cols]
-            return (min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts))
-        return box(0, 150), box(150, 285)
+    def test_state_and_mode_chips_share_one_line_and_size(self):
+        for status in ("IDLE", "Scanning", "NetworkScanner"):
+            for manual in (True, False):
+                spans = self._chip_spans(self._dash(status, manual))
+                self.assertEqual(len(spans), 2, (status, manual, spans))
+                (a0, a1, ay0, ay1), (b0, b1, by0, by1) = spans
+                self.assertEqual((ay0, ay1), (by0, by1), "same height, same line")
+                self.assertEqual(a0, fx.PP_AVATAR_INSET)
+                self.assertGreater(b0, a1)
+                self.assertLessEqual(b1, 320 - fx.PP_AVATAR_INSET)
+                self.assertLessEqual(ay1 - ay0 + 1, 17, "chips stay modest")
+        # Idle and Scanning draw identical chips and never shift the mode chip.
+        idle = self._chip_spans(self._dash("IDLE", True))
+        scan = self._chip_spans(self._dash("Scanning", True))
+        self.assertEqual(idle, scan)
+        self.assertEqual(idle[0][1] - idle[0][0], idle[1][1] - idle[1][0], "same width")
 
-    def test_badges_fixed_across_states(self):
-        idle_s, idle_m = self._badge_boxes(self._dash("IDLE", True))
-        scan_s, scan_m = self._badge_boxes(self._dash("Scanning", True))
-        auto_s, auto_m = self._badge_boxes(self._dash("SSHBruteforce", False))
-        self.assertEqual(idle_s[0], 12)
-        self.assertEqual((idle_s[1], idle_s[3]), (scan_s[1], scan_s[3]))
-        self.assertEqual(idle_m[2], scan_m[2])
-        self.assertEqual(idle_m[2], auto_m[2])
-        self.assertEqual((idle_m[1], idle_m[3]), (auto_m[1], auto_m[3]))
+    def test_state_chip_is_filled_and_mode_chip_is_outlined(self):
+        for manual in (True, False):
+            img = self._dash("IDLE", manual)
+            px = img.load()
+            (a0, a1, y0, y1), (b0, b1, _, _) = self._chip_spans(img)
+            mid = (y0 + y1) // 2
+            self.assertEqual(px[a0 + 3, mid], fx.COLORS["good"], "state chip is filled")
+            self.assertNotEqual(px[b0 + 1, mid], fx.COLORS["bg"], "mode chip has a border")
+            self.assertEqual(px[b0 + 4, mid], fx.COLORS["bg"], "mode chip interior is empty (outline)")
 
-    def test_long_status_and_ssid_do_not_collide(self):
-        img = self._dash("SSHBruteforce", True, ssid="Extremely Long WiFi Network Name Here")
-        state, mode = self._badge_boxes(img)
-        self.assertLess(state[2] + 4, mode[0])
+    def test_long_status_is_clipped_and_mode_chip_stays_on_the_rail(self):
+        img = self._dash("SomeExtremelyLongUnknownStatusName", True, ssid="Extremely Long WiFi Network Name Here")
+        spans = self._chip_spans(img, x_max=320)
+        self.assertGreaterEqual(len(spans), 2)
+        chips = [s for s in spans if s[1] < 277]
+        self.assertEqual(len(chips), 2, spans)
+        self.assertLess(chips[0][1] + 4, chips[1][0])
+        self.assertLessEqual(chips[1][1], 277)
+
+    def test_ssid_and_page_label_match_the_ip_brightness(self):
+        luma = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+        self.assertLessEqual(abs(luma(fx.PORTRAIT_FOOTER_TEXT) - luma(fx.COLORS["b5"])), 20)
+        self.assertGreater(luma(fx.PORTRAIT_FOOTER_TEXT), luma(fx.COLORS["dim"]) + 25)
+        img = self._dash()
         px = img.load()
         top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        # Row 2: SSID text ends before the page label.
-        dim = fx.COLORS["dim"]
-        row = range(top + 21, top + 36)
-        left = [x for y in row for x in range(40, 320) if px[x, y] == dim]
-        self.assertTrue(left)
+        row = range(top + 19, top + 36)
+        ssid = [1 for y in row for x in range(36, 160) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
+        page = [1 for y in row for x in range(200, 308) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
+        self.assertTrue(ssid, "SSID uses the lifted colour")
+        self.assertTrue(page, "page label uses the lifted colour")
+        self.assertFalse([1 for y in row for x in range(36, 308) if px[x, y] == fx.COLORS["dim"]])
+
+    def test_divider_separates_network_lines_from_chips(self):
+        img = self._dash()
+        px = img.load()
+        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
+        rule_y = top + 38
+        self.assertTrue(all(px[x, rule_y] == fx.PORTRAIT_FOOTER_RULE for x in range(12, 308)))
+        for a0, a1, y0, y1 in self._chip_spans(img):
+            self.assertGreater(y0, rule_y + 2)
+        # Nothing but the rule sits on the divider row or the two rows above it.
+        self.assertTrue(all(px[x, y] == fx.COLORS["bg"] for y in (rule_y - 1, rule_y + 1) for x in range(0, 320)))
+
+    def test_known_tile_label_is_clear_and_clear_of_the_number(self):
+        self.assertEqual(fx.PORTRAIT_TILE_LABELS["networkkbnbr"], "Known hosts")
+        self.assertIn(("networkkbnbr", "Known", "known", "teal"), fx.TILES)   # landscape label untouched
+        for known in (28, 136, 9999):
+            sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+            sh.networkkbnbr = known
+            img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+            fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+            px = img.load()
+            ys = range(301, 336)
+            lab = [x for y in ys for x in range(190, 312) if px[x, y] == fx.CARD_LABEL]
+            num = [x for y in ys for x in range(190, 312) if px[x, y] == fx.COLORS["teal"]]
+            self.assertTrue(lab and num, known)
+            self.assertLess(max(lab) + 3, min(num), f"label collides with number {known}")
+
+    def test_bubble_shows_digits_that_creamy_lacks(self):
+        disp = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
+        self.assertTrue(fx.font_lacks_glyphs(disp, "Creamy.ttf", "1, 0, 1, 0..."))
+        self.assertFalse(fx.font_lacks_glyphs(disp, "ArialB.TTF", "1, 0, 1, 0..."))
+        self.assertFalse(fx.font_lacks_glyphs(disp, "Creamy.ttf", "Ready to raid"))
+
+        def bubble(says):
+            sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+            sh.ragnarsays = says
+            img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+            fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+            return img.crop((12, 30, 308, 90))
+
+        from PIL import ImageChops
+        self.assertIsNotNone(ImageChops.difference(bubble("Count 1, 0, 1, 0..."), bubble("Count , , , ...")).getbbox())
 
 
 if __name__ == "__main__":

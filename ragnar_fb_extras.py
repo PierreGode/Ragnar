@@ -113,6 +113,11 @@ TILES = (
     ("coinnbr", "Coins", "coins", "gold"),
     ("levelnbr", "Level", "level", "ink"),
 )
+# Portrait-only label overrides. "Known" is the all-time host count (active +
+# inactive rows in the hosts DB, 'All Known Hosts Count'), shown beside "Hosts"
+# (alive now). Landscape keeps the short label.
+PORTRAIT_TILE_LABELS = {"networkkbnbr": "Known hosts"}
+
 # Chrome band heights. Status bar lives at the TOP; title bar at the BOTTOM
 # (Arron 2026-12-11: swap the old header/footer positions).
 TITLE_H = 32
@@ -728,8 +733,10 @@ def draw_status_bar(disp, draw, W, H, page, net=None, hdr=None, hide_url=False, 
         draw.text((inset + cw / 2, y2), chip, font=chip_f, fill=(0, 0, 0), anchor="mm")
         left2 = inset + cw + 8
     ssid = hdr.get("ssid") or net.get("ssid") or ""
-    draw.text((left2, y2), clip_text(f, ssid, W // 2 - left2), font=f, fill=dim, anchor="lm")
-    draw.text((W - inset, y2), pg, font=f, fill=dim, anchor="rm")
+    # SSID and page label are lifted to the IP's brightness, as on the dashboard footer.
+    bright = PORTRAIT_FOOTER_TEXT if getattr(draw, "mode", "RGB") == "RGB" else _c(disp, draw, "ink")
+    draw.text((left2, y2), clip_text(f, ssid, W // 2 - left2), font=f, fill=bright, anchor="lm")
+    draw.text((W - inset, y2), pg, font=f, fill=bright, anchor="rm")
     draw.line((inset, bot, W - inset, bot), fill=_c(disp, draw, "frame"))
     return bot
 
@@ -1018,6 +1025,17 @@ PORTRAIT_QUIET_GAP = 3
 PORTRAIT_QUIET_BORDER = (62, 68, 78)
 PORTRAIT_QUIET_TEXT = (156, 162, 172)
 PORTRAIT_QUIET_FILL = (12, 13, 16)
+# 2026-12-22 (Arron: implement all of Critiquito's ideas): the state and mode
+# chips are no longer tiny and muted. They sit side by side on one line in
+# the bottom block at one size: the state chip is filled, the mode chip is an
+# outline, so they differ without relying on colour alone. Modest, not huge.
+PORTRAIT_CHIP_METRICS = (11, 9, 10, 6, 6)   # font, min font, pad, extra h, radius (= CHIP_COMPACT)
+PORTRAIT_CHIP_H = 15                         # drawn pill height for those metrics (font + extra - 2)
+PORTRAIT_CHIP_GAP = 6
+# Footer text that used to be dim grey (SSID, page label): same brightness as
+# the cyan IP line (both ~luma 170-185).
+PORTRAIT_FOOTER_TEXT = (178, 184, 194)
+PORTRAIT_FOOTER_RULE = (84, 92, 104)         # thin divider between network lines and chips
 PORTRAIT_ZERO_DIM = 0.42       # zero-value tiles: ~42% brightness (mid-grey)
 
 
@@ -1155,7 +1173,7 @@ def _draw_tile(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=
 
 
 def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=None, isz=20, pad=10,
-                   radius=None, mute_zero=False):
+                   radius=None, mute_zero=False, fit_label=False):
     """Wide card for portrait: icon + label left, number right, one line.
 
     mute_zero (portrait): a zero value dims the 0, its icon and the border to
@@ -1179,7 +1197,16 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
         _rrect(draw, box, radius or CARD_RADIUS, outline=0, width=1)
     label_f, num_f = shared
     draw_icon(image, icon_name, x0 + pad + isz / 2, y0 + h / 2, isz, accent)
-    draw.text((x0 + pad + isz + pad * 0.7, y0 + h / 2), label, font=label_f, fill=CARD_LABEL if rgb else 0, anchor="lm")
+    label_x = x0 + pad + isz + pad * 0.7
+    if fit_label:
+        # A longer label (portrait "Known hosts") steps down to the room left
+        # beside this tile's own number instead of shrinking every label.
+        room = (x1 - pad - num_f.getlength(short_stat(val))) - 5 - label_x
+        size = int(label_f.size)
+        while size > 10 and label_f.getlength(label) > room:
+            size -= 1
+            label_f = _font(disp, "ArialB.TTF", size)
+    draw.text((label_x, y0 + h / 2), label, font=label_f, fill=CARD_LABEL if rgb else 0, anchor="lm")
     ink = (accent if (val > 0 or muted) else CARD_ZERO) if rgb else 0
     draw.text((x1 - pad, y0 + h / 2), short_stat(val), font=num_f, fill=ink, anchor="rm")
 
@@ -1217,8 +1244,32 @@ def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(2
     return f, lines
 
 
+_GLYPH_CACHE = {}
+
+
+def font_lacks_glyphs(disp, name, text):
+    """True when the font draws nothing for some non-space character of text.
+
+    Creamy.ttf has no glyphs for the digits 0, 1, 3, 5 and 7, so a comment such
+    as "count the bits... 1, 0, 1, 0..." showed as "... , , , ...".
+    """
+    f = _font(disp, name, 24)
+    for ch in set(text or ""):
+        if ch.isspace():
+            continue
+        key = (name, ch)
+        if key not in _GLYPH_CACHE:
+            try:
+                _GLYPH_CACHE[key] = f.getmask(ch).getbbox() is None
+            except Exception:
+                _GLYPH_CACHE[key] = False
+        if _GLYPH_CACHE[key]:
+            return True
+    return False
+
+
 def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Creamy.ttf", sizes=None,
-                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4):
+                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4, glyph_fallback=None):
     sd = disp.shared_data
     x0, y0, x1, y1 = box
     if y1 - y0 < min_h:
@@ -1238,7 +1289,10 @@ def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Crea
     if pad_y is None:
         pad_y = pad
     kw = {"sizes": sizes} if sizes else {}
-    f, lines = fit_wrapped(disp, getattr(sd, "ragnarsays", ""), (x1 - x0) - 2 * pad,
+    says = getattr(sd, "ragnarsays", "")
+    if glyph_fallback and font_lacks_glyphs(disp, font_name, says):
+        font_name = glyph_fallback    # portrait only: keep every character visible
+    f, lines = fit_wrapped(disp, says, (x1 - x0) - 2 * pad,
                            (y1 - y0) - 2 * pad_y + 2, max_lines, name=font_name, leading=leading, **kw)
     ink = BUBBLE_INK if rgb else 0
     lh = f.size + leading
@@ -1328,15 +1382,47 @@ def _draw_quiet_badge(disp, draw, label, right, top, max_w, rgb):
     return w
 
 
-PORTRAIT_UNIFIED_FOOTER_H = 58   # 3-row unified bottom block (portrait dashboard)
+PORTRAIT_UNIFIED_FOOTER_H = 64   # 3-row unified bottom block (portrait dashboard); +6 px for the divider and chip row
 
 
-def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_label, mode_label):
+def _state_mode_chips(disp, draw, state_label, mode_label, x0, cy, max_right, rgb, state_tint, mode_tint):
+    """Idle/Scanning chip (filled) and AUTO/MANUAL chip (outline), side by side.
+
+    Both share one height and one width (fixed to the widest of Scanning, MANUAL
+    and AUTO) so state and mode read together. A long status takes the room that is left, clipped
+    with an ellipsis, so the mode chip never gets pushed off the rail. Returns
+    the right edge of the mode chip.
+    """
+    m = PORTRAIT_CHIP_METRICS
+    pad = m[2]
+    f = _font(disp, "ArialB.TTF", m[0])
+
+    def wid(text):
+        return int(f.getlength(text) + pad)
+
+    # One width for both chips, fixed across Idle/Scanning/AUTO/MANUAL so
+    # nothing shifts when the state changes; only a longer status grows it.
+    base = max(wid("Scanning"), wid("MANUAL"), wid(mode_label))
+    room = max_right - x0 - PORTRAIT_CHIP_GAP - base
+    state_w = max(base, min(wid(state_label), room))
+    if wid(state_label) > state_w:
+        state_label = clip_text(f, state_label, state_w - pad)
+    mode_w = base
+    mx = x0 + state_w + PORTRAIT_CHIP_GAP
+    bottom = int(round(cy + PORTRAIT_CHIP_H / 2)) + 2
+    _draw_chip(disp, draw, state_label, state_tint, x0 + state_w / 2, bottom, state_w + 4, rgb, m, fixed_w=state_w)
+    _draw_chip(disp, draw, mode_label, mode_tint, mx + mode_w / 2, bottom, mode_w + 4, rgb, m, outline=True, fixed_w=mode_w)
+    return mx + mode_w
+
+
+def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_label, mode_label,
+                                 state_tint="good", mode_tint="b5"):
     """Portrait dashboard: one bottom block with the old top bar + bottom bar.
 
     Row 1: URL (left) + clock (right). Row 2: TS chip + SSID (left) + page n/3
-    (right). Row 3: quiet state badge (left), quiet mode badge + Wi-Fi bars
-    (right), battery when one is read. Returns the divider y (body ends above).
+    (right), both as bright as the URL. A thin divider, then row 3: the state
+    chip (filled) and mode chip (outline) side by side on the left, Wi-Fi bars
+    (and battery when one is read) on the right. Returns the divider y.
     """
     net = net or {}
     hdr = hdr or {}
@@ -1345,6 +1431,7 @@ def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_la
     draw.line((inset, top, W - inset, top), fill=_c(disp, draw, "frame"))
     f = _font(disp, "ArialB.TTF", 13)
     ink, dim = _c(disp, draw, "ink"), _c(disp, draw, "dim")
+    bright = PORTRAIT_FOOTER_TEXT if rgb else ink
     ip = net.get("lan_ip") or ""
     url = f"{ip}:8000" if ip else "no network"
     stamp = _local_now().strftime("%I:%M %p").lstrip("0")
@@ -1357,9 +1444,9 @@ def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_la
     draw.text((inset, y1), clip_text(f, url, W - 2 * inset - stamp_w - 10), font=f,
               fill=_c(disp, draw, "b5") if ip else dim, anchor="lm")
 
-    y2 = top + 28
+    y2 = top + 27
     pg_w = f.getlength(pg)
-    draw.text((W - inset, y2), pg, font=f, fill=dim, anchor="rm")
+    draw.text((W - inset, y2), pg, font=f, fill=bright, anchor="rm")
     left2 = inset
     if True:  # TS chip always shown, as in the old top bar
         ts_on = bool(net.get("tailscale_ip"))
@@ -1371,9 +1458,13 @@ def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_la
         draw.text((inset + cw / 2, y2), chip, font=chip_f, fill=(0, 0, 0), anchor="mm")
         left2 = inset + cw + 8
     ssid = hdr.get("ssid") or net.get("ssid") or ""
-    draw.text((left2, y2), clip_text(f, ssid, W - inset - pg_w - 10 - left2), font=f, fill=dim, anchor="lm")
+    draw.text((left2, y2), clip_text(f, ssid, W - inset - pg_w - 10 - left2), font=f, fill=bright, anchor="lm")
 
-    y3 = top + 47
+    # Thin divider: the network lines above, the status chips below.
+    rule_y = top + 38
+    draw.line((inset, rule_y, W - inset, rule_y), fill=PORTRAIT_FOOTER_RULE if rgb else dim)
+
+    y3 = top + 51
     x = W - inset
     bat = hdr.get("battery_pct")
     if bat is not None:
@@ -1390,10 +1481,7 @@ def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_la
         x -= 19
         draw_wifi_bars(draw, x, y3 + 6, lvl or 0, _c(disp, draw, "good"), _c(disp, draw, "frame"))
         x -= 10
-    badge_top = int(round(y3 - PORTRAIT_QUIET_H / 2)) + 1
-    mw = _draw_quiet_badge(disp, draw, mode_label, x, badge_top, 70, rgb)
-    sw = _quiet_badge_width(disp, state_label, 120)
-    _draw_quiet_badge(disp, draw, state_label, inset + sw, badge_top, 120, rgb)
+    _state_mode_chips(disp, draw, state_label, mode_label, inset, y3, x, rgb, state_tint, mode_tint)
     return top
 
 
@@ -1488,22 +1576,24 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     # Bubble tail points down at Freydis.
     _draw_bubble(disp, draw, (inset, bub_top, W - inset, bub_bot), rgb, tail="down", max_lines=2,
                  font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
-                 tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3)
+                 tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3, glyph_fallback="ArialB.TTF")
 
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"
-    draw_portrait_unified_footer(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, rgb, label, mode_label)
+    draw_portrait_unified_footer(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, rgb, label, mode_label,
+                                 state_tint=tint, mode_tint="warn" if mode_manual else "b5")
 
     top = band_bot + 8
     cw = ((W - 2 * inset) - gap) // 2
-    label_f = _fit_font(disp, "ArialB.TTF", 13, 10, lambda f: all(f.getlength(t[1]) <= cw - 80 for t in TILES))
+    label_f = _fit_font(disp, "ArialB.TTF", 13, 10, lambda f: all(f.getlength(PORTRAIT_TILE_LABELS.get(t[0], t[1])) <= cw - 80
+                                                                  or t[0] in PORTRAIT_TILE_LABELS for t in TILES))
     num_f = _fit_font(disp, "ArialB.TTF", 22, 12, lambda f: all(f.getlength(v) <= 60 for v in values))
     for i, (key, lab, icon, tnt) in enumerate(TILES):
         r, c = divmod(i, 2)
         bx = inset + c * (cw + gap)
         by = top + r * (row_h + gap)
-        _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, lab, icon, tnt, rgb, (label_f, num_f),
-                        isz=17, pad=8, radius=6, mute_zero=True)
+        _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, PORTRAIT_TILE_LABELS.get(key, lab),
+                        icon, tnt, rgb, (label_f, num_f), isz=17, pad=8, radius=6, mute_zero=True, fit_label=True)
 
 
 def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f):
