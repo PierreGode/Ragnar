@@ -196,25 +196,19 @@ Verify after enabling: `ip link` shows `usb1` with `172.20.3.1/24`, and
 observer still runs passively (e.g. a macOS/Linux host DHCP-discovering on
 ECM), it just sees no Windows traffic — Windows needs the RNDIS function.
 
-## Payload library & inline editor
+## Payload workspace
 
-The card has two helpers under the status line:
+The lower half of the card is one workspace with four tabs — **Browse**,
+**Installed**, **Editor**, **Run history** — so every payload lives in one
+place instead of separate library panels.
 
-- **Payload library** — one combined list of ready-made payloads from two
-  sources, each row tagged so you can tell them apart:
-  - **bundled** — shipped in the repo (`resources/ducky_payloads/`): host recon
+- **Browse** unifies payloads from all sources, tagged per row:
+  - **Bundled** — shipped in the repo (`resources/ducky_payloads/`): host recon
     for Windows/Linux/macOS, a Windows saved-Wi-Fi-profile dump, and a Windows
     reverse-shell template.
   - **RagnarScripts** — the shared [RagnarScripts](ragnarscripts.md) library
-    (`rubber-ducky/`), shown here automatically once the repo is present (Ragnar
-    [auto-clones/pulls](ragnarscripts.md#auto-sync) it). A RagnarScripts payload
-    already copied locally shows **Reinstall**.
-
-  **Install** copies the chosen payload into `files/rubber-ducky/` to run or
-  edit; your own scripts there are never touched.
-
-- **Payload libraries** — the larger multi-source library panel below, with
-  source, category, search, compatibility and Installed filters. It aggregates:
+    (`rubber-ducky/`), shown automatically once the repo is present (Ragnar
+    [auto-clones/pulls](ragnarscripts.md#auto-sync) it).
   - **Hak5 USB Rubber Ducky** (`hak5/usbrubberducky-payloads`, nested
     `payloads/library/<category>/<name>/payload.txt`)
   - **DuckyScriptPayloads** (`UndedInside/DuckyScriptPayloads`, flat `.txt`)
@@ -222,7 +216,10 @@ The card has two helpers under the status line:
   - **Flipper BadUSB** (`aleff-github/my-flipper-shits`, nested
     `<OS>/<Category>/<Name>/payload.txt`)
 
-  **Pull** clones missing libraries with a shallow `git clone --depth 1` or
+  Source **chips** sit above the list and show each source's count, last
+  update time (from the checkout's git log) and install state. Each external
+  source has its own **Pull**/**Clone** button, plus **Pull all**; pulling
+  clones missing libraries with a shallow `git clone --depth 1` and
   `git pull --ff-only`s existing checkouts. The small community libraries (and
   already-cloned sources) are also pulled in the background when Ragnar boots
   or the Dashboard/Pentest tab opens; the big Hak5 and Flipper clones only run
@@ -230,20 +227,61 @@ The card has two helpers under the status line:
   checkout (`/home/ragnar/<repo>`) or `~/<repo>`, and each can be overridden
   with `HAK5_DUCKY_DIR`, `DUCKYSCRIPT_PAYLOADS_DIR`, `DSYMBOL_DUCKY_DIR` or
   `FLIPPER_PAYLOADS_DIR` (or point `RAGNAR_PAYLOAD_SOURCES_DIR` at a folder that
-  contains the checkouts). Installing a payload writes it to
-  `files/rubber-ducky/` as `<source>_<name>.ducky` with a `REM` provenance line;
+  contains the checkouts).
 
-  > **Not a source:** [Raspiducky](https://github.com/arrase/Raspiducky) is a Go
-  > USB-HID appliance, not a payload collection — its "Payload Library" is local
-  > storage on the device (`/var/lib/raspiducky`) seeded with three demo scripts,
-  > with no DuckyScript repo to clone/pull, so it is not registered here.
-  rows that fail to parse on this executor are badged **Unsupported** and
-  require an explicit "Install anyway".
-- **Editor** — write a script inline: **New** clears it, **Edit selected**
-  loads the chosen script, **Save Script** writes it to `files/rubber-ducky/`
-  (name must end in `.ducky`/`.txt`) and selects it. Pairs with the
+  Filter and sort controls:
+  - **Search** (debounced, with a clear button, persisted, and focused by
+    pressing `/`), matching name, description, category, source and OS tags.
+  - **Target OS** filter — Windows / Linux / macOS, plus **Recommended for the
+    detected host** once the OS probe has run. OS tags are best-effort
+    hints derived from the payload's path/name and script text; untagged
+    payloads stay visible with **Any OS**. After a probe, the workspace also
+    shows a **Detected host: … · show recommended** button.
+  - **Category** (with counts for the current slice), **Sort** (library order,
+    name, source, category), and compatibility pills **Runnable / All /
+    Unsupported** plus an **Installed** toggle. Filter state is kept in
+    `localStorage`; **Reset filters** clears it.
+  - Rows badged **Unsupported** failed to parse on this executor and require an
+    explicit **Install anyway** confirmation; they still install but will not
+    run. Rows with companion files report them instead of silently copying an
+    incomplete script. Rows already in `files/rubber-ducky/` show **Installed**,
+    or **Modified** when the local copy has been edited; the per-row install
+    button shows an **Installing…** spinner state while copying.
+
+- **Preview drawer** — click any payload's title or **Preview** to open a
+  right-side drawer with its full script text, description, metadata (source,
+  category, target OS, library path, install filename, size, companion files),
+  warnings for unsupported syntax or companions, and metadata for the installed
+  copy. **Check (dry-run)** parses and simulates the payload with no HID hardware
+  touched, showing runtime errors/warnings, command count, estimated duration,
+  typed text and final variables. **Install & Select** copies the payload into
+  `files/rubber-ducky/` and selects it in the runner; **Install & Edit** opens
+  it in the Editor; **Copy** puts the raw script on the clipboard. `Esc` closes
+  the drawer; unsupported payloads need a second click to confirm.
+
+- **Installed** — lists everything in `files/rubber-ducky/` with its source
+  badge (Hak5 / Flipper / DuckyScriptPayloads / dsymbol / Bundled /
+  RagnarScripts / Local), size and mtime, plus **Select** and **Edit** actions.
+  Use **Upload** or **New script** to add your own.
+
+- **Editor** — **New** clears it, **Edit selected** loads the chosen script,
+  **Save Script** writes it to `files/rubber-ducky/` (name must end in
+  `.ducky`/`.txt`) and selects it. Pairs with the
   [Reverse Shell](reverse-shell.md) card — generate a one-liner, paste it into a
   payload, save, run.
+
+- **Run history** — every real run freezes a snapshot of the exact source that
+  executed; the tab lists those entries.
+
+Installing from a cloned library writes `files/rubber-ducky/` as
+`<source>_<name>.ducky` with a `REM` provenance line; bundled and
+RagnarScripts payloads are copied under their own names. Your own scripts are
+never touched.
+
+> **Not a source:** [Raspiducky](https://github.com/arrase/Raspiducky) is a Go
+> USB-HID appliance, not a payload collection — its "Payload Library" is local
+> storage on the device (`/var/lib/raspiducky`) seeded with three demo scripts,
+> with no DuckyScript repo to clone/pull, so it is not registered here.
 
 ## Workflow
 
@@ -314,7 +352,8 @@ as typing on the physically connected host.
 | `/api/rubber-ducky/{scripts,devices,preview,execute}` | Script endpoints |
 | `/api/rubber-ducky/{library,library/install,save}` | Payload library + inline-editor endpoints |
 | `/api/rubber-ducky/detect-os` | `POST` HID NumLock LED-reflection OS probe (`windows_or_linux` vs `unknown`/`likely_macos`) |
-| `/api/rubber-ducky/payload-sources` (alias `/api/rubber-ducky/payloads`) | Multi-source payload libraries (`GET` list, `/install` `{source, rel}`, `/sync`); sync alias `/api/rubber-ducky/sources/sync`. Hak5 endpoints below stay as-is |
+| `/api/rubber-ducky/payload-sources` (alias `/api/rubber-ducky/payloads`) | Multi-source payload libraries (`GET` list, `/install` `{source, rel}`, `/sync`); sync alias `/api/rubber-ducky/sources/sync`. Payload metadata includes `target_os`, `installed`, `installed_modified`; sources include git `updated_at`/`commit` |
+| `/api/rubber-ducky/payload-sources/payload?source=&rel=` | Full script text + metadata for one payload (also `source=bundled` / `source=ragnar`), used by the preview drawer and dry-run |
 | `/api/rubber-ducky/gadget/{status,enable,disable}` | On-demand gadget control endpoints |
 | `/etc/ragnar/hid_gadget.enabled` | Opt-in marker (persists the gadget across updates) |
 

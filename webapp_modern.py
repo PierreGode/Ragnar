@@ -23883,6 +23883,23 @@ def rubber_ducky_payload_sources_install():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/rubber-ducky/payload-sources/payload', methods=['GET'])
+def rubber_ducky_payload_sources_payload():
+    """Return one library payload's script text + metadata for preview/dry-run."""
+    try:
+        from python.rubber_ducky import get_payload_source_details
+        source = request.args.get('source')
+        rel = request.args.get('rel')
+        result = get_payload_source_details(source, rel)
+        status = 200 if result.get('success') else (
+            404 if 'not found' in str(result.get('error', '')).lower()
+            or 'Not in ' in str(result.get('error', '')) else 400)
+        return jsonify(result), status
+    except Exception as e:
+        logger.error(f"Error loading payload details: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 @app.route('/api/rubber-ducky/payload-sources/sync', methods=['POST'])
 @app.route('/api/rubber-ducky/sources/sync', methods=['POST'])
 def rubber_ducky_payload_sources_sync():

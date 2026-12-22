@@ -2472,11 +2472,26 @@ def list_ragnar_scripts() -> Dict:
         for p in sorted(lib.glob('*')):
             if p.is_file() and p.suffix in ('.ducky', '.txt'):
                 try:
+                    description = _first_comment(p)
+                    info = _hak5_compat(p)
+                    target_os = _payload_file_target_os(p, 'ragnar', p.name, description)
+                    installed, modified = _payload_install_state(p, p.name, '')
                     scripts.append({
                         'name': p.name,
-                        'description': _first_comment(p),
+                        'description': description,
                         'size': p.stat().st_size,
-                        'installed': (DEFAULT_SCRIPTS_DIR / p.name).is_file(),
+                        'installed': installed,
+                        'installed_modified': modified,
+                        'label': p.name,
+                        'category': 'ragnar',
+                        'rel': p.name,
+                        'install_name': p.name,
+                        'source': 'ragnar',
+                        'source_short': 'RagnarScripts',
+                        'source_name': 'RagnarScripts',
+                        'extra_files': [],
+                        'target_os': target_os,
+                        **info,
                     })
                 except Exception as e:
                     logger.error(f"Error reading RagnarScripts payload {p}: {e}")
@@ -2530,8 +2545,27 @@ def list_library(library_dir=None) -> List[Dict]:
     try:
         for p in sorted(lib.glob('*')):
             if p.is_file() and p.suffix in ['.ducky', '.txt']:
-                out.append({'name': p.name, 'description': _first_comment(p),
-                            'size': p.stat().st_size})
+                description = _first_comment(p)
+                info = _hak5_compat(p)
+                target_os = _payload_file_target_os(p, 'bundled', p.name, description)
+                installed, modified = _payload_install_state(p, p.name, '')
+                out.append({
+                    'name': p.name,
+                    'description': description,
+                    'size': p.stat().st_size,
+                    'label': p.name,
+                    'category': 'bundled',
+                    'rel': p.name,
+                    'install_name': p.name,
+                    'source': 'bundled',
+                    'source_short': 'Bundled',
+                    'source_name': 'Bundled with Ragnar',
+                    'extra_files': [],
+                    'target_os': target_os,
+                    'installed': installed,
+                    'installed_modified': modified,
+                    **info,
+                })
     except Exception as e:
         logger.error(f"Error listing payload library: {e}")
     return out
@@ -2692,18 +2726,28 @@ def list_hak5_payloads() -> Dict:
             description = _first_comment(src)
             if description.lower().startswith('title:'):
                 description = description[6:].strip()
+            rel_key = rel_dir.as_posix()
+            dst_name = _hak5_install_name(name_parts)
+            target_os = _payload_file_target_os(
+                src, category, '/'.join(name_parts), description)
+            installed, modified = _payload_install_state(
+                src, dst_name,
+                f"REM Installed from the Hak5 payload library: {rel_key}\n")
             payloads.append({
                 'category': category,
                 'name': parts[-1],
                 'label': '/'.join(name_parts),
-                'rel': rel_dir.as_posix(),
+                'rel': rel_key,
                 'description': description,
                 'size': src.stat().st_size,
                 'extra_files': [p.name for p in src.parent.iterdir()
                                 if p.is_file()
                                 and p.name != 'payload.txt'
                                 and p.name.lower() not in ('readme.md', 'readme.txt')],
-                'install_name': _hak5_install_name(name_parts),
+                'install_name': dst_name,
+                'target_os': target_os,
+                'installed': installed,
+                'installed_modified': modified,
                 **info,
             })
         except Exception as e:
@@ -2717,6 +2761,48 @@ def list_hak5_payloads() -> Dict:
     }
 
 
+def _resolve_hak5_payload(rel):
+    """Resolve one Hak5 payload path safely, returning metadata or an error."""
+    root = hak5_library_dir()
+    if not root:
+        return {'error': 'Hak5 library not found'}
+    if not isinstance(rel, str):
+        return {'error': 'Invalid payload path'}
+    try:
+        src = (root / rel / 'payload.txt').resolve()
+    except Exception:
+        return {'error': 'Invalid payload path'}
+    if root != src and root not in src.parents:
+        return {'error': 'Invalid payload path'}
+    if not src.is_file():
+        return {'error': f'Not in Hak5 library: {rel}'}
+    try:
+        rel_dir = src.parent.relative_to(root)
+    except ValueError:
+        return {'error': 'Invalid payload path'}
+    parts = rel_dir.parts
+    if len(parts) < 2:
+        return {'error': 'Invalid payload name'}
+    rel_key = rel_dir.as_posix()
+    name_parts = parts[1:]
+    dst_name = _hak5_install_name(name_parts)
+    if not dst_name:
+        return {'error': 'Invalid payload name'}
+    return {
+        'src': src,
+        'root': root,
+        'rel_key': rel_key,
+        'category': parts[0],
+        'label': '/'.join(name_parts),
+        'name': parts[-1],
+        'name_parts': name_parts,
+        'dst_name': dst_name,
+        'extra_files': _payload_extra_files(src.parent),
+        'header': (f"REM Installed from the Hak5 payload library: "
+                   f"{rel_key}\n"),
+    }
+
+
 def install_hak5_payload(rel: str) -> Dict:
     """Copy ``<category>/<PayloadName>[/<variant>]/payload.txt`` into the folder.
 
@@ -2725,27 +2811,16 @@ def install_hak5_payload(rel: str) -> Dict:
     copied — a payload that needs them reports them in the listing instead of
     silently installing a script that cannot finish.
     """
-    root = hak5_library_dir()
-    if not root:
-        return {'success': False, 'error': 'Hak5 library not found'}
-    try:
-        src = (root / rel / 'payload.txt').resolve()
-    except Exception:
-        return {'success': False, 'error': 'Invalid payload path'}
-    if root != src and root not in src.parents:
-        return {'success': False, 'error': 'Invalid payload path'}
-    if not src.is_file():
-        return {'success': False, 'error': f'Not in Hak5 library: {rel}'}
-    parts = src.parent.relative_to(root).parts
-    dst_name = _hak5_install_name(parts[1:]) if len(parts) > 1 else ''
-    if not dst_name:
-        return {'success': False, 'error': 'Invalid payload name'}
+    res = _resolve_hak5_payload(rel)
+    if res.get('error'):
+        return {'success': False, 'error': res['error']}
+    src = res['src']
+    dst_name = res['dst_name']
     try:
         body = src.read_text(encoding='utf-8', errors='replace')
-        header = (f"REM Installed from the Hak5 payload library: "
-                  f"{'/'.join(parts)}\n")
         DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-        (DEFAULT_SCRIPTS_DIR / dst_name).write_text(header + body, encoding='utf-8')
+        (DEFAULT_SCRIPTS_DIR / dst_name).write_text(
+            res['header'] + body, encoding='utf-8')
         return {'success': True, 'name': dst_name,
                 'compat': _hak5_compat(src)['compat']}
     except Exception as e:
@@ -2937,6 +3012,110 @@ def _payload_extra_files(parent: Path) -> List[str]:
         return []
 
 
+_PAYLOAD_OS_ORDER = ('windows', 'linux', 'macos')
+
+_PAYLOAD_OS_META_TOKENS = {
+    'windows': ('windows', 'win10', 'win11', 'win32', 'win64', 'win7', 'win8'),
+    'linux': ('linux', 'gnu-linux', 'gnulinux', 'unix', 'ubuntu', 'debian',
+              'kali', 'raspbian'),
+    'macos': ('macos', 'mac-os', 'osx', 'darwin'),
+}
+
+_PAYLOAD_OS_CONTENT_PATTERNS = {
+    'windows': (
+        r'powershell', r'cmd\.exe', r'%appdata%', r'%temp%', r'%userprofile%',
+        r'hkey_', r'\bwmic\b', r'\bschtasks\b', r'\bcertutil\b',
+        r'\bbitsadmin\b', r'\breg(?:\.exe)?\s+add\b', r'[a-z]:\\',
+        r'\bstart-process\b', r'\.ps1\b',
+    ),
+    'linux': (
+        r'#!/bin/(?:ba|z)?sh', r'/bin/(?:ba)?sh', r'\bsudo\b', r'\bchmod\b',
+        r'/etc/passwd', r'/etc/shadow', r'\bapt(?:-get)?\b', r'\bxdg-open\b',
+        r'\bgnome-terminal\b', r'\bxfce4?-terminal\b', r'\bcrontab\b',
+        r'\bsystemctl\b', r'\b(?:uname|id|whoami)\b',
+    ),
+    'macos': (
+        r'\bosascript\b', r'terminal\.app', r'\bopen\s+-a\b',
+        r'\bdefaults\s+write\b', r'\blaunchctl\b', r'\bpbcopy\b',
+        r'\bpbpaste\b', r'/applications/', r'\bdscl\b', r'\bchflags\b',
+    ),
+}
+
+
+def _payload_target_os(category, label, description='', content='') -> List[str]:
+    """Best-effort target OS tags for a payload (from path/name + script text).
+
+    Only strong signals are used so the Browse OS filter and "recommended for
+    the detected host" view do not hide cross-platform payloads by mistake.
+    Unknown payloads return an empty list and stay visible in the unfiltered
+    view.
+    """
+    meta = f"{category or ''} {label or ''} {description or ''}".lower()
+    found = set()
+    for os_name, tokens in _PAYLOAD_OS_META_TOKENS.items():
+        for tok in tokens:
+            if re.search(r'(?<![a-z0-9])' + re.escape(tok) + r'(?![a-z0-9])', meta):
+                found.add(os_name)
+                break
+    text = (content or '')[:30000].lower()
+    if text:
+        for os_name, patterns in _PAYLOAD_OS_CONTENT_PATTERNS.items():
+            for pat in patterns:
+                if re.search(pat, text):
+                    found.add(os_name)
+                    break
+    return [name for name in _PAYLOAD_OS_ORDER if name in found]
+
+
+def _payload_file_target_os(path: Path, category, label, description='') -> List[str]:
+    try:
+        content = path.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        content = ''
+    return _payload_target_os(category, label, description, content)
+
+
+def _payload_install_state(src: Path, dst_name: str, header: str):
+    """Return (installed, modified) for one library payload.
+
+    The source file is only read when an installed copy actually exists, so
+    listing the libraries stays cheap. ``modified`` means the copy in
+    files/rubber-ducky/ no longer matches what installing from the library
+    would write (it was edited locally).
+    """
+    if not dst_name:
+        return False, False
+    dst = DEFAULT_SCRIPTS_DIR / dst_name
+    try:
+        if not dst.is_file():
+            return False, False
+        body = src.read_text(encoding='utf-8', errors='replace')
+        installed = dst.read_text(encoding='utf-8', errors='replace')
+        return True, installed != header + body
+    except OSError:
+        return dst.is_file(), False
+
+
+def _payload_source_git_info(repo: Optional[Path]) -> Dict:
+    """Best-effort last-commit metadata for a cloned payload library."""
+    if not repo:
+        return {}
+    try:
+        if not (repo / '.git').exists():
+            return {}
+        r = _run_git(['log', '-1', '--format=%cI%x00%h%x00%s'], repo, 5)
+        if r.returncode != 0 or not (r.stdout or '').strip():
+            return {}
+        parts = r.stdout.strip().split('\x00')
+        return {
+            'updated_at': parts[0].strip() if len(parts) > 0 else '',
+            'commit': parts[1].strip() if len(parts) > 1 else '',
+            'commit_subject': parts[2].strip() if len(parts) > 2 else '',
+        }
+    except Exception:
+        return {}
+
+
 def _payload_source_entry(spec) -> Dict:
     """List one payload source (also handles the legacy Hak5 layout)."""
     sid = spec['id']
@@ -2955,19 +3134,24 @@ def _payload_source_entry(spec) -> Dict:
             item.update({'source': sid, 'source_name': spec['name'],
                          'source_short': spec['short']})
             payloads.append(item)
+        repo = _payload_source_repo_dir(spec)
         base.update({
             'available': bool(raw.get('available')),
             'root': raw.get('repo'),
+            'repo': str(repo) if repo else None,
             'payloads': payloads,
             'count': len(payloads),
             'compatible': sum(1 for p in payloads if p.get('compat') == 'ok'),
+            **_payload_source_git_info(repo),
         })
         return base
 
+    repo = _payload_source_repo_dir(spec)
     root = payload_source_dir(sid)
     if not root:
-        base.update({'available': False, 'root': None, 'payloads': [],
-                     'count': 0, 'compatible': 0})
+        base.update({'available': False, 'root': None,
+                     'repo': str(repo) if repo else None,
+                     'payloads': [], 'count': 0, 'compatible': 0})
         return base
 
     payloads = []
@@ -3016,16 +3200,26 @@ def _payload_source_entry(spec) -> Dict:
                 name = name_parts[-1]
                 extra_files = _payload_extra_files(src.parent)
             info = _hak5_compat(src)
+            description = _payload_description(src)
+            dst_name = _payload_install_name(
+                spec['prefix'], name_parts, f"{sid}:{rel_key}")
+            header = (f"REM Installed from the {spec['name']} payload library: "
+                      f"{rel_key}\n")
+            target_os = _payload_file_target_os(
+                src, category, label, description)
+            installed, modified = _payload_install_state(src, dst_name, header)
             payloads.append({
                 'category': category,
                 'name': name,
                 'label': label,
                 'rel': rel_key,
-                'description': _payload_description(src),
+                'description': description,
                 'size': src.stat().st_size,
                 'extra_files': extra_files,
-                'install_name': _payload_install_name(
-                    spec['prefix'], name_parts, f"{sid}:{rel_key}"),
+                'install_name': dst_name,
+                'target_os': target_os,
+                'installed': installed,
+                'installed_modified': modified,
                 'source': sid,
                 'source_name': spec['name'],
                 'source_short': spec['short'],
@@ -3037,9 +3231,11 @@ def _payload_source_entry(spec) -> Dict:
     base.update({
         'available': True,
         'root': str(root),
+        'repo': str(repo) if repo else None,
         'payloads': payloads,
         'count': len(payloads),
         'compatible': sum(1 for p in payloads if p.get('compat') == 'ok'),
+        **_payload_source_git_info(repo),
     })
     return base
 
@@ -3077,6 +3273,81 @@ def list_payload_sources() -> Dict:
     }
 
 
+def _resolve_registered_payload(spec, rel):
+    """Resolve one payload from a non-Hak5 library source safely."""
+    if not isinstance(rel, str) or not rel.strip():
+        return {'error': 'Invalid payload path'}
+    root = payload_source_dir(spec['id'])
+    if not root:
+        return {'error': f"{spec['name']} library not found"}
+    try:
+        root = root.resolve()
+        rel_clean = Path(rel)
+        if rel_clean.is_absolute() or '..' in rel_clean.parts:
+            return {'error': 'Invalid payload path'}
+        if spec['layout'] == 'flat':
+            src = (root / rel_clean).resolve()
+            try:
+                rel_inside = src.relative_to(root)
+            except ValueError:
+                return {'error': 'Invalid payload path'}
+            if not src.is_file() or src.suffix.lower() != '.txt' or src.name.lower().startswith('readme'):
+                return {'error': f"{spec['name']} payload not found: {rel}"}
+            stem_parts = rel_inside.with_suffix('').parts
+            if len(stem_parts) >= 2:
+                category = stem_parts[0]
+                name_parts = stem_parts[1:]
+            else:
+                category = 'general'
+                name_parts = stem_parts
+            rel_key = rel_inside.as_posix()
+            label = '/'.join(name_parts)
+            name = name_parts[-1] if name_parts else src.stem
+            extra_files = []
+        else:
+            src = (root / rel_clean / 'payload.txt').resolve()
+            try:
+                rel_dir = src.parent.relative_to(root)
+            except ValueError:
+                return {'error': 'Invalid payload path'}
+            if not src.is_file():
+                return {'error': f"{spec['name']} payload not found: {rel}"}
+            parts = rel_dir.parts
+            if not parts:
+                return {'error': 'Invalid payload path'}
+            rel_key = rel_dir.as_posix()
+            if len(parts) >= 2:
+                category = parts[0]
+                name_parts = parts[1:]
+            else:
+                category = 'general'
+                name_parts = parts
+            label = '/'.join(name_parts)
+            name = name_parts[-1]
+            extra_files = _payload_extra_files(src.parent)
+    except (OSError, ValueError):
+        return {'error': 'Invalid payload path'}
+
+    dst_name = _payload_install_name(
+        spec['prefix'], name_parts, f"{spec['id']}:{rel_key}")
+    if not dst_name:
+        return {'error': 'Invalid payload name'}
+    header = (f"REM Installed from the {spec['name']} payload library: "
+              f"{rel_key}\n")
+    return {
+        'src': src,
+        'root': root,
+        'rel_key': rel_key,
+        'category': category,
+        'label': label,
+        'name': name,
+        'name_parts': name_parts,
+        'dst_name': dst_name,
+        'extra_files': extra_files,
+        'header': header,
+    }
+
+
 def install_payload_from_source(source_id, rel) -> Dict:
     """Copy one payload from a registered source into files/rubber-ducky/."""
     spec = _payload_source_spec(source_id)
@@ -3087,57 +3358,126 @@ def install_payload_from_source(source_id, rel) -> Dict:
         result['source'] = 'hak5'
         return result
 
-    if not isinstance(rel, str) or not rel.strip():
-        return {'success': False, 'error': 'Invalid payload path'}
-    root = payload_source_dir(spec['id'])
-    if not root:
-        return {'success': False, 'error': f"{spec['name']} library not found"}
-    try:
-        root = root.resolve()
-        rel_clean = Path(rel)
-        if rel_clean.is_absolute() or '..' in rel_clean.parts:
-            return {'success': False, 'error': 'Invalid payload path'}
-        if spec['layout'] == 'flat':
-            src = (root / rel_clean).resolve()
-            try:
-                rel_inside = src.relative_to(root)
-            except ValueError:
-                return {'success': False, 'error': 'Invalid payload path'}
-            if not src.is_file() or src.suffix.lower() != '.txt' or src.name.lower().startswith('readme'):
-                return {'success': False, 'error': f"{spec['name']} payload not found: {rel}"}
-            stem_parts = rel_inside.with_suffix('').parts
-            name_parts = stem_parts[1:] if len(stem_parts) >= 2 else stem_parts
-            rel_key = rel_inside.as_posix()
-        else:
-            src = (root / rel_clean / 'payload.txt').resolve()
-            try:
-                rel_dir = src.parent.relative_to(root)
-            except ValueError:
-                return {'success': False, 'error': 'Invalid payload path'}
-            if not src.is_file():
-                return {'success': False, 'error': f"{spec['name']} payload not found: {rel}"}
-            parts = rel_dir.parts
-            if not parts:
-                return {'success': False, 'error': 'Invalid payload path'}
-            name_parts = parts[1:] if len(parts) >= 2 else parts
-            rel_key = rel_dir.as_posix()
-    except (OSError, ValueError):
-        return {'success': False, 'error': 'Invalid payload path'}
-
-    dst_name = _payload_install_name(spec['prefix'], name_parts, f"{spec['id']}:{rel_key}")
-    if not dst_name:
-        return {'success': False, 'error': 'Invalid payload name'}
+    res = _resolve_registered_payload(spec, rel)
+    if res.get('error'):
+        return {'success': False, 'error': res['error']}
+    src = res['src']
+    dst_name = res['dst_name']
     try:
         body = src.read_text(encoding='utf-8', errors='replace')
-        header = (f"REM Installed from the {spec['name']} payload library: "
-                  f"{rel_key}\n")
         DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-        (DEFAULT_SCRIPTS_DIR / dst_name).write_text(header + body, encoding='utf-8')
+        (DEFAULT_SCRIPTS_DIR / dst_name).write_text(
+            res['header'] + body, encoding='utf-8')
         return {'success': True, 'name': dst_name,
                 'compat': _hak5_compat(src)['compat'],
                 'source': spec['id']}
     except Exception as e:
         logger.error(f"Error installing payload {rel} from {spec['id']}: {e}")
+        return {'success': False, 'error': str(e)}
+
+
+def _local_payload_details(source_id: str, rel) -> Dict:
+    """Details/preview for a bundled or RagnarScripts payload."""
+    base = _safe_script_name(rel)
+    if not base or base != str(rel or '').strip():
+        return {'success': False, 'error': 'Invalid payload path'}
+    if source_id == 'bundled':
+        root = DEFAULT_LIBRARY_DIR
+        meta = {'source': 'bundled', 'source_name': 'Bundled with Ragnar',
+                'source_short': 'Bundled', 'category': 'bundled',
+                'repo_url': ''}
+        missing = f'Not in library: {base}'
+    else:
+        repo = _ragnar_scripts_repo()
+        if not repo:
+            return {'success': False, 'error': 'RagnarScripts repo not found'}
+        root = repo / RAGNAR_SCRIPTS_SUBDIR
+        meta = {'source': 'ragnar', 'source_name': 'RagnarScripts',
+                'source_short': 'RagnarScripts', 'category': 'ragnar',
+                'repo_url': ''}
+        missing = f'Not in RagnarScripts: {base}'
+    src = root / base
+    if not src.is_file():
+        return {'success': False, 'error': missing}
+    try:
+        content = src.read_text(encoding='utf-8', errors='replace')
+    except OSError as e:
+        return {'success': False, 'error': str(e)}
+    description = _payload_description(src)
+    info = _hak5_compat(src)
+    target_os = _payload_target_os(meta['category'], base, description, content)
+    installed_path = DEFAULT_SCRIPTS_DIR / base
+    installed = installed_path.is_file()
+    modified = False
+    if installed:
+        try:
+            modified = installed_path.read_text(encoding='utf-8', errors='replace') != content
+        except OSError:
+            modified = False
+    return {
+        'success': True,
+        'rel': base,
+        'name': base,
+        'label': base,
+        'install_name': base,
+        'description': description,
+        'size': src.stat().st_size,
+        'content': content,
+        'extra_files': [],
+        'target_os': target_os,
+        'installed': installed,
+        'installed_modified': modified,
+        **meta,
+        **info,
+    }
+
+
+def get_payload_source_details(source_id, rel) -> Dict:
+    """Return full script text + metadata for the Payloads preview drawer."""
+    sid = str(source_id or '').strip().lower()
+    if sid in ('bundled', 'ragnar'):
+        return _local_payload_details(sid, rel)
+    spec = _payload_source_spec(sid)
+    if not spec:
+        return {'success': False,
+                'error': f'Unknown payload source: {source_id}'}
+    if spec['layout'] == 'hak5':
+        res = _resolve_hak5_payload(rel)
+    else:
+        res = _resolve_registered_payload(spec, rel)
+    if res.get('error'):
+        return {'success': False, 'error': res['error']}
+    try:
+        src = res['src']
+        content = src.read_text(encoding='utf-8', errors='replace')
+        description = _payload_description(src)
+        info = _hak5_compat(src)
+        target_os = _payload_target_os(
+            res['category'], res['label'], description, content)
+        installed, modified = _payload_install_state(
+            src, res['dst_name'], res['header'])
+        return {
+            'success': True,
+            'source': sid,
+            'source_name': spec['name'],
+            'source_short': spec['short'],
+            'repo_url': spec['repo_url'],
+            'rel': res['rel_key'],
+            'name': res['name'],
+            'label': res['label'],
+            'category': res['category'],
+            'description': description,
+            'size': src.stat().st_size,
+            'content': content,
+            'install_name': res['dst_name'],
+            'extra_files': res['extra_files'],
+            'target_os': target_os,
+            'installed': installed,
+            'installed_modified': modified,
+            **info,
+        }
+    except Exception as e:
+        logger.error(f"Error reading payload {rel} from {sid}: {e}")
         return {'success': False, 'error': str(e)}
 
 

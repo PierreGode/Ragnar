@@ -5430,21 +5430,114 @@
                     <div id="rubber-ducky-status-message" class="rounded-lg border border-slate-700 bg-slate-900/70 px-4 py-3 text-sm text-gray-200"></div>
                 </div>
 
-                <!-- Payload library + inline editor -->
-                <div class="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div class="bg-slate-900/40 border border-slate-700 rounded p-3">
-                        <div class="flex items-center justify-between mb-2">
-                            <span class="text-xs uppercase tracking-wide text-gray-400">Payload Library</span>
-                            <button onclick="rubberDuckyLoadLibrary()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">↺</button>
+                <!-- Payload workspace: one place to browse every library,
+                     inspect & dry-run before installing, manage installed
+                     scripts, edit inline, and review run history. -->
+                <div class="mt-4 bg-slate-900/40 border border-slate-700 rounded p-3" id="rubber-ducky-workspace">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 pb-2 mb-3">
+                        <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="Payload workspace">
+                            <button type="button" role="tab" id="rd-tab-browse" aria-controls="rd-pane-browse" aria-selected="true" onclick="rubberDuckyShowTab('browse')" class="text-xs px-2.5 py-1.5 rounded font-semibold bg-yellow-500 text-slate-900">Browse</button>
+                            <button type="button" role="tab" id="rd-tab-installed" aria-controls="rd-pane-installed" aria-selected="false" onclick="rubberDuckyShowTab('installed')" class="text-xs px-2.5 py-1.5 rounded font-semibold bg-slate-800 text-gray-300 hover:bg-slate-700">Installed</button>
+                            <button type="button" role="tab" id="rd-tab-editor" aria-controls="rd-pane-editor" aria-selected="false" onclick="rubberDuckyShowTab('editor')" class="text-xs px-2.5 py-1.5 rounded font-semibold bg-slate-800 text-gray-300 hover:bg-slate-700">Editor</button>
+                            <button type="button" role="tab" id="rd-tab-history" aria-controls="rd-pane-history" aria-selected="false" onclick="rubberDuckyShowTab('history')" class="text-xs px-2.5 py-1.5 rounded font-semibold bg-slate-800 text-gray-300 hover:bg-slate-700">Run history</button>
                         </div>
-                        <div id="rubber-ducky-library" class="space-y-2 max-h-48 overflow-y-auto text-xs">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <button type="button" id="rubber-ducky-detected-badge" onclick="rubberDuckyHak5FilterForDetected()" class="hidden text-[11px] px-2 py-1 rounded-full border border-emerald-700 bg-emerald-900/40 text-emerald-300 hover:bg-emerald-900/60" title="Filter payloads recommended for the detected host"></button>
+                            <button type="button" id="rubber-ducky-hak5-refresh" onclick="rubberDuckyLoadLibrary(true)" title="Reload installed and library payloads" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded"><span class="inline-block">↺</span> Refresh</button>
+                        </div>
+                    </div>
+
+                    <!-- Browse pane -->
+                    <div id="rd-pane-browse" role="tabpanel" aria-labelledby="rd-tab-browse">
+                        <div id="rubber-ducky-source-chips" class="flex flex-wrap gap-1.5 mb-2" aria-label="Payload sources"></div>
+                        <div class="flex flex-wrap items-center gap-2 mb-2">
+                            <div class="relative flex-1 min-w-[12rem]">
+                                <input id="rubber-ducky-hak5-search" type="search" placeholder="Search name, description or category…  (press /)" autocomplete="off"
+                                       oninput="rubberDuckyHak5SearchInput()"
+                                       onkeydown="if(event.key==='Escape'){this.value='';rubberDuckyHak5SearchInput(true);event.stopPropagation();}"
+                                       class="w-full bg-slate-800 border border-slate-700 rounded pl-2 pr-7 py-1 text-xs focus:outline-none focus:border-yellow-400">
+                                <button id="rubber-ducky-hak5-search-clear" type="button" onclick="rubberDuckyHak5ClearSearch()" aria-label="Clear search" title="Clear search"
+                                        class="hidden absolute right-1 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white px-1.5 text-sm leading-none">×</button>
+                            </div>
+                            <select id="rubber-ducky-hak5-os" onchange="rubberDuckyHak5FilterChange()"
+                                    class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"
+                                    title="Filter by target OS" aria-label="Filter by target OS">
+                                <option value="">Any OS</option>
+                            </select>
+                            <select id="rubber-ducky-hak5-category" onchange="rubberDuckyHak5FilterChange()"
+                                    class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"
+                                    title="Filter by category" aria-label="Filter by category">
+                                <option value="">All categories</option>
+                            </select>
+                            <select id="rubber-ducky-hak5-sort" onchange="rubberDuckyHak5FilterChange()"
+                                    class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"
+                                    title="Sort payloads" aria-label="Sort payloads">
+                                <option value="default">Sort: Library order</option>
+                                <option value="name">Sort: Name A–Z</option>
+                                <option value="source">Sort: Source</option>
+                                <option value="category">Sort: Category</option>
+                            </select>
+                            <button id="rubber-ducky-hak5-sync-all" onclick="rubberDuckySyncPayloadSources()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Clone or git-pull every payload library"><span class="inline-block">Pull all</span></button>
+                        </div>
+                        <div id="rubber-ducky-hak5-filters" class="flex flex-wrap items-center gap-1.5 mb-2" role="group" aria-label="Compatibility filters">
+                            <div class="inline-flex rounded border border-slate-700 overflow-hidden">
+                                <button type="button" data-hak5-compat="runnable" onclick="rubberDuckyHak5SetCompat('runnable')" aria-pressed="true"
+                                        class="text-[11px] px-2 py-0.5 bg-yellow-500 text-slate-900 font-semibold">Runnable (<span data-hak5-count="runnable">0</span>)</button>
+                                <button type="button" data-hak5-compat="all" onclick="rubberDuckyHak5SetCompat('all')" aria-pressed="false"
+                                        class="text-[11px] px-2 py-0.5 bg-slate-800 text-gray-300 hover:bg-slate-700 border-l border-slate-700">All (<span data-hak5-count="all">0</span>)</button>
+                                <button type="button" data-hak5-compat="unsupported" onclick="rubberDuckyHak5SetCompat('unsupported')" aria-pressed="false"
+                                        class="text-[11px] px-2 py-0.5 bg-slate-800 text-gray-300 hover:bg-slate-700 border-l border-slate-700">Unsupported (<span data-hak5-count="unsupported">0</span>)</button>
+                            </div>
+                            <button type="button" id="rubber-ducky-hak5-installed-toggle" onclick="rubberDuckyHak5ToggleInstalled()" aria-pressed="false"
+                                    class="text-[11px] px-2 py-0.5 rounded-full border border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700"
+                                    title="Only show payloads already copied into files/rubber-ducky/">Installed (<span data-hak5-count="installed">0</span>)</button>
+                            <button type="button" onclick="rubberDuckyHak5ResetFilters()" class="text-[11px] px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700" title="Clear search and filters">Reset filters</button>
+                            <span id="rubber-ducky-hak5-count" class="text-[11px] text-gray-500 ml-auto"></span>
+                        </div>
+                        <div id="rubber-ducky-hak5" class="space-y-2 max-h-[28rem] overflow-y-auto text-xs pr-1" aria-live="polite">
                             <p class="text-gray-500">Loading…</p>
                         </div>
-                        <p class="text-[11px] text-gray-500 mt-2">Ready-made payloads — <span class="text-gray-400">bundled</span> with Ragnar and from the <span class="text-indigo-300">RagnarScripts</span> library. Install copies one into <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code> to run or edit; your own scripts there are never touched.</p>
+                        <p id="rubber-ducky-hak5-status" class="hidden text-[11px] mt-2" role="status" aria-live="polite"></p>
+                        <details class="mt-3 text-[11px] text-gray-500">
+                            <summary class="cursor-pointer select-none text-gray-400 hover:text-gray-300">About payload sources &amp; installing</summary>
+                            <p class="mt-1">
+                                From cloned DuckyScript libraries: <span class="text-gray-400">Hak5 USB Rubber Ducky</span>,
+                                <span class="text-gray-400">DuckyScriptPayloads</span> (UndedInside),
+                                <span class="text-gray-400">ducky-payloads</span> (dsymbol) and
+                                <span class="text-gray-400">Flipper BadUSB</span> (my-flipper-shits), plus
+                                <span class="text-gray-400">bundled</span> payloads and
+                                <span class="text-indigo-300">RagnarScripts</span>.
+                                Per-source <strong>Pull</strong> (or <strong>Pull all</strong>) clones missing libraries (shallow) and git-pulls existing checkouts.
+                                <strong>Install</strong> copies one payload into <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code> as
+                                <code class="bg-slate-800 px-1 rounded">&lt;source&gt;_&lt;name&gt;.ducky</code>.
+                                Payloads badged <span class="text-amber-300">Unsupported</span> failed to parse on this executor,
+                                so they install but will not run.
+                                (Raspiducky ships no payload collection to pull — just scripts you load onto it — so it isn't a source here.)
+                            </p>
+                        </details>
                     </div>
-                    <div class="bg-slate-900/40 border border-slate-700 rounded p-3">
+
+                    <!-- Installed pane -->
+                    <div id="rd-pane-installed" role="tabpanel" aria-labelledby="rd-tab-installed" class="hidden">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <span class="text-xs text-gray-400">Scripts in <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code></span>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button type="button" onclick="rubberDuckyRefreshScripts()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">↺ Refresh</button>
+                                <label class="text-xs text-gray-300 bg-slate-700 hover:bg-slate-600 px-2 py-1 rounded cursor-pointer">Upload
+                                    <input type="file" accept=".ducky,.txt" class="hidden" onchange="rubberDuckyUploadScript(this)">
+                                </label>
+                                <button type="button" onclick="rubberDuckyEditNew();rubberDuckyShowTab('editor')" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">New script</button>
+                            </div>
+                        </div>
+                        <div id="rubber-ducky-installed-list" class="space-y-2 max-h-[28rem] overflow-y-auto text-xs">
+                            <p class="text-gray-500">Loading…</p>
+                        </div>
+                    </div>
+
+                    <!-- Editor pane -->
+                    <div id="rd-pane-editor" role="tabpanel" aria-labelledby="rd-tab-editor" class="hidden">
                         <div class="flex items-center justify-between mb-2">
-                            <span class="text-xs uppercase tracking-wide text-gray-400">Editor</span>
+                            <span class="text-xs uppercase tracking-wide text-gray-400">Payload Editor</span>
                             <div class="flex items-center gap-2">
                                 <button onclick="rubberDuckyEditNew()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">New</button>
                                 <button onclick="rubberDuckyEditLoad()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">Edit selected</button>
@@ -5455,11 +5548,11 @@
                             <div class="mt-1 space-y-1">
                                 <p><strong>Check</strong> is a dry run: it parses and simulates the payload with no HID hardware attached, showing the exact text that would be typed, an estimated duration, and runtime errors (undefined <code class="bg-slate-800 px-1 rounded">$VAR</code>s, division by zero, runaway loops).</p>
                                 <p>Full DuckyScript 3.0 is supported: <code class="bg-slate-800 px-1 rounded">VAR $X = 1</code>, arithmetic and comparisons, <code class="bg-slate-800 px-1 rounded">IF … ELSE … END_IF</code>, <code class="bg-slate-800 px-1 rounded">WHILE … END_WHILE</code>, <code class="bg-slate-800 px-1 rounded">FUNCTION name($a) … RETURN … END_FUNCTION</code>. Saves carry the loaded revision, so a script changed on disk (Files tab, git) is never silently overwritten — reload it first.</p>
-                                <p>Every real run freezes a snapshot of the exact source that executed; see Run history below.</p>
+                                <p>Every real run freezes a snapshot of the exact source that executed; see Run history.</p>
                             </div>
                         </details>
                         <input id="rubber-ducky-edit-name" type="text" placeholder="name.ducky" class="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs mb-2 focus:outline-none focus:border-yellow-400">
-                        <textarea id="rubber-ducky-edit-content" rows="10" placeholder="REM New payload&#10;DELAY 500&#10;STRING hello&#10;ENTER" class="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs font-mono focus:outline-none focus:border-yellow-400" spellcheck="false" oninput="rubberDuckyEditDirty()"></textarea>
+                        <textarea id="rubber-ducky-edit-content" rows="12" placeholder="REM New payload&#10;DELAY 500&#10;STRING hello&#10;ENTER" class="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs font-mono focus:outline-none focus:border-yellow-400" spellcheck="false" oninput="rubberDuckyEditDirty()"></textarea>
                         <div class="flex items-center gap-2 mt-2">
                             <select id="rubber-ducky-edit-template" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs text-gray-300" title="Starter templates">
                                 <option value="">Template…</option>
@@ -5478,73 +5571,52 @@
                         <p id="rubber-ducky-edit-status" class="text-[11px] text-gray-400 mt-2" role="status" aria-live="polite"></p>
                         <div id="rubber-ducky-edit-check" class="hidden mt-2 bg-slate-900/60 border border-slate-700 rounded p-3 text-[11px] font-mono text-gray-300 whitespace-pre-wrap max-h-64 overflow-y-auto"></div>
                     </div>
-                    <div class="bg-slate-900/40 border border-slate-700 rounded p-3 mt-4">
+
+                    <!-- Run history pane -->
+                    <div id="rd-pane-history" role="tabpanel" aria-labelledby="rd-tab-history" class="hidden">
                         <div class="flex items-center justify-between mb-2">
                             <span class="text-xs uppercase tracking-wide text-gray-400">Run history</span>
                             <button onclick="rubberDuckyLoadHistory()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Refresh run history">↺</button>
                         </div>
-                        <div id="rubber-ducky-history" class="space-y-2 text-xs">
+                        <div id="rubber-ducky-history" class="space-y-2 max-h-[28rem] overflow-y-auto text-xs">
                             <p class="text-gray-500">No runs recorded yet.</p>
                         </div>
                     </div>
                 </div>
 
-                <!-- Multi-source DuckyScript payload libraries: Hak5's nested
-                     payloads/library/<cat>/<name>/payload.txt plus smaller community
-                     collections (flat .txt files and <name>/payload.txt dirs). Kept
-                     separate from the flat Payload Library above because the full
-                     list needs its own source/search/category filters. -->
-                <div class="mt-4 bg-slate-900/40 border border-slate-700 rounded p-3">
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="text-xs uppercase tracking-wide text-gray-400">Payload Libraries</span>
-                        <span id="rubber-ducky-hak5-count" class="text-[11px] text-gray-500"></span>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-2 mb-2">
-                        <input id="rubber-ducky-hak5-search" type="search" placeholder="Search name, description or category…"
-                               oninput="rubberDuckyHak5Render()"
-                               class="flex-1 min-w-[10rem] bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400">
-                        <select id="rubber-ducky-hak5-source" onchange="rubberDuckyHak5SourceChange()"
-                                class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"
-                                title="Payload library source">
-                            <option value="">All sources</option>
-                        </select>
-                        <select id="rubber-ducky-hak5-category" onchange="rubberDuckyHak5Render()"
-                                class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400">
-                            <option value="">All categories</option>
-                        </select>
-                        <button id="rubber-ducky-hak5-sync" onclick="rubberDuckySyncPayloadSources()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Clone or git-pull payload libraries (selected source, or all when All sources is chosen)">Pull</button>
-                        <button id="rubber-ducky-hak5-refresh" onclick="rubberDuckyLoadHak5(true)" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Reload the payload libraries"><span class="inline-block">↺</span></button>
-                    </div>
-                    <div id="rubber-ducky-hak5-filters" class="flex flex-wrap items-center gap-1.5 mb-2" role="group" aria-label="Compatibility filter">
-                        <div class="inline-flex rounded border border-slate-700 overflow-hidden">
-                            <button type="button" data-hak5-compat="runnable" onclick="rubberDuckyHak5SetCompat('runnable')" aria-pressed="true"
-                                    class="text-[11px] px-2 py-0.5 bg-yellow-500 text-slate-900 font-semibold">Runnable (<span data-hak5-count="runnable">0</span>)</button>
-                            <button type="button" data-hak5-compat="all" onclick="rubberDuckyHak5SetCompat('all')" aria-pressed="false"
-                                    class="text-[11px] px-2 py-0.5 bg-slate-800 text-gray-300 hover:bg-slate-700 border-l border-slate-700">All (<span data-hak5-count="all">0</span>)</button>
-                            <button type="button" data-hak5-compat="unsupported" onclick="rubberDuckyHak5SetCompat('unsupported')" aria-pressed="false"
-                                    class="text-[11px] px-2 py-0.5 bg-slate-800 text-gray-300 hover:bg-slate-700 border-l border-slate-700">Unsupported (<span data-hak5-count="unsupported">0</span>)</button>
+                <!-- Payload detail drawer: full script preview, dry-run check and
+                     install actions before touching files/rubber-ducky/. -->
+                <div id="rubber-ducky-detail-backdrop" class="fixed inset-0 bg-black/70 hidden z-40" onclick="rubberDuckyDetailClose()"></div>
+                <aside id="rubber-ducky-detail" class="fixed top-0 right-0 bottom-0 z-50 w-full max-w-xl bg-slate-900 border-l border-slate-700 shadow-2xl hidden flex-col" role="dialog" aria-modal="true" aria-labelledby="rubber-ducky-detail-title" tabindex="-1">
+                    <div class="flex items-start justify-between gap-3 p-4 border-b border-slate-700">
+                        <div class="min-w-0">
+                            <h4 id="rubber-ducky-detail-title" class="text-base font-semibold text-yellow-200 truncate"></h4>
+                            <div id="rubber-ducky-detail-badges" class="flex flex-wrap items-center gap-1.5 mt-1.5"></div>
                         </div>
-                        <button type="button" id="rubber-ducky-hak5-installed-toggle" onclick="rubberDuckyHak5ToggleInstalled()" aria-pressed="false"
-                                class="text-[11px] px-2 py-0.5 rounded-full border border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700"
-                                title="Only show payloads already copied into files/rubber-ducky/">Installed (<span data-hak5-count="installed">0</span>)</button>
+                        <button type="button" onclick="rubberDuckyDetailClose()" aria-label="Close payload details" title="Close (Esc)"
+                                class="text-gray-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded px-2 py-1 text-sm leading-none shrink-0">✕</button>
                     </div>
-                    <div id="rubber-ducky-hak5" class="space-y-2 max-h-96 overflow-y-auto text-xs">
-                        <p class="text-gray-500">Loading…</p>
+                    <div class="flex-1 overflow-y-auto p-4 space-y-3">
+                        <div id="rubber-ducky-detail-meta" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"></div>
+                        <p id="rubber-ducky-detail-desc" class="text-xs text-gray-400"></p>
+                        <div id="rubber-ducky-detail-warning" class="hidden text-xs rounded border border-amber-700/70 bg-amber-900/30 text-amber-200 px-3 py-2 whitespace-pre-line"></div>
+                        <div>
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-xs uppercase tracking-wide text-gray-400">Script preview</span>
+                                <span id="rubber-ducky-detail-size" class="text-[11px] text-gray-500"></span>
+                            </div>
+                            <pre id="rubber-ducky-detail-source" class="bg-slate-950/70 border border-slate-700 rounded p-3 max-h-72 overflow-auto text-[11px] font-mono text-gray-300 whitespace-pre-wrap">Loading…</pre>
+                        </div>
+                        <div id="rubber-ducky-detail-check" class="hidden bg-slate-950/50 border border-slate-700 rounded p-3 text-[11px] font-mono text-gray-300 whitespace-pre-wrap max-h-56 overflow-y-auto"></div>
                     </div>
-                    <p id="rubber-ducky-hak5-status" class="hidden text-[11px] mt-2" role="status" aria-live="polite"></p>
-                    <p class="text-[11px] text-gray-500 mt-2">
-                        From cloned DuckyScript libraries: <span class="text-gray-400">Hak5 USB Rubber Ducky</span>,
-                        <span class="text-gray-400">DuckyScriptPayloads</span> (UndedInside),
-                        <span class="text-gray-400">ducky-payloads</span> (dsymbol) and
-                        <span class="text-gray-400">Flipper BadUSB</span> (my-flipper-shits).
-                        <strong>Pull</strong> clones missing libraries (shallow) and git-pulls existing checkouts.
-                        Install copies one payload into <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code> as
-                        <code class="bg-slate-800 px-1 rounded">&lt;source&gt;_&lt;name&gt;.ducky</code>.
-                        Payloads badged <span class="text-amber-300">Unsupported</span> failed to parse on this executor,
-                        so they install but will not run.
-                        (Raspiducky ships no payload collection to pull — just scripts you load onto it — so it isn't a source here.)
-                    </p>
-                </div>
+                    <div class="p-4 border-t border-slate-700 flex flex-wrap items-center gap-2">
+                        <button id="rubber-ducky-detail-install" type="button" onclick="rubberDuckyDetailInstall(false)" class="text-xs bg-yellow-600 hover:bg-yellow-700 text-white px-3 py-1.5 rounded font-semibold">Install &amp; Select</button>
+                        <button id="rubber-ducky-detail-install-edit" type="button" onclick="rubberDuckyDetailInstall(true)" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded font-semibold">Install &amp; Edit</button>
+                        <button id="rubber-ducky-detail-check-btn" type="button" onclick="rubberDuckyDetailCheck()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded" title="Parse and simulate without installing or touching the HID gadget">Check (dry-run)</button>
+                        <button id="rubber-ducky-detail-copy" type="button" onclick="rubberDuckyDetailCopy()" class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-600 text-gray-300 px-3 py-1.5 rounded">Copy</button>
+                        <span id="rubber-ducky-detail-status" class="text-[11px] text-gray-400 w-full" role="status" aria-live="polite"></span>
+                    </div>
+                </aside>
 
                 <p class="text-xs text-gray-500 mt-4">
                     💾 <strong>Upload scripts:</strong> Use the Files tab to upload .ducky or .txt scripts to <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code> (ships with a safe <code class="bg-slate-800 px-1 rounded">demo_hello.ducky</code> you can run to validate the setup).

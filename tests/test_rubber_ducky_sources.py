@@ -204,6 +204,65 @@ class PayloadDirSources(PayloadSourcesBase):
         self.assertTrue(payload["install_name"].startswith("flipper_Cat_"))
         self.assertRegex(payload["install_name"], r"_[0-9a-f]{8}\.ducky$")
 
+    def test_target_os_tags_and_installed_modified_state(self):
+        repo = self.root / "my-flipper-shits"
+        _touch(repo / "GNU-Linux" / "Execution" / "Sudo" / "payload.txt",
+               "REM sudo demo\nSTRINGLN sudo apt-get update\n")
+        _touch(repo / "Windows" / "Recon" / "PS" / "payload.txt",
+               "REM ps demo\nSTRINGLN powershell -enc abc\n")
+        _touch(repo / "MacOS" / "Recon" / "Apple" / "payload.txt",
+               "REM mac demo\nSTRINGLN osascript -e 'return 1'\n")
+        _touch(repo / "Misc" / "Recon" / "Plain" / "payload.txt", GOOD_PAYLOAD)
+        self.set_env("FLIPPER_PAYLOADS_DIR", repo)
+        data = rd.list_payload_source("flipper")
+        by_name = {p["name"]: p for p in data["payloads"]}
+        self.assertEqual(by_name["Sudo"]["target_os"], ["linux"])
+        self.assertEqual(by_name["PS"]["target_os"], ["windows"])
+        self.assertEqual(by_name["Apple"]["target_os"], ["macos"])
+        self.assertEqual(by_name["Plain"]["target_os"], [])
+        self.assertFalse(by_name["Sudo"]["installed"])
+
+        rd.install_payload_from_source("flipper", "GNU-Linux/Execution/Sudo")
+        data = rd.list_payload_source("flipper")
+        by_name = {p["name"]: p for p in data["payloads"]}
+        installed = by_name["Sudo"]
+        self.assertTrue(installed["installed"])
+        self.assertFalse(installed["installed_modified"])
+
+        # Local edits show up as Modified until reinstalled.
+        (self.scripts / installed["install_name"]).write_text(
+            "REM edited locally\nSTRINGLN changed\n", encoding="utf-8")
+        data = rd.list_payload_source("flipper")
+        by_name = {p["name"]: p for p in data["payloads"]}
+        self.assertTrue(by_name["Sudo"]["installed_modified"])
+
+    def test_payload_details_source_metadata_and_traversal(self):
+        repo = self.root / "my-flipper-shits"
+        body = "REM Title: Detail Demo\nREM Description: shows details\nSTRINGLN sudo id\n"
+        _touch(repo / "GNU-Linux" / "Cat" / "Detail" / "payload.txt", body)
+        _touch(repo / "GNU-Linux" / "Cat" / "Detail" / "helper.sh", "echo hi\n")
+        self.set_env("FLIPPER_PAYLOADS_DIR", repo)
+        detail = rd.get_payload_source_details("flipper", "GNU-Linux/Cat/Detail")
+        self.assertTrue(detail["success"], detail)
+        self.assertEqual(detail["source"], "flipper")
+        self.assertEqual(detail["label"], "Cat/Detail")
+        self.assertEqual(detail["category"], "GNU-Linux")
+        self.assertEqual(detail["description"], "Detail Demo")
+        self.assertEqual(detail["content"], body)
+        self.assertEqual(detail["install_name"], "flipper_Cat_Detail.ducky")
+        self.assertEqual(detail["extra_files"], ["helper.sh"])
+        self.assertEqual(detail["target_os"], ["linux"])
+        self.assertEqual(detail["compat"], "ok")
+        self.assertFalse(detail["installed"])
+
+        for rel in ("../escape", "NoSuch", "GNU-Linux/Cat/Detail/payload.txt", ""):
+            refused = rd.get_payload_source_details("flipper", rel)
+            self.assertFalse(refused["success"], rel)
+            self.assertTrue(refused.get("error"))
+        unknown = rd.get_payload_source_details("does-not-exist", "x")
+        self.assertFalse(unknown["success"])
+        self.assertIn("Unknown payload source", unknown["error"])
+
 
 class AggregationAndSync(PayloadSourcesBase):
     def _build_all_sources(self):
