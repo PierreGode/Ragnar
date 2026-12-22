@@ -722,7 +722,8 @@ def draw_status_bar(disp, draw, W, H, page, net=None, hdr=None, hide_url=False, 
     y1, y2 = 11, 29
     if not hide_url:
         draw.text((inset, y1), url, font=f, fill=_c(disp, draw, "b5") if ip else dim, anchor="lm")
-    draw.text((W - inset, y1), stamp, font=f, fill=dim, anchor="rm")
+    draw.text((W - inset, y1), stamp, font=f,
+              fill=PORTRAIT_FOOTER_TEXT if getattr(draw, "mode", "RGB") == "RGB" else ink, anchor="rm")
     left2 = inset
     if show_tailscale:
         chip = "TS" if ts_on else "TS—"
@@ -1036,6 +1037,7 @@ PORTRAIT_CHIP_GAP = 6
 # the cyan IP line (both ~luma 170-185).
 PORTRAIT_FOOTER_TEXT = (178, 184, 194)
 PORTRAIT_FOOTER_RULE = (84, 92, 104)         # thin divider between network lines and chips
+PORTRAIT_LIVE_BORDER = 0.38     # share of the accent colour mixed into a live tile border
 PORTRAIT_ZERO_DIM = 0.42       # zero-value tiles: ~42% brightness (mid-grey)
 
 
@@ -1188,6 +1190,10 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     accent = _c(disp, draw, tint) if rgb else 0
     muted = mute_zero and val == 0
     border = CARD_BORDER
+    if mute_zero and rgb and not muted:
+        # Live counts: border picks up ~38% of the tile's colour, so the cards that
+        # carry information stand apart from the dimmed zero cards.
+        border = tuple(int(round(CARD_BORDER[i] + (accent[i] - CARD_BORDER[i]) * PORTRAIT_LIVE_BORDER)) for i in range(3))
     if muted and rgb:
         accent = tuple(int(round(v * PORTRAIT_ZERO_DIM)) for v in accent)
         border = tuple(int(round(CARD_FILL[i] + (CARD_BORDER[i] - CARD_FILL[i]) * PORTRAIT_ZERO_DIM)) for i in range(3))
@@ -1211,7 +1217,8 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     draw.text((x1 - pad, y0 + h / 2), short_stat(val), font=num_f, fill=ink, anchor="rm")
 
 
-def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12, 11, 10, 9), leading=4):
+def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12, 11, 10, 9), leading=4,
+                glyph_fallback=None):
     """Largest font whose wrapped text fits max_lines/max_h; else truncate with '…'.
 
     Returns (font, lines)."""
@@ -1223,7 +1230,7 @@ def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(2
 
     # Pass 1: shrink the font until the text fits with whole words only.
     for sz in sizes:
-        f = _font(disp, name, sz)
+        f = _mixed_font(disp, _font(disp, name, sz), glyph_fallback, sz, text)
         lh = sz + leading
         lines = wrap_words(f, text, max_w)
         if len(lines) <= max_lines and len(lines) * lh <= max_h and fits_w(f, lines):
@@ -1231,7 +1238,7 @@ def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(2
     # Pass 2: a single word is wider than the bubble even at the smallest
     # size; hard-break such words, preferring the largest size that fits.
     for sz in sizes:
-        f = _font(disp, name, sz)
+        f = _mixed_font(disp, _font(disp, name, sz), glyph_fallback, sz, text)
         lh = sz + leading
         lines = wrap_words(f, text, max_w, break_long=True)
         if len(lines) <= max_lines and len(lines) * lh <= max_h and fits_w(f, lines):
@@ -1245,6 +1252,87 @@ def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(2
 
 
 _GLYPH_CACHE = {}
+BUBBLE_GLYPH_FALLBACK = "Cartoon.ttf"   # same hand-lettered look as Creamy, but it has every digit
+
+
+
+def _balance_two(font, lines):
+    """Two-line bubble: move trailing words down so the lines are even (no orphan like '0...')."""
+    if len(lines) != 2:
+        return lines
+    words = (lines[0] + " " + lines[1]).split()
+    best, gap = lines, abs(font.getlength(lines[0]) - font.getlength(lines[1]))
+    wide = max(font.getlength(lines[0]), font.getlength(lines[1]))
+    for i in range(1, len(words)):
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        g = abs(font.getlength(a) - font.getlength(b))
+        if g < gap and max(font.getlength(a), font.getlength(b)) <= wide:
+            best, gap = [a, b], g
+    return best
+
+def _glyph_missing(font, ch):
+    """True when font draws nothing for ch (a non-space character)."""
+    if ch.isspace():
+        return False
+    key = (id(font), ch)
+    if key not in _GLYPH_CACHE:
+        try:
+            _GLYPH_CACHE[key] = font.getmask(ch).getbbox() is None
+        except Exception:
+            _GLYPH_CACHE[key] = False
+    return _GLYPH_CACHE[key]
+
+
+class MixedFont:
+    """Creamy for every glyph it has; a same-style fallback only for the ones it lacks.
+
+    Quacks like a PIL font for wrapping (size, getlength); draw() lays the runs
+    on one shared baseline. The fallback is scaled so its cap height matches
+    the primary font's.
+    """
+
+    def __init__(self, primary, fallback):
+        self.primary, self.fallback = primary, fallback
+        self.size = primary.size
+        self.ascent = primary.getmetrics()[0]
+
+    def _runs(self, text):
+        runs = []
+        for ch in text:
+            f = self.fallback if _glyph_missing(self.primary, ch) else self.primary
+            if runs and runs[-1][0] is f:
+                runs[-1][1] += ch
+            else:
+                runs.append([f, ch])
+        return runs
+
+    def getlength(self, text):
+        return sum(f.getlength(t) for f, t in self._runs(text))
+
+    def draw(self, draw, xy, text, fill, anchor="la"):
+        x, y = xy
+        if anchor[0] == "m":
+            x -= self.getlength(text) / 2
+        base = y + self.ascent
+        for f, t in self._runs(text):
+            draw.text((x, base), t, font=f, fill=fill, anchor="ls")
+            x += f.getlength(t)
+
+
+def _mixed_font(disp, primary, fallback_name, size, text):
+    """MixedFont when the text needs glyphs the primary lacks, else primary unchanged."""
+    if not fallback_name or not any(_glyph_missing(primary, ch) for ch in set(text or "")):
+        return primary
+    fb = _font(disp, fallback_name, size)
+    # Match digit heights: compare the digit 2, which both fonts draw.
+    try:
+        ph = primary.getbbox("2", anchor="ls")
+        fh = fb.getbbox("2", anchor="ls")
+        scale = (ph[3] - ph[1]) / float(fh[3] - fh[1])
+        fb = _font(disp, fallback_name, max(8, int(round(size * scale))))
+    except Exception:
+        pass
+    return MixedFont(primary, fb)
 
 
 def font_lacks_glyphs(disp, name, text):
@@ -1269,7 +1357,7 @@ def font_lacks_glyphs(disp, name, text):
 
 
 def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Creamy.ttf", sizes=None,
-                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4, glyph_fallback=None):
+                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4, glyph_fallback=None, balance=False):
     sd = disp.shared_data
     x0, y0, x1, y1 = box
     if y1 - y0 < min_h:
@@ -1290,15 +1378,21 @@ def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Crea
         pad_y = pad
     kw = {"sizes": sizes} if sizes else {}
     says = getattr(sd, "ragnarsays", "")
-    if glyph_fallback and font_lacks_glyphs(disp, font_name, says):
-        font_name = glyph_fallback    # portrait only: keep every character visible
+    # glyph_fallback (portrait only): draw just the characters Creamy lacks (digits
+    # 0 1 3 5 7) in a same-style font; the rest of the bubble stays Creamy.
     f, lines = fit_wrapped(disp, says, (x1 - x0) - 2 * pad,
-                           (y1 - y0) - 2 * pad_y + 2, max_lines, name=font_name, leading=leading, **kw)
+                           (y1 - y0) - 2 * pad_y + 2, max_lines, name=font_name, leading=leading,
+                           glyph_fallback=glyph_fallback, **kw)
+    if balance:
+        lines = _balance_two(f, lines)
     ink = BUBBLE_INK if rgb else 0
     lh = f.size + leading
     y = (y0 + y1) / 2 - len(lines) * lh / 2
     for line in lines:
-        if align == "center":
+        if isinstance(f, MixedFont):
+            f.draw(draw, (((x0 + x1) / 2) if align == "center" else x0 + pad, y), line, ink,
+                   "ma" if align == "center" else "la")
+        elif align == "center":
             draw.text(((x0 + x1) / 2, y), line, font=f, fill=ink, anchor="ma")
         else:
             draw.text((x0 + pad, y), line, font=f, fill=ink)
@@ -1440,7 +1534,7 @@ def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_la
 
     y1 = top + 10
     stamp_w = f.getlength(stamp)
-    draw.text((W - inset, y1), stamp, font=f, fill=dim, anchor="rm")
+    draw.text((W - inset, y1), stamp, font=f, fill=bright, anchor="rm")
     draw.text((inset, y1), clip_text(f, url, W - 2 * inset - stamp_w - 10), font=f,
               fill=_c(disp, draw, "b5") if ip else dim, anchor="lm")
 
@@ -1576,7 +1670,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     # Bubble tail points down at Freydis.
     _draw_bubble(disp, draw, (inset, bub_top, W - inset, bub_bot), rgb, tail="down", max_lines=2,
                  font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
-                 tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3, glyph_fallback="ArialB.TTF")
+                 tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3, glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True)
 
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"
@@ -1596,9 +1690,12 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
                         icon, tnt, rgb, (label_f, num_f), isz=17, pad=8, radius=6, mute_zero=True, fit_label=True)
 
 
-def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f):
+def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f, label_fill=None, dots=()):
     for label, value, tint in rows:
-        draw.text((x0, y), label, font=label_f, fill=_c(disp, draw, "dim"))
+        draw.text((x0, y), label, font=label_f, fill=label_fill or _c(disp, draw, "dim"))
+        if label in dots:   # status rows: a dot repeats the colour as a shape cue
+            dc = _c(disp, draw, tint or "ink")
+            draw.ellipse((x0 + label_w - 15, y + 5, x0 + label_w - 7, y + 13), fill=dc)
         val = clip_text(value_f, value, (x1 - x0) - label_w)
         draw.text((x0 + label_w, y - 1), val, font=value_f, fill=_c(disp, draw, tint or "ink"))
         y += row_h
@@ -1631,7 +1728,8 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
     y = status_bot + 8
     footer_top = title_top  # body ends above the bottom title bar
     ip = facts.get("lan_ip") or "no address"
-    draw.text((inset, y), "Dashboard", font=label_f, fill=_c(disp, draw, "dim"))
+    lab = CARD_LABEL if W < H else _c(disp, draw, "dim")   # portrait: labels lifted from dim grey
+    draw.text((inset, y), "Dashboard URL" if W < H else "Dashboard", font=label_f, fill=lab)
     draw.text((inset, y + 15), clip_text(big_f, f"http://{ip}:8000", W - 2 * inset),
               font=big_f, fill=_c(disp, draw, "b5"))
     y += 44
@@ -1649,7 +1747,7 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
               fill=(0, 0, 0), anchor="mm")
     # Wi-Fi dBm next to the pill when known
     dbm = hdr.get("dbm")
-    if dbm is not None:
+    if dbm is not None and W >= H:
         dbm_txt = f"{int(dbm)} dBm"
         draw.text((inset + pill_w + 12, y + pill_h / 2), dbm_txt, font=value_f,
                   fill=_c(disp, draw, "wifi"), anchor="lm")
@@ -1670,7 +1768,7 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
             x0 = inset + i * (card_w + card_gap)
             _rrect(draw, (x0, y, x0 + card_w, y + card_h), 8,
                    fill=CARD_FILL, outline=CARD_BORDER, width=1)
-            draw.text((x0 + 8, y + 6), title, font=label_f, fill=_c(disp, draw, "dim"))
+            draw.text((x0 + 8, y + 6), title, font=label_f, fill=CARD_LABEL)
             draw.text((x0 + 8, y + 26), clip_text(value_f, val, card_w - 16),
                       font=value_f, fill=_c(disp, draw, tint))
         y += card_h + 8
@@ -1678,7 +1776,14 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
             ("Wi-Fi", ssid, "good" if facts.get("ssid") else "warn"),
             ("Host", facts.get("hostname") or "?", "ink"),
         ]
-        y = _draw_rows(disp, draw, rows, inset, W - inset, y, 22, 78, label_f, value_f)
+        wy = y
+        y = _draw_rows(disp, draw, rows, inset, W - inset, y, 22, 78, label_f, value_f, label_fill=CARD_LABEL)
+        if dbm is not None:
+            # Signal strength belongs to Wi-Fi, so it sits on the Wi-Fi row (it used to
+            # trail the Tailscale pill, which read as a Tailscale figure).
+            ssid_w = value_f.getlength(clip_text(value_f, ssid, W - 2 * inset - 78))
+            draw.text((inset + 78 + ssid_w + 10, wy + 9), f"{int(dbm)} dBm", font=label_f,
+                      fill=_c(disp, draw, "wifi"), anchor="lm")
     else:
         rows = [
             ("Wi-Fi", ssid, "good" if facts.get("ssid") else "warn"),
@@ -1692,7 +1797,7 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
     y += 2
     draw.line((inset, y, W - inset, y), fill=_c(disp, draw, "frame"))
     y += 5
-    draw.text((inset, y), "Interfaces", font=label_f, fill=_c(disp, draw, "dim"))
+    draw.text((inset, y), "Interfaces", font=label_f, fill=CARD_LABEL if W < H else _c(disp, draw, "dim"))
     y += 17
     if_f = _font(disp, "DejaVuSansMono.ttf", 13)
     ifaces = sorted(facts.get("interfaces") or [], key=lambda i: (not i.get("ip"), i.get("name", "")))
@@ -1717,7 +1822,10 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
         cy = y + (n % max_rows) * row_h
         up = str(i.get("state", "")).upper() == "UP"
         cy_dot = cy + max(4, (row_h - 8) // 2)
-        draw.ellipse((cx, cy_dot, cx + 8, cy_dot + 8), fill=_c(disp, draw, "good" if up else "dim"))
+        if up or W >= H:
+            draw.ellipse((cx, cy_dot, cx + 8, cy_dot + 8), fill=_c(disp, draw, "good" if up else "dim"))
+        else:   # portrait: a hollow ring for a down interface, so up/down is not colour alone
+            draw.ellipse((cx, cy_dot, cx + 8, cy_dot + 8), outline=_c(disp, draw, "dim"), width=2)
         txt = f"{i.get('name', '?'):<10} {i.get('ip') or '-'}"
         draw.text((cx + 14, cy + (row_h - 13) // 2), clip_text(if_f, txt, col_w - 18), font=if_f,
                   fill=_c(disp, draw, "ink" if up else "dim"))
@@ -1736,7 +1844,7 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
                 x0 = inset + i * (card_w + card_gap)
                 _rrect(draw, (x0, y, x0 + card_w, y + card_h), 8,
                        fill=CARD_FILL, outline=CARD_BORDER, width=1)
-                draw.text((x0 + 8, y + 6), title, font=label_f, fill=_c(disp, draw, "dim"))
+                draw.text((x0 + 8, y + 6), title, font=label_f, fill=CARD_LABEL)
                 draw.text((x0 + 8, y + card_h // 2 + 2), clip_text(value_f, val, card_w - 16),
                           font=value_f, fill=_c(disp, draw, tint))
 
@@ -1765,7 +1873,7 @@ def render_system(disp, image, draw, W, H, facts=None, hdr=None, net=None):
     meters = [
         ("CPU temp", f"{temp:.0f}°C" if temp is not None else "?",
          (temp or 0) / 85.0, "bad" if (temp or 0) >= 75 else "warn" if (temp or 0) >= 65 else "good"),
-        ("Load", f"{load[0]:.2f}  {load[1]:.2f}  {load[2]:.2f}",
+        ("Load 1/5/15m" if W < H else "Load", f"{load[0]:.2f}  {load[1]:.2f}  {load[2]:.2f}",
          load[0] / cpus, "bad" if load[0] >= cpus else "warn" if load[0] >= cpus * 0.7 else "good"),
         ("Memory", f"{fmt_bytes(mem_used)} / {fmt_bytes(mem_total)}",
          (mem_used / mem_total) if mem_total else 0, "warn" if mem_total and mem_used / mem_total > 0.85 else "b5"),
@@ -1778,9 +1886,17 @@ def render_system(disp, image, draw, W, H, facts=None, hdr=None, net=None):
     avail = max(160, footer_top - y - status_block_h)
     step = max(36, min(56 if W < H else 44, avail // max(1, len(meters))))
     for label, text_v, frac, tint in meters:
-        draw.text((inset, y), label, font=label_f, fill=_c(disp, draw, "dim"))
-        draw.text((inset + label_w, y - 2), clip_text(value_f, text_v, W - 2 * inset - label_w),
+        draw.text((inset, y), label, font=label_f, fill=CARD_LABEL if W < H else _c(disp, draw, "dim"))
+        draw.text((inset + label_w, y - 2), clip_text(value_f, text_v, W - 2 * inset - label_w - 56),
                   font=value_f, fill=_c(disp, draw, "ink"))
+        if W < H:
+            # Right-aligned read-out in the bar's colour: a verdict for temperature,
+            # a percentage for the rest, so the glance answer needs no maths.
+            if label == "CPU temp":
+                word = {"bad": "HOT", "warn": "WARM"}.get(tint, "OK")
+            else:
+                word = f"{int(round(min(frac, 9.99) * 100))}%"
+            draw.text((W - inset, y - 2), word, font=value_f, fill=_c(disp, draw, tint), anchor="ra")
         bar_h = 12 if step >= 48 else 10
         _draw_bar(disp, draw, (inset, y + 18, W - inset, y + 18 + bar_h), frac, tint)
         y += step
@@ -1810,7 +1926,8 @@ def render_system(disp, image, draw, W, H, facts=None, hdr=None, net=None):
     room = footer_top - 6 - y
     if len(rows) * row_h < room - 8 and W < H:
         row_h = max(row_h, min(28, room // len(rows)))
-    _draw_rows(disp, draw, rows, inset, W - inset, y, row_h, label_w, label_f, value_f)
+    _draw_rows(disp, draw, rows, inset, W - inset, y, row_h, label_w, label_f, value_f,
+               label_fill=CARD_LABEL if W < H else None, dots=("Throttle", "Service") if W < H else ())
 
 
 

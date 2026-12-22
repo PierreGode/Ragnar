@@ -824,6 +824,35 @@ class PortraitUnifiedFooter(unittest.TestCase):
         from PIL import ImageChops
         self.assertIsNotNone(ImageChops.difference(bubble("Count 1, 0, 1, 0..."), bubble("Count , , , ...")).getbbox())
 
+    def test_bubble_keeps_creamy_and_only_missing_digits_use_fallback(self):
+        disp = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
+        creamy = fx._font(disp, "Creamy.ttf", 20)
+        mixed = fx._mixed_font(disp, creamy, fx.BUBBLE_GLYPH_FALLBACK, 20, "Count 1, 0 bits")
+        self.assertIsInstance(mixed, fx.MixedFont)
+        runs = mixed._runs("Count 1, 0 bits")
+        self.assertEqual("".join(t for _, t in runs), "Count 1, 0 bits")
+        self.assertEqual([t for f, t in runs if f is mixed.fallback], ["1", "0"])
+        # no digits Creamy lacks -> the plain Creamy font comes back unchanged
+        self.assertIs(fx._mixed_font(disp, creamy, fx.BUBBLE_GLYPH_FALLBACK, 20, "Ready to raid"), creamy)
+
+    def test_two_line_bubble_is_balanced(self):
+        disp = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
+        f = fx._font(disp, "Creamy.ttf", 20)
+        first, last = "Time to count the bits... 1, 0, 1,", "0..."
+        lines = fx._balance_two(f, [first, last])
+        self.assertEqual(" ".join(lines), first + " " + last)
+        self.assertLess(abs(f.getlength(lines[0]) - f.getlength(lines[1])), f.getlength(first) - f.getlength(last))
+        self.assertEqual(fx._balance_two(f, ["one line"]), ["one line"])
+
+    def test_live_tiles_get_tinted_border_zero_tiles_stay_dim(self):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        sh.vulnnbr, sh.crednbr = 59, 0
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+        px = img.load()
+        col = [px[12, y] for y in range(240, 340)]            # left edge of the left-hand tiles
+        self.assertTrue([c for c in col if c[0] > c[2] + 15], "live Vulns border picks up red")
+
 
 if __name__ == "__main__":
     unittest.main()
