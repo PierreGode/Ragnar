@@ -563,11 +563,28 @@ def clip_text(font, text, max_w) -> str:
 
 # ---------------------------------------------------------------- disp helpers
 
+def _portrait_rgb(draw):
+    """True when drawing on a portrait RGB canvas (the 320x480 TFT)."""
+    if getattr(draw, "mode", "") != "RGB":
+        return False
+    try:
+        size = draw.im.size
+    except Exception:
+        size = getattr(getattr(draw, "_image", None), "size", None)
+    return bool(size) and size[0] < size[1]
+
+
 def _c(disp, draw, key):
     fn = getattr(disp, "_wd_c", None)
     if fn is not None:
         try:
-            return fn(draw, key)
+            col = fn(draw, key)
+            # The real display's palette (display._WD_COLORS) has no teal, pink or gold: it
+            # answers with plain ink, so the portrait Known/Attacks/Coins tiles and the gold
+            # name came out white on the Pi. Portrait only: use this module's colour instead.
+            if key != "ink" and key in COLORS and _portrait_rgb(draw) and col == fn(draw, "ink"):
+                return COLORS[key]
+            return col
         except Exception:
             pass
     return COLORS.get(key, COLORS["ink"])

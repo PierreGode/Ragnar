@@ -1127,5 +1127,23 @@ class PortraitUnifiedFooter(unittest.TestCase):
         self.assertGreater(min(cyan), max(chip), "URL follows the badge")
 
 
+    def test_portrait_keeps_its_own_colours_when_the_panel_palette_lacks_them(self):
+        class Panel:
+            """Mimics display._WD_COLORS: no teal / pink / gold, unknown keys answer with ink."""
+            PAL = {"ink": (236, 236, 228), "b5": (60, 210, 255), "bad": (255, 95, 85)}
+
+            def _wd_c(self, draw, key):
+                return self.PAL.get(key, self.PAL["ink"])
+
+        panel = Panel()
+        portrait = ImageDraw.Draw(Image.new("RGB", fx.PORTRAIT))
+        landscape = ImageDraw.Draw(Image.new("RGB", fx.LANDSCAPE))
+        for key in ("teal", "pink", "gold"):
+            self.assertEqual(fx._c(panel, portrait, key), fx.COLORS[key])
+            self.assertEqual(fx._c(panel, landscape, key), Panel.PAL["ink"], "landscape stays as it was")
+        self.assertEqual(fx._c(panel, portrait, "b5"), Panel.PAL["b5"])
+        self.assertEqual(fx._c(panel, portrait, "ink"), Panel.PAL["ink"])
+
+
 if __name__ == "__main__":
     unittest.main()
