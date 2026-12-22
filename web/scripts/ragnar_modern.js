@@ -8669,18 +8669,66 @@ function renderDashWatchtower(d) {
         .filter(k => bySev[k]).map(k => _wtSevChip(k, bySev[k]));
     chipsEl.innerHTML = chips.length ? chips.join(' ')
         : '<span class="px-2.5 py-1 rounded border bg-green-950/40 border-green-900 text-green-400">✓ All clear — no watcher alerts</span>';
-    const alerts = (d.alerts || []).slice(0, 5);
-    listEl.innerHTML = alerts.map(a => {
+    const groups = _dashWatchtowerGroups(d.alerts || []).slice(0, 5);
+    listEl.innerHTML = groups.map(g => {
+        const a = g.latest;
         const [cls] = _WT_SEV_STYLE[a.severity] || _WT_SEV_STYLE.info;
-        const t = a.ts ? new Date(a.ts * 1000).toLocaleString() : '';
+        const latest = a.ts ? new Date(a.ts * 1000).toLocaleString() : '';
+        const first = g.firstTs ? new Date(g.firstTs * 1000).toLocaleString() : '';
+        const raw = a.title || '';
+        const plain = _dashWatchtowerPlain(raw);
+        const count = g.count > 1 ? `<span class="ml-2 text-xs font-semibold opacity-90">${g.count} times</span>` : '';
+        const when = g.count > 1 && first && first !== latest
+            ? `latest ${latest} · first ${first}`
+            : latest;
+        const rawLine = plain !== raw && raw
+            ? `<div class="text-[11px] opacity-60 mt-1 break-all">${escapeHtml(raw)}</div>`
+            : '';
         return `<div class="rounded-lg border ${cls} px-3 py-2 text-sm">
             <span class="text-xs uppercase tracking-wide opacity-80">${escapeHtml(a.label || a.source)}</span>
-            <span class="ml-1">${escapeHtml(a.title || '')}</span>
-            <span class="text-xs opacity-60 ml-1">· ${escapeHtml(t)}</span>
+            <span class="ml-1">${escapeHtml(plain)}</span>${count}
+            <span class="text-xs opacity-60 ml-1">· ${escapeHtml(when)}</span>
+            ${rawLine}
         </div>`;
     }).join('');
     if (srcEl) _renderDashWatchtowerSources(srcEl, s.sources || []);
-    _syncDashWatchtowerClear(alerts.length);
+    _syncDashWatchtowerClear(groups.reduce((n, g) => n + g.count, 0));
+}
+
+function _dashWatchtowerGroups(alerts) {
+    /**Collapse repeats of the same finding so one alert is one row.*/
+    const order = [];
+    const byKey = new Map();
+    alerts.forEach(a => {
+        const key = [a.severity || '', a.source || '', a.label || '', a.title || ''].join('\n');
+        let g = byKey.get(key);
+        if (!g) {
+            g = { latest: a, count: 0, firstTs: a.ts || 0, latestTs: a.ts || 0 };
+            byKey.set(key, g);
+            order.push(g);
+        }
+        g.count += 1;
+        const ts = a.ts || 0;
+        if (ts && (!g.firstTs || ts < g.firstTs)) g.firstTs = ts;
+        if (ts >= (g.latestTs || 0)) { g.latestTs = ts; g.latest = a; }
+    });
+    return order;
+}
+
+function _dashWatchtowerPlain(title) {
+    /**Turn a raw all-caps detector line into a short sentence. Unknown lines stay as they are.*/
+    const raw = String(title || '').trim();
+    if (!raw) return '';
+    if (/MDNS_OFF_LINK_SOURCE/i.test(raw)) {
+        return 'An mDNS source was seen from off the local link';
+    }
+    const letters = raw.replace(/[^A-Za-z]/g, '');
+    const caps = raw.replace(/[^A-Z]/g, '');
+    if (letters.length >= 8 && caps.length / letters.length > 0.8 && /_/.test(raw)) {
+        const words = raw.replace(/[_/]+/g, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+        return words.charAt(0).toUpperCase() + words.slice(1);
+    }
+    return raw;
 }
 
 // Compact watcher summary: "X/N watchers logging" + pills for the watchers that
@@ -8737,7 +8785,7 @@ function _syncDashWatchtowerClear(alertCount) {
     btn.classList.toggle('is-muted', mute);
 }
 async function refreshDashWatchtower() {
-    try { renderDashWatchtower(await fetchAPI('/api/net/watchtower?limit=5&min_severity=medium')); }
+    try { renderDashWatchtower(await fetchAPI('/api/net/watchtower?limit=40&min_severity=medium')); }
     catch (e) { /* offline — leave as-is */ }
     refreshIncidents('dash-incidents');
 }
@@ -14859,8 +14907,8 @@ function updateDashboardStats(stats) {
     updateElement('points-count', Number.isFinite(Number(points)) ? Number(points).toLocaleString() : points);
 
     const activeSummary = totalTargets > 0 ? `${activeTargets}/${totalTargets} active` : `${activeTargets} active`;
-    const newSummary = newTargets > 0 ? `${newTargets} new` : 'No new targets';
-    const lostSummary = lostTargets > 0 ? `${lostTargets} lost` : 'No targets lost';
+    const newSummary = newTargets > 0 ? `${newTargets} new in 24h` : 'No new targets in 24h';
+    const lostSummary = lostTargets > 0 ? `${lostTargets} lost in 24h` : 'No targets lost in 24h';
 
     updateElement('active-target-summary', activeSummary);
     updateElement('new-target-summary', newSummary);
