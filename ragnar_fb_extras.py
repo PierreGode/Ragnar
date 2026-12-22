@@ -1014,7 +1014,12 @@ PORTRAIT_AVATAR_COL_W = 186  # avatar fills the hero band height (horns just und
 PORTRAIT_BUBBLE_H = 104      # speech bubble height above the pills
 # Option B portrait hero (Arron 2026-12-18, Critiquito fixes): full-width speech
 # bubble strip on top, Freydis below it with the locked status/mode pills beside her.
-PORTRAIT_BUBBLE_STRIP_H = 50   # full-width bubble strip height (1-2 lines)
+PORTRAIT_BUBBLE_STRIP_H = 68   # full-width bubble strip height (was 50): 2 lines at 22 px or 3 at 16 px, with air around them
+PORTRAIT_BUBBLE_PAD_X = 14     # side padding inside the bubble (was 10)
+PORTRAIT_BUBBLE_PAD_Y = 6      # top/bottom padding inside the bubble (was 4)
+# Try two comfortable lines first; only a line too long for that goes to three lines at a
+# still-readable 16-17 px, instead of being shrunk to 15 px and cut off with an ellipsis.
+PORTRAIT_BUBBLE_ATTEMPTS = ((2, (22, 21, 20, 19, 18)), (3, (17, 16)))
 PORTRAIT_BUBBLE_FONT = "Creamy.ttf"   # original display font (Arron 2026-12-18)
 PORTRAIT_BUBBLE_SIZES = (24, 22, 20, 19, 18, 17, 16, 15)   # readable floor: never below 15 px
 # Quiet portrait state/mode badges (Arron 2026-12-18: "i dont want idle and
@@ -1270,6 +1275,21 @@ def _balance_two(font, lines):
             best, gap = [a, b], g
     return best
 
+def _balance_n(font, lines):
+    """Three-line bubble: even out the line widths (shift words between neighbours)."""
+    words = [w for ln in lines for w in ln.split()]
+    n = len(lines)
+    wide = max(font.getlength(ln) for ln in lines)
+    best, best_gap = lines, max(font.getlength(ln) for ln in lines) - min(font.getlength(ln) for ln in lines)
+    for i in range(1, len(words) - 1):
+        for j in range(i + 1, len(words)):
+            cand = [" ".join(words[:i]), " ".join(words[i:j]), " ".join(words[j:])]
+            widths = [font.getlength(c) for c in cand]
+            if max(widths) <= wide and max(widths) - min(widths) < best_gap:
+                best, best_gap = cand, max(widths) - min(widths)
+    return best
+
+
 def _glyph_missing(font, ch):
     """True when font draws nothing for ch (a non-space character)."""
     if ch.isspace():
@@ -1357,7 +1377,7 @@ def font_lacks_glyphs(disp, name, text):
 
 
 def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Creamy.ttf", sizes=None,
-                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4, glyph_fallback=None, balance=False, tail_outline=False):
+                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4, glyph_fallback=None, balance=False, tail_outline=False, pad_x=10, attempts=None):
     sd = disp.shared_data
     x0, y0, x1, y1 = box
     if y1 - y0 < min_h:
@@ -1379,18 +1399,31 @@ def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Crea
                 draw.line((tx - 8, y1 - 1, tx + 8, y1 - 1), fill=bg, width=3)
     except Exception:
         pass
-    pad = 10
+    pad = pad_x
     if pad_y is None:
         pad_y = pad
     kw = {"sizes": sizes} if sizes else {}
     says = getattr(sd, "ragnarsays", "")
     # glyph_fallback (portrait only): draw just the characters Creamy lacks (digits
     # 0 1 3 5 7) in a same-style font; the rest of the bubble stays Creamy.
-    f, lines = fit_wrapped(disp, says, (x1 - x0) - 2 * pad,
-                           (y1 - y0) - 2 * pad_y + 2, max_lines, name=font_name, leading=leading,
-                           glyph_fallback=glyph_fallback, **kw)
+    def fit(n_lines, size_list):
+        return fit_wrapped(disp, says, (x1 - x0) - 2 * pad, (y1 - y0) - 2 * pad_y + 2, n_lines,
+                           name=font_name, leading=leading, glyph_fallback=glyph_fallback, sizes=size_list)
+
+    if attempts:
+        squash = "".join(str(says or "").split())
+        for n_lines, size_list in attempts:
+            f, lines = fit(n_lines, size_list)
+            if "".join("".join(lines).split()) == squash:   # whole text shown, nothing cut off
+                break
+    else:
+        f, lines = fit_wrapped(disp, says, (x1 - x0) - 2 * pad,
+                               (y1 - y0) - 2 * pad_y + 2, max_lines, name=font_name, leading=leading,
+                               glyph_fallback=glyph_fallback, **kw)
     if balance:
         lines = _balance_two(f, lines)
+    if balance and len(lines) == 3:
+        lines = _balance_n(f, lines)
     ink = BUBBLE_INK if rgb else 0
     lh = f.size + leading
     y = (y0 + y1) / 2 - len(lines) * lh / 2
@@ -1662,12 +1695,12 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     name_box = draw.textbbox((W / 2, name_top), hero_name, font=name_font, anchor="mt")
 
     # 2. Full-width bubble strip below the name.
-    bub_top = name_box[3] + 7
+    bub_top = name_box[3] + 5
     bub_bot = bub_top + PORTRAIT_BUBBLE_STRIP_H
 
     # 3. Freydis centred below the bubble, standing on the band rule above the
     #    stat tiles. The quiet state + mode badges live in the footer bar.
-    hero_top = bub_bot + 9           # room for the bubble tail
+    hero_top = bub_bot + 7           # room for the bubble tail
     av_bot = band_bot
     av_size = av_bot - hero_top      # square art, height-limited
     av_x0 = (W - av_size) // 2
@@ -1676,7 +1709,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     # Bubble tail points down at Freydis.
     _draw_bubble(disp, draw, (inset, bub_top, W - inset, bub_bot), rgb, tail="down", max_lines=2,
                  font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
-                 tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3, glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True, tail_outline=True)
+                 tail_x=(av_x0 + av_x1) // 2, pad_x=PORTRAIT_BUBBLE_PAD_X, pad_y=PORTRAIT_BUBBLE_PAD_Y, leading=3, attempts=PORTRAIT_BUBBLE_ATTEMPTS, glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True, tail_outline=True)
 
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"

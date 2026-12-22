@@ -549,7 +549,8 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
         for says in ("Scanning for vulnerabilities",
                      "Looking for vulnerabilities everywhere",
                      "Supercalifragilisticexpialidocious antidisestablishmentarianism",
-                     "Time to hack the Planet!"):
+                     "Time to hack the Planet!",
+                     "Did you hear about the hacker who broke into a shoe store? He was trying to steal some soles!"):
             img = self._dash(says)
             bx0, by0, bx1, by1 = self._bubble_box(img)
             px = img.load()
@@ -574,12 +575,12 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
         self.assertTrue(all(f.getlength(ln) <= 78 for ln in lines), lines)
         self.assertIn("vulnerabilities", lines)
         # Full-width strip: common phrases at a comfortable size, never below the floor.
-        strip_w = 320 - 2 * fx.PP_AVATAR_INSET - 20
-        strip_h = fx.PORTRAIT_BUBBLE_STRIP_H - 8 + 2
+        strip_w = 320 - 2 * fx.PP_AVATAR_INSET - 2 * fx.PORTRAIT_BUBBLE_PAD_X
+        strip_h = fx.PORTRAIT_BUBBLE_STRIP_H - 2 * fx.PORTRAIT_BUBBLE_PAD_Y + 2
         for says in ("Ready to raid", "Scanning for vulnerabilities"):
             f, lines = fx.fit_wrapped(d, says, strip_w, strip_h, 2, name=fx.PORTRAIT_BUBBLE_FONT,
-                                      sizes=fx.PORTRAIT_BUBBLE_SIZES, leading=3)
-            self.assertEqual(lines, [says])
+                                      sizes=fx.PORTRAIT_BUBBLE_ATTEMPTS[0][1], leading=3)
+            self.assertEqual(" ".join(lines), says)
             self.assertGreaterEqual(f.size, 18)
         self.assertEqual(fx.PORTRAIT_BUBBLE_FONT, "Creamy.ttf")
         f, lines = fx.fit_wrapped(d, "Scanning for vulnerabilities on the local network segment",
@@ -588,6 +589,33 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertGreaterEqual(f.size, min(fx.PORTRAIT_BUBBLE_SIZES))
         self.assertGreaterEqual(min(fx.PORTRAIT_BUBBLE_SIZES), 15)
+
+    def test_bubble_has_room_and_long_lines_get_a_third_line_not_an_ellipsis(self):
+        self.assertGreaterEqual(fx.PORTRAIT_BUBBLE_STRIP_H, 64)
+        self.assertGreaterEqual(fx.PORTRAIT_BUBBLE_PAD_X, 12)
+        self.assertEqual(fx.PORTRAIT_BUBBLE_FONT, "Creamy.ttf")
+        self.assertGreaterEqual(min(min(sz) for n, sz in fx.PORTRAIT_BUBBLE_ATTEMPTS), 16)
+        seen = {}
+        real = fx.fit_wrapped
+
+        def spy(*a, **k):
+            out = real(*a, **k)
+            seen["last"] = out
+            return out
+
+        fx.fit_wrapped = spy
+        try:
+            for says, want_lines, min_size in (
+                    ("Wondering what the next mission will be...", 2, 20),
+                    ("Did you hear about the hacker who broke into a shoe store? He was trying to steal some soles!", 3, 16)):
+                self._dash(says)
+                f, lines = seen["last"]
+                self.assertEqual(len(lines), want_lines, (says, lines))
+                self.assertFalse(any("\u2026" in ln for ln in lines), lines)
+                self.assertEqual("".join("".join(lines).split()), "".join(says.split()))
+                self.assertGreaterEqual(f.size, min_size)
+        finally:
+            fx.fit_wrapped = real
 
     def test_avatar_sits_below_bubble_without_big_gap(self):
         img = self._dash("Time to hack the Planet!")
