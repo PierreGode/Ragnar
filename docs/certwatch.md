@@ -445,11 +445,32 @@ target rendering, chain fetch and classification, driving the IPv6 code path
 over loopback transport. Findings, `chain_anchor`, `chain_complete` and
 `p256_ca` are identical across families.
 
-The one piece that needs the host rather than the code — a real `AF_INET6`
-socket — runs for real and self-skips with a precise reason. On the sandbox
-it reports: *kernel built with IPv6 (`CONFIG_IPV6=y`) but disabled by boot
-parameter `ipv6.disable=1`, boot-time only*. On any host with IPv6 enabled
-the check runs and the gate closes itself; nothing needs editing.
+The one piece that needs a kernel rather than code — a real `AF_INET6` socket
+— is covered three ways, in order:
+
+1. **Host IPv6 enabled** — the check runs directly against the host.
+2. **Host IPv6 disabled** — `certwatch_ipv6_vm.py` boots a *different* kernel:
+   a distro kernel with `CONFIG_IPV6=y` under QEMU, pure emulation, no KVM
+   required. A minimal initramfs carries the host's own Python interpreter, so
+   the VM runs the same `ssl` module the tool does, serves a leaf under a
+   P-256 intermediate over `::1`, and hands the fetched chain back for the host
+   to classify. About 11 seconds.
+3. **Neither available** — skip, with the reason named.
+
+Route 2 is what closes the gate on a host where IPv6 is off at boot, and it
+proves the part a loopback shim cannot: the socket's family really is
+`AF_INET6`, the handshake crossed it, and `get_unverified_chain()` returned the
+full chain from it. The returned certificates are then run through the same
+classifier, and the findings must match the IPv4 result exactly.
+
+Two details that cost time and are worth keeping written down:
+
+- **`-cpu max` is load-bearing.** The host interpreter is built for this
+  machine; QEMU's default emulated CPU lacks those instructions, and PID 1 dies
+  with `exc_invalid_op` (SIGILL) before printing anything.
+- **`lo` is brought up with `ioctl`, not the `ip` binary.** A missing shared
+  library would fail silently, leave `lo` down, and present as "IPv6 does not
+  work" when the kernel is fine.
 
 Both upstream changes ship as patches against commit `3559713`:
 `ondemand_network_diagnostics.patch` and `ondemand_ragnar_modern_js.patch`.
@@ -460,11 +481,16 @@ Both upstream changes ship as patches against commit `3559713`:
 |---|---|---|---|
 | Conformance self-test | 151 | `certwatch.py --selftest` | triage logic, wire parsers, reassembly, flow bounds, scapy packet path, IPv6 extension headers, CVE detectors, P-256 CA chain, dual-stack parity, root store manifest, recoverable EC keys |
 | Cross-check vs OpenSSL | 94 | `certwatch_xcheck.py` | every parsed field compared against the OpenSSL CLI as an independent oracle, plus chain anchoring |
-| Sealed namespace lab | 19 | `sudo certwatch_lab.py` | real TLS handshakes off a real veth in two isolated netns, including a live P-256 CA chain |
+| Sealed namespace lab | 23 | `sudo certwatch_lab.py` | real TLS handshakes off a real veth in two isolated netns, including a live P-256 CA chain and the same topology over IPv6 |
 | systemd unit verifier | 68 | `certwatch_unit_verify.py` | hardening directives, capability set, memory ceiling, passive split, updater has no capture capability |
-| On-demand tool (gate 3) | 30 | `certwatch_ondemand_test.py` | IPv6 literals, SNI suppression, target rendering, chain fetch, classification |
+| On-demand tool (gate 3) | 38 | `certwatch_ondemand_test.py` | IPv6 literals, SNI suppression, target rendering, chain fetch, classification, real AF_INET6 in a booted VM |
 | README verifier | 76 | `certwatch_readme_verify.py` | every claim in this file, asserted against the code |
 | Forwarder self-test | 65 | `ragnar_syslog.py --selftest` | CEF/LEEF/syslog encoding, transports, framing |
+
+The counts in that table are measured by running the tiers, not enforced by
+the README verifier — it asserts that every advertised tier exists and is
+runnable, and checks this file's factual claims against the code, but it
+cannot run a root-and-QEMU tier to count its assertions.
 
 **Cross-check** exists because the conformance tier checks certwatch against
 its own expectations: if parser and test share a misreading, both stay green.
@@ -476,12 +502,50 @@ veth, a real `openssl s_server` serving real certificates, certwatch sniffing
 the interface as it would a tap. The namespaces have no route anywhere but
 each other. It needs root, `ip` and `openssl`, and skips cleanly without them.
 
-Two lab cases skip in environments that cannot host them, and both are covered
-elsewhere: OpenSSL 3 will not negotiate a DSA ciphersuite (so `DSA_IN_CHAIN`
-is proven in the conformance tier with a real DSA certificate), and a kernel
-built without IPv6 cannot carry the v6 cases (v6 parsing, the extension-header
-BPF behaviour and bracket rendering are all covered in the conformance tier,
-which synthesizes packets and needs no kernel stack).
+One lab case skips in environments that cannot host it: OpenSSL 3 will not
+negotiate a DSA ciphersuite, so `DSA_IN_CHAIN` is proven in the conformance
+tier with a real DSA certificate instead.
+
+The lab's **IPv6 case takes the same three routes** as the on-demand tier, in
+the same order of fidelity:
+
+1. **Host IPv6 enabled** — the veth case runs on this host's kernel.
+2. **Host IPv6 disabled** — `certwatch_ipv6_vm.py --lab` boots the guest
+   kernel and rebuilds the *whole* topology inside it: two namespaces, a veth
+   pair, IPv6 addressing, a real TLS 1.2 server, and certwatch itself sniffing
+   the client side. The records that come back are certwatch's own JSON, and
+   the host asserts against them with the same checks the host route uses —
+   bracket rendering, `server_ip`, and `P256_CA_ISSUER` anchored. This is not
+   a loopback shim or a replay: nothing about the capture is simulated, only
+   the machine it happens on.
+3. **Neither available** — skip, with the reason named.
+
+Carrying certwatch into a guest needs more than the interpreter, and each
+missing piece presents as something else entirely:
+
+- **A library cache (`ldconfig -r`) in the guest root.** Host libraries can
+  resolve from `/usr/local/lib` via the host's `ld.so.cache`, which the
+  initramfs does not have. The file gets copied and the loader still reports
+  `cannot open shared object file`.
+- **`veth` is a module** (`CONFIG_VETH=m`) and an initramfs loads nothing by
+  itself, so `ip link add type veth` fails with `Unknown device type` until
+  it is inserted by hand.
+- **Run-time `dlopen` is invisible to `ldd`.** `cryptography`'s `_rust.abi3.so`
+  needs `libgcc_s.so.1`, which nothing in the dependency walk names; `cffi`
+  and `_cffi_backend` sit beside the packages rather than inside them.
+- **scapy compiles its BPF through libpcap**, which it locates via
+  `ctypes.util.find_library` — and that shells out to a hardcoded
+  `/sbin/ldconfig`, which on Debian is a `/bin/sh` wrapper around
+  `ldconfig.real`. In a guest with no shell the library is present and still
+  reported "not available". Debian's libpcap also links `libibverbs`.
+- **The sniffer needs ~15 seconds to attach under emulation.** A fixed short
+  wait produces a clean run, a successful handshake, and zero packets — a
+  passing-looking failure. The client is gated on certwatch's own readiness
+  line instead.
+
+The `check` for a record is keyed on the *route* rather than on the records,
+so a route that runs and returns nothing fails there instead of silently
+skipping every assertion under it.
 
 The self-test mints certs in memory (expired, not-yet-valid, self-signed,
 weak-key, wildcard, no-SAN, long-validity, CA, name-match/mismatch), ships a
@@ -603,18 +667,35 @@ The small-scalar tables for the recoverable-key check take about 0.9 s on a
 Raspberry Pi 5 for P-256 and P-384 together, once per process, on the first EC
 certificate.
 
-**Validation in Ragnar** (Raspberry Pi 5, Python 3.13.5, cryptography 51.0.0,
-OpenSSL 3.5.9): self-test 151/151, OpenSSL cross-check 94/94, sealed lab 22/22
-with the DSA case skipped (IPv6 enabled here, so the three IPv6 cases ran),
-systemd unit verifier 68/68 in isolation, on-demand tier 33/33 against
-Ragnar's `network_diagnostics.py` (the real `AF_INET6` handshake ran; see the
-note below), README verifier 76/76, forwarder 65/65. Ragnar's own `cert`
-Detector Self-Test suite has 35 scenarios.
+**Validation in Ragnar** (Raspberry Pi 5, aarch64, Python 3.13.5,
+cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled), v6 drop: self-test 151/151,
+OpenSSL cross-check 94/94, forwarder 65/65, README verifier 76/76, the four
+units silent under `systemd-analyze verify` in isolation, `check_roots.py` on
+the bundled store (95 roots, 3 P-256). With IPv6 enabled both IPv6 tiers take
+the host-kernel route, and the two routes below needed a one-line change
+each: sealed lab 23/23 with the DSA case skipped, on-demand tier 33/33 against
+Ragnar's `network_diagnostics.py` (the real `AF_INET6` handshake ran).
+Unchanged, they score 22/23 and 30/33. The QEMU route reports "skip:
+qemu-system-x86_64 not installed". Ragnar's own `cert` Detector Self-Test
+suite has 35 scenarios.
 
 **Upstream notes.**
 - `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`
-  for the real IPv6 check. OpenSSL 3.5 rejects that as "malformed or
+  for the host-kernel IPv6 check. OpenSSL 3.5 rejects that as "malformed or
   ambiguous"; it needs `[::1]:<port>`. The check self-skips where IPv6 is off,
-  so it never ran where it was written. With the bracket form it passes here.
+  so it fails only where it runs. With the bracket form it passes here.
+- `certwatch_lab.py`'s host-kernel IPv6 route captures the `healthy` fixture,
+  which has no P-256 chain and no root store, but the v6 check "IPv6: chain
+  anchored and classified" requires `P256_CA_ISSUER`. Only the QEMU route's
+  fixture can satisfy it, so the lab fails on any host with IPv6 enabled.
+  Serving the lab's P-256 chain and root store on the host route passes 23/23.
+- `certwatch_ipv6_vm.py` boots `qemu-system-x86_64 -M pc` and copies the
+  host's own interpreter into the guest, so it runs on x86-64 hosts only. On a
+  Raspberry Pi with IPv6 disabled at boot it can only skip; an arm64 route
+  would need `qemu-system-aarch64 -M virt` and an arm64 kernel image.
+- The drop ships `data/network_diagnostics.py`, the on-demand test's default
+  target: Ragnar's file from before v4, plus the on-demand patch. It is not
+  vendored, since it lacks the SAN fix and the chain checks Ragnar added. The
+  drop also ships a `__pycache__/` of compiled files, which are not vendored.
 - The units' `Documentation=` lines carry a `https://github.com/<you>/...`
   placeholder.
