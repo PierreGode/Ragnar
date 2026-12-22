@@ -5435,20 +5435,15 @@
                      scripts, edit inline, and review run history. -->
                 <div class="mt-4 bg-slate-900/40 border border-slate-700 rounded p-3" id="rubber-ducky-workspace">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 pb-2 mb-3">
-                        <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="Payload workspace">
-                            <button type="button" role="tab" id="rd-tab-browse" aria-controls="rd-pane-browse" aria-selected="true" onclick="rubberDuckyShowTab('browse')" class="text-xs px-2.5 py-1.5 rounded font-semibold bg-yellow-500 text-slate-900">Browse</button>
-                            <button type="button" role="tab" id="rd-tab-installed" aria-controls="rd-pane-installed" aria-selected="false" onclick="rubberDuckyShowTab('installed')" class="text-xs px-2.5 py-1.5 rounded font-semibold bg-slate-800 text-gray-300 hover:bg-slate-700">Installed</button>
-                            <button type="button" role="tab" id="rd-tab-editor" aria-controls="rd-pane-editor" aria-selected="false" onclick="rubberDuckyShowTab('editor')" class="text-xs px-2.5 py-1.5 rounded font-semibold bg-slate-800 text-gray-300 hover:bg-slate-700">Editor</button>
-                            <button type="button" role="tab" id="rd-tab-history" aria-controls="rd-pane-history" aria-selected="false" onclick="rubberDuckyShowTab('history')" class="text-xs px-2.5 py-1.5 rounded font-semibold bg-slate-800 text-gray-300 hover:bg-slate-700">Run history</button>
-                        </div>
+                        <span class="text-xs uppercase tracking-wide text-gray-400">Payloads</span>
                         <div class="flex items-center gap-2 flex-wrap">
                             <button type="button" id="rubber-ducky-detected-badge" onclick="rubberDuckyHak5FilterForDetected()" class="hidden text-[11px] px-2 py-1 rounded-full border border-emerald-700 bg-emerald-900/40 text-emerald-300 hover:bg-emerald-900/60" title="Filter payloads recommended for the detected host"></button>
                             <button type="button" id="rubber-ducky-hak5-refresh" onclick="rubberDuckyLoadLibrary(true)" title="Reload installed and library payloads" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded"><span class="inline-block">↺</span> Refresh</button>
                         </div>
                     </div>
 
-                    <!-- Browse pane -->
-                    <div id="rd-pane-browse" role="tabpanel" aria-labelledby="rd-tab-browse">
+                    <!-- Payloads list -->
+                    <div id="rd-pane-browse">
                         <div id="rubber-ducky-source-chips" class="flex flex-wrap gap-1.5 mb-2" aria-label="Payload sources"></div>
                         <div class="flex flex-wrap items-center gap-2 mb-2">
                             <div class="relative flex-1 min-w-[12rem]">
@@ -5517,8 +5512,8 @@
                         </details>
                     </div>
 
-                    <!-- Installed pane -->
-                    <div id="rd-pane-installed" role="tabpanel" aria-labelledby="rd-tab-installed" class="hidden">
+                    <!-- Installed scripts -->
+                    <div id="rd-pane-installed" class="mt-4 pt-3 border-t border-slate-700">
                         <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                             <span class="text-xs text-gray-400">Scripts in <code class="bg-slate-800 px-1 rounded">files/rubber-ducky/</code></span>
                             <div class="flex flex-wrap items-center gap-1.5">
@@ -5526,7 +5521,7 @@
                                 <label class="text-xs text-gray-300 bg-slate-700 hover:bg-slate-600 px-2 py-1 rounded cursor-pointer">Upload
                                     <input type="file" accept=".ducky,.txt" class="hidden" onchange="rubberDuckyUploadScript(this)">
                                 </label>
-                                <button type="button" onclick="rubberDuckyEditNew();rubberDuckyShowTab('editor')" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">New script</button>
+                                <button type="button" onclick="rubberDuckyEditNew()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">New script</button>
                             </div>
                         </div>
                         <div id="rubber-ducky-installed-list" class="space-y-2 max-h-[28rem] overflow-y-auto text-xs">
@@ -5534,8 +5529,9 @@
                         </div>
                     </div>
 
-                    <!-- Editor pane -->
-                    <div id="rd-pane-editor" role="tabpanel" aria-labelledby="rd-tab-editor" class="hidden">
+                    <!-- Editor and run history, side by side and always visible -->
+                    <div class="mt-4 pt-3 border-t border-slate-700 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div id="rd-pane-editor">
                         <div class="flex items-center justify-between mb-2">
                             <span class="text-xs uppercase tracking-wide text-gray-400">Payload Editor</span>
                             <div class="flex items-center gap-2">
@@ -5572,8 +5568,8 @@
                         <div id="rubber-ducky-edit-check" class="hidden mt-2 bg-slate-900/60 border border-slate-700 rounded p-3 text-[11px] font-mono text-gray-300 whitespace-pre-wrap max-h-64 overflow-y-auto"></div>
                     </div>
 
-                    <!-- Run history pane -->
-                    <div id="rd-pane-history" role="tabpanel" aria-labelledby="rd-tab-history" class="hidden">
+                    <!-- Run history -->
+                    <div id="rd-pane-history">
                         <div class="flex items-center justify-between mb-2">
                             <span class="text-xs uppercase tracking-wide text-gray-400">Run history</span>
                             <button onclick="rubberDuckyLoadHistory()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Refresh run history">↺</button>
@@ -5581,6 +5577,7 @@
                         <div id="rubber-ducky-history" class="space-y-2 max-h-[28rem] overflow-y-auto text-xs">
                             <p class="text-gray-500">No runs recorded yet.</p>
                         </div>
+                    </div>
                     </div>
                 </div>
 

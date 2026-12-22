@@ -26115,23 +26115,27 @@ function _rdRenderInstalledTab() {
 }
 
 function rubberDuckyShowTab(tab) {
+    /**The payload list, installed scripts, editor, and run history are all
+       visible together. Callers that used to switch tabs now scroll to the
+       section they meant, and nothing is hidden.*/
     const tabs = ['browse', 'installed', 'editor', 'history'];
     if (!tabs.includes(tab)) tab = 'browse';
     hak5State.activeTab = tab;
     tabs.forEach(t => {
-        const btn = document.getElementById(`rd-tab-${t}`);
         const pane = document.getElementById(`rd-pane-${t}`);
-        const active = t === tab;
-        if (btn) {
-            btn.setAttribute('aria-selected', active ? 'true' : 'false');
-            btn.className = 'text-xs px-2.5 py-1.5 rounded font-semibold '
-                + (active ? 'bg-yellow-500 text-slate-900' : 'bg-slate-800 text-gray-300 hover:bg-slate-700');
-        }
-        if (pane) pane.classList.toggle('hidden', !active);
+        if (pane) pane.classList.remove('hidden');
     });
     if (tab === 'installed') _rdRenderInstalledTab();
     if (tab === 'history' && typeof rubberDuckyLoadHistory === 'function') rubberDuckyLoadHistory();
     if (tab === 'browse' && hak5State.loaded) rubberDuckyHak5Render();
+    if (tab === 'editor' || tab === 'history' || tab === 'installed') {
+        const pane = document.getElementById(`rd-pane-${tab}`);
+        if (pane) pane.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    if (tab === 'editor') {
+        const name = document.getElementById('rubber-ducky-edit-content');
+        if (name) name.focus({ preventScroll: true });
+    }
 }
 
 function _rdUpdateDetectedBadge() {

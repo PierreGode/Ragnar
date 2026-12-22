@@ -198,11 +198,11 @@ ECM), it just sees no Windows traffic — Windows needs the RNDIS function.
 
 ## Payload workspace
 
-The lower half of the card is one workspace with four tabs — **Browse**,
-**Installed**, **Editor**, **Run history** — so every payload lives in one
-place instead of separate library panels.
+The lower half of the card is one workspace: the payload list and installed
+scripts stay visible, and the **Editor** sits beside **Run history** instead of
+behind a tab, so every payload lives in one place.
 
-- **Browse** unifies payloads from all sources, tagged per row:
+- **Payloads** unifies payloads from all sources, tagged per row:
   - **Bundled** — shipped in the repo (`resources/ducky_payloads/`): host recon
     for Windows/Linux/macOS, a Windows saved-Wi-Fi-profile dump, and a Windows
     reverse-shell template.
@@ -271,7 +271,7 @@ place instead of separate library panels.
   payload, save, run.
 
 - **Run history** — every real run freezes a snapshot of the exact source that
-  executed; the tab lists those entries.
+  executed; this list shows those entries.
 
 Installing from a cloned library writes `files/rubber-ducky/` as
 `<source>_<name>.ducky` with a `REM` provenance line; bundled and
