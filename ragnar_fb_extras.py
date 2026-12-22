@@ -116,7 +116,10 @@ TILES = (
 # Portrait-only label overrides. "Known" is the all-time host count (active +
 # inactive rows in the hosts DB, 'All Known Hosts Count'), shown beside "Hosts"
 # (alive now). Landscape keeps the short label.
-PORTRAIT_TILE_LABELS = {"networkkbnbr": "Known hosts"}
+PORTRAIT_TILE_LABELS = {"targetnbr": "Alive hosts", "networkkbnbr": "Known hosts"}
+# Hosts = alive right now (shared.targetnbr, 'Alive Hosts Count'); Known = every host in the hosts DB,
+# alive or not ('All Known Hosts Count'). Their short forms are used when a "+N" needs the room.
+PORTRAIT_TILE_SHORT = {"targetnbr": "Alive", "networkkbnbr": "Known"}
 
 # Chrome band heights. Status bar lives at the TOP; title bar at the BOTTOM
 # (Arron 2026-12-11: swap the old header/footer positions).
@@ -1256,7 +1259,8 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     else:
         _rrect(draw, box, radius or CARD_RADIUS, outline=0, width=1)
     label_f, num_f = shared
-    draw_icon(image, icon_name, x0 + pad + isz / 2, y0 + h / 2, isz, accent)
+    cy0 = y0 + h / 2 - (3 if (progress is not None and rgb) else 0)   # lift the row to leave room for the bar
+    draw_icon(image, icon_name, x0 + pad + isz / 2, cy0, isz, accent)
     label_x = x0 + pad + isz + pad * 0.7
     delta_w = 0
     delta_f = None
@@ -1277,23 +1281,24 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     label_ink = CARD_LABEL
     if muted and rgb:
         label_ink = tuple(int(round(v * PORTRAIT_ZERO_LABEL_DIM)) for v in CARD_LABEL)
-    draw.text((label_x, y0 + h / 2), label, font=label_f, fill=label_ink if rgb else 0, anchor="lm")
+    draw.text((label_x, cy0), label, font=label_f, fill=label_ink if rgb else 0, anchor="lm")
     ink = (accent if (val > 0 or muted) else CARD_ZERO) if rgb else 0
-    draw.text((x1 - pad, y0 + h / 2), short_stat(val), font=num_f, fill=ink, anchor="rm")
+    draw.text((x1 - pad, cy0), short_stat(val), font=num_f, fill=ink, anchor="rm")
     if delta_f is not None:
         # "+N" with a small up arrow, just left of the count that went up.
         tx = x1 - pad - num_f.getlength(short_stat(val)) - 5
-        draw.text((tx, y0 + h / 2 + 1), "+" + short_stat(delta), font=delta_f, fill=accent, anchor="rm")
+        draw.text((tx, cy0 + 1), "+" + short_stat(delta), font=delta_f, fill=accent, anchor="rm")
         ax = tx - delta_f.getlength("+" + short_stat(delta)) - 6
-        cy = y0 + h / 2 + 1
+        cy = cy0 + 1
         draw.polygon([(ax - 3, cy + 3), (ax + 3, cy + 3), (ax, cy - 3)], fill=accent)
     if progress is not None and rgb:
-        # Real progress to the next level (points % points_per_level), thin bar along the bottom edge.
-        bx0, bx1, by = x0 + pad, x1 - pad, y1 - 6
-        draw.rounded_rectangle((bx0, by, bx1, by + 3), radius=1, fill=(44, 48, 58))
+        # Real progress to the next level (points % points_per_level): a 5 px bar along the bottom
+        # edge, on a lighter track so the empty part reads against the tile.
+        bx0, bx1, by = x0 + pad, x1 - pad, y1 - 9
+        draw.rounded_rectangle((bx0, by, bx1, by + 4), radius=2, fill=PORTRAIT_BAR_TRACK)
         fill_w = int(round((bx1 - bx0) * max(0.0, min(1.0, progress))))
         if fill_w > 0:
-            draw.rounded_rectangle((bx0, by, bx0 + max(fill_w, 3), by + 3), radius=1, fill=_c(disp, draw, "b6"))
+            draw.rounded_rectangle((bx0, by, bx0 + max(fill_w, 5), by + 4), radius=2, fill=_c(disp, draw, "b6"))
 
 
 def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12, 11, 10, 9), leading=4,
@@ -1590,9 +1595,10 @@ def _draw_quiet_badge(disp, draw, label, right, top, max_w, rgb):
 
 
 PORTRAIT_UNIFIED_FOOTER_H = 46   # 2-row unified bottom block (portrait dashboard): network row, divider, status row
-PAGE_DOT = 6                    # page indicator dot diameter
-PAGE_DOT_GAP = 5
-PORTRAIT_DOT_OFF = (112, 120, 132)
+PAGE_DOT = 6                    # filled (current page) dot diameter
+PAGE_RING = 8                   # hollow ring for the other pages (each dot takes one PAGE_RING slot)
+PAGE_DOT_GAP = 4
+PORTRAIT_DOT_OFF = (146, 154, 166)
 # Portrait dashboard tiles, grouped by meaning (2 columns, so each group is whole rows):
 #   findings (6 cells: Hosts, Known hosts, Ports, Vulns, Creds, Loot - loot is data pulled from hosts),
 #   activity (Zombies, Attacks), progress (Coins, Level + a real level-progress bar).
@@ -1601,8 +1607,9 @@ PORTRAIT_TILE_GROUPS = (
     ("zombiesnbr", "attacksnbr"),
     ("coinnbr", "levelnbr"),
 )
-PORTRAIT_GROUP_GAP = 7          # between groups (3 px inside a group)
-PORTRAIT_ZERO_LABEL_DIM = 0.62  # a zero tile's label also steps back
+PORTRAIT_BAR_TRACK = (84, 90, 106)   # empty part of the level bar (lighter than the tile fill)
+PORTRAIT_GROUP_GAP = 11         # between groups (3 px inside a group)
+PORTRAIT_ZERO_LABEL_DIM = 0.74  # a zero tile's label steps back but stays above 4.5:1 on the tile (live labels ~9:1)
 # "+N" beside a count that just went up. Previous counts live in process memory on shared_data.
 DELTA_HOLD_S = 45.0
 DELTA_WARMUP_S = 30.0           # ignore the counters loading in right after a start
@@ -1640,18 +1647,18 @@ def _state_mode_chips(disp, draw, state_label, mode_label, x0, cy, max_right, rg
 
 
 def draw_page_dots(draw, right, cy, idx, total, on, off):
-    """Small page indicator, current page filled and the rest outlined (shape, not just colour).
-    Returns its left edge."""
-    d, gap = PAGE_DOT, PAGE_DOT_GAP
-    x = int(right - (total * d + (total - 1) * gap))
-    left = x
+    """Small page indicator: the current page is a filled dot, the others larger hollow rings
+    (shape, not just colour). Returns its left edge."""
+    slot, gap = PAGE_RING, PAGE_DOT_GAP
+    left = int(right - (total * slot + (total - 1) * gap))
+    x = left
     for n in range(total):
-        box = (x, int(cy - d // 2), x + d, int(cy + d // 2))
         if n == idx - 1:
-            draw.ellipse(box, fill=on)
+            m = (slot - PAGE_DOT) // 2
+            draw.ellipse((x + m, int(cy - PAGE_DOT // 2), x + m + PAGE_DOT, int(cy + PAGE_DOT // 2)), fill=on)
         else:
-            draw.ellipse(box, outline=off, width=1)
-        x += d + gap
+            draw.ellipse((x, int(cy - slot // 2), x + slot, int(cy + slot // 2)), outline=off, width=1)
+        x += slot + gap
     return left
 
 
@@ -1684,12 +1691,25 @@ def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_la
     dots_left = draw_page_dots(draw, W - inset - stamp_w - 10, y1, idx, len(PAGES),
                                ink if not rgb else bright, PORTRAIT_DOT_OFF if rgb else dim)
     ts_on = bool(net.get("tailscale_ip"))
-    chip = "TS" if ts_on else "TS\u2014"
     chip_f = _font(disp, "ArialB.TTF", 11)
-    cw = int(chip_f.getlength(chip) + 10)
-    _rrect(draw, (inset, y1 - 8, inset + cw, y1 + 8), 5, fill=_c(disp, draw, "good" if ts_on else "bad"))
-    draw.text((inset + cw / 2, y1), chip, font=chip_f, fill=(0, 0, 0), anchor="mm")
-    left1 = inset + cw + 8
+    url_w = f.getlength(url)
+    left1 = inset
+    # Say "Tailscale" in full when it fits beside the whole URL. If it does not, an up badge is
+    # dropped (the IP stays) and a down one shortens to "TS off" so the problem is still visible.
+    for chip in (("Tailscale",) if ts_on else ("Tailscale off", "TS off")):
+        cw = int(chip_f.getlength(chip) + 10)
+        if inset + cw + 8 + url_w <= dots_left - 10:
+            _rrect(draw, (inset, y1 - 8, inset + cw, y1 + 8), 5, fill=_c(disp, draw, "good" if ts_on else "bad"))
+            draw.text((inset + cw / 2, y1), chip, font=chip_f, fill=(0, 0, 0), anchor="mm")
+            left1 = inset + cw + 8
+            break
+    else:
+        if not ts_on:
+            chip = "TS off"
+            cw = int(chip_f.getlength(chip) + 10)
+            _rrect(draw, (inset, y1 - 8, inset + cw, y1 + 8), 5, fill=_c(disp, draw, "bad"))
+            draw.text((inset + cw / 2, y1), chip, font=chip_f, fill=(0, 0, 0), anchor="mm")
+            left1 = inset + cw + 8
     draw.text((left1, y1), clip_text(f, url, dots_left - 10 - left1), font=f,
               fill=_c(disp, draw, "b5") if ip else dim, anchor="lm")
 
@@ -1790,7 +1810,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     grid_h = (sum(group_rows) * row_h
               + sum(max(0, n - 1) * gap for n in group_rows)
               + (len(group_rows) - 1) * PORTRAIT_GROUP_GAP)
-    band_bot = body_bot - grid_h - 8
+    band_bot = body_bot - grid_h - 7
     draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
 
     # 1. Centred gold name right under the top header divider.
@@ -1824,7 +1844,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     draw_portrait_unified_footer(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, rgb, label, mode_label,
                                  state_tint=tint, mode_tint="warn" if mode_manual else "b5")
 
-    top = band_bot + 8
+    top = band_bot + 7
     cw = ((W - 2 * inset) - gap) // 2
     label_f = _fit_font(disp, "ArialB.TTF", 13, 10, lambda f: all(f.getlength(PORTRAIT_TILE_LABELS.get(t[0], t[1])) <= cw - 80
                                                                   or t[0] in PORTRAIT_TILE_LABELS for t in TILES))
@@ -1842,7 +1862,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
             _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, PORTRAIT_TILE_LABELS.get(key, lab),
                             icon, tnt, rgb, (label_f, num_f), isz=17, pad=8, radius=6, mute_zero=True, fit_label=True,
                             delta=deltas.get(key, 0), progress=progress if key == "levelnbr" else None,
-                            short_label=lab)
+                            short_label=PORTRAIT_TILE_SHORT.get(key, lab))
         y += group_rows[g] * row_h + (group_rows[g] - 1) * gap + PORTRAIT_GROUP_GAP
 
 

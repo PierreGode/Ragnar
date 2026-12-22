@@ -805,14 +805,20 @@ class PortraitUnifiedFooter(unittest.TestCase):
         self.assertFalse([1 for y in list(row_a) + list(row_b) for x in range(36, 308) if px[x, y] == fx.COLORS["dim"]])
 
     def test_page_indicator_is_dots_with_the_current_page_filled(self):
+        slot = fx.PAGE_RING + fx.PAGE_DOT_GAP
+        self.assertGreater(fx.PAGE_RING, fx.PAGE_DOT, "hollow rings are larger than the filled dot")
         for page, filled in ((fx.PAGE_DASHBOARD, 0), (fx.PAGE_NETWORK, 1), (fx.PAGE_SYSTEM, 2)):
-            img = Image.new("RGB", (60, 12), fx.COLORS["bg"])
+            img = Image.new("RGB", (60, 14), fx.COLORS["bg"])
             d = ImageDraw.Draw(img)
-            left = fx.draw_page_dots(d, 58, 6, fx.PAGES.index(page) + 1, 3, (255, 255, 255), (110, 120, 130))
+            on, off = (255, 255, 255), (146, 154, 166)
+            left = fx.draw_page_dots(d, 58, 7, fx.PAGES.index(page) + 1, 3, on, off)
             px = img.load()
-            centres = [left + k * (fx.PAGE_DOT + fx.PAGE_DOT_GAP) + fx.PAGE_DOT // 2 for k in range(3)]
-            self.assertEqual([px[c, 6] == (255, 255, 255) for c in centres],
-                             [k == filled for k in range(3)], page)
+            centres = [left + k * slot + fx.PAGE_RING // 2 for k in range(3)]
+            self.assertEqual([px[c, 7] == on for c in centres], [k == filled for k in range(3)], page)
+            for k, c in enumerate(centres):
+                if k != filled:      # a ring: empty middle, drawn edge
+                    self.assertEqual(px[c, 7], fx.COLORS["bg"])
+                    self.assertEqual(px[c - fx.PAGE_RING // 2, 7], off)
             self.assertLessEqual(58 - left, 36, "dots are narrower than the old 'Dashboard 1/3'")
 
     def test_divider_separates_network_lines_from_chips(self):
@@ -1034,6 +1040,91 @@ class PortraitUnifiedFooter(unittest.TestCase):
                 rows[-1][1] = y + 1
         # below the top rule: network row, divider, status row.
         self.assertEqual(len(rows), 3, rows)
+
+    # ---- 2026-12-22 (Critiquito, second pass)
+
+    @staticmethod
+    def _contrast(a, b):
+        def lum(c):
+            ch = [(v / 255.0 / 12.92) if v / 255.0 <= 0.03928 else (((v / 255.0) + 0.055) / 1.055) ** 2.4 for v in c]
+            return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+        hi, lo = max(lum(a), lum(b)), min(lum(a), lum(b))
+        return (hi + 0.05) / (lo + 0.05)
+
+    def test_dimmed_zero_labels_clear_4_5_to_1_and_stay_quieter_than_live_labels(self):
+        dim = tuple(int(round(v * fx.PORTRAIT_ZERO_LABEL_DIM)) for v in fx.CARD_LABEL)
+        self.assertGreaterEqual(self._contrast(dim, fx.CARD_FILL), 4.5)
+        self.assertLess(self._contrast(dim, fx.CARD_FILL), self._contrast(fx.CARD_LABEL, fx.CARD_FILL) - 2)
+
+    def test_group_gaps_are_clearly_larger_than_in_group_gaps(self):
+        self.assertGreaterEqual(fx.PORTRAIT_GROUP_GAP, 10)
+
+    def test_hosts_and_known_labels_say_what_they_count(self):
+        self.assertEqual(fx.PORTRAIT_TILE_LABELS["targetnbr"], "Alive hosts")
+        self.assertEqual(fx.PORTRAIT_TILE_LABELS["networkkbnbr"], "Known hosts")
+        self.assertEqual(fx.PORTRAIT_TILE_SHORT, {"targetnbr": "Alive", "networkkbnbr": "Known"})
+        self.assertIn(("targetnbr", "Hosts", "hosts", "b5"), fx.TILES)          # landscape label untouched
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        for hosts, known, alive_label in ((27, 28, True), (9999, 12345, True)):
+            sh.targetnbr, sh.networkkbnbr = hosts, known
+            img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+            fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+            px = img.load()
+            for x0, x1, tint in ((36, 150, fx.COLORS["b5"]), (190, 312, fx.COLORS["teal"])):
+                ys = range(239, 270)
+                lab = [x for y in ys for x in range(x0, x1) if px[x, y] == fx.CARD_LABEL]
+                num = [x for y in ys for x in range(x0, x1) if px[x, y] == tint]
+                self.assertTrue(lab and num, (hosts, known, x0))
+                self.assertLess(max(lab) + 3, min(num), "label stays clear of the number")
+
+    def test_label_and_delta_do_not_collide_on_the_hosts_tiles(self):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        clock = [0.0]
+        fx._delta_clock = lambda: clock[0]
+        try:
+            sh.targetnbr, sh.networkkbnbr = 27, 28
+            fx._track_deltas(sh)
+            clock[0] = 100.0
+            fx._track_deltas(sh)
+            sh.targetnbr, sh.networkkbnbr = 30, 31
+            clock[0] = 101.0
+            self.assertEqual(fx._track_deltas(sh), {"targetnbr": 3, "networkkbnbr": 3})
+            img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+            fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+            px = img.load()
+            for x0, x1, tint in ((36, 150, fx.COLORS["b5"]), (190, 312, fx.COLORS["teal"])):
+                ys = range(239, 270)
+                lab = [x for y in ys for x in range(x0, x1) if px[x, y] == fx.CARD_LABEL]
+                mark = [x for y in ys for x in range(x0, x1) if px[x, y] == tint]
+                self.assertTrue(lab and mark)
+                # the label ends before the "+N" marker (its arrow and digits) starts
+                label_end = max(lab)
+                marks_right = [x for x in mark if x > label_end]
+                self.assertTrue(marks_right)
+                self.assertLess(label_end + 2, min(marks_right))
+        finally:
+            fx._delta_clock = __import__("time").monotonic
+
+    def test_level_bar_is_taller_with_a_lighter_track(self):
+        self.assertGreaterEqual(self._contrast(fx.PORTRAIT_BAR_TRACK, fx.CARD_FILL), 2.0)
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        sh.coinnbr, sh.points_per_level = 27050, 200
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+        px = img.load()
+        rows_track = [y for y in range(380, 435) if px[290, y] == fx.PORTRAIT_BAR_TRACK]
+        rows_fill = [y for y in range(380, 435) if px[180, y] == fx.COLORS["b6"]]
+        self.assertGreaterEqual(len(rows_track), 3, "track visible at the empty end, 3+ px tall")
+        self.assertGreaterEqual(len(rows_fill), 4, "filled part is a 5 px bar")
+
+    def test_tailscale_badge_says_tailscale_when_it_fits(self):
+        img = self._dash()
+        px = img.load()
+        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
+        chip = [x for y in range(top + 3, top + 20) for x in range(12, 200) if px[x, y] == fx.COLORS["good"]]
+        self.assertGreater(max(chip) - min(chip), 45, "badge is wide enough to hold 'Tailscale'")
+        cyan = [x for y in range(top + 3, top + 20) for x in range(12, 220) if px[x, y] == fx.COLORS["b5"]]
+        self.assertGreater(min(cyan), max(chip), "URL follows the badge")
 
 
 if __name__ == "__main__":
