@@ -4,6 +4,35 @@
 
 ### 2026-12-22
 
+#### fix(net): Cert Watch v7 — legacy TLS 1.0/1.1 and DSA (DHE-DSS) servers are graded instead of reported unreachable; the v7 lab skips nothing
+*branch `feature/cert-watch-v7`*
+
+- **Cert Watch v7:** again no module change. The module, its self-test, the root store, the updater, the forwarder, the units and the on-demand patches are byte-identical to v6. The lab's DSA case, which used to skip with "openssl would not negotiate a DSA ciphersuite", now runs a real DHE-DSS handshake: the cipher is named explicitly, with fixed DH parameters in `data/lab_dhparam.pem`. The lab has 25 cases and no skips. Not vendored, like the drop's other harnesses.
+- **Fix — legacy servers were reported unreachable.** v7's finding (a DSA certificate only travels over DHE-DSS) applies to Ragnar's on-demand card too. Both of the card's handshakes used Python's default context, which refuses TLS 1.0/1.1 and the DHE-DSS suites. So a TLS 1.0-only or DSA-only server came back **unreachable** ("TLS handshake error"), and neither `deprecated-tls` nor the DSA check (CVE-2025-58188) could ever fire on one. On main, `tls-v1-0.badssl.com:1010` and `tls-v1-1.badssl.com:1011` grade unreachable.
+  - After a failed default handshake the card retries **once** with a legacy context (`ALL:@SECLEVEL=0`, lowest protocol version), verifying the chain on that retry too. The certificate fetch then uses the same legacy context.
+  - A server that works with the default context negotiates exactly as before: TLS 1.3 for every public site checked, no note.
+  - The result carries `legacy_handshake` and the note "legacy handshake only (protocol, cipher): current browsers and default TLS clients refuse this server". The two badssl hosts now grade **deprecated-tls**, trusted.
+  - The minimum version is set explicitly as well as the security level: under a system OpenSSL config with `MinProtocol = TLSv1.2` (Ubuntu, older Debian), TLS 1.0 is refused without it.
+  - The retry lives inside `_tls_grade_connection`, so the drop's on-demand tier, which loads that function on its own, still runs (33/33).
+- The card text and [nettools.md › Cert Watch](nettools.md#cert-watch) describe the legacy retry.
+- **Validation:**
+  - **Drop tiers** on this Pi 5 (aarch64, Python 3.13.5, cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled):
+    - self-test 151/151, cross-check 94/94, forwarder 65/65, README verifier 76/76;
+    - units silent in isolation;
+    - `check_roots.py` 95 roots;
+    - sealed lab **25/25**, nothing skipped, the DSA case over a real DHE-DSS handshake. As shipped it scores 24/25, failing only the IPv6 host-route check reported for v6, and the v6 fix still applies;
+    - on-demand tier 33/33 with the `[::1]` fix (30/33 as shipped);
+    - the QEMU route skips ("qemu-system-x86_64 not installed").
+  - **Ragnar adapter:**
+    - Cert Watch self-test 35 → **37** scenarios, all passing (13 s). New: a local DHE-DSS server with a DSA certificate (graded, DSA key, CVE-2025-58188 named) and a local TLS 1.0-only server (graded, deprecated protocol named), both through the legacy retry with its note. The live P-256 legs now also check that a modern server does not take the legacy path. The DHE-DSS server uses the public RFC 7919 ffdhe2048 group, so no DH parameters are generated per run.
+    - **29/29 mutations caught**: the 22 from v4, plus retry removed, legacy cipher string dropped, certificate fetch not legacy, legacy flag lost on a certificate error, note dropped, and legacy tried first. The 29th, minimum version dropped, survives this box's OpenSSL config, which sets no `MinProtocol`; it is caught under a `MinProtocol = TLSv1.2` config, where the unmutated code still passes.
+  - **Live:** google.com, wikipedia.org, digicert, letsencrypt.org, 1.1.1.1, github.com and cloudflare.com unchanged (TLS 1.3, valid; the P-256 renewal notes as in v4). expired.badssl.com expired. tls-v1-0/-1-1.badssl.com deprecated-tls.
+  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1160 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Rendered** in Chromium at 1000 px and 390 px with the live results: no page overflow, the legacy notes behind the "+N more" toggle.
+- **Upstream gaps, still open and reported:** the on-demand test's `-accept ::1:<port>`; the lab's host-kernel IPv6 route capturing a fixture without a P-256 chain; the x86-64-only QEMU route; `data/network_diagnostics.py` (from before v4) and `__pycache__/` shipped in the drop; the units' `<you>` placeholder.
+- **Not changed:** the CVE index (569 / 462 / 75 KEV, catalog 2026.12.22), the visibility matrix, the JS (no cache-bust), the Ragnarmobile catalog and the language packs.
+- **Docs:** [certwatch.md](certwatch.md) (v7 README plus "In Ragnar"), [nettools.md › Cert Watch](nettools.md#cert-watch)
+
 #### docs(net): Cert Watch v6 — IPv6 test routes validated on a real IPv6 host; two upstream test bugs found
 *branch `feature/cert-watch-v6`*
 

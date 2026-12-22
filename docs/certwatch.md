@@ -481,7 +481,7 @@ Both upstream changes ship as patches against commit `3559713`:
 |---|---|---|---|
 | Conformance self-test | 151 | `certwatch.py --selftest` | triage logic, wire parsers, reassembly, flow bounds, scapy packet path, IPv6 extension headers, CVE detectors, P-256 CA chain, dual-stack parity, root store manifest, recoverable EC keys |
 | Cross-check vs OpenSSL | 94 | `certwatch_xcheck.py` | every parsed field compared against the OpenSSL CLI as an independent oracle, plus chain anchoring |
-| Sealed namespace lab | 23 | `sudo certwatch_lab.py` | real TLS handshakes off a real veth in two isolated netns, including a live P-256 CA chain and the same topology over IPv6 |
+| Sealed namespace lab | 25 | `sudo certwatch_lab.py` | real TLS handshakes off a real veth in two isolated netns, no skips: live P-256 CA chain, a real DHE-DSS/DSA handshake, and the same topology over IPv6 |
 | systemd unit verifier | 68 | `certwatch_unit_verify.py` | hardening directives, capability set, memory ceiling, passive split, updater has no capture capability |
 | On-demand tool (gate 3) | 38 | `certwatch_ondemand_test.py` | IPv6 literals, SNI suppression, target rendering, chain fetch, classification, real AF_INET6 in a booted VM |
 | README verifier | 76 | `certwatch_readme_verify.py` | every claim in this file, asserted against the code |
@@ -502,9 +502,48 @@ veth, a real `openssl s_server` serving real certificates, certwatch sniffing
 the interface as it would a tap. The namespaces have no route anywhere but
 each other. It needs root, `ip` and `openssl`, and skips cleanly without them.
 
-One lab case skips in environments that cannot host it: OpenSSL 3 will not
-negotiate a DSA ciphersuite, so `DSA_IN_CHAIN` is proven in the conformance
-tier with a real DSA certificate instead.
+**The lab skips nothing.** It previously skipped its DSA case on the grounds
+that "openssl would not negotiate a DSA ciphersuite." That was wrong, and
+wrong at the first rung: this host's OpenSSL 3.0.13 has 14 DHE-DSS
+ciphersuites compiled in. A DSA certificate reaches the wire once two things
+are supplied that were missing:
+
+- **An explicit cipher selection.** OpenSSL 3 keeps DSA out of the default
+  list and Ubuntu's policy excludes it, so `DHE-DSS-AES128-SHA256:@SECLEVEL=0`
+  has to be named.
+- **DH parameters.** DHE has no shared cipher without them. Their absence
+  presents as `NO_SHARED_CIPHER` on the server and a bare handshake failure on
+  the client, which looks exactly like "DSA is not supported." Fixed
+  parameters ship as `data/lab_dhparam.pem`, because generating 2048-bit
+  parameters costs ~18 s on every run.
+
+`DSA_IN_CHAIN` is proven on a real DHE-DSS TLS 1.2 handshake from
+`openssl s_server`, not only in the conformance tier.
+
+An intermediate verdict here — "the openssl CLI will not negotiate DHE-DSS,
+cause unknown" — was also wrong, and worth recording because the mechanism is
+a trap for any test harness driving `s_server`:
+
+> **`-quiet` is load-bearing, not cosmetic.** Without it, `s_server` reads
+> stdin and tears the connection down at EOF *before the handshake completes*.
+> Run from a non-interactive shell it therefore fails with `ACCEPT` followed
+> immediately by `DONE` and **zero `SSL_accept()` calls** — no error, no
+> alert, nothing about ciphers. It presents exactly like a negotiation
+> failure.
+
+The isolating test was three runs:
+
+| `-quiet` | stdin | result |
+|---|---|---|
+| no | open | works |
+| no | EOF (`/dev/null`) | fails |
+| yes | EOF | works |
+
+Ciphers, sigalgs and SECLEVEL were innocent; the DH parameters were a real
+second requirement. The counter that gives it away is
+`0 server accepts (SSL_accept())` in the server log: a handshake that never
+started cannot have failed on cipher selection, so any s_server diagnosis
+should read that counter before touching cipher strings.
 
 The lab's **IPv6 case takes the same three routes** as the on-demand tier, in
 the same order of fidelity:
@@ -647,7 +686,7 @@ would leave local changes on every box.
 author's patch is applied as shipped: the chain fetch on both connection paths,
 the `ca-distrust` verdict and badge, the corrected DSA wording, the
 recoverable-key check on the server certificate, and the two IPv6 target fixes.
-Ragnar adds three things on top:
+Ragnar adds four things on top:
 
 - **Recoverable EC keys and DSA keys on every CA certificate of the fetched
   chain**, not only the server's own. The eMudhra keys of October 2026 were on
@@ -662,22 +701,37 @@ Ragnar adds three things on top:
 - **Every reason is visible.** The results table shows the first reason and
   puts the rest, including the P-256 renewal note and "CA chain not checked",
   behind a "+N more" toggle.
+- **Legacy servers are graded, not reported unreachable.** A default client
+  refuses TLS 1.0/1.1 and the DHE-DSS suites, which are the only way a DSA
+  certificate travels (the v7 lab's finding). The card then reported the target
+  as unreachable, so neither `deprecated-tls` nor the DSA check could fire on
+  such a server. After a failed default handshake the card retries once with a
+  legacy context (`ALL:@SECLEVEL=0`, lowest protocol version), verifying the
+  chain on that retry too. The result gets the note "legacy handshake only
+  (protocol, cipher): current browsers and default TLS clients refuse this
+  server". A server that works with the default context negotiates exactly as
+  before.
 
 The small-scalar tables for the recoverable-key check take about 0.9 s on a
 Raspberry Pi 5 for P-256 and P-384 together, once per process, on the first EC
 certificate.
 
 **Validation in Ragnar** (Raspberry Pi 5, aarch64, Python 3.13.5,
-cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled), v6 drop: self-test 151/151,
+cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled), v7 drop: self-test 151/151,
 OpenSSL cross-check 94/94, forwarder 65/65, README verifier 76/76, the four
 units silent under `systemd-analyze verify` in isolation, `check_roots.py` on
-the bundled store (95 roots, 3 P-256). With IPv6 enabled both IPv6 tiers take
-the host-kernel route, and the two routes below needed a one-line change
-each: sealed lab 23/23 with the DSA case skipped, on-demand tier 33/33 against
-Ragnar's `network_diagnostics.py` (the real `AF_INET6` handshake ran).
-Unchanged, they score 22/23 and 30/33. The QEMU route reports "skip:
-qemu-system-x86_64 not installed". Ragnar's own `cert` Detector Self-Test
-suite has 35 scenarios.
+the bundled store (95 roots). With IPv6 enabled both IPv6 tiers take the
+host-kernel route, and each needed a one-line change (below):
+- sealed lab 25/25 with nothing skipped (the DSA case ran a real DHE-DSS
+  handshake here too); 24/25 unchanged;
+- on-demand tier 33/33 against Ragnar's `network_diagnostics.py` (the real
+  `AF_INET6` handshake ran); 30/33 unchanged.
+
+The QEMU route reports "skip: qemu-system-x86_64 not installed". Ragnar's own
+`cert` Detector Self-Test suite has 37 scenarios, including live DHE-DSS and
+TLS 1.0-only servers. The public `tls-v1-0.badssl.com:1010` and
+`tls-v1-1.badssl.com:1011` grade `deprecated-tls`; before the legacy retry
+they were unreachable.
 
 **Upstream notes.**
 - `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`
@@ -685,10 +739,10 @@ suite has 35 scenarios.
   ambiguous"; it needs `[::1]:<port>`. The check self-skips where IPv6 is off,
   so it fails only where it runs. With the bracket form it passes here.
 - `certwatch_lab.py`'s host-kernel IPv6 route captures the `healthy` fixture,
-  which has no P-256 chain and no root store, but the v6 check "IPv6: chain
+  which has no P-256 chain and no root store, but the check "IPv6: chain
   anchored and classified" requires `P256_CA_ISSUER`. Only the QEMU route's
   fixture can satisfy it, so the lab fails on any host with IPv6 enabled.
-  Serving the lab's P-256 chain and root store on the host route passes 23/23.
+  Serving the lab's P-256 chain and root store on the host route passes 25/25.
 - `certwatch_ipv6_vm.py` boots `qemu-system-x86_64 -M pc` and copies the
   host's own interpreter into the guest, so it runs on x86-64 hosts only. On a
   Raspberry Pi with IPv6 disabled at boot it can only skip; an arm64 route

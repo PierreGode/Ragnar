@@ -2496,7 +2496,11 @@ and runs in two phases:
   presented certificate and the chain behind it **even when they fail validation** (an
   unverified fallback fetch), and grade it. Chain trust is checked against the system
   CA store; hostname matching (wildcard-aware, SAN then CN) is done independently so
-  *why* a cert is bad is unambiguous.
+  *why* a cert is bad is unambiguous. **Legacy servers are graded too:** when the
+  default handshake fails, Cert Watch retries once with a legacy context (TLS 1.0/1.1,
+  and the DHE-DSS suites a DSA certificate needs), trust included, and notes "legacy
+  handshake only": current browsers and default TLS clients refuse that server. A
+  server that works with the default context negotiates exactly as before.
 
 Per-target verdicts, worst first: **expired** · **not-yet-valid** · **self-signed** ·
 **untrusted** (chain doesn't build to a trusted CA — private CA or missing
@@ -2554,7 +2558,8 @@ intermediate's), and a test CA chain anchored through a lab root store for the P
 rule (distrusted, renewal note, P-384 and private chains untouched, the verdict rank,
 no chain, no store). It checks the bundled Chrome Root Store and the IPv6 target forms,
 and grades a local TLS server that sends a P-256 intermediate over IPv4 and IPv6,
-and checks that hostnames match against the SAN list (35 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
+local DHE-DSS (DSA certificate) and TLS 1.0-only servers through the legacy retry,
+and checks that hostnames match against the SAN list (37 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
 server through the real handshake path — no root, no network.
 
 - Endpoint: `POST /api/net/cert-watch` `{targets, discover, interface, seconds}`,

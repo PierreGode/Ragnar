@@ -12162,42 +12162,62 @@ def _tls_grade_connection(host, port, sni, timeout):
     protocol/cipher — fetched even when the cert fails validation."""
     res = {'reachable': False, 'error': None, 'trusted': False,
            'verify_reason': None, 'der': None, 'proto': None, 'cipher': None,
-           'chain': None}
+           'chain': None, 'legacy_handshake': False}
     server_name = sni or host
     if _tls_is_ip(server_name):
         server_name = None   # SNI must not be an IP literal
 
+    def legacy_ctx(ctx):
+        # For servers a default client refuses: TLS 1.0/1.1, and DHE-DSS, the
+        # only suites a DSA certificate travels over. Used only after the
+        # default context failed the handshake, so a server that works today
+        # negotiates exactly as before. Kept inside this function so it stays
+        # self-contained (the drop's on-demand tier loads it on its own).
+        ctx.set_ciphers('ALL:@SECLEVEL=0')
+        ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        return ctx
+
     # 1. Verifying connection (chain only; hostname is checked separately). On a
-    #    healthy cert this is the single round trip and also yields the cert.
-    vctx = ssl.create_default_context()
-    vctx.check_hostname = False
-    try:
-        with socket.create_connection((host, port), timeout=timeout) as raw:
-            with vctx.wrap_socket(raw, server_hostname=server_name) as ss:
-                res.update(reachable=True, trusted=True,
-                           der=ss.getpeercert(binary_form=True),
-                           chain=_tls_unverified_chain(ss),
-                           proto=ss.version(),
-                           cipher=ss.cipher()[0] if ss.cipher() else None)
-                return res
-    except ssl.SSLCertVerificationError as e:
-        res['reachable'] = True
-        res['verify_reason'] = getattr(e, 'verify_message', None) or 'verify failed'
-    except ssl.SSLError as e:
-        res['reachable'] = True
-        res['error'] = f'TLS handshake error: {str(e)[:120]}'
-    except (socket.timeout, TimeoutError):
-        res['error'] = 'connection timed out'
-        return res
-    except (ConnectionRefusedError, OSError) as e:
-        res['error'] = f'{type(e).__name__}: {str(e)[:80]}'
-        return res
+    #    healthy cert this is the single round trip and also yields the cert. If
+    #    the default handshake fails, retry once with the legacy context, so a
+    #    TLS 1.0 or DSA-only server is still graded, its trust included.
+    for legacy in (False, True):
+        vctx = ssl.create_default_context()
+        vctx.check_hostname = False
+        if legacy:
+            legacy_ctx(vctx)
+        try:
+            with socket.create_connection((host, port), timeout=timeout) as raw:
+                with vctx.wrap_socket(raw, server_hostname=server_name) as ss:
+                    res.update(reachable=True, trusted=True, error=None,
+                               legacy_handshake=legacy,
+                               der=ss.getpeercert(binary_form=True),
+                               chain=_tls_unverified_chain(ss),
+                               proto=ss.version(),
+                               cipher=ss.cipher()[0] if ss.cipher() else None)
+                    return res
+        except ssl.SSLCertVerificationError as e:
+            res.update(reachable=True, error=None, legacy_handshake=legacy)
+            res['verify_reason'] = getattr(e, 'verify_message', None) or 'verify failed'
+            break
+        except ssl.SSLError as e:
+            res['reachable'] = True
+            if not legacy:
+                res['error'] = f'TLS handshake error: {str(e)[:120]}'
+        except (socket.timeout, TimeoutError):
+            res['error'] = 'connection timed out'
+            return res
+        except (ConnectionRefusedError, OSError) as e:
+            res['error'] = f'{type(e).__name__}: {str(e)[:80]}'
+            return res
 
     # 2. Cert failed validation (or handshake hiccup) — fetch it unverified so we can
-    #    say *why* it's invalid.
+    #    say *why* it's invalid. Legacy context only when step 1 needed it.
     uctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     uctx.check_hostname = False
     uctx.verify_mode = ssl.CERT_NONE
+    if res['legacy_handshake']:
+        legacy_ctx(uctx)
     try:
         with socket.create_connection((host, port), timeout=timeout) as raw:
             with uctx.wrap_socket(raw, server_hostname=server_name) as ss:
@@ -12231,6 +12251,12 @@ def _tls_check_target(host, port, sni, now):
     except Exception as e:
         return {**base, 'verdict': 'unreachable', 'status': 'unreachable',
                 'reasons': [f'certificate parse error: {str(e)[:100]}']}
+    if conn.get('legacy_handshake'):
+        graded['legacy_handshake'] = True
+        graded.setdefault('reasons', []).append(
+            f"legacy handshake only ({conn.get('proto') or '?'}, "
+            f"{conn.get('cipher') or '?'}): current browsers and default TLS "
+            f"clients refuse this server")
     return {**base, 'status': 'graded', **graded}
 
 
@@ -12416,6 +12442,19 @@ def do_cert_watch(targets='', interface=None, seconds=8, discover=False, learn=T
 
 
 
+# RFC 7919 ffdhe2048, the public finite-field group: lets the self-test serve
+# DHE-DSS without generating DH parameters (about 18 s) on every run.
+_CERT_SELFTEST_FFDHE2048 = """-----BEGIN DH PARAMETERS-----
+MIIBCAKCAQEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
++8yTnc4kmz75fS/jY2MMddj2gbICrsRhetPfHtXV/WVhJDP1H18GbtCFY2VVPe0a
+87VXE15/V8k1mE8McODmi3fipona8+/och3xWKE2rec1MKzKT0g6eXq8CrGCsyT7
+YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi
+7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD
+ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
+-----END DH PARAMETERS-----
+"""
+
+
 def _cert_selftest_v4(scenarios, now, cw):
     """Cert Watch v4 legs of _cert_selftest: a synthetic Chrome-anchored chain
     through a test root store (synthetic chains cannot anchor in the real one)."""
@@ -12579,9 +12618,93 @@ def _cert_selftest_v4(scenarios, now, cw):
                 ls.close()
             sc(name, r.get('status') == 'graded' and r.get('verdict') == 'untrusted'
                and any('P-256' in x for x in r.get('reasons', []))
-               and r.get('target') == _tls_hostport(host, port),
+               and r.get('target') == _tls_hostport(host, port)
+               and not r.get('legacy_handshake'),
                'untrusted + P-256 issuer finding off a real handshake',
                (r.get('verdict'), r.get('target'), [x[:50] for x in r.get('reasons', [])]))
+
+        # Legacy servers a default client refuses, graded through the legacy
+        # retry: a DSA certificate (it only travels over DHE-DSS, which needs DH
+        # parameters; RFC 7919 ffdhe2048 here) and a TLS 1.0-only server.
+        import warnings
+        dhp = os.path.join(d, 'ffdhe2048.pem')
+        with open(dhp, 'w') as fh:
+            fh.write(_CERT_SELFTEST_FFDHE2048)
+
+        def legacy_leg(name, mk_ctx, check_name, ok_fn, expect):
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', DeprecationWarning)
+                    lctx = mk_ctx()
+                ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                ls.bind(('127.0.0.1', 0))
+            except (ssl.SSLError, ValueError, OSError) as e:
+                # this OpenSSL cannot serve it: say so, not a pass on the client
+                sc(name, True, 'skipped: this OpenSSL cannot serve it', f'skipped: {e}')
+                return
+            ls.listen(4)
+            port = ls.getsockname()[1]
+
+            def _serve():
+                while True:
+                    try:
+                        conn, _ = ls.accept()
+                    except OSError:
+                        return
+                    try:
+                        with lctx.wrap_socket(conn, server_side=True) as t:
+                            t.recv(16)
+                    except Exception:
+                        pass
+            _thr.Thread(target=_serve, daemon=True).start()
+            try:
+                r = _tls_check_target('127.0.0.1', port, check_name, now)
+            finally:
+                ls.close()
+            rs = r.get('reasons', [])
+            sc(name, r.get('status') == 'graded' and bool(r.get('legacy_handshake'))
+               and any(x.startswith('legacy handshake only') for x in rs) and ok_fn(r, rs),
+               expect, (r.get('status'), r.get('proto'), r.get('cipher'), r.get('key'),
+                        [x[:40] for x in rs]))
+
+        def pem_pair(c, k, stem):
+            cp_, kp_ = os.path.join(d, stem + '.pem'), os.path.join(d, stem + '.key')
+            with open(cp_, 'wb') as fh:
+                fh.write(c.public_bytes(serialization.Encoding.PEM))
+            with open(kp_, 'wb') as fh:
+                fh.write(k.private_bytes(serialization.Encoding.PEM,
+                                         serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption()))
+            return cp_, kp_
+        dsa_cp, dsa_kp = pem_pair(cert('dsa.test', 'dsa.test', dsa_k.public_key(), dsa_k,
+                                       200, False, sans=['dsa.test']), dsa_k, 'dsa')
+
+        def dsa_ctx():
+            x = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+            x.load_cert_chain(dsa_cp, dsa_kp)
+            x.set_ciphers('DHE-DSS-AES128-SHA256:@SECLEVEL=0')
+            x.maximum_version = _ssl.TLSVersion.TLSv1_2
+            x.load_dh_params(dhp)
+            return x
+        legacy_leg('live-dsa-only-server', dsa_ctx, 'dsa.test',
+                   lambda r, rs: (r.get('cipher') or '').startswith('DHE-DSS')
+                   and (r.get('key') or '').startswith('DSA')
+                   and any('CVE-2025-58188' in x for x in rs),
+                   'graded over DHE-DSS, DSA key and CVE-2025-58188 named')
+        old_cp, old_kp = pem_pair(cert('old.test', 'old.test', lk.public_key(), lk, 200,
+                                       False, sans=['old.test']), lk, 'old')
+
+        def tls10_ctx():
+            x = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+            x.load_cert_chain(old_cp, old_kp)
+            x.set_ciphers('ALL:@SECLEVEL=0')
+            x.minimum_version = _ssl.TLSVersion.TLSv1
+            x.maximum_version = _ssl.TLSVersion.TLSv1
+            return x
+        legacy_leg('live-tls10-only-server', tls10_ctx, 'old.test',
+                   lambda r, rs: r.get('proto') == 'TLSv1'
+                   and any('deprecated protocol TLSv1' in x for x in rs),
+                   'graded over TLS 1.0, deprecated protocol named')
 
         # No root store: every chain would read as private, so it says so.
         fn.analyzer = cw.ChainAnalyzer(
