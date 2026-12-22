@@ -853,6 +853,34 @@ class PortraitUnifiedFooter(unittest.TestCase):
         col = [px[12, y] for y in range(240, 340)]            # left edge of the left-hand tiles
         self.assertTrue([c for c in col if c[0] > c[2] + 15], "live Vulns border picks up red")
 
+    def test_portrait_bubble_tail_carries_the_outline(self):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+        px = img.load()
+        bottom = max(y for y in range(20, 120) if px[100, y] != fx.COLORS["bg"])
+        edge = [1 for y in range(bottom + 2, bottom + 11) for x in range(145, 176) if px[x, y] == fx.COLORS["frame"]]
+        self.assertGreaterEqual(len(edge), 4, "tail edges are outlined in the frame colour")
+
+    def test_portrait_interface_addresses_share_one_column(self):
+        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        facts = {"network": dict(fx.SAMPLE_NETWORK), "header": dict(fx.SAMPLE_HEADER)}
+
+        class Facts:
+            def get(self, name):
+                return facts.get(name, {})
+
+        fx.render_page(fx.StubDisplay(sh), fx.PAGE_NETWORK, img, ImageDraw.Draw(img), *fx.PORTRAIT, facts_cache=Facts())
+        px = img.load()
+        starts = []
+        for y0 in range(264, 362, 4):
+            xs = [x for y in range(y0, y0 + 4) for x in range(108, 320) if px[x, y] != fx.COLORS["bg"]]
+            if xs:
+                starts.append(min(xs))
+        self.assertTrue(starts)
+        self.assertLessEqual(max(starts) - min(starts), 8, starts)
+
 
 if __name__ == "__main__":
     unittest.main()

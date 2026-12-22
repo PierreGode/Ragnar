@@ -1357,7 +1357,7 @@ def font_lacks_glyphs(disp, name, text):
 
 
 def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Creamy.ttf", sizes=None,
-                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4, glyph_fallback=None, balance=False):
+                 align="left", min_h=30, tail_x=None, pad_y=None, leading=4, glyph_fallback=None, balance=False, tail_outline=False):
     sd = disp.shared_data
     x0, y0, x1, y1 = box
     if y1 - y0 < min_h:
@@ -1371,6 +1371,12 @@ def _draw_bubble(disp, draw, box, rgb, tail="left", max_lines=2, font_name="Crea
         elif tail == "down":
             tx = int(tail_x) if tail_x is not None else x0 + int((x1 - x0) * 0.62)
             draw.polygon([(tx - 9, y1 - 2), (tx + 1, y1 + 10), (tx + 9, y1 - 2)], fill=bg)
+            if tail_outline and rgb:
+                # Portrait: the tail carries the bubble's outline (two slanted edges) and
+                # opens the bottom border, so it reads as part of the bubble.
+                edge = _c(disp, draw, "frame")
+                draw.line([(tx - 9, y1 - 2), (tx + 1, y1 + 10), (tx + 9, y1 - 2)], fill=edge, width=2, joint="curve")
+                draw.line((tx - 8, y1 - 1, tx + 8, y1 - 1), fill=bg, width=3)
     except Exception:
         pass
     pad = 10
@@ -1670,7 +1676,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     # Bubble tail points down at Freydis.
     _draw_bubble(disp, draw, (inset, bub_top, W - inset, bub_bot), rgb, tail="down", max_lines=2,
                  font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
-                 tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3, glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True)
+                 tail_x=(av_x0 + av_x1) // 2, pad_y=4, leading=3, glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True, tail_outline=True)
 
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"
@@ -1826,9 +1832,18 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
             draw.ellipse((cx, cy_dot, cx + 8, cy_dot + 8), fill=_c(disp, draw, "good" if up else "dim"))
         else:   # portrait: a hollow ring for a down interface, so up/down is not colour alone
             draw.ellipse((cx, cy_dot, cx + 8, cy_dot + 8), outline=_c(disp, draw, "dim"), width=2)
-        txt = f"{i.get('name', '?'):<10} {i.get('ip') or '-'}"
-        draw.text((cx + 14, cy + (row_h - 13) // 2), clip_text(if_f, txt, col_w - 18), font=if_f,
-                  fill=_c(disp, draw, "ink" if up else "dim"))
+        if W < H:
+            # Portrait: name and address in two fixed columns, so the addresses line up.
+            name_w = int(if_f.getlength("tailscale0")) + 10
+            ink_c = _c(disp, draw, "ink" if up else "dim")
+            ty = cy + (row_h - 13) // 2
+            draw.text((cx + 14, ty), clip_text(if_f, str(i.get("name", "?")), name_w - 4), font=if_f, fill=ink_c)
+            draw.text((cx + 14 + name_w, ty), clip_text(if_f, str(i.get("ip") or "-"), col_w - 18 - name_w),
+                      font=if_f, fill=ink_c)
+        else:
+            txt = f"{i.get('name', '?'):<10} {i.get('ip') or '-'}"
+            draw.text((cx + 14, cy + (row_h - 13) // 2), clip_text(if_f, txt, col_w - 18), font=if_f,
+                      fill=_c(disp, draw, "ink" if up else "dim"))
     y += max_rows * row_h + 6
 
     if W < H and y + 40 < footer_top:
