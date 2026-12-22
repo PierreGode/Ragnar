@@ -111,6 +111,14 @@ class ObserverTest(unittest.TestCase):
         self.assertIsNone(obs._process_frame(b'\x00' * 10, 'usb0'))
         self.assertIsNone(obs.latest())
 
+    def test_start_without_gadget_interface_reports_unavailable(self):
+        obs = rd.DhcpFingerprintObserver(interfaces=('ragnar-no-such-usb9',))
+        try:
+            self.assertFalse(obs.start())
+            self.assertIn('no gadget interface', obs.start_error or '')
+        finally:
+            obs.stop()
+
 
 def _led(os_class, likely_macos=False):
     return {'os': os_class, 'likely_macos': likely_macos,

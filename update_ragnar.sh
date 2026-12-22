@@ -887,7 +887,7 @@ echo -e "${BLUE}Step 6.66b: RNDIS USB gadget + gadget DHCP (host OS detection ph
 # usb0/usb1 (port=0: no DNS, never clashes with the system/AP dnsmasq).
 if [ "${RAGNAR_RNDIS_GADGET:-0}" = "1" ] || [ -f /etc/ragnar/rndis_gadget.enabled ]; then
     mkdir -p /etc/ragnar && touch /etc/ragnar/rndis_gadget.enabled
-    if [ -f "$GADGET_SH" ] && ! grep -q 'rndis.usb1' "$GADGET_SH"; then
+    if [ -f "$GADGET_SH" ] && { ! grep -q 'rndis.usb1' "$GADGET_SH" || ! grep -q '172\.20\.3\.1' "$GADGET_SH"; }; then
         cp "$GADGET_SH" "${GADGET_SH}.ragnar-$(date +%Y%m%d-%H%M%S)"
         if python3 - "$GADGET_SH" <<'PYEOF'
 import sys
@@ -904,17 +904,29 @@ if [ -f /etc/ragnar/rndis_gadget.enabled ]; then
     ln -s functions/rndis.usb1 configs/c.1/
 fi
 '''
+addr_block = r'''
+# RNDIS usb1 address (dedicated subnet; its DHCP range is separate from ECM).
+if [ -f /etc/ragnar/rndis_gadget.enabled ] && [ -d /sys/class/net/usb1 ]; then
+    if ! ip addr show usb1 | grep -q "172.20.3.1"; then
+        ifconfig usb1 172.20.3.1 netmask 255.255.255.0 up
+    else
+        echo "Interface usb1 already configured."
+    fi
+fi
+'''
 anchor = 'ln -s functions/ecm.usb0 configs/c.1/\n'
 s = open(path).read()
-if 'rndis.usb1' in s:
-    sys.exit(0)
-if anchor not in s:
-    sys.exit(3)
-open(path, 'w').write(s.replace(anchor, anchor + block, 1))
+if 'rndis.usb1' not in s:
+    if anchor not in s:
+        sys.exit(3)
+    s = s.replace(anchor, anchor + block, 1)
+if '172.20.3.1' not in s:
+    s = s.rstrip('\n') + '\n' + addr_block
+open(path, 'w').write(s)
 sys.exit(0)
 PYEOF
         then
-            echo -e "  ${GREEN}✓${NC} Added RNDIS function to USB gadget (reboot to expose usb1)"
+            echo -e "  ${GREEN}✓${NC} Added RNDIS function/usb1 address to USB gadget (reboot to expose usb1)"
         else
             echo -e "  ${YELLOW}!${NC} Could not patch $GADGET_SH automatically; reinstall to enable RNDIS"
         fi
@@ -927,6 +939,7 @@ bind-interfaces
 interface=usb0
 interface=usb1
 dhcp-range=172.20.2.50,172.20.2.200,255.255.255.0,12h
+dhcp-range=172.20.3.50,172.20.3.200,255.255.255.0,12h
 dhcp-leasefile=/var/lib/misc/dnsmasq-gadget.leases
 log-dhcp
 GADGETDHCP
@@ -947,6 +960,9 @@ GADGETSVC
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl enable ragnar-gadget-dhcp.service >/dev/null 2>&1 || true
     if ip link show usb1 >/dev/null 2>&1; then
+        if ! ip addr show usb1 | grep -q "172.20.3.1"; then
+            ifconfig usb1 172.20.3.1 netmask 255.255.255.0 up >/dev/null 2>&1 || true
+        fi
         systemctl restart ragnar-gadget-dhcp.service >/dev/null 2>&1 || true
         echo -e "  ${GREEN}✓${NC} Gadget DHCP (dnsmasq, usb0/usb1) enabled"
     else

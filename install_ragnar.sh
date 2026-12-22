@@ -2217,6 +2217,15 @@ if ! ip addr show usb0 | grep -q "172.20.2.1"; then
 else
     echo "Interface usb0 already configured."
 fi
+
+# RNDIS usb1 address (dedicated subnet; its DHCP range is separate from ECM).
+if [ -f /etc/ragnar/rndis_gadget.enabled ] && [ -d /sys/class/net/usb1 ]; then
+    if ! ip addr show usb1 | grep -q "172.20.3.1"; then
+        ifconfig usb1 172.20.3.1 netmask 255.255.255.0 up
+    else
+        echo "Interface usb1 already configured."
+    fi
+fi
 EOF
 
     chmod +x /usr/local/bin/usb-gadget.sh
@@ -2239,8 +2248,9 @@ EOF
 
     # Gadget DHCP (only with the RNDIS opt-in): a dedicated dnsmasq instance
     # bound to the gadget interfaces, DHCP-only (port=0 disables its DNS so it
-    # never clashes with the system/AP dnsmasq on UDP 53). Serves whichever
-    # gadget netdev the host bound (ECM usb0 or RNDIS usb1) in 172.20.2.0/24.
+    # never clashes with the system/AP dnsmasq on UDP 53). ECM usb0 serves
+    # 172.20.2.0/24; RNDIS usb1 gets its own 172.20.3.0/24 subnet so dnsmasq
+    # has an address on usb1 to match its range.
     if [ -f /etc/ragnar/rndis_gadget.enabled ]; then
         mkdir -p /etc/ragnar
         cat > /etc/ragnar/dnsmasq-gadget.conf << 'GADGETDHCP'
@@ -2249,6 +2259,7 @@ bind-interfaces
 interface=usb0
 interface=usb1
 dhcp-range=172.20.2.50,172.20.2.200,255.255.255.0,12h
+dhcp-range=172.20.3.50,172.20.3.200,255.255.255.0,12h
 dhcp-leasefile=/var/lib/misc/dnsmasq-gadget.leases
 log-dhcp
 GADGETDHCP

@@ -172,14 +172,19 @@ default** (`RAGNAR_RNDIS_GADGET=1` at install/update time, or the marker
 
 - `rndis.usb1` is added beside `ecm.usb0` in the composite gadget — Windows
   binds RNDIS, macOS/Linux keep ECM; the ECM netdev keeps its `usb0` name.
+  `usb1` gets its own `172.20.3.1/24` address (ECM keeps `172.20.2.1/24`).
 - A dedicated DHCP-only dnsmasq (`ragnar-gadget-dhcp.service`, `--port=0`,
   conf at `/etc/ragnar/dnsmasq-gadget.conf`) serves `172.20.2.50–200` on
-  `usb0`/`usb1` only. It never touches wlan0/eth0/Tailscale and its DNS is
-  disabled, so it cannot clash with the system/AP dnsmasq.
+  `usb0` and `172.20.3.50–200` on `usb1` only. It never touches
+  wlan0/eth0/Tailscale and its DNS is disabled, so it cannot clash with the
+  system/AP dnsmasq.
 - `scripts/hid_gadget.sh up` links RNDIS live when the marker is present;
   otherwise a reboot applies the gadget change.
+- The passive observer retries binding gadget interfaces every couple of
+  seconds, so a `usb1` netdev appearing after boot (or enabled live) is
+  still captured without restarting the web app.
 
-Verify after enabling: `ip link` shows `usb1`, and
+Verify after enabling: `ip link` shows `usb1` with `172.20.3.1/24`, and
 `systemctl status ragnar-gadget-dhcp` is active. Without the opt-in the
 observer still runs passively (e.g. a macOS/Linux host DHCP-discovering on
 ECM), it just sees no Windows traffic — Windows needs the RNDIS function.

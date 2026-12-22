@@ -2010,7 +2010,10 @@ class DhcpFingerprintObserver:
         self._lock = threading.Lock()
         self._latest: Dict[str, Dict] = {}
         self._stop = threading.Event()
+        self._sock_lock = threading.Lock()
+        self._sockets: Dict[str, object] = {}
         self._threads: List[threading.Thread] = []
+        self._monitor: Optional[threading.Thread] = None
         self._started = False
         self.start_error: Optional[str] = None
 
@@ -2076,47 +2079,112 @@ class DhcpFingerprintObserver:
     # -- capture loop ---------------------------------------------------------
     def _loop(self, sock, iface):
         import select as _select
-        while not self._stop.is_set():
+        try:
+            while not self._stop.is_set():
+                try:
+                    ready, _, _ = _select.select([sock], [], [], 1.0)
+                except (OSError, ValueError):
+                    return
+                if not ready:
+                    continue
+                try:
+                    data = sock.recv(65535)
+                except OSError:
+                    return
+                if data:
+                    self._process_frame(data, iface)
+        finally:
+            # Interface disappeared (gadget rebind/reboot) or socket error:
+            # forget it so the monitor can re-attach when the netdev is back.
+            with self._sock_lock:
+                if self._sockets.get(iface) is sock:
+                    del self._sockets[iface]
             try:
-                ready, _, _ = _select.select([sock], [], [], 1.0)
-            except (OSError, ValueError):
-                return
-            if not ready:
-                continue
-            try:
-                data = sock.recv(65535)
+                sock.close()
             except OSError:
-                return
-            if data:
-                self._process_frame(data, iface)
+                pass
+
+    def _attach_interface(self, iface) -> bool:
+        """Try to bind one AF_PACKET socket for *iface*; False if absent."""
+        if self._stop.is_set():
+            return False
+        with self._sock_lock:
+            if iface in self._sockets:
+                return False
+        sock = None
+        try:
+            import socket as _socket
+            sock = _socket.socket(_socket.AF_PACKET, _socket.SOCK_RAW,
+                                  _socket.htons(0x0800))
+            sock.bind((iface, 0x0800))
+        except (OSError, AttributeError):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            return False
+        with self._sock_lock:
+            if iface in self._sockets or self._stop.is_set():
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                return False
+            self._sockets[iface] = sock
+        t = threading.Thread(target=self._loop, args=(sock, iface),
+                             name=f'dhcp-observer-{iface}', daemon=True)
+        t.start()
+        self._threads.append(t)
+        return True
+
+    def _monitor_loop(self):
+        # Gadget netdevs can appear after boot (usb-gadget.service / live
+        # RNDIS opt-in): keep probing missing interfaces so DHCPDISCOVER on
+        # usb1 is not silently missed because the observer started first.
+        while not self._stop.wait(2.0):
+            for iface in self.interfaces:
+                if self._stop.is_set():
+                    return
+                with self._sock_lock:
+                    present = iface in self._sockets
+                if not present:
+                    try:
+                        self._attach_interface(iface)
+                    except Exception:
+                        pass
 
     def start(self) -> bool:
         """Bind AF_PACKET sockets on gadget interfaces. False if unavailable."""
-        if self._started:
-            return True
+        if self._started or (self._monitor is not None and self._monitor.is_alive()):
+            return self._started
+        self._stop.clear()
         try:
-            import socket as _socket
             for iface in self.interfaces:
-                try:
-                    sock = _socket.socket(_socket.AF_PACKET, _socket.SOCK_RAW,
-                                            _socket.htons(0x0800))
-                    sock.bind((iface, 0x0800))
-                except OSError:
-                    continue
-                t = threading.Thread(target=self._loop, args=(sock, iface),
-                                     name=f'dhcp-observer-{iface}', daemon=True)
-                t.start()
-                self._threads.append(t)
+                self._attach_interface(iface)
         except Exception as e:  # pragma: no cover - environment dependent
             self.start_error = str(e)
             return False
-        self._started = bool(self._threads)
+        monitor = threading.Thread(target=self._monitor_loop,
+                                   name='dhcp-observer-monitor', daemon=True)
+        monitor.start()
+        self._monitor = monitor
+        with self._sock_lock:
+            self._started = bool(self._sockets)
         if not self._started:
             self.start_error = 'no gadget interface available for AF_PACKET capture'
         return self._started
 
     def stop(self):
         self._stop.set()
+        with self._sock_lock:
+            socks = list(self._sockets.values())
+            self._sockets.clear()
+        for sock in socks:
+            try:
+                sock.close()
+            except OSError:
+                pass
         self._started = False
 
 
