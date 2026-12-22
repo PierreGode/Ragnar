@@ -2,6 +2,196 @@
 
 ## Releases
 
+### 2026-12-22
+
+#### docs(net): Cert Watch v6 — IPv6 test routes validated on a real IPv6 host; two upstream test bugs found
+*branch `feature/cert-watch-v6`*
+
+- **Cert Watch v6:** the module, its self-test, the bundled Chrome Root Store, the root-store updater, the forwarder, the four units and both on-demand patches are **byte-identical to v4** (certwatch 1.0). What v6 adds is test coverage for IPv6:
+  - the sealed lab runs the same topology over IPv6 (19 → 23 cases);
+  - the on-demand tier adds real-`AF_INET6` checks (30 → 38 cases);
+  - a QEMU route, `certwatch_ipv6_vm.py`, for hosts with IPv6 disabled at boot;
+  - `check_roots.py`, a summary of the root store's key types.
+
+  None of these are vendored; Ragnar keeps the drop's harnesses out of the repo, as for v1–v4.
+- **Ragnar:** [certwatch.md](certwatch.md) is the v6 README plus the "In Ragnar" section, with its validation and upstream notes updated. No code or UI change.
+- **Validation** on this Pi 5 (aarch64, Python 3.13.5, cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 151/151;
+    - OpenSSL cross-check 94/94;
+    - forwarder 65/65;
+    - README verifier 76/76;
+    - `check_roots.py`: 95 roots, 3 P-256 (Amazon Root CA 3, GlobalSign, e-Szigno Root CA 2017);
+    - the four units verify silently in isolation (the unit verifier scores 65/68 on the box, the 3 misses being warnings about unrelated units installed here).
+  - **IPv6 tiers.** With IPv6 enabled, both take the host-kernel route, and each needed a one-line change (upstream bugs below):
+    - sealed lab **23/23** (DSA case skipped, as documented); 22/23 unchanged;
+    - on-demand tier **33/33** against Ragnar's `network_diagnostics.py`, with the real `AF_INET6` handshake; 30/33 unchanged.
+    - The QEMU route reports "skip: qemu-system-x86_64 not installed" for both the on-demand test and the lab.
+  - **Ragnar:** Cert Watch self-test 35/35, Detector Self-Test 64 suites and 179/179, all passing. pytest: 2199 passed, 3 failed, the same three as #1157–#1159 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+- **Upstream gaps found, reported and not patched** (the fixes are kept with the drop in `upstream-gap/`):
+  - **Still open from v4:** `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`, which OpenSSL 3.5 rejects ("-accept argument malformed or ambiguous"); it needs `[::1]:<port>`.
+  - **New:** the lab's host-kernel IPv6 route captures the `healthy` fixture (no P-256 chain, no root store), but the new check "IPv6: chain anchored and classified" requires `P256_CA_ISSUER`. Only the QEMU route's fixture can satisfy it, so the lab fails on any host with IPv6 enabled. The author's sandbox has IPv6 off at boot, so neither host-kernel check has run there. Serving the lab's P-256 chain and root store on the host route passes 23/23.
+  - **New:** `certwatch_ipv6_vm.py` boots `qemu-system-x86_64 -M pc` with the host's own interpreter inside, so it runs on x86-64 only. On a Raspberry Pi with IPv6 disabled at boot it can only skip.
+  - The drop ships `data/network_diagnostics.py` (the on-demand test's default target: Ragnar's file from before v4 plus the on-demand patch, without the SAN fix or Ragnar's chain checks) and a `__pycache__/` of compiled files. Neither is vendored.
+  - Still open: the units' `Documentation=` placeholder `https://github.com/<you>/...`.
+- **CVE index:** regenerated, no change in counts (569 named / 462 detected / 75 KEV). The KEV catalog is now 2026.12.22.
+- **Not changed:** the visibility matrix, the card, the Ragnarmobile catalog and the language packs.
+- **Docs:** [certwatch.md](certwatch.md), [CVE.md](CVE.md)
+
+### 2026-12-21
+
+#### feat(net): Cert Watch v4 — P-256 CA distrust (Chrome/Edge 2027-03-15), recoverable EC CA keys (eMudhra, 2 CVEs), bundled Chrome Root Store; fix SAN hostname matching
+*branch `feature/cert-watch-v4`*
+
+- **Cert Watch v4:** the drop's `python/certwatch.py` and `python/certwatch_selftest.py`, vendored byte-identical (certwatch 1.0). New in the passive daemon:
+  - **P-256 CA distrust** (`P256_CA_ISSUER`, `P256_CA_UPPER`). From 2027-03-15 Chrome 164 and Edge block a public site whose CA chain carries an ECDSA P-256 key. certwatch rebuilds the presented chain by signature, backtracking, against the Chrome Root Store. A certificate that expires before the cutoff is INFO, one valid past it is WARN, and after the cutoff it is CRITICAL (upper CAs stop at WARN). The leaf key never counts, and private PKI is exempt.
+  - **Recoverable EC private keys** (`EC_KEY_RECOVERABLE`, CRITICAL; **CVE-2026-111943 / CVE-2026-111944**, the eMudhra intermediate CAs of October 2026, whose P-384 private keys were tiny integers). The public point is compared against the small multiples of the base point up to `--ec-scalar-bound` (default 1024), on every certificate in the chain, anchored or not.
+  - `DSA_IN_CHAIN` now covers the whole chain, with corrected wording (it can panic Go programs that validate the chain, CVE-2025-58188).
+  - **Bundled Chrome Root Store v46** (95 roots, 3 of them P-256) in `python/data/root_store.certs` with a dated, sha256-checked manifest `root_store.json`. certwatch finds it next to itself, so it works with no setup and is refreshed with Ragnar updates. Records carry `chain_anchor`, `chain_complete`, `p256_ca` and the store's version, date, age and integrity.
+  - The separate updater `python/ragnar_rootstore_update.py` (runs with an empty capability set; `--check`, `--offline`; atomic write, refuses downgrades and stores under 60 roots) with a weekly `scripts/ragnar-rootstore-update.timer` for the `/opt/ragnar` daemon deployment. Also added: `python/ragnar_syslog_selftest.py`, which `ragnar_syslog.py --selftest` imports and which was missing.
+- **On-demand Cert Watch card** (Diagnostics): the author's on-demand patch, applied as shipped:
+  - the card now fetches the chain on both the verified and the unverified path (Python 3.13+);
+  - a new **P-256 CA distrusted** verdict (amber badge), ranked after hostname-mismatch and before weak-crypto. A certificate that expires before the cutoff keeps its verdict and gets a renewal note;
+  - the recoverable-key check on the server certificate, and the corrected DSA wording;
+  - IPv6: a bracketed literal with no port (`[2001:db8::1]`) is accepted, and targets print as `[v6]:port`.
+
+  Ragnar adds:
+  - the recoverable-key and DSA checks on **every CA certificate of the fetched chain**. The eMudhra keys were on intermediates, which the patch's server-certificate check misses;
+  - one chain analyzer per process instead of a root-store reload per target;
+  - "CA chain not checked (no Chrome Root Store found)" instead of reading every chain as private PKI when the store is missing;
+  - the results table shows the first reason and puts the rest (renewal note, chain findings, "not checked") behind a "+N more" toggle;
+  - the certificate-CVE badge reads "certificate CVE (key or curve flaw)". The card text covers the new checks and the IPv6 target forms.
+- **Fix — hostname matching never read the SAN.** `_tls_get_san` asked `cryptography` for `x509.SubjectAltName`, which does not exist (`SubjectAlternativeName`). The error was swallowed, so since TLS Watch first shipped the card matched on the CN alone:
+  - `google.com` (bare name 50th in its SAN list, CN `*.google.com`) and `wikipedia.org` graded **hostname-mismatch**;
+  - an IP-only SAN such as `1.1.1.1` could not match;
+  - a CN outside the SAN list was accepted.
+
+  The self-test now has two scenarios that fail without the fix.
+- **Validation:**
+  - **Drop tiers** on this Pi 5 (Python 3.13.5, cryptography 51.0.0, OpenSSL 3.5.9):
+    - self-test 151/151;
+    - OpenSSL cross-check 94/94;
+    - forwarder self-test 65/65;
+    - README verifier 76/76;
+    - systemd units: all four verify silently in isolation. The unit verifier scored 65/68 on the box, the 3 misses being warnings about unrelated units installed here.
+    - sealed network-namespace lab 22/22 with the DSA case skipped, as the README predicts. The README's 19 leaves out the three IPv6 cases, which ran here.
+    - on-demand tier against Ragnar's `network_diagnostics.py` 33/33 (with the IPv6 server address fixed, see below), including the real `AF_INET6` handshake, IPv6 findings identical to IPv4.
+  - **Ragnar adapter:**
+    - Cert Watch self-test 16 → **35** scenarios, all passing, plus the end-to-end leg. New: distrusted P-256 issuer, renewal note, P-384 chain and P-256 server key silent, private-PKI note, verdict rank, recoverable key on an intermediate and on the server certificate, DSA intermediate, no-chain and no-store notes, the bundled store (95 roots, digest ok, loaded once), IPv6 target parsing and printing, a real handshake against a local server sending a P-256 intermediate over 127.0.0.1 and `[::1]`, and the two SAN scenarios.
+    - **22/22 mutations caught**: the patch's code and Ragnar's additions, plus the SAN fix reverted.
+  - **Live:** google.com, wikipedia.org, www.digicert.com, letsencrypt.org and 1.1.1.1 grade valid. github.com (Sectigo DV E36) and cloudflare.com (GTS WE1) are valid with the P-256 renewal note: both issuers are P-256, and both current certificates expire before 2027-03-15.
+  - Watchtower ingests v4 records: `EC_KEY_RECOVERABLE` → critical, `P256_CA_ISSUER` → medium. Its self-test is 40/40.
+  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing. pytest: 2199 passed, 3 failed, the same three as #1157 and #1158 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Rendered** in Chromium at 1000 px and 390 px (live results plus lab-built distrust and recoverable-key rows): no page overflow, both new badges, and the toggle fits a phone.
+- **Upstream gaps found, reported and not patched:**
+  - `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`, which OpenSSL 3.5 rejects as malformed; it needs `[::1]:<port>`. The check self-skips where IPv6 is off, so it fails on any host with IPv6. With the bracket form it passes 33/33.
+  - The on-demand patch keeps only the P-256 codes from `ChainAnalyzer`, so chain-wide `EC_KEY_RECOVERABLE` and `DSA_IN_CHAIN` are dropped, although the README says the on-demand tool runs the same check. Ragnar adds the chain checks.
+  - The patch builds a new `ChainAnalyzer`, reloading the root store, for every target. Ragnar keeps one per process.
+  - "needs Python 3.13+ for the chain" is also shown on 3.13 when a server presents no chain.
+  - The four units' `Documentation=` lines carry a `https://github.com/<you>/...` placeholder.
+  - The small-scalar tables for the recoverable-key check take 0.9 s on a Pi 5 for P-256 and P-384, once per process. This was not measured upstream for a Pi Zero 2 W.
+- **CVE index:** 567 named / 460 detected → **569 / 462** (KEV unchanged at 75, catalog 2026.12.18). Cert Watch 4 → 6 named and detected, 1 on KEV (CurveBall).
+- **Module visibility matrix:** counts edited in place, with no new render. The header 460 → **462 CVEs** · 75 KEV, and the Cert Watch card on L6 "4 CVEs" → **"6 CVEs"**. Only the master, its docs copy and the L6 band changed; token `20261221-cert-watch-v4-matrix`.
+- **Not changed:** the Ragnarmobile catalog (the app's Cert Watch entry calls the same route and shows the verdict as text) and the language packs (new card text falls back to English, as for the modules ported since 2026-12-10).
+- **Docs:** [certwatch.md](certwatch.md) (the v4 README, plus an "In Ragnar" section), [certwatch-cve-preflight.md](certwatch-cve-preflight.md), [certwatch-root-store.md](certwatch-root-store.md), [nettools.md › Cert Watch](nettools.md#cert-watch) (also corrects its self-test command, `cert-selftest`, not `tls-selftest`), [CREDITS.md](CREDITS.md), [CVE.md](CVE.md)
+
+### 2026-12-20
+
+#### feat(net): Linux Guard v2 — every interface type (Wi-Fi managed and monitor mode, USB, tunnels, modems), multi-interface daemon
+*branch `feature/linux-guard-v2`*
+
+- **Linux Guard v2:** the drop's `python/linuxguard.py` and `python/linuxguard_selftest.py`, vendored byte-identical (still v0.1.0-dev, still stdlib only, still never transmits). Same eleven codes and same three CVEs; what changed is where it can listen:
+  - **Every link type.** Wired and USB NICs, the USB gadget, bridges and veths decode as Ethernet. Wi-Fi in managed mode gives this unit's own traffic, already decrypted by the kernel. Wi-Fi in monitor mode gives radiotap / 802.11 data frames (QoS, 4-address, HT control, FCS trimmed; protected, null-data and A-MSDU frames are skipped). tun, WireGuard, Tailscale, PPP and LTE/5G modems decode as raw IP. Anything else (IPoIB) is skipped and named once, never guessed as Ethernet.
+  - **One sensor, many interfaces:** `--iface eth0,usb0,wlan1` or `any`. Each packet's link type comes from its own `sockaddr_ll`, and every finding carries its `iface`. An interface that is unplugged or torn down is closed and reopened by name when it returns, while the others keep capturing. A permanent socket fault (no `CAP_NET_RAW`, `AF_PACKET` blocked) now fails loudly instead of idling.
+  - **IPv6 bounded by its payload length**, so Ethernet padding and a trailing 802.11 FCS never reach the parsers.
+  - Every finding carries `fixed_in_note`: the fixed-in list is upstream stable numbers, and distro and vendor kernels backport under their own.
+- **Ragnar:**
+  - **The card is no longer LAN-only.** It lists every interface (wired, USB, Wi-Fi, tunnels, modems). Auto picks a wired link with carrier, else the default-route interface. The scan reads the interface's ARPHRD from sysfs and maps it through the engine's own table to a pcap link type, shown on the result line ("Interface: tun0 (raw IP)"). An interface the engine does not decode is refused with its ARPHRD.
+  - **Capture filter per link type:** the VLAN-aware form on Ethernet framing; on raw IP and 802.11 the same filter without the VLAN terms, which libpcap rejects there ("no VLAN support for Raw IP").
+  - The card text says the fixed-in list is upstream stable releases and that distro kernels carry the fixes under their own numbers. The result carries `fixed_in_note` and `link_type`.
+  - **Daemon unit** `scripts/linuxguard@.service`: takes one interface, a comma-separated set (written `\x2c` in the unit name; `systemd-escape` prints it) or `any`.
+    - `BindsTo` the device is gone, because the module now handles interfaces coming and going itself.
+    - Options load from a shared `/etc/ragnar/linuxguard/linuxguard.conf` and then the per-instance `<instance>.env`, which wins.
+    - It passes the set unescaped (`%I`). The author's unit passes `%i`, which hands the module `eth1\x2cusb0`.
+  - The result's `link_type` is read from the pcap tcpdump wrote. gre and ip6tnl interfaces come out as Linux cooked, although their ARPHRD maps to raw IP; the engine decodes both, and the replay follows the file.
+  - Self-test: the `linux_guard` suite is 73 → **93** checks (the module's 73 plus 20 adapter scenarios). New scenarios: a monitor-mode radiotap capture (QoS data SYN, a PTB with the FCS kept, a protected frame that stays silent), the ARPHRD-to-link-type map, interface pick against every interface on the box, and real `tcpdump` passes through the raw-IP, radiotap and Linux-cooked captures, each checking the file's link type.
+- **Validation:**
+  - **Module tiers** on this Pi (all match the README):
+    - self-test 73/73;
+    - conformance 89/89;
+    - scapy cross-check 51,875/51,875 (seed 20261219, 1500 random per family including 802.11 / radiotap; 312 scapy divergences adjudicated by tshark, all on the module's side);
+    - fuzz 29/29;
+    - **bite 42/42 mutations caught** (1,711 s);
+    - README verifier 42/43 run with its `--skip-bite` flag. The one miss is `systemd-analyze` warning about an unrelated unit on this box, as in v1; the module's unit verifies silently. Its own bite step gives the bite a fixed 900 s, which is less than the 1,711 s the bite takes on this Pi, so the bite's two checks were read from the logged run: exit 0, and 42/42 matches the README.
+  - **Sealed network-namespace lab** with a real kernel peer passed **10/10** in 4 of 6 runs. The other 2 failed only the reopen check, and that is upstream gap 1 below: the module logged `tun0 link down; still listening`. hping3 is not installed here, so scapy sent the four shapes the lab script sends with it. Checks passed:
+    - the raw-IP `tun0` decoded live alongside the veth in one sensor;
+    - every finding tagged with its interface;
+    - `tun0` deleted while the veth kept capturing;
+    - `tun0` reopened by name when it came back;
+    - the v1 checks: real TCP and MPTCP listener echoes, benign traffic silent, control sources silent.
+
+    **Lab bite 5/5** mutations caught. Each mutation fails the lab every time, so the flaky reopen check cannot fake a catch.
+  - **Ragnar's own capture in the same lab:** on the veth, the eleven codes (14 findings, Ethernet); on `tun0`, the seven attack codes the tun carries (raw IP). All 18 JSON-lines records (deduplicated by code and source) carry `iface`.
+  - **Ragnar adapter:** self-test 93/93, and **25/25 mutations caught**: the 17 from v1, plus filter always or never VLAN-aware, link-type map bypassed, every interface forced to Ethernet, unknown interface accepted, undecodable link type accepted, and the pcap-header link-type reader dead or big-endian only.
+  - **Unit** in a sealed network namespace with a veth and a tun in one instance (`linuxguard@lgtA\x2clgtun0`), **5/5**:
+    - runs as `ragnar`, `CapEff` = `cap_net_raw` only;
+    - shared and per-instance option files applied;
+    - Ethernet and raw-IP findings live with their `iface`;
+    - the veth kept capturing while the tun was deleted, and the tun was reopened when it came back;
+    - `systemd-analyze security` 1.2;
+    - torn down afterwards.
+  - **Live on this box:** `wlan0` (managed Wi-Fi, Ethernet framing) and `tailscale0` (raw IP) each captured cleanly, and Auto picked `wlan0`. v1 refused both, since this box has no wired carrier.
+  - **Suites:** Detector Self-Test 64 suites, all passing. pytest: 2199 passed, 3 failed, the same three as #1157 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Rendered** in Chromium at 1000 px and 390 px from the `tun0` lab result: no page overflow.
+- **Upstream gaps found, reported and not patched** (the engine stays byte-identical; reproducers kept with the drop):
+  - An interface that goes **down before it is removed** is never reopened. The kernel reports `ENETDOWN` once, at the down. If the module reads it while sysfs still shows the old ifindex, it logs `link down; still listening` and keeps the dead socket. That always happens after `ip link set <if> down`. On a plain removal it is a race: 1 of 6 delete cycles in the reproducer, 1 of 2 in the unit test, and 2 of 6 runs of the drop's own lab. The docs say to restart the instance when that is the interface's last journal line.
+  - The author's unit passes `%i`, so the README's own `systemctl enable --now linuxguard@eth1,usb0,wlan1` hands the module the escaped name and it retries a non-existent interface forever. Ragnar's unit uses `%I`.
+- **Not changed:** the CVE index (567 named / 460 detected / 75 KEV; Linux Guard 3 / 3 / 0), the visibility matrix, and the Ragnarmobile catalog. The app already offers every interface for capture tools, and the route is the same.
+- **Docs:** [nettools.md › Linux Guard](nettools.md#linux-guard), [Watchtower](watchtower.md), [CREDITS.md](CREDITS.md)
+
+#### feat(net): Linux Guard — passive guard for the Linux kernel's own network stack (3 CVEs); visibility matrix with Linux Guard
+*branch `feature/linux-guard`*
+
+- **Linux Guard** (new): a passive, detection-only guard for the **Linux kernel's own network stack** (IPv4 / IPv6 headers, fragment reassembly, TCP setup, tunnel error handling), so it covers every Linux host, appliance and container node on the segment. The module is vendored byte-identical as `python/linuxguard.py` v0.1.0-dev (stdlib only, never transmits) with its self-test tier `python/linuxguard_selftest.py`. Eleven codes across three remote-triggerable CVEs:
+  - **CVE-2026-98432**, the IPv4 TCP-options use-after-free: an options SYN (**LNX-101**), a fragmented SYN (**LNX-102**), a TCP header split across fragments or a fragment at offset 1 (**LNX-103**), a burst of options SYNs (**LNX-104**), and an options SYN plus a fragmented duplicate on one 4-tuple, the published trigger sequence (**LNX-110**, critical). A host whose SYN-ACK echoes the options is reachable (**LNX-001**); with MPTCP it is the exploit's setup (**LNX-002**).
+  - **CVE-2026-139281**, the IPv6 conntrack offset wrap: a first fragment whose last pre-Fragment extension header starts past byte 255 (**LNX-201**, critical).
+  - **CVE-2026-43037**, the `ip4ip6_err` stack overflow: an ICMPv6 Packet Too Big / Address Unreachable behind a Destination Options or Routing header quoting IPv4-in-IPv6 (**LNX-301**), critical when the options-echo copy passes 40 bytes (**LNX-302**); IPv4-in-IPv6 traffic marks the tunnel endpoints (**LNX-003**).
+  - The kernel version is not on the wire, so exposure findings say "verify this host's kernel" and every finding carries the fixed releases. None of the three is on CISA KEV.
+- **Ragnar:**
+  - **Linux Guard card** in Diagnostics › L7 after Liebert Guard (interface, seconds), `GET /api/net/linux-guard`, CLI `linux-guard` / `linux-guard-selftest`. One bounded `tcpdump` window replayed through the engine with the capture timestamps as its clock. The filter keeps IPv4 TCP with IP options or a fragment bit and IPv6 whose first header is an extension header or IPv4-in-IPv6, untagged / 802.1Q / QinQ. It reads fixed header bytes only, so libpcap's IPv6 extension-header blind spot cannot hide a chain.
+  - Findings go to Watchtower (`/var/log/ragnar/linux_guard.jsonl`), and the new `linux_guard` Detector Self-Test suite has 73 checks (the module's 60 plus 13 adapter scenarios).
+  - **Opt-in daemon** `scripts/linuxguard@.service`: the module on one interface, unfiltered, streaming to `/var/log/ragnar/linuxguard.jsonl`. It keeps the author's hardening and adds `IPAddressDeny=any`, the other guard units' Protect*/Restrict* set and memory and task caps. It runs as `ragnar` instead of a dedicated system user. Watchtower knows both sources.
+  - **Guard result tables:** CRITICAL and HIGH severity pills had no background on every guard card, because their classes were not in Ragnar's pruned Tailwind build. They now use shades that are in it.
+- **Module visibility matrix:** the new render adds Linux Guard to L7 (row 2, after Relay / Coercion Watch). Three stale things in it were fixed in place:
+  - the header said 451 CVEs · 71 KEV; it now says **460 · 75**;
+  - the HTTP Watch card said 66 CVEs / 33 KEV; it now says **71 / 37**, its lines taken from the previous master with 36 → 37 KEV;
+  - the Modbus & LoRaWAN Watch card had the pre-v4 text; the v4 lines were taken from the previous master.
+
+  The L7, L5 and L4 bands were re-cut (the render also moves the vertical "Passive capture" label up); L6 and L3–L1 are unchanged. The L7 button count goes 34 → 35; token `20261220-linux-guard-matrix`.
+- **CVE index:** 564 named / 457 detected → **567 / 460**. KEV catalog 2026.12.16 → **2026.12.18**, which adds the Drupal JSON:API bypass `CVE-2026-154269` (HTTP Watch v24), so KEV-detected goes 74 → **75** and HTTP Watch has 71 detected, **37** on KEV. Linux Guard has 3 named, 3 detected, none on KEV.
+- **Validation:**
+  - **Module tiers** on this Pi (all match the README):
+    - self-test 60/60;
+    - conformance 77/77;
+    - scapy cross-check 48,428/48,428 (seed 20261219; 299 scapy Timestamp-option mis-parses adjudicated by tshark, all on the module's side);
+    - fuzz 21/21;
+    - **bite 32/32 mutations caught**;
+    - README verifier 38/39 (the one miss is `systemd-analyze` printing a warning about an unrelated unit on this box; the module's unit itself verifies silently).
+  - **Sealed network-namespace lab** with a real kernel peer passed **6/6**. hping3 is not installed here, so scapy sent the three shapes the lab script sends with hping3: one Record-Route SYN, the same SYN in 16-byte fragments, and 20 Record-Route SYNs 20 ms apart. A real TCP listener's echoing SYN-ACK gave LNX-001, a real MPTCP listener's gave LNX-002, and benign TCP and fragmented ICMP stayed silent. Lab bite: **4/4** module mutations caught by the live lab.
+  - **Ragnar's own capture in the same lab:** the same eleven codes (13 findings, verdict attack), and every JSON-lines record normalizes in Watchtower.
+  - **Ragnar adapter:** self-test 73/73, and **17/17 mutations caught** (capture filter, mapping, link type, pcap clock, frame count, tables, module tier). The first run caught 13: three anchors weren't unique, and one was a real gap. No fixture had a fragmented SYN without IP options, so dropping the filter's MF bit went unnoticed. That fixture is in now.
+  - **Unit** on a sealed veth on this Pi 5:
+    - runs as `ragnar` with `CapEff` = `cap_net_raw` only;
+    - 27 test frames gave the 10 codes they carry, and env-file arguments split as expected;
+    - journal clean, `systemd-analyze verify` silent, `systemd-analyze security` 1.2;
+    - torn down afterwards.
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower self-test 40/40.
+  - **pytest:** 2199 passed, 3 failed. `test_env_manager` and `test_zap_target_resolve` are the known ones. `test_watchtower_forseti` fails the same way on `main` on this box, because it reads the box's real `/var/log/ragnar` logs.
+  - **Rendered** in Chromium at 1000 px and 390 px from the lab result: no page overflow.
+  - This box runs kernel 6.18.65, which is at or past all three fixes.
+- **HTTP Watch v24's bite** (owed from PR #1156) finished: **490/490 caught**, none escaped.
+- **Docs:** [nettools.md › Linux Guard](nettools.md#linux-guard), [Watchtower](watchtower.md), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [README (root)](../README.md)
+
 ### 2026-12-17
 
 #### feat(net): HTTP Watch v24 — Drupal JSON:API access bypass (SA-CORE-2026-020); matrix counts updated

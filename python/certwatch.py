@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import signal
+import hashlib
 import struct
 import sys
 import time
@@ -36,11 +37,14 @@ from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import rsa, dsa, ec
 from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import ExtensionOID, NameOID
+from cryptography.hazmat.primitives.serialization import Encoding as _ENC
 
 LOG = logging.getLogger("certwatch")
 
 # Suite identity. Every emitted record carries these so a downstream
 # aggregator (see ragnar_syslog.py) can tell modules apart.
+_DER = _ENC.DER
+
 MODULE = "certwatch"
 VERSION = "1.0"
 
@@ -117,6 +121,11 @@ FINDING_CODES = {
     "EC_INVALID_FIELD":   SEV_CRIT,
     "EC_EXPLICIT_PARAMS": SEV_WARN,
     "DSA_IN_CHAIN":       SEV_WARN,
+    "EC_KEY_RECOVERABLE": SEV_CRIT,
+    # P-256 CA distrust (Chrome 164 / Edge). Severity depends on where
+    # the server certificate sits relative to the cutoff.
+    "P256_CA_ISSUER":     (SEV_CRIT, SEV_WARN, SEV_INFO),
+    "P256_CA_UPPER":      (SEV_WARN, SEV_INFO),
     "KEY_UNPARSEABLE":    SEV_WARN,
 }
 
@@ -126,6 +135,515 @@ class Finding:
     code: str
     severity: str
     detail: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Chain analysis: P-256 CA distrust (Chrome 164 / Edge, March 15 2027)
+# ---------------------------------------------------------------------------
+# From 00:00 UTC on 2027-03-15, Chrome and Edge block a public site when ANY
+# CA certificate in its chain carries an ECDSA P-256 key. The server's own key
+# is not in scope -- a P-256 leaf under P-384 CAs is fine -- and chains that
+# do not reach a root in Chrome's own store are exempt, so private PKI must
+# stay silent. Both of those are easy to get wrong in the direction of
+# flagging every ordinary P-256 site, so both are asserted in the bite tests.
+#
+# Windows distrusts P-256 ROOTS three weeks earlier, on 2027-02-23.
+
+P256_CUTOFF_DEFAULT = "2027-03-15T00:00:00Z"
+WINDOWS_ROOT_CUTOFF = "2027-02-23"
+MAX_CHAIN_DEPTH = 12          # bounded: a presented chain is attacker-supplied
+
+# Where the bundled Chrome Root Store is looked for, in order.
+ROOT_STORE_NAMES = ("chrome_root_store.pem", "root_store.certs")
+ROOT_STORE_DIRS = (
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"),
+    os.path.dirname(os.path.abspath(__file__)),
+    "/opt/ragnar/data",
+    "/usr/share/ragnar",
+)
+
+
+def _spki_bytes(cert) -> bytes:
+    """SubjectPublicKeyInfo DER -- identity of a key independent of the cert."""
+    from cryptography.hazmat.primitives import serialization
+    return cert.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def curve_of(cert):
+    """Curve name for an EC certificate, else None."""
+    try:
+        pk = cert.public_key()
+    except Exception:
+        return None
+    return pk.curve.name if isinstance(pk, ec.EllipticCurvePublicKey) else None
+
+
+def is_p256(cert) -> bool:
+    return curve_of(cert) == "secp256r1"
+
+
+def verifies(child, issuer) -> bool:
+    """True if `issuer`'s key actually signed `child`.
+
+    Name chaining alone is forgeable -- anyone can mint a certificate claiming
+    any issuer name -- so a candidate is only accepted once its signature
+    checks out. The 'forged issuer name, bad signature' case in the test
+    matrix exists to hold this honest.
+    """
+    from cryptography.hazmat.primitives.asymmetric import padding, ed25519, ed448
+    try:
+        pub = issuer.public_key()
+        sig = child.signature
+        tbs = child.tbs_certificate_bytes
+        if isinstance(pub, rsa.RSAPublicKey):
+            pub.verify(sig, tbs, padding.PKCS1v15(),
+                       child.signature_hash_algorithm)
+        elif isinstance(pub, ec.EllipticCurvePublicKey):
+            pub.verify(sig, tbs, ec.ECDSA(child.signature_hash_algorithm))
+        elif isinstance(pub, dsa.DSAPublicKey):
+            pub.verify(sig, tbs, child.signature_hash_algorithm)
+        elif isinstance(pub, (ed25519.Ed25519PublicKey, ed448.Ed448PublicKey)):
+            pub.verify(sig, tbs)
+        else:
+            return False
+        return True
+    except Exception:
+        return False
+
+
+class RootStore:
+    """Bundled copy of the Chrome Root Store.
+
+    Indexed by subject so a root the server did NOT send can still be found:
+    the last certificate in a presented chain names its issuer and carries
+    that issuer's signature, which is enough to identify and verify the root.
+    Without this, every chain that omits its root would read as private and
+    the detector would stay silent on most of the internet.
+    """
+
+    def __init__(self):
+        self.by_subject = {}      # subject DER -> [cert]
+        self.fingerprints = set()  # sha256 of root DER
+        self.version = None
+        self.path = None
+        self.count = 0
+        self.retrieved = None        # ISO date the copy was taken
+        self.age_days = None         # how stale it is, in days
+        self.sha256 = None
+        self.integrity = None        # "ok" | "mismatch" | None (no manifest)
+
+    @classmethod
+    def load(cls, path: Optional[str] = None) -> "RootStore":
+        st = cls()
+        cand = [path] if path else [
+            os.path.join(d, n) for d in ROOT_STORE_DIRS
+            for n in ROOT_STORE_NAMES]
+        for p in cand:
+            if p and os.path.exists(p):
+                st.path = p
+                break
+        if not st.path:
+            return st
+        try:
+            blob = open(st.path, "rb").read()
+        except OSError as e:
+            LOG.warning("root store unreadable (%s): %s", st.path, e)
+            return st
+        # Parsed one at a time on purpose: the store has shipped a root with a
+        # non-positive serial, which newer cryptography releases reject. One
+        # bad certificate must cost that root, not the whole store.
+        import re as _re
+        blocks = _re.findall(
+            rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+            blob, _re.S)
+        import warnings as _warnings
+        for b in blocks:
+            try:
+                with _warnings.catch_warnings():
+                    # the store has shipped a root with a non-positive serial;
+                    # the warning is noise in a daemon's journal, and the
+                    # per-certificate try/except already handles the day the
+                    # library turns it into an error.
+                    _warnings.simplefilter("ignore")
+                    c = x509.load_pem_x509_certificate(b)
+            except Exception:
+                st.count_bad = getattr(st, "count_bad", 0) + 1
+                continue
+            st.by_subject.setdefault(c.subject.public_bytes(), []).append(c)
+            st.fingerprints.add(hashlib.sha256(
+                c.public_bytes(_DER)).hexdigest())
+        st.count = len(st.fingerprints)
+        # Dated sidecar manifest: version, date taken, and a digest so a
+        # truncated or swapped file is caught rather than silently trusted.
+        man = os.path.join(os.path.dirname(st.path), "root_store.json")
+        if os.path.exists(man):
+            try:
+                meta = json.load(open(man, encoding="utf-8"))
+                st.version = meta.get("version", st.version)
+                st.retrieved = meta.get("retrieved")
+                st.sha256 = meta.get("sha256")
+                if st.sha256:
+                    st.integrity = ("ok" if hashlib.sha256(blob).hexdigest()
+                                    == st.sha256 else "mismatch")
+                if st.retrieved:
+                    try:
+                        taken = dt.datetime.strptime(
+                            st.retrieved, "%Y-%m-%d").replace(
+                                tzinfo=dt.timezone.utc)
+                        st.age_days = (_now() - taken).days
+                    except ValueError:
+                        pass
+            except (OSError, ValueError) as e:
+                LOG.warning("root store manifest unreadable (%s): %s", man, e)
+        m = _re.search(rb"^Version:\s*(\d+)", blob, _re.M)
+        if m and st.version is None:
+            st.version = int(m.group(1))
+        elif st.version is None:
+            side = os.path.join(os.path.dirname(st.path), "root_store.md")
+            if os.path.exists(side):
+                try:
+                    m = _re.search(rb"^Version:\s*(\d+)",
+                                   open(side, "rb").read(), _re.M)
+                    if m:
+                        st.version = int(m.group(1))
+                except OSError:
+                    pass
+        return st
+
+    def __bool__(self):
+        return self.count > 0
+
+    def contains(self, cert) -> bool:
+        return hashlib.sha256(
+            cert.public_bytes(_DER)).hexdigest() in self.fingerprints
+
+    def issuers_of(self, cert):
+        return self.by_subject.get(cert.issuer.public_bytes(), [])
+
+
+def _cert_cn(cert) -> str:
+    try:
+        for a in cert.subject:
+            if a.oid == NameOID.COMMON_NAME:
+                return str(a.value)
+        for a in cert.subject:
+            if a.oid == NameOID.ORGANIZATION_NAME:
+                return str(a.value)
+    except Exception:
+        pass
+    try:
+        return cert.subject.rfc4514_string()
+    except Exception:
+        return "<unparseable>"
+
+
+def build_chain(ders, store: "RootStore"):
+    """Rebuild the certificate path from the certificates the server sent.
+
+    Wire order is ignored -- servers send chains out of order often enough
+    that trusting the order would miss real findings. Each hop is the
+    certificate whose subject matches the current issuer AND whose key
+    verifies the current signature.
+
+    The search BACKTRACKS. Preferring a presented certificate at each hop and
+    committing to it is wrong: a presented cross-certificate can lead to a
+    dead end while a root sitting in the bundled store would have anchored
+    the same chain, and a chain that fails to anchor reports as private, so
+    the detector goes quiet. Measured against CCADB's real intermediate list,
+    the greedy walk anchored 36 of 408 P-256 intermediates where 349 have a
+    verifying issuer in the store. Depth and visited set keep an
+    attacker-supplied chain bounded.
+
+    Returns (path, anchor, complete):
+      path     certificates leaf-first; path[0] is the server's own
+      anchor   the Chrome root reached, or None
+      complete True if a Chrome root was reached
+    """
+    certs = []
+    for d in ders:
+        try:
+            certs.append(x509.load_der_x509_certificate(d))
+        except Exception:
+            continue
+    if not certs:
+        return [], None, False
+
+    pool = {}
+    for c in certs[1:]:
+        pool.setdefault(c.subject.public_bytes(), []).append(c)
+
+    def fp(c):
+        return hashlib.sha256(c.public_bytes(_DER)).hexdigest()
+
+    best = [[certs[0]]]          # longest path seen, for the unanchored case
+
+    def walk(cur, path, seen):
+        if len(path) > len(best[0]):
+            best[0] = list(path)
+        if store and store.contains(cur):
+            return list(path), cur
+        if len(path) >= MAX_CHAIN_DEPTH:
+            return None, None
+        if cur.issuer == cur.subject:
+            return None, None            # self-signed and not a Chrome root
+        cands = list(pool.get(cur.issuer.public_bytes(), []))
+        if store:
+            cands += store.issuers_of(cur)
+        for cand in cands:
+            f = fp(cand)
+            if f in seen or not verifies(cur, cand):
+                continue
+            got, anchor = walk(cand, path + [cand], seen | {f})
+            if got is not None:
+                return got, anchor
+        return None, None
+
+    path, anchor = walk(certs[0], [certs[0]], {fp(certs[0])})
+    if path is not None:
+        return path, anchor, True
+    return best[0], None, False
+
+
+def _parse_cutoff(s: str) -> dt.datetime:
+    t = (s or P256_CUTOFF_DEFAULT).strip().replace("Z", "+00:00")
+    d = dt.datetime.fromisoformat(t)
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Recoverable EC private keys (CVE-2026-111943 / -111944, eMudhra, Oct 2026)
+# ---------------------------------------------------------------------------
+# Eight eMudhra intermediate CAs were issued with ECDSA P-384 keys whose
+# private scalar was a tiny integer -- all below 256, one of them the number 4
+# -- so the private key could be recovered from the public certificate in
+# under a second. The keys were never stolen; a key-generation ceremony in
+# April 2025 produced a weak set alongside the intended one and published the
+# weak set.
+#
+# Detected generically rather than by fingerprint blocklist: the public point
+# of such a key is k*G for a small k, so comparing against a precomputed table
+# of small multiples of the generator finds ANY certificate with this defect,
+# including the next ceremony that repeats it. A blocklist of the eight known
+# certificates would go stale and would have caught nothing before 17 Oct 2026.
+#
+# Not gated on reaching a Chrome root: a private CA with a recoverable key is
+# just as compromised for the PKI that trusts it.
+
+EC_SCALAR_BOUND_DEFAULT = 1024      # 4x the largest scalar seen in the incident
+_EC_TABLES = {}                     # curve name -> {(x, y): k}
+
+
+def _ec_small_scalar_table(curve, bound: int):
+    """Small multiples of the curve generator, built once per curve.
+
+    Lazy on purpose: a Pi Zero 2W should not spend startup time on a table for
+    a curve it never sees. Measured here at ~240 us per point, so 1024 points
+    is about a quarter of a second, once, on first sight of that curve.
+    """
+    key = (curve.name, bound)
+    tbl = _EC_TABLES.get(key)
+    if tbl is not None:
+        return tbl
+    tbl = {}
+    try:
+        for k in range(1, bound + 1):
+            pn = ec.derive_private_key(k, curve).public_key().public_numbers()
+            tbl[(pn.x, pn.y)] = k
+    except Exception as e:                 # unsupported curve: no table
+        LOG.debug("no small-scalar table for %s: %s", curve.name, e)
+        tbl = {}
+    _EC_TABLES[key] = tbl
+    return tbl
+
+
+def recoverable_ec_scalar(cert, bound: int = EC_SCALAR_BOUND_DEFAULT):
+    """The private scalar, if this EC key's private value is a small integer.
+
+    Returns None for RSA/DSA keys, for genuine EC keys, and when bound <= 0.
+    """
+    if bound <= 0:
+        return None
+    try:
+        pk = cert.public_key()
+    except Exception:
+        return None
+    if not isinstance(pk, ec.EllipticCurvePublicKey):
+        return None
+    try:
+        pn = pk.public_numbers()
+        return _ec_small_scalar_table(pk.curve, bound).get((pn.x, pn.y))
+    except Exception:
+        return None
+
+
+def ec_recoverable_findings(ders, bound: int = EC_SCALAR_BOUND_DEFAULT) -> list:
+    """Scan every presented certificate for a recoverable EC private key."""
+    spots = []
+    for pos, d in enumerate(ders):
+        try:
+            c = x509.load_der_x509_certificate(d)
+        except Exception:
+            continue
+        k = recoverable_ec_scalar(c, bound)
+        if k is not None:
+            spots.append((pos, _cert_cn(c), curve_of(c), k))
+    if not spots:
+        return []
+    where = "; ".join(
+        f"position {p} ({'server certificate' if p == 0 else 'chain'}) "
+        f"'{n}' {cv}: private scalar = {k}"
+        for p, n, cv, k in spots)
+    return [Finding(
+        "EC_KEY_RECOVERABLE", SEV_CRIT,
+        f"EC private key is recoverable from the public certificate -- the "
+        f"private scalar is a small integer, so anyone can compute it and "
+        f"forge certificates (CVE-2026-111943 class, as in the eMudhra "
+        f"intermediate CAs of Oct 2026) -- {where}")]
+
+
+def dsa_chain_findings(ders) -> list:
+    """CVE-2025-58188 across every certificate the server presented.
+
+    The old check looked only at the server's certificate, so a DSA key on
+    an intermediate was missed. The trigger is narrower than the previous
+    wording claimed: in Go 1.25.1's verify.go the unsafe cast in
+    alreadyInChain() is reached only when a DSA issuer candidate shares a
+    subject with a certificate already in the chain. Read from source, not
+    reproduced against an affected Go release.
+    """
+    spots = []
+    for pos, d in enumerate(ders):
+        try:
+            c = x509.load_der_x509_certificate(d)
+            if isinstance(c.public_key(), dsa.DSAPublicKey):
+                spots.append((pos, _cert_cn(c)))
+        except Exception:
+            continue
+    if not spots:
+        return []
+    where = ", ".join(
+        f"position {p} ({'server certificate' if p == 0 else 'chain'}): {n}"
+        for p, n in spots)
+    return [Finding(
+        "DSA_IN_CHAIN", SEV_WARN,
+        f"DSA key in the presented chain; can panic Go programs that "
+        f"validate it (CVE-2025-58188, Go before 1.24.8 and "
+        f"1.25.0-1.25.1) -- {where}")]
+
+
+class ChainAnalyzer:
+    """Classifies a presented chain against the P-256 CA distrust rule."""
+
+    def __init__(self, store: Optional[RootStore] = None,
+                 cutoff: str = P256_CUTOFF_DEFAULT,
+                 ec_scalar_bound: int = EC_SCALAR_BOUND_DEFAULT):
+        self.store = store if store is not None else RootStore.load()
+        self.cutoff = _parse_cutoff(cutoff)
+        self.ec_scalar_bound = ec_scalar_bound
+
+    def analyze(self, ders, now=None) -> dict:
+        """Returns record fields plus findings for one presented chain."""
+        now = now or _now()
+        out = {"chain_anchor": None, "chain_complete": False,
+               "p256_ca": None, "findings": []}
+        if not ders:
+            return out
+        path, anchor, complete = build_chain(ders, self.store)
+        if not path:
+            return out
+        out["chain_complete"] = complete
+        out["chain_anchor"] = _cert_cn(anchor) if anchor is not None else None
+        if self.store.version is not None:
+            out["root_store_version"] = self.store.version
+        if self.store.retrieved:
+            out["root_store_date"] = self.store.retrieved
+        if self.store.age_days is not None:
+            # A SIEM can alert on this directly. Staleness is asymmetric: a
+            # root missing from the copy only costs a miss, but a root Chrome
+            # has REMOVED and the copy still holds produces a false alarm, so
+            # the age belongs on every record rather than in a log line.
+            out["root_store_age_days"] = self.store.age_days
+        if self.store.integrity:
+            out["root_store_integrity"] = self.store.integrity
+
+        # DSA anywhere in the PRESENTED chain (CVE-2025-58188). Not gated on
+        # reaching a Chrome root: the affected software is Go, not a browser,
+        # so private and incomplete chains count too.
+        out["findings"].extend(self._dsa_findings(ders))
+
+        # Recoverable EC private keys. Like DSA, this needs no root store and
+        # is never gated on anchoring: the key is public either way.
+        out["findings"].extend(
+            ec_recoverable_findings(ders, self.ec_scalar_bound))
+
+        # P-256 CA rule applies only to chains anchored in Chrome's store.
+        if not complete:
+            return out
+
+        hits = []
+        for pos, cert in enumerate(path):
+            if pos == 0:
+                continue                      # the server's own key never counts
+            if is_p256(cert):
+                hits.append((pos, cert))
+        if not hits:
+            return out
+
+        is_root = {id(anchor)} if anchor is not None else set()
+        first_pos, first_cert = hits[0]
+        names = [{"subject": _cert_cn(c),
+                  "position": ("issuer" if p == 1 else
+                               "root" if id(c) in is_root else "intermediate"),
+                  "depth": p} for p, c in hits]
+        out["p256_ca"] = names
+
+        windows = any(n["position"] == "root" for n in names)
+        win_note = (f"; Windows distrusts P-256 roots from "
+                    f"{WINDOWS_ROOT_CUTOFF}" if windows else "")
+        anchor_txt = out["chain_anchor"] or "unknown root"
+
+        if first_pos == 1:
+            sev = self._severity(ders, now, upper=False)
+            out["findings"].append(Finding(
+                "P256_CA_ISSUER", sev,
+                f"issuing CA '{_cert_cn(first_cert)}' has an ECDSA P-256 key; "
+                f"chain anchors at '{anchor_txt}'. Blocked by Chrome 164 and "
+                f"Edge from {self.cutoff.date()}{win_note}"))
+            upper = [n for n in names if n["depth"] > 1]
+        else:
+            upper = names
+        if upper:
+            sev = self._severity(ders, now, upper=True)
+            where = ", ".join(f"{n['subject']} ({n['position']})"
+                              for n in upper)
+            out["findings"].append(Finding(
+                "P256_CA_UPPER", sev,
+                f"P-256 CA key above the issuing CA: {where}; chain anchors "
+                f"at '{anchor_txt}'. A browser may find another path that "
+                f"avoids it{win_note}"))
+        return out
+
+    def _severity(self, ders, now, upper: bool) -> str:
+        """Severity depends on where the server certificate sits vs the cutoff.
+
+        Over 99% of affected certificates expire before the cutoff and only
+        need a note at renewal, so those are INFO -- this is what keeps the
+        check from becoming noise on a busy tap.
+        """
+        if now >= self.cutoff:
+            return SEV_WARN if upper else SEV_CRIT
+        try:
+            leaf = x509.load_der_x509_certificate(ders[0])
+            if leaf.not_valid_after_utc < self.cutoff:
+                return SEV_INFO               # gone before the rule bites
+        except Exception:
+            pass
+        return SEV_WARN
+
+    def _dsa_findings(self, ders) -> list:
+        return dsa_chain_findings(ders)
 
 
 # ---------------------------------------------------------------------------
@@ -337,10 +855,18 @@ def _is_probable_prime(n: int, rounds: int = 24) -> bool:
 class CertTriage:
     """Pure function object: DER bytes in, findings out. No I/O, no network."""
 
-    def __init__(self, warn_days: int = WARN_DAYS_DEFAULT):
+    def __init__(self, warn_days: int = WARN_DAYS_DEFAULT,
+                 chain: Optional["ChainAnalyzer"] = None):
         self.warn_days = warn_days
+        # None means chain analysis is off; the leaf-only checks are unchanged.
+        self.chain = chain
 
-    def triage(self, der: bytes, server_name: Optional[str] = None) -> dict:
+    def triage(self, der: bytes, server_name: Optional[str] = None,
+               chain: Optional[list] = None) -> dict:
+        """Triage one certificate. `chain` is every certificate the server
+        presented, leaf first -- needed for the CA-key checks, which are about
+        certificates above the leaf. Omitted, the chain is just the leaf and
+        the leaf-only findings behave exactly as before."""
         cert = x509.load_der_x509_certificate(der)
         findings: list[Finding] = []
         now = _now()
@@ -439,12 +965,32 @@ class CertTriage:
                     "NAME_MISMATCH", SEV_CRIT,
                     f"SNI '{server_name}' not in cert names"))
 
+        # --- chain analysis (P-256 CA distrust, DSA anywhere in the chain) ---
+        chain_fields = {}
+        presented = chain if chain else [der]
+        if self.chain is not None:
+            try:
+                ca = self.chain.analyze(presented, now=now)
+                findings.extend(ca.pop("findings", []))
+                chain_fields = ca
+            except Exception as e:
+                LOG.debug("chain analysis failed: %s", e)
+        else:
+            # CVE-2025-58188 needs no root store and must not disappear when
+            # chain analysis is switched off: --no-chain turns off the P-256
+            # CA posture check, not a CVE detector.
+            try:
+                findings.extend(dsa_chain_findings(presented))
+                findings.extend(ec_recoverable_findings(presented))
+            except Exception as e:
+                LOG.debug("chain-independent CVE scan failed: %s", e)
+
         severity = SEV_OK
         for f in findings:
             if _SEV_RANK[f.severity] > _SEV_RANK[severity]:
                 severity = f.severity
 
-        return {
+        out_rec = {
             "subject": self._name_str(cert.subject),
             "issuer": self._name_str(cert.issuer),
             "serial": format(cert.serial_number, "x"),
@@ -467,6 +1013,8 @@ class CertTriage:
             "status": severity,
             "findings": [f.__dict__ for f in findings],
         }
+        out_rec.update(chain_fields)
+        return out_rec
 
     # -- helpers --
     def _cve_findings(self, der: bytes, pk) -> list:
@@ -495,15 +1043,9 @@ class CertTriage:
         except Exception:
             pass
 
-        # CVE-2025-58188 -- a DSA key in the chain panics Go's x509 verifier.
-        try:
-            if pk is not None and isinstance(pk, dsa.DSAPublicKey):
-                out.append(Finding(
-                    "DSA_IN_CHAIN", SEV_WARN,
-                    "DSA public key: panics Go crypto/x509 chain validation "
-                    "(CVE-2025-58188, Go <1.24.8 / 1.25.0-1.25.2)"))
-        except Exception:
-            pass
+        # CVE-2025-58188 (DSA) is handled by ChainAnalyzer._dsa_findings, which
+        # sees every certificate the server presented rather than only the
+        # leaf. Leaving a leaf-only copy here would double-report.
 
         # CVE-2020-0601 CurveBall / CVE-2022-0778 -- explicit EC parameters.
         try:
@@ -833,7 +1375,9 @@ class FlowTracker:
         # server = the endpoint that sent the Certificate
         server, sport_ = src, sport
         try:
-            res = self.triage.triage(ders[0], server_name=conn.sni)
+            # the full chain goes to triage: the CA-key checks are about the
+            # certificates above the leaf, which used to be dropped here
+            res = self.triage.triage(ders[0], server_name=conn.sni, chain=ders)
         except Exception as e:
             LOG.debug("triage failed: %s", e)
             self.stats["triage_error"] += 1
@@ -1254,6 +1798,26 @@ def parse_args(argv):
                         "headers (libpcap cannot walk the chain).")
     p.add_argument("--ports", default=None,
                    help="comma list of TCP ports, or 'any' (default: common TLS)")
+    p.add_argument("--p256-cutoff", default=P256_CUTOFF_DEFAULT,
+                   metavar="ISO8601",
+                   help="when Chrome/Edge start blocking P-256 CA keys "
+                        f"(default {P256_CUTOFF_DEFAULT}). Google may bring "
+                        "this forward on short notice.")
+    p.add_argument("--ec-scalar-bound", type=int,
+                   default=EC_SCALAR_BOUND_DEFAULT, metavar="N",
+                   help="detect EC keys whose private scalar is <= N "
+                        f"(default {EC_SCALAR_BOUND_DEFAULT}; 0 disables). "
+                        "Built once per curve on first sight.")
+    p.add_argument("--max-store-age", type=int, default=90, metavar="DAYS",
+                   help="warn when the bundled root store is older than this "
+                        "(default 90). A stale store can produce a FALSE "
+                        "ALARM for a root Chrome has since removed.")
+    p.add_argument("--root-store", metavar="PEM", default=None,
+                   help="bundled Chrome Root Store PEM (default: look in "
+                        "./data, alongside the script, /opt/ragnar/data)")
+    p.add_argument("--no-chain", action="store_true",
+                   help="disable chain analysis; only the server certificate "
+                        "is examined (the pre-2026-12 behaviour)")
     p.add_argument("--warn-days", type=int, default=WARN_DAYS_DEFAULT,
                    help=f"expiring-soon horizon (default {WARN_DAYS_DEFAULT})")
     p.add_argument("--min-status", choices=[SEV_OK, SEV_INFO, SEV_WARN,
@@ -1285,7 +1849,39 @@ def main(argv=None):
     else:
         ports = tuple(int(x) for x in args.ports.split(","))
 
-    triage = CertTriage(warn_days=args.warn_days)
+    chain = None
+    if not args.no_chain:
+        store = RootStore.load(args.root_store)
+        if not store:
+            # A missing store means no chain can anchor, so every P-256 CA
+            # finding would be suppressed. Saying nothing here would read as
+            # "clean"; it is not clean, it is unchecked.
+            LOG.warning("no Chrome Root Store found%s: P-256 CA checks are "
+                        "INACTIVE (chains cannot be anchored). Pass "
+                        "--root-store, or --no-chain to silence this.",
+                        f" at {args.root_store}" if args.root_store else "")
+        else:
+            LOG.info("Chrome Root Store v%s: %d roots, taken %s (%s)",
+                     store.version, store.count,
+                     store.retrieved or "date unknown", store.path)
+            if store.integrity == "mismatch":
+                LOG.warning("root store DIGEST MISMATCH against its manifest: "
+                            "the file has been modified or truncated. "
+                            "Findings from it cannot be trusted; refresh with "
+                            "ragnar_rootstore_update.py.")
+            if store.age_days is not None and store.age_days > args.max_store_age:
+                LOG.warning("root store is %d days old (limit %d). A root "
+                            "Chrome has since REMOVED would still read as "
+                            "public here, which is a false alarm; a root "
+                            "Chrome has ADDED only costs a miss. Refresh with "
+                            "ragnar_rootstore_update.py.",
+                            store.age_days, args.max_store_age)
+            elif store.retrieved is None:
+                LOG.warning("root store has no manifest (root_store.json), so "
+                            "its age is unknown and cannot be bounded.")
+        chain = ChainAnalyzer(store=store, cutoff=args.p256_cutoff,
+                              ec_scalar_bound=args.ec_scalar_bound)
+    triage = CertTriage(warn_days=args.warn_days, chain=chain)
     emit = make_emitter(args.json, args.min_status)
 
     # ---- batch: a directory of captures ----

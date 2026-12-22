@@ -11672,8 +11672,19 @@ _TLS_WEAK_CIPHER_RE = re.compile(r'RC4|RC2|(?<![A-Z0-9])DES|3DES|NULL|EXPORT|MD5
                                  r'ANON|_anon', re.IGNORECASE)
 # Severity order used for the per-target verdict and the overall roll-up.
 _TLS_PRIORITY = ['cert-cve', 'expired', 'not-yet-valid', 'self-signed', 'untrusted',
-                 'hostname-mismatch', 'weak-crypto', 'deprecated-tls', 'expiring',
+                 'hostname-mismatch', 'ca-distrust', 'weak-crypto', 'deprecated-tls', 'expiring',
                  'valid']
+
+
+def _tls_hostport(host, port):
+    """Render host:port unambiguously (RFC 3986).
+
+    A bare IPv6 address joined to a port by a colon cannot be split back
+    apart: "2001:db8::1:443" is itself a valid IPv6 address. Mirrors
+    certwatch.hostport(); the on-demand test asserts the two agree so they
+    cannot drift.
+    """
+    return f'[{host}]:{port}' if ':' in str(host) else f'{host}:{port}'
 
 
 def _tls_is_ip(s):
@@ -11695,10 +11706,16 @@ def _tls_parse_targets(text):
         tok = re.sub(r'^[a-zA-Z]+://', '', tok)   # drop scheme
         tok = tok.split('/')[0]                    # drop path
         host, port = tok, 443
-        # [v6]:port or host:port (but not bare IPv6 with colons)
+        # [v6]:port, [v6], or host:port (but not bare IPv6 with colons)
         m = re.match(r'^\[(.+)\]:(\d+)$', tok)
         if m:
             host, port = m.group(1), int(m.group(2))
+        elif re.match(r'^\[(.+)\]$', tok):
+            # Bracketed IPv6 with no port -- the form you get by pasting from a
+            # browser's address bar. Left bracketed, it is not recognised as an
+            # IP literal, so it would be sent as SNI (never valid for an IP)
+            # and would not resolve.
+            host = tok[1:-1]
         elif tok.count(':') == 1:
             h, p = tok.rsplit(':', 1)
             if p.isdigit():
@@ -11762,7 +11779,7 @@ def _tls_get_san(cert):
     """Return (dns_names, ip_strings) from the SubjectAltName extension."""
     try:
         from cryptography import x509
-        ext = cert.extensions.get_extension_for_class(x509.SubjectAltName).value
+        ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         dns = ext.get_values_for_type(x509.DNSName)
         ips = [str(ip) for ip in ext.get_values_for_type(x509.IPAddress)]
         return dns, ips
@@ -11819,6 +11836,107 @@ def _tls_key_desc(cert):
         return '?', False
 
 
+def _tls_chain_cve_findings(chain):
+    """Recoverable EC private keys (CVE-2026-111943 / CVE-2026-111944) and DSA keys
+    (CVE-2025-58188) on the CA certificates of the presented chain. The leaf is
+    graded by _tls_cve_findings, which runs without a chain too; this covers
+    the intermediates, which is where the eMudhra keys of October 2026 were.
+    Uses certwatch's own recoverable_ec_scalar, so there is one implementation."""
+    out = []
+    if not chain or len(chain) < 2:
+        return out
+    try:
+        if _SNMP_PY_DIR not in sys.path:
+            sys.path.insert(0, _SNMP_PY_DIR)
+        from certwatch import recoverable_ec_scalar
+        from cryptography import x509 as _x509
+        from cryptography.hazmat.primitives.asymmetric import dsa as _dsa
+    except Exception:
+        return out
+    for pos, d in enumerate(chain[1:], start=1):
+        try:
+            c = _x509.load_der_x509_certificate(d)
+        except Exception:
+            continue
+        try:
+            cn = c.subject.rfc4514_string()
+        except Exception:
+            cn = '?'
+        try:
+            k = recoverable_ec_scalar(c)
+        except Exception:
+            k = None
+        if k is not None:
+            out.append(('cert-cve', f"chain certificate {pos} ({cn}): EC private key "
+                        f"is recoverable from the public certificate (private scalar = "
+                        f"{k}) — anyone can forge certificates under this CA "
+                        f"(CVE-2026-111943 / CVE-2026-111944, as in the eMudhra CAs "
+                        f"of Oct 2026)"))
+        try:
+            if isinstance(c.public_key(), _dsa.DSAPublicKey):
+                out.append(('weak-crypto', f"chain certificate {pos} ({cn}): DSA key; "
+                            f"can panic Go programs that validate the chain "
+                            f"(CVE-2025-58188, Go before 1.24.8 and 1.25.0-1.25.1)"))
+        except Exception:
+            pass
+    return out
+
+
+def _tls_ca_distrust_findings(chain, der):
+    """P-256 CA distrust (Chrome 164 / Edge, 2027-03-15) on the presented chain.
+
+    One classifier: certwatch.ChainAnalyzer is imported rather than copied, so
+    the passive daemon and this tool cannot drift apart. Because this tool
+    fetches the chain itself, it covers TLS 1.3 sites that the passive module
+    cannot see.
+
+    Returns ([(verdict_key, reason), ...], note). WARN and CRITICAL become the
+    'ca-distrust' verdict; INFO (the certificate expires before the cutoff)
+    stays a renewal NOTE and must not change the verdict -- over 99% of
+    affected certificates are in that group.
+    """
+    if not chain:
+        # Chain unavailable (Python < 3.13, or the peer sent nothing extra).
+        # Never report this as clean: it is unchecked, not clean.
+        return [], 'CA chain not checked (needs Python 3.13+ for the chain)'
+    # One analyzer per process, kept on this function so it stays self-contained
+    # (the drop's on-demand tier loads it on its own): the bundled Chrome Root
+    # Store (python/data/root_store.certs, refreshed with Ragnar updates) loads
+    # once, not per target.
+    analyzer = getattr(_tls_ca_distrust_findings, 'analyzer', None)
+    if analyzer is None:
+        try:
+            if _SNMP_PY_DIR not in sys.path:
+                sys.path.insert(0, _SNMP_PY_DIR)
+            from certwatch import ChainAnalyzer
+            analyzer = ChainAnalyzer()
+        except Exception:
+            return [], 'CA chain not checked (certwatch classifier unavailable)'
+        _tls_ca_distrust_findings.analyzer = analyzer
+    if not analyzer.store:
+        # Without the bundled store every chain would read as private PKI.
+        return [], 'CA chain not checked (no Chrome Root Store found)'
+    try:
+        res = analyzer.analyze(list(chain))
+    except Exception:
+        return [], 'CA chain not checked (classifier error)'
+    out, note = [], None
+    for f in res.get('findings', []):
+        code = getattr(f, 'code', None) or f.get('code')
+        sev = getattr(f, 'severity', None) or f.get('severity')
+        detail = getattr(f, 'detail', None) or f.get('detail', '')
+        if code not in ('P256_CA_ISSUER', 'P256_CA_UPPER'):
+            continue
+        if sev == 'INFO':
+            note = f'renewal note: {detail}'
+        else:
+            out.append(('ca-distrust', detail))
+    if not res.get('chain_complete') and not out:
+        note = note or ('CA chain does not reach a Chrome root '
+                        '(private PKI or incomplete) — P-256 rule not applied')
+    return out, note
+
+
 def _tls_cve_findings(der, cert):
     """Cert-CONTENT CVE detectors, run on the presented leaf (the active Cert Watch
     half of the passive certwatch daemon's four cert-bytes CVEs). Reuses certwatch's
@@ -11855,11 +11973,30 @@ def _tls_cve_findings(der, cert):
                             f"published factorable range"))
     except Exception:
         pass
-    # CVE-2025-58188 — a DSA key in the chain panics Go crypto/x509 chain validation.
+    # CVE-2026-111943 class — an EC private key recoverable from the public
+    # certificate (the eMudhra intermediates of Oct 2026 had P-384 scalars
+    # under 256, one of them 4). Imported from certwatch so there is one
+    # implementation, and mapped to 'cert-cve': the private key is public.
+    try:
+        from certwatch import recoverable_ec_scalar
+        _k = recoverable_ec_scalar(cert)
+        if _k is not None:
+            out.append(('cert-cve', f"EC private key is recoverable from the "
+                        f"public certificate (private scalar = {_k}) — anyone "
+                        f"can forge certificates with it (CVE-2026-111943 "
+                        f"class, as in the eMudhra CAs of Oct 2026)"))
+    except Exception:
+        pass
+
+    # CVE-2025-58188 — a DSA key in the presented chain can panic Go programs
+    # that validate it (narrower than 'panics chain validation': the unsafe
+    # cast in alreadyInChain() needs a DSA issuer candidate sharing a subject
+    # with a certificate already in the chain).
     try:
         if isinstance(pk, dsa.DSAPublicKey):
-            out.append(('weak-crypto', "DSA public key — panics Go crypto/x509 chain "
-                        "validation (CVE-2025-58188, Go <1.24.8 / 1.25.0-1.25.2)"))
+            out.append(('weak-crypto', "DSA key in the presented chain; can panic "
+                        "Go programs that validate it (CVE-2025-58188, Go before "
+                        "1.24.8 and 1.25.0-1.25.1)"))
     except Exception:
         pass
     # CVE-2020-0601 CurveBall / CVE-2022-0778 — explicit EC parameters, read from the
@@ -11890,7 +12027,7 @@ def _tls_cve_findings(der, cert):
     return out
 
 
-def _tls_classify(der, check_name, trusted, verify_reason, proto, cipher, now):
+def _tls_classify(der, check_name, trusted, verify_reason, proto, cipher, now, chain=None):
     """Pure classifier over one presented certificate + connection facts. Returns a
     per-target result dict. Separated from the network I/O so the self-test can drive
     it with synthetic certs. `check_name` is the host/SNI we connected to."""
@@ -11956,12 +12093,22 @@ def _tls_classify(der, check_name, trusted, verify_reason, proto, cipher, now):
     # ROCA / DSA-in-chain) — the active half of the passive certwatch detectors.
     findings += _tls_cve_findings(der, cert)
 
+    # P-256 CA distrust across the whole presented chain. INFO comes back as a
+    # note, not a finding, so a certificate that expires before the cutoff keeps
+    # its 'valid' verdict with a renewal note attached.
+    ca_findings, ca_note = _tls_ca_distrust_findings(chain, der)
+    findings += ca_findings
+    # Recoverable EC keys and DSA keys on the CA certificates of the chain.
+    findings += _tls_chain_cve_findings(chain)
+
     if findings:
         verdict = min((k for k, _ in findings), key=_TLS_PRIORITY.index)
         reasons = [r for _, r in findings]
     else:
         verdict = 'valid'
         reasons = [f"valid — trusted chain, hostname matches, {days_left} days left"]
+    if ca_note:
+        reasons.append(ca_note)
 
     return {
         'verdict': verdict, 'reasons': reasons,
@@ -11974,12 +12121,48 @@ def _tls_classify(der, check_name, trusted, verify_reason, proto, cipher, now):
     }
 
 
+def _tls_unverified_chain(ss):
+    """Every certificate the peer presented, leaf first, as DER.
+
+    get_unverified_chain() is public from Python 3.13 (Ragnar asks for Debian
+    Trixie, which ships it). MEASURED on 3.13.18: it returns a list of raw DER
+    bytes, not certificate objects -- but other builds hand back objects with
+    public_bytes(), so both shapes are accepted. Returns None when the
+    interpreter has no such method, which the caller must report as
+    "chain not checked" rather than as clean.
+    """
+    getter = getattr(ss, 'get_unverified_chain', None)
+    if getter is None:
+        return None
+    try:
+        raw = getter() or []
+    except Exception:
+        return None
+    out = []
+    for c in raw:
+        if isinstance(c, (bytes, bytearray)):
+            out.append(bytes(c))
+            continue
+        pb = getattr(c, 'public_bytes', None)
+        if pb is None:
+            continue
+        try:
+            out.append(pb(ssl.ENCODING_DER))
+        except Exception:
+            try:
+                out.append(pb())
+            except Exception:
+                continue
+    return out or None
+
+
 def _tls_grade_connection(host, port, sni, timeout):
     """Do the TLS handshake(s) for one target and return the connection facts:
     reachability, chain-trust result, and the presented cert (DER) + negotiated
     protocol/cipher — fetched even when the cert fails validation."""
     res = {'reachable': False, 'error': None, 'trusted': False,
-           'verify_reason': None, 'der': None, 'proto': None, 'cipher': None}
+           'verify_reason': None, 'der': None, 'proto': None, 'cipher': None,
+           'chain': None}
     server_name = sni or host
     if _tls_is_ip(server_name):
         server_name = None   # SNI must not be an IP literal
@@ -11993,6 +12176,7 @@ def _tls_grade_connection(host, port, sni, timeout):
             with vctx.wrap_socket(raw, server_hostname=server_name) as ss:
                 res.update(reachable=True, trusted=True,
                            der=ss.getpeercert(binary_form=True),
+                           chain=_tls_unverified_chain(ss),
                            proto=ss.version(),
                            cipher=ss.cipher()[0] if ss.cipher() else None)
                 return res
@@ -12018,6 +12202,7 @@ def _tls_grade_connection(host, port, sni, timeout):
         with socket.create_connection((host, port), timeout=timeout) as raw:
             with uctx.wrap_socket(raw, server_hostname=server_name) as ss:
                 res.update(reachable=True, der=ss.getpeercert(binary_form=True),
+                           chain=_tls_unverified_chain(ss),
                            proto=ss.version(),
                            cipher=ss.cipher()[0] if ss.cipher() else None)
     except Exception as e:
@@ -12028,7 +12213,8 @@ def _tls_grade_connection(host, port, sni, timeout):
 
 def _tls_check_target(host, port, sni, now):
     """Grade one target end to end: connect, then classify the presented cert."""
-    base = {'target': f'{host}:{port}', 'host': host, 'port': port, 'sni': sni}
+    base = {'target': _tls_hostport(host, port), 'host': host, 'port': port,
+            'sni': sni}
     try:
         conn = _tls_grade_connection(host, port, sni, _TLS_CONNECT_TIMEOUT)
     except Exception as e:                       # never let one target crash the run
@@ -12040,7 +12226,8 @@ def _tls_check_target(host, port, sni, now):
     try:
         graded = _tls_classify(conn['der'], sni or host, conn['trusted'],
                                conn.get('verify_reason'), conn.get('proto'),
-                               conn.get('cipher'), now)
+                               conn.get('cipher'), now,
+                               chain=conn.get('chain'))
     except Exception as e:
         return {**base, 'verdict': 'unreachable', 'status': 'unreachable',
                 'reasons': [f'certificate parse error: {str(e)[:100]}']}
@@ -12228,6 +12415,210 @@ def do_cert_watch(targets='', interface=None, seconds=8, discover=False, learn=T
     }
 
 
+
+def _cert_selftest_v4(scenarios, now, cw):
+    """Cert Watch v4 legs of _cert_selftest: a synthetic Chrome-anchored chain
+    through a test root store (synthetic chains cannot anchor in the real one)."""
+    import tempfile
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa, dsa
+
+    def sc(name, ok, expect, got):
+        scenarios.append({'name': name, 'expect': expect, 'got': got, 'pass': bool(ok)})
+
+    def nm(cn):
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+    def cert(subject, issuer, pub, sign_key, days, ca, sans=None):
+        b = (x509.CertificateBuilder().subject_name(nm(subject)).issuer_name(nm(issuer))
+             .public_key(pub).serial_number(x509.random_serial_number())
+             .not_valid_before(now - timedelta(days=1))
+             .not_valid_after(now + timedelta(days=days))
+             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), True))
+        if sans:
+            b = b.add_extension(x509.SubjectAlternativeName(
+                [x509.DNSName(x) for x in sans]), False)
+        return b.sign(sign_key, hashes.SHA256())
+
+    def der(c):
+        return c.public_bytes(serialization.Encoding.DER)
+
+    root_k = ec.generate_private_key(ec.SECP384R1())
+    root = cert('ST Root P-384', 'ST Root P-384', root_k.public_key(), root_k, 3650, True)
+    int256_k = ec.generate_private_key(ec.SECP256R1())
+    int256 = cert('ST Issuing P-256', 'ST Root P-384', int256_k.public_key(), root_k,
+                  2000, True)
+    int384_k = ec.generate_private_key(ec.SECP384R1())
+    int384 = cert('ST Issuing P-384', 'ST Root P-384', int384_k.public_key(), root_k,
+                  2000, True)
+
+    def leaf(issuer_cn, issuer_k, days, key=None):
+        k = key or rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        return cert('host.test', issuer_cn, k.public_key(), issuer_k, days, False,
+                    sans=['host.test'])
+
+    d = tempfile.mkdtemp(prefix='certst-')
+    fn = _tls_ca_distrust_findings
+    saved = getattr(fn, 'analyzer', None)
+    try:
+        pem = os.path.join(d, 'root_store.certs')
+        with open(pem, 'wb') as fh:
+            fh.write(root.public_bytes(serialization.Encoding.PEM))
+        fn.analyzer = cw.ChainAnalyzer(store=cw.RootStore.load(pem))
+
+        def grade(chain_certs, check='host.test'):
+            ders = [der(c) for c in chain_certs]
+            return _tls_classify(ders[0], check, True, None, 'TLSv1.3',
+                                 'TLS_AES_256_GCM_SHA384', now, chain=ders)
+
+        # The cutoff (2027-03-15) is ~84 days out today: 200 days = past it.
+        r = grade([leaf('ST Issuing P-256', int256_k, 200), int256])
+        sc('ca-distrust-p256-issuer', r['verdict'] == 'ca-distrust'
+           and any('P-256' in x for x in r['reasons']), 'ca-distrust', r['verdict'])
+        if now < datetime(2027, 3, 15, tzinfo=timezone.utc) - timedelta(days=40):
+            r = grade([leaf('ST Issuing P-256', int256_k, 30), int256])
+            sc('ca-distrust-info-stays-valid', r['verdict'] == 'valid'
+               and any(x.startswith('renewal note') for x in r['reasons']),
+               'valid + renewal note', (r['verdict'], r['reasons'][-1][:60]))
+        # Rank: after hostname-mismatch, before weak-crypto.
+        weak = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        r = grade([leaf('ST Issuing P-256', int256_k, 200, key=weak), int256])
+        r2 = grade([leaf('ST Issuing P-256', int256_k, 200), int256], check='other.test')
+        sc('ca-distrust-rank', r['verdict'] == 'ca-distrust'
+           and r2['verdict'] == 'hostname-mismatch',
+           'ca-distrust over weak-crypto; hostname-mismatch over ca-distrust',
+           (r['verdict'], r2['verdict']))
+        r = grade([leaf('ST Issuing P-384', int384_k, 200), int384])
+        sc('ca-distrust-p384-chain-silent', r['verdict'] == 'valid'
+           and not any('P-256' in x for x in r['reasons']), 'valid', r['verdict'])
+        p256_leaf = ec.generate_private_key(ec.SECP256R1())
+        r = grade([leaf('ST Issuing P-384', int384_k, 200, key=p256_leaf), int384])
+        sc('ca-distrust-p256-leaf-key-ignored', r['verdict'] == 'valid',
+           'valid (the server key never counts)', r['verdict'])
+        priv_k = ec.generate_private_key(ec.SECP256R1())
+        priv = cert('Corp Issuing P-256', 'Corp Root', priv_k.public_key(), priv_k,
+                    2000, True)
+        r = grade([leaf('Corp Issuing P-256', priv_k, 200), priv])
+        sc('ca-distrust-private-pki-note', r['verdict'] == 'valid'
+           and any('does not reach a Chrome root' in x for x in r['reasons']),
+           'valid + not-applied note', r['verdict'])
+        # Recoverable EC keys: the leaf (the patch's leaf check) and an intermediate
+        # (the chain check), the eMudhra shape: P-384 with private scalar 4.
+        weak_int_k = ec.derive_private_key(4, ec.SECP384R1())
+        weak_int = cert('ST Weak Issuing', 'ST Root P-384', weak_int_k.public_key(),
+                        root_k, 2000, True)
+        r = grade([leaf('ST Weak Issuing', weak_int_k, 200), weak_int])
+        sc('ec-recoverable-intermediate-cert-cve', r['verdict'] == 'cert-cve'
+           and any('chain certificate 1' in x and 'scalar = 4' in x for x in r['reasons']),
+           'cert-cve on chain cert 1', r['verdict'])
+        weak_leaf_k = ec.derive_private_key(7, ec.SECP256R1())
+        r = grade([leaf('ST Issuing P-384', int384_k, 200, key=weak_leaf_k), int384])
+        sc('ec-recoverable-leaf-cert-cve', r['verdict'] == 'cert-cve'
+           and any('scalar = 7' in x for x in r['reasons'])
+           and not any('chain certificate' in x for x in r['reasons']),
+           'cert-cve on the leaf, once', r['verdict'])
+        dsa_k = dsa.generate_private_key(key_size=2048)
+        dsa_int = cert('ST DSA Issuing', 'ST Root P-384', dsa_k.public_key(), root_k,
+                       2000, True)
+        r = grade([leaf('ST DSA Issuing', dsa_k, 200), dsa_int])
+        sc('dsa-intermediate-weak-crypto', r['verdict'] == 'weak-crypto'
+           and any('chain certificate 1' in x and 'CVE-2025-58188' in x
+                   for x in r['reasons']), 'weak-crypto on chain cert 1', r['verdict'])
+        # No chain (older Python, or nothing presented): a note, never silence.
+        r = _tls_classify(der(leaf('ST Issuing P-256', int256_k, 200)), 'host.test',
+                          True, None, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384', now)
+        sc('no-chain-note-not-clean', r['verdict'] == 'valid'
+           and any('not checked' in x for x in r['reasons']), 'valid + not checked',
+           r['reasons'][-1][:60])
+        # Live: a local TLS server sends leaf + P-256 intermediate; the real
+        # handshake path must fetch the chain and hand it to the classifier.
+        # The leaf is not in the system store, so the verdict is 'untrusted' and
+        # the P-256 finding rides along in the reasons. IPv4, then IPv6 on ::1.
+        import ssl as _ssl, threading as _thr
+        lk = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        lc = cert('host.test', 'ST Issuing P-256', lk.public_key(), int256_k, 200, False,
+                  sans=['host.test'])
+        cp, kp = os.path.join(d, 'chain.pem'), os.path.join(d, 'leaf.key')
+        with open(cp, 'wb') as fh:
+            fh.write(lc.public_bytes(serialization.Encoding.PEM)
+                     + int256.public_bytes(serialization.Encoding.PEM))
+        with open(kp, 'wb') as fh:
+            fh.write(lk.private_bytes(serialization.Encoding.PEM,
+                                      serialization.PrivateFormat.TraditionalOpenSSL,
+                                      serialization.NoEncryption()))
+        sctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+        sctx.load_cert_chain(cp, kp)
+        for fam, host in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+            name = 'live-chain-fetch-' + ('ipv4' if fam == socket.AF_INET else 'ipv6')
+            try:
+                ls = socket.socket(fam, socket.SOCK_STREAM)
+                ls.bind((host, 0))
+            except OSError as e:
+                sc(name, True, 'skipped without an IPv6 loopback', f'skipped: {e}')
+                continue
+            ls.listen(4)
+            port = ls.getsockname()[1]
+
+            def _serve(ls=ls):
+                while True:
+                    try:
+                        conn, _ = ls.accept()
+                    except OSError:
+                        return
+                    try:
+                        with sctx.wrap_socket(conn, server_side=True) as t:
+                            t.recv(16)
+                    except Exception:
+                        pass
+            _thr.Thread(target=_serve, daemon=True).start()
+            try:
+                r = _tls_check_target(host, port, 'host.test', now)
+            finally:
+                ls.close()
+            sc(name, r.get('status') == 'graded' and r.get('verdict') == 'untrusted'
+               and any('P-256' in x for x in r.get('reasons', []))
+               and r.get('target') == _tls_hostport(host, port),
+               'untrusted + P-256 issuer finding off a real handshake',
+               (r.get('verdict'), r.get('target'), [x[:50] for x in r.get('reasons', [])]))
+
+        # No root store: every chain would read as private, so it says so.
+        fn.analyzer = cw.ChainAnalyzer(
+            store=cw.RootStore.load(os.path.join(d, 'absent.certs')))
+        r = grade([leaf('ST Issuing P-256', int256_k, 200), int256])
+        sc('no-store-note', r['verdict'] == 'valid'
+           and any('no Chrome Root Store' in x for x in r['reasons']),
+           'valid + no store note', r['reasons'][-1][:60])
+    finally:
+        if saved is None:
+            fn.__dict__.pop('analyzer', None)
+        else:
+            fn.analyzer = saved
+        shutil.rmtree(d, ignore_errors=True)
+
+    # The bundled store ships with Ragnar (python/data) and passes its own digest.
+    probe = [der(root)]
+    fn(probe, None)
+    an = getattr(fn, 'analyzer', None)
+    fn(probe, None)
+    st = an.store if an is not None else None
+    sc('bundled-chrome-root-store', st is not None and st.count >= 60
+       and st.integrity == 'ok' and (st.version or 0) >= 46
+       and getattr(fn, 'analyzer', None) is an,
+       '>= 60 roots, digest ok, v46+, loaded once per process',
+       (st.count, st.integrity, st.version) if st is not None else None)
+    # IPv6 targets: a bracketed literal with no port, and unambiguous rendering
+    # that agrees with certwatch.hostport().
+    got = _tls_parse_targets('[2001:db8::1] [2001:db8::2]:8443 https://[::1]/x host.test')
+    sc('ipv6-bracket-targets', got == [('2001:db8::1', 443), ('2001:db8::2', 8443),
+                                       ('::1', 443), ('host.test', 443)],
+       'brackets stripped, ports kept', got)
+    hp = [(_tls_hostport(h, p), cw.hostport(h, p))
+          for h, p in (('2001:db8::1', 443), ('192.0.2.1', 8443), ('host.test', 443))]
+    sc('ipv6-hostport-rfc3986', hp[0][0] == '[2001:db8::1]:443'
+       and all(a == b for a, b in hp), '[v6]:port, same as certwatch.hostport', hp)
+
 def _cert_selftest():
     """Self-test the TLS/cert grader (no root, no network for the classifier legs).
     Builds synthetic certs with `cryptography` and drives the real classifier, then
@@ -12301,6 +12692,13 @@ def _cert_selftest():
     # 10. wildcard SAN matches sub-domain -> valid.
     _, d = make('*.lan', -2, 200, sans=['*.lan'])
     run('wildcard-match', d, 'nas.lan', True, 'valid')
+    # 10b. The SAN list is read, not just the CN: a name listed only in the SAN
+    # matches (google.com sits 50th in its own certificate, CN *.google.com), and
+    # when a SAN is present the CN is not a fallback (RFC 6125).
+    _, d = make('*.example.test', -2, 200, sans=['*.example.test', 'example.test'])
+    run('san-name-beyond-cn', d, 'example.test', True, 'valid')
+    _, d = make('legacy.test', -2, 200, sans=['current.test'])
+    run('cn-ignored-when-san-present', d, 'legacy.test', True, 'hostname-mismatch')
 
     # 11-16. Cert-content CVE detectors (CurveBall / CVE-2022-0778 / ROCA / DSA),
     # reusing the passive certwatch fixtures. Skips cleanly if they are unavailable.
@@ -12320,6 +12718,10 @@ def _cert_selftest():
         _cve_ok = True
     except Exception:
         _cve_ok = False
+    # The cert-content CVE and P-256 legs need the vendored certwatch module; a
+    # missing module is a broken install, not a pass.
+    scenarios.append({'name': 'certwatch-module-importable', 'expect': True,
+                      'got': _cve_ok, 'pass': _cve_ok})
     if _cve_ok:
         # CVE-2017-15361 ROCA — the detector fn (a full cert needs a real ROCA key).
         _rp = _cw.roca_fingerprint(ROCA_MODULUS)
@@ -12367,6 +12769,15 @@ def _cert_selftest():
         _clean = not any('CVE-' in r for r in _rok.get('reasons', []))
         scenarios.append({'name': 'no-cert-cve-on-healthy-cert', 'expect': True,
                           'got': _clean, 'pass': _clean})
+
+    # 17-29 (v4). P-256 CA distrust, recoverable EC keys and DSA across the chain,
+    # the unchecked-chain notes, the bundled Chrome Root Store, and IPv6 targets.
+    if _cve_ok:
+        try:
+            _cert_selftest_v4(scenarios, now, _cw)
+        except Exception as e:
+            scenarios.append({'name': 'cert-v4-scenarios', 'expect': 'ran',
+                              'got': f'{type(e).__name__}: {e}'[:120], 'pass': False})
 
     # End-to-end: real local TLS server with a self-signed cert, graded live.
     e2e = {'ran': False, 'reason': 'skipped'}
@@ -30593,6 +31004,470 @@ def _liebert_selftest():
             'total': len(scenarios), 'scenarios': scenarios}
 
 
+# --------------------------------------------------------------------------
+# Linux Guard: passive Linux kernel network-stack CVE guard
+# --------------------------------------------------------------------------
+# The vendored engine (python/linuxguard.py, stdlib only) judges the Linux kernel's
+# generic network stack - IPv4/IPv6 headers, fragment reassembly, TCP setup and
+# tunnel error handling - for three remote-triggerable CVEs with a fixed wire shape:
+#   * CVE-2026-98432, the IPv4 TCP-options use-after-free: a SYN carrying Record
+#     Route / Timestamp options, a fragmented SYN, a TCP header split across
+#     fragments, a burst of options SYNs, and both on one 4-tuple (the published
+#     trigger sequence); a host whose SYN-ACK echoes the options is reachable
+#     (exposure, "verify the kernel", MPTCP makes it the exploit's setup);
+#   * CVE-2026-139281, the IPv6 conntrack offset wrap: a first fragment whose last
+#     pre-Fragment extension header starts past byte 255;
+#   * CVE-2026-43037, the ip4ip6_err stack overflow: an ICMPv6 Packet Too Big /
+#     Address Unreachable behind a Destination Options or Routing header quoting
+#     IPv4-in-IPv6, critical when the computed options-echo copy passes 40 bytes;
+#     IPv4-in-IPv6 traffic itself marks the endpoints as the population (exposure).
+# In-app we capture one bounded window with tcpdump and replay the pcap through the
+# engine with packet timestamps as its clock. The engine itself never filters; the
+# capture filter only keeps what it can act on - IPv4 TCP with IP options or a
+# fragment bit, and IPv6 whose first header is an extension header or IPv4-in-IPv6,
+# read from fixed header bytes (ip[0], ip[6:2], ip6[6]) so libpcap's IPv6
+# extension-header blind spot never applies. Never transmits. The kernel version is
+# not on the wire, so exposure findings say "verify this host's kernel" and carry the
+# fixed-in list (upstream stable numbers; distro kernels backport under their own).
+# v2: the guard is not LAN-only. The engine decodes Ethernet framing (wired NICs, USB
+# NICs and the USB gadget, Wi-Fi in managed mode, bridges, veth, loopback), raw IP
+# (tun, WireGuard, Tailscale, PPP, LTE/5G modems) and 802.11 / radiotap (Wi-Fi in
+# monitor mode). tcpdump writes the interface's own link type and the filter follows
+# it: untagged + 802.1Q + QinQ on Ethernet; libpcap has no `vlan` on raw IP.
+_LINUX_GUARD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 'data', 'linux_guard.json')
+_linux_guard_lock = threading.Lock()
+_LINUX_GUARD_PY_DIR = _APC_PY_DIR
+_LINUX_GUARD_NAMES = {
+    'LNX-001': 'SYN-ACK echoes IP options — TCP-options use-after-free reachable (verify kernel)',
+    'LNX-002': 'Options-echoing SYN-ACK with MPTCP — the published exploit setup (verify kernel)',
+    'LNX-003': 'IPv4-in-IPv6 tunnel endpoint — ip4ip6_err population (verify kernel)',
+    'LNX-101': 'TCP SYN with Record Route / Timestamp IP options',
+    'LNX-102': 'Fragmented IPv4 TCP SYN',
+    'LNX-103': 'TCP header split across IPv4 fragments',
+    'LNX-104': 'Repeated IP-options SYNs to one listener',
+    'LNX-110': 'IP-options SYN plus fragmented duplicate SYN — published trigger sequence',
+    'LNX-201': 'IPv6 first fragment, pre-Fragment header past byte 255 — conntrack offset wrap',
+    'LNX-301': 'ICMPv6 error into an ip4ip6 tunnel behind DestOpts/Routing — options-echo path',
+    'LNX-302': 'ICMPv6 error into an ip4ip6 tunnel — options-echo copy overflows 40 bytes',
+}
+_LINUX_GUARD_CVES = ('CVE-2026-98432', 'CVE-2026-139281', 'CVE-2026-43037')
+_LINUX_GUARD_V4 = '(ip proto 6 and ((ip[0] & 0xf) != 5 or (ip[6:2] & 0x3fff) != 0))'
+_LINUX_GUARD_CORE = '(%s or %s or (ip6 and ip6[6] = 4))' % (_LINUX_GUARD_V4,
+                                                           _GUARD_IP6_EXTHDR_BPF)
+# libpcap's first `vlan` shifts every later offset, so the untagged test comes first,
+# then one tag, then two.
+_LINUX_GUARD_BPF = '%s or (vlan and (%s or (vlan and %s)))' % (
+    _LINUX_GUARD_CORE, _LINUX_GUARD_CORE, _LINUX_GUARD_CORE)
+
+
+_LINUX_GUARD_LT_NAMES = {1: 'Ethernet', 101: 'raw IP', 105: '802.11', 127: '802.11 + radiotap',
+                         113: 'Linux cooked', 276: 'Linux cooked v2'}
+
+
+def _pcap_file_linktype(path):
+    """Link type in a classic pcap file header (what tcpdump actually wrote: gre and
+    ip6tnl interfaces come out as Linux cooked, not raw IP), or None."""
+    try:
+        with open(path, 'rb') as fh:
+            hdr = fh.read(24)
+    except OSError:
+        return None
+    if len(hdr) < 24:
+        return None
+    for order in ('<', '>'):
+        if struct.unpack(order + 'I', hdr[:4])[0] in (0xa1b2c3d4, 0xa1b23c4d):
+            return struct.unpack(order + 'I', hdr[20:24])[0] & 0x0fffffff
+    return None
+
+
+def _linux_guard_bpf(linktype):
+    """Capture filter for a pcap link type: the VLAN-aware form on Ethernet framing,
+    the core form on raw IP and 802.11 (libpcap has no `vlan` on raw IP)."""
+    return _LINUX_GUARD_BPF if linktype == 1 else _LINUX_GUARD_CORE
+
+
+def _linux_guard_linktype(arphrd):
+    """pcap link type for an interface's ARPHRD, through the engine's own map; None when
+    the engine does not decode it (e.g. IPoIB)."""
+    return _linux_guard_module().ARPHRD_LINKTYPE.get(arphrd)
+
+
+def _linux_guard_iface(interface=None):
+    """Interface + pcap link type for a Linux Guard scan, or an error dict. The link type
+    comes from the interface's ARPHRD (/sys/class/net/<if>/type) through the engine's own
+    map. With no choice: a wired link with carrier first, else the default-route one."""
+    iface = interface or _capture_iface(None)
+    if not iface:
+        return None, None, {'success': False,
+                            'error': 'Linux Guard: no interface with a link is up. Pick one.'}
+    if iface not in _list_iface_names(include_virtual=True):
+        return None, None, {'success': False, 'error': f'unknown interface: {iface}'}
+    try:
+        with open(f'/sys/class/net/{iface}/type') as fh:
+            arphrd = int(fh.read().strip())
+    except (OSError, ValueError):
+        arphrd = None
+    lt, err = _linux_guard_iface_linktype(iface, arphrd)
+    return (None, None, err) if err else (iface, lt, None)
+
+
+def _linux_guard_iface_linktype(iface, arphrd):
+    """(link type, None) for an interface's ARPHRD, or (None, error dict) when the engine
+    does not decode that link type."""
+    try:
+        lt = _linux_guard_linktype(arphrd)
+    except Exception as e:
+        return None, {'success': False, 'interface': iface,
+                      'error': 'linuxguard module: %s' % e}
+    if lt is None:
+        return None, {
+            'success': False, 'interface': iface,
+            'error': f'Linux Guard reads Ethernet, Wi-Fi (managed or monitor), USB, tunnel and '
+                     f'modem interfaces; {iface} is ARPHRD {arphrd}. Pick one of those.'}
+    return lt, None
+
+
+def _linux_guard_module():
+    if _LINUX_GUARD_PY_DIR not in sys.path:
+        sys.path.insert(0, _LINUX_GUARD_PY_DIR)
+    import linuxguard
+    return linuxguard
+
+
+def _linux_guard_map_finding(f):
+    """Engine finding -> the guard finding shape. The detail stays flat (the card prints
+    key=value): the ip4ip6 copy lengths come out of the per-endianness views."""
+    code = f.get('code', '')
+    ev = f.get('evidence') or {}
+    detail = {'dst': f.get('dst')}
+    for k, v in ev.items():
+        if k == 'views' and isinstance(v, dict):
+            for view, short in (('little_endian', 'le'), ('big_endian', 'be')):
+                cl = (v.get(view) or {}).get('copylen')
+                if cl is not None:
+                    detail['copy_len_' + short] = cl
+        elif isinstance(v, (list, tuple)):
+            detail[k] = ','.join(str(x) for x in v)
+        elif isinstance(v, (str, int, float, bool)) or v is None:
+            detail[k] = v
+    detail['fixed_in'] = f.get('fixed_in')
+    return {'code': code, 'name': _LINUX_GUARD_NAMES.get(code, f.get('title') or code),
+            'severity': f.get('severity') if f.get('severity') in _GUARD_SEVERITY_RANK
+            else 'MEDIUM',
+            'klass': f.get('class') if f.get('class') in ('EXPOSURE', 'ATTACK') else 'ATTACK',
+            'cves': [f['cve']] if f.get('cve') else [],
+            'src': f.get('src'), 'detail': detail}
+
+
+def _linux_guard_analyze_pcap(path):
+    """Replay a pcap / pcapng through linuxguard.Engine. Returns (findings, frames)."""
+    lg = _linux_guard_module()
+    eng = lg.Engine()
+    raw, n = [], 0
+    for ts, lt, frame in lg.read_pcap(path):
+        n += 1
+        try:
+            raw.extend(eng.process(frame, ts, lt))
+        except Exception:
+            continue          # one malformed frame must never kill the scan
+    return [_linux_guard_map_finding(f) for f in raw], n
+
+
+def do_linux_guard(interface=None, seconds=20, quick=False):
+    """Passive Linux kernel network-stack guard (detection-only). Captures a few
+    seconds of IPv4 TCP with IP options or fragments and IPv6 behind extension headers
+    or carrying IPv4, and replays them through the vendored linuxguard: the TCP-options
+    use-after-free CVE-2026-98432, the IPv6 conntrack offset wrap CVE-2026-139281 and
+    the ip4ip6_err stack overflow CVE-2026-43037. Never transmits."""
+    iface, linktype, iface_error = _linux_guard_iface(interface)
+    if iface_error:
+        return iface_error
+    seconds = _clamp_int(seconds, 20, 5, 60)
+    if not _have('tcpdump'):
+        return {'success': False, 'interface': iface,
+                'error': 'tcpdump is not installed. Click Install to add it.',
+                'missing_tool': 'tcpdump'}
+    lg = _linux_guard_module()
+    tmpdir = tempfile.mkdtemp(prefix='linuxguard-')
+    pcap = os.path.join(tmpdir, 'cap.pcap')
+    try:
+        res = _run(['timeout', str(seconds), 'tcpdump', '-i', iface, '-nn', '-s', '0',
+                    '-c', '20000', '-w', pcap, _linux_guard_bpf(linktype)],
+                   timeout=seconds + 8)
+        if not os.path.exists(pcap):
+            err = (res.get('err') or 'capture failed').strip()
+            return {'success': False, 'interface': iface, 'error': err[:200]}
+        try:
+            findings, frames = _linux_guard_analyze_pcap(pcap)
+        except (OSError, ValueError) as e:
+            return {'success': False, 'interface': iface, 'error': str(e)[:200]}
+        linktype = _pcap_file_linktype(pcap) or linktype
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    result = _guard_finish('linux_guard', iface, seconds, findings, range(frames))
+    result['fixed_in'] = dict(getattr(lg, 'FIXED', {}) or {})
+    result['fixed_in_note'] = getattr(lg, 'FIXED_NOTE', '')
+    result['link_type'] = _LINUX_GUARD_LT_NAMES.get(linktype, str(linktype))
+    result['engine'] = getattr(lg, 'VERSION', '')
+    if not quick:
+        _guard_record_event(_LINUX_GUARD_PATH, _linux_guard_lock, result)
+    _guard_emit_jsonl('linux_guard', result)
+    return result
+
+
+def _linux_guard_selftest():
+    """Linux Guard: the vendored module tier (raw-byte fixtures, every code emitted,
+    boundary pairs, cooldown, the AST passive guard; run in its own interpreter) plus
+    the in-app adapter: pcap replay, mapping, verdicts, dual-stack, 802.1Q / QinQ, and a
+    real tcpdump pass through the capture filter."""
+    scenarios = []
+
+    def sc(name, ok, expect='', got=''):
+        scenarios.append({'name': name, 'pass': bool(ok), 'expect': expect, 'got': str(got)})
+
+    try:
+        lg = _linux_guard_module()
+        import linuxguard_selftest as B          # the module tier's own frame builders
+    except Exception as e:
+        return {'success': False, 'scenarios': [
+            {'name': 'linuxguard import failed: %s' % e, 'pass': False,
+             'expect': 'import', 'got': 'error'}]}
+
+    # 1. The module's own tier. Prints 'linuxguard self-test: N/M passed'.
+    res = _run([sys.executable or 'python3', '-I',
+                os.path.join(_LINUX_GUARD_PY_DIR, 'linuxguard_selftest.py')], timeout=120)
+    out = (res.get('out') or '') + (res.get('err') or '')
+    m = re.search(r'self-test:\s+(\d+)/(\d+)\s+passed', out)
+    if m:
+        passed, total = int(m.group(1)), int(m.group(2))
+        for i in range(passed):
+            scenarios.append({'name': 'linuxguard check %d' % (i + 1), 'pass': True,
+                              'expect': 'pass', 'got': 'pass'})
+        for ln in out.splitlines():
+            if ln.strip().startswith('FAIL'):
+                sc(ln.strip()[4:].strip(), False, 'pass', 'FAIL')
+        if passed != total and not any(not s['pass'] for s in scenarios):
+            sc('linuxguard module self-test', False, '%d/%d' % (total, total),
+               '%d/%d' % (passed, total))
+    else:
+        sc('linuxguard module self-test', False, 'N/N passed',
+           'rc %s %s' % (res.get('rc'), out.strip()[-160:]))
+
+    # 2. In-app adapter. Distinct sources per case so no cooldown masks one.
+    syn = B.tcp(flags=B.SYN)
+    d8 = [(lg.NH_DEST, 8)]
+    pre296 = [(lg.NH_DEST, 256), (lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))]
+    # The second fragmented SYN carries no IP options: only the fragment bits admit its
+    # first fragment, which holds the TCP flags the engine needs.
+    attack = ([B.eth(0x0800, B.ipv4(syn, options=B.RR))] + B.frags4(syn, 16, options=B.RR)
+              + B.frags4(B.tcp(sport=40400, flags=B.SYN), 8, ident=21, src='192.0.2.80')
+              + [B.v6(pre296, 17, B.UDP),
+                 B.icmp6_err(2, 0, d8, B.quoted_4in6(B.inner4(200)), src='2001:db8:ff::30'),
+                 B.v6(pre296, 17, B.UDP, src='2001:db8:ff::40',
+                      vlans=((0x88A8, 100), (0x8100, 200))),
+                 B.eth(0x0800, B.ipv4(B.tcp(sport=40100, flags=B.SYN), options=B.TS,
+                                      src='192.0.2.50'), vlans=((0x8100, 7),))])
+    exposure = [B.eth(0x0800, B.ipv4(B.tcp(22, 40000, B.SYNACK), options=B.RR,
+                                     src=B.B4, dst=B.A4)),
+                B.eth(0x0800, B.ipv4(B.tcp(8443, 40001, B.SYNACK, opts=B.MPTCP_CAP),
+                                     options=B.RR, src='198.51.100.21', dst=B.A4)),
+                B.v6([], lg.NH_IPIP, B.inner4(0), src='2001:db8:ff::50')]
+    benign = [B.eth(0x0800, B.ipv4(syn, src='192.0.2.60')),
+              B.eth(0x0800, B.ipv4(B.tcp(22, 40000, B.SYNACK), src=B.B4, dst=B.A4)),
+              B.eth(0x0800, B.ipv4(B.tcp(flags=B.SYN), options=B.RA, src='192.0.2.61')),
+              B.v6([(lg.NH_DEST, 208), (lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, B.UDP,
+                   src='2001:db8:ff::60'),
+              B.icmp6_err(2, 0, [], B.quoted_4in6(B.inner4(200)), src='2001:db8:ff::61')]
+    tmpdir = tempfile.mkdtemp(prefix='linuxguard-st-')
+
+    def write(path, frames, linktype=1, times=None):
+        with open(path, 'wb') as fh:
+            fh.write(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, linktype))
+            for i, fr in enumerate(frames):
+                t = times[i] if times else 1000 + i * 0.01
+                fh.write(struct.pack('<IIII', int(t), int(round((t % 1) * 1e6)),
+                                     len(fr), len(fr)) + fr)
+    try:
+        p0 = os.path.join(tmpdir, 'benign.pcap')
+        write(p0, benign)
+        f0, n0 = _linux_guard_analyze_pcap(p0)
+        sc('linux-benign-silent', not f0 and _guard_verdict(f0) == 'clean' and n0 == len(benign),
+           'clean, %d frames' % len(benign), '%s %d' % ([f['code'] for f in f0], n0))
+
+        p1 = os.path.join(tmpdir, 'attack.pcap')
+        write(p1, attack)
+        f1, n1 = _linux_guard_analyze_pcap(p1)
+        codes = sorted({f['code'] for f in f1})
+        sc('linux-attack-codes', codes == ['LNX-101', 'LNX-102', 'LNX-103', 'LNX-110',
+                                           'LNX-201', 'LNX-301', 'LNX-302'],
+           'the Horn sequence, the offset wrap and the ip4ip6 overflow', codes)
+        f110 = next((f for f in f1 if f['code'] == 'LNX-110'), {})
+        sc('linux-lnx110-mapping', f110.get('severity') == 'CRITICAL'
+           and f110.get('klass') == 'ATTACK' and f110.get('cves') == ['CVE-2026-98432']
+           and f110.get('src') == B.A4 and f110['detail'].get('dst') == B.B4
+           and '6.18.56' in (f110['detail'].get('fixed_in') or ''),
+           'CRITICAL ATTACK CVE-2026-98432 src=attacker, fixed-in list',
+           {k: f110.get(k) for k in ('severity', 'klass', 'src')})
+        sc('linux-verdict-attack', _guard_verdict(f1) == 'attack', 'attack', _guard_verdict(f1))
+        f201 = [f for f in f1 if f['code'] == 'LNX-201']
+        sc('linux-lnx201-plain-and-qinq',
+           sorted(f['src'] for f in f201) == ['2001:db8:ff::40', B.A6]
+           and all(f['detail'].get('pre_fragment_header_offset') == 296
+                   and f['detail'].get('wrapped_offset') == 40 for f in f201),
+           'both frames, offset 296 wraps to 40', [(f['src'], f['detail']) for f in f201])
+        f302 = next((f for f in f1 if f['code'] == 'LNX-302'), {})
+        sc('linux-lnx302-flat-detail',
+           f302.get('detail', {}).get('copy_len_le') == 200
+           and f302.get('detail', {}).get('overflow_views') == 'little_endian'
+           and all(not isinstance(v, (dict, list)) for f in f1 for v in f['detail'].values()),
+           'copy_len_le=200, every detail value flat', f302.get('detail'))
+        sc('linux-vlan-ts-option', any(f['code'] == 'LNX-101' and f['src'] == '192.0.2.50'
+                                       for f in f1), 'Timestamp SYN under 802.1Q', '')
+        sc('linux-plain-fragmented-syn',
+           sorted({f['code'] for f in f1 if f['src'] == '192.0.2.80'}) == ['LNX-102', 'LNX-103'],
+           'option-free SYN in 8-byte fragments -> LNX-102 + LNX-103 (split header, offset 1)',
+           sorted(f['code'] for f in f1 if f['src'] == '192.0.2.80'))
+
+        p2 = os.path.join(tmpdir, 'exposure.pcap')
+        write(p2, exposure)
+        f2, _ = _linux_guard_analyze_pcap(p2)
+        sc('linux-exposure-only', sorted(f['code'] for f in f2) == ['LNX-001', 'LNX-002', 'LNX-003']
+           and all(f['klass'] == 'EXPOSURE' for f in f2) and _guard_verdict(f2) == 'exposure'
+           and next(f for f in f2 if f['code'] == 'LNX-001')['src'] == B.B4,
+           'LNX-001/002/003 EXPOSURE -> exposure, src = the answering host',
+           [(f['code'], f['klass'], f['src']) for f in f2])
+
+        # The pcap's link type reaches the engine: raw-IP frames (DLT 101, no Ethernet
+        # header) parse only when it is passed through.
+        rsyn = B.ipv4(B.tcp(sport=40200, flags=B.SYN), options=B.RR, src='192.0.2.70')
+        p3 = os.path.join(tmpdir, 'rawip.pcap')
+        write(p3, [rsyn], linktype=101)
+        f3, _ = _linux_guard_analyze_pcap(p3)
+        sc('linux-linktype-passthrough', [f['code'] for f in f3] == ['LNX-101'],
+           'raw-IP pcap -> LNX-101', [f['code'] for f in f3])
+        # The pcap's own timestamps are the engine clock: the same options SYN 30 s later is
+        # inside the 60 s cooldown, 70 s later it reports again.
+        osyn = B.eth(0x0800, B.ipv4(B.tcp(sport=40300, flags=B.SYN), options=B.RR,
+                                    src='192.0.2.71'))
+        p5 = os.path.join(tmpdir, 'clock.pcap')
+        write(p5, [osyn, osyn, osyn], times=[1000.0, 1030.0, 1070.0])
+        f5, _ = _linux_guard_analyze_pcap(p5)
+        sc('linux-pcap-clock-cooldown', [f['code'] for f in f5] == ['LNX-101', 'LNX-101'],
+           'reported at 0 s and 70 s, suppressed at 30 s', [f['code'] for f in f5])
+        # Wi-Fi in monitor mode: radiotap + 802.11 data. A QoS data options SYN, an
+        # ip4ip6 PTB with the FCS kept, and a protected (encrypted) frame that stays silent.
+        def l3(fr):
+            return B.l3_of(fr)[1]
+        rt = [B.radiotap(B.dot11(l3(B.eth(0x0800, B.ipv4(B.tcp(sport=40500, flags=B.SYN),
+                                                         options=B.RR, src='192.0.2.90'))),
+                                 0x0800, fc0=0x88, qos=0)),
+              B.radiotap(B.dot11(l3(B.icmp6_err(2, 0, d8, B.quoted_4in6(B.inner4(200)),
+                                                src='2001:db8:ff::90')), 0x86DD), fcs=True),
+              B.radiotap(B.dot11(l3(B.eth(0x0800, B.ipv4(B.tcp(sport=40501, flags=B.SYN),
+                                                         options=B.RR, src='192.0.2.91'))),
+                                 0x0800, fc1=0x42))]
+        p6 = os.path.join(tmpdir, 'radiotap.pcap')
+        write(p6, rt, linktype=127)
+        f6, _ = _linux_guard_analyze_pcap(p6)
+        sc('linux-radiotap-monitor-mode',
+           sorted((f['code'], f['src']) for f in f6) == [
+               ('LNX-101', '192.0.2.90'), ('LNX-301', '2001:db8:ff::90'),
+               ('LNX-302', '2001:db8:ff::90')],
+           'QoS data SYN -> LNX-101, PTB with FCS -> LNX-301/302, protected frame silent',
+           sorted((f['code'], f['src']) for f in f6))
+        lt_map = {a: _linux_guard_linktype(a) for a in (1, 772, 65534, 512, 519, 803, 801, 32)}
+        sc('linux-iface-linktype-map',
+           lt_map == {1: 1, 772: 1, 65534: 101, 512: 101, 519: 101, 803: 127, 801: 105, 32: None},
+           'Ethernet/loopback -> 1, tun/PPP/raw-ip -> 101, radiotap -> 127, 802.11 -> 105, '
+           'IPoIB refused', lt_map)
+        # Every interface on this box gets the link type of its own ARPHRD; loopback and
+        # unknown names are refused.
+        picks, pick_ok = [], True
+        for name in _list_iface_names(include_virtual=True):
+            try:
+                with open(f'/sys/class/net/{name}/type') as fh:
+                    want_lt = _linux_guard_linktype(int(fh.read().strip()))
+            except (OSError, ValueError):
+                continue
+            got = _linux_guard_iface(name)
+            pick_ok &= (got[:2] == (name, want_lt) and got[2] is None) if want_lt else \
+                (got[0] is None and 'ARPHRD' in got[2].get('error', ''))
+            picks.append((name, got[1]))
+        refused = [_linux_guard_iface(n)[2] or {} for n in ('lo', 'lg-no-such-if0')]
+        ib = _linux_guard_iface_linktype('ib0', 32)
+        tun = _linux_guard_iface_linktype('tun0', 65534)
+        sc('linux-iface-pick',
+           pick_ok and all('unknown interface' in r.get('error', '') for r in refused)
+           and ib[0] is None and 'ARPHRD 32' in (ib[1] or {}).get('error', '')
+           and tun == (101, None),
+           'each interface -> its ARPHRD link type; loopback, unknown names and IPoIB refused',
+           picks)
+        sc('linux-bpf-per-linktype',
+           'vlan' in _linux_guard_bpf(1) and all('vlan' not in _linux_guard_bpf(t)
+                                                 for t in (101, 105, 127)),
+           'VLAN-aware on Ethernet only (libpcap has no vlan on raw IP)', '')
+
+        sc('linux-tables-cover-codes', set(_LINUX_GUARD_NAMES) == set(lg.REGISTRY)
+           and set(_LINUX_GUARD_CVES) == set(lg.FIXED)
+           and {v[0] for v in lg.REGISTRY.values()} <= set(_GUARD_SEVERITY_RANK)
+           and {v[1] for v in lg.REGISTRY.values()} <= {'EXPOSURE', 'ATTACK'},
+           'every code named, every CVE and severity mapped', '')
+
+        if _have('tcpdump'):
+            pall = os.path.join(tmpdir, 'all.pcap')
+            write(pall, benign + attack + exposure)
+            fall, _ = _linux_guard_analyze_pcap(pall)
+            pout = os.path.join(tmpdir, 'out.pcap')
+            r = _run(['tcpdump', '-nn', '-r', pall, '-w', pout, _linux_guard_bpf(1)], timeout=20)
+            try:
+                f4, n4 = _linux_guard_analyze_pcap(pout)
+            except (OSError, ValueError):
+                f4, n4 = [], 0
+            # Of the benign frames the Router-Alert SYN (IP options) and the 248-byte
+            # chain (DestOpts first) pass; the option-free SYN / SYN-ACK and the plain
+            # Packet Too Big (next header 58) are dropped - the engine is silent on them.
+            want = len(attack) + len(exposure) + 2
+            sc('linux-tcpdump-bpf-replay',
+               n4 == want and sorted((f['code'], f['src']) for f in f4)
+               == sorted((f['code'], f['src']) for f in fall),
+               '%d frames admitted, every finding kept' % want,
+               '%d frames %s' % (n4, (r.get('err') or '').strip()[-80:] if n4 != want else ''))
+            # The raw-IP (tun / WireGuard / modem) and radiotap filters compile and keep
+            # every finding of their own captures.
+            # A gre / ip6tnl interface: tcpdump writes Linux cooked (113) although the
+            # ARPHRD maps to raw IP. The replay follows the file, and so does the label.
+            sll = [struct.pack('!HHH8sH', 0, 778, 0, b'', 0x0800)
+                   + B.l3_of(B.eth(0x0800, B.ipv4(B.tcp(sport=40120, flags=B.SYN),
+                                                  options=B.RR, src='192.0.2.120')))[1]]
+            p7 = os.path.join(tmpdir, 'cooked.pcap')
+            write(p7, sll, linktype=113)
+            f7, _ = _linux_guard_analyze_pcap(p7)
+            for lt_, flt_, src_, f_ in ((101, 101, p3, f3), (127, 127, p6, f6),
+                                        (113, 101, p7, f7)):
+                out_ = os.path.join(tmpdir, 'out%d.pcap' % lt_)
+                r_ = _run(['tcpdump', '-nn', '-r', src_, '-w', out_, _linux_guard_bpf(flt_)],
+                          timeout=20)
+                try:
+                    g_, n_ = _linux_guard_analyze_pcap(out_)
+                except (OSError, ValueError):
+                    g_, n_ = [], 0
+                sc('linux-tcpdump-bpf-replay-%s' % _LINUX_GUARD_LT_NAMES[lt_].replace(' ', '-')
+                   .replace('+', '').replace('--', '-'),
+                   n_ > 0 and _pcap_file_linktype(out_) == lt_
+                   and sorted((f['code'], f['src']) for f in g_)
+                   == sorted((f['code'], f['src']) for f in f_) and bool(f_),
+                   'filter compiles on this link type, every finding kept, file link type read',
+                   '%d frames lt %s %s' % (n_, _pcap_file_linktype(out_),
+                                           (r_.get('err') or '').strip()[-80:]))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    failed = sum(1 for s in scenarios if not s['pass'])
+    return {'success': failed == 0, 'passed': len(scenarios) - failed,
+            'total': len(scenarios), 'scenarios': scenarios}
+
+
 def _guard_rec(proto=None, src='10.0.0.9', sport=40000, dst='10.0.0.1',
                dport=None, payload=b'', dissect='', vlan_tags=0, ipver=4,
                ip_raw=b''):
@@ -35457,6 +36332,7 @@ def do_routing_selftest():
               'aruba_guard': _aruba_selftest(),
               'apc_guard': _apc_selftest(),
               'liebert_guard': _liebert_selftest(),
+              'linux_guard': _linux_guard_selftest(),
               'dell_guard': _dell_selftest(),
               'bgp_speaker': bgp_speaker.selftest(), 'path_asymmetry': path_asymmetry.selftest(),
               'bgp_tap': _bgptap_selftest(), 'bgpsec': _bgpsec_selftest(),
@@ -37900,6 +38776,15 @@ def register_network_diagnostics(app, logger=None):
         port = _clamp_int(request.args.get('port'), 80, 1, 65535)
         _log(f"net/liebert-guard iface={iface or 'default-route'} secs={secs} port={port}")
         return jsonify(do_liebert_guard(interface=iface, seconds=secs, port=port))
+
+    @app.route('/api/net/linux-guard', methods=['GET'])
+    def net_linux_guard():
+        iface = (request.args.get('interface') or '').strip() or None
+        if iface is not None and not _valid_iface(iface):
+            return _bad('Invalid interface')
+        secs = _clamp_int(request.args.get('seconds'), 20, 5, 60)
+        _log(f"net/linux-guard iface={iface or 'default-route'} secs={secs}")
+        return jsonify(do_linux_guard(interface=iface, seconds=secs))
 
     @app.route('/api/net/dell-guard', methods=['GET', 'POST'])
     def net_dell_guard():
@@ -40789,7 +41674,8 @@ def _cli(argv=None):
                            ('mikrotik', 'MikroTik RouterOS (CCR/CRS)'),
                            ('aruba', 'HPE Aruba ArubaOS (PAPI)'),
                            ('apc', 'APC / Schneider NMC (Ripple20)'),
-                           ('liebert', 'Vertiv Liebert power cards (RomPager / RDU101)')):
+                           ('liebert', 'Vertiv Liebert power cards (RomPager / RDU101)'),
+                           ('linux', 'Linux kernel network stack (IPv4 options / IPv6 fragments / ip4ip6)')):
         gp = sub.add_parser('%s-guard' % _gname,
                             help='passive %s CVE guard (posture/exposure/attack)' % _ghelp)
         gp.add_argument('--iface', '-i', default=None, help='interface (default: route)')
@@ -41916,6 +42802,7 @@ def _cli(argv=None):
         'aruba-guard': (do_aruba_guard, 'Aruba'),
         'apc-guard': (do_apc_guard, 'APC'),
         'liebert-guard': (do_liebert_guard, 'Liebert'),
+        'linux-guard': (do_linux_guard, 'Linux'),
     }
     if args.cmd in _GUARD_CLI:
         fn, label = _GUARD_CLI[args.cmd]
@@ -41953,6 +42840,7 @@ def _cli(argv=None):
         'aruba-guard-selftest': (_aruba_selftest, 'Aruba'),
         'apc-guard-selftest': (_apc_selftest, 'APC'),
         'liebert-guard-selftest': (_liebert_selftest, 'Liebert'),
+        'linux-guard-selftest': (_linux_guard_selftest, 'Linux'),
     }
     if args.cmd in _GUARD_SELFTEST_CLI:
         fn, label = _GUARD_SELFTEST_CLI[args.cmd]

@@ -9692,8 +9692,8 @@ const _GUARD_VERDICT_STYLE = {
     unknown:  ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _GUARD_SEV_STYLE = {
-    CRITICAL: 'bg-red-900/70 text-red-200',
-    HIGH:     'bg-orange-900/60 text-orange-200',
+    CRITICAL: 'bg-red-900/60 text-red-200',
+    HIGH:     'bg-orange-900/50 text-orange-200',
     MEDIUM:   'bg-amber-900/50 text-amber-200',
     LOW:      'bg-slate-700 text-slate-200',
     INFO:     'bg-slate-800 text-slate-400',
@@ -9704,8 +9704,10 @@ const _GUARD_KLASS_STYLE = {
 function _guardFillIfaces(selId) {
     const sel = document.getElementById(selId);
     if (!sel || sel.dataset.filled === '1') return Promise.resolve();
+    // LAN-only guards hide Wi-Fi; a select marked data-all-ifaces (Linux Guard) lists every type.
+    const allIfaces = sel.dataset.allIfaces === '1';
     return fetchAPI('/api/net/interfaces').then(x => {
-        (x.interfaces || []).filter(i => i.type !== 'wifi').forEach(i => {
+        (x.interfaces || []).filter(i => allIfaces || i.type !== 'wifi').forEach(i => {
             const o = document.createElement('option');
             o.value = i.name;
             const tag = i.type === 'wifi' ? ' (WiFi)' : i.type === 'ethernet' ? ' (LAN)' : (i.type ? ' (' + i.type + ')' : '');
@@ -9725,7 +9727,8 @@ function _renderGuardResult(d) {
     const [cls, label] = _GUARD_VERDICT_STYLE[d.verdict] || _GUARD_VERDICT_STYLE.unknown;
     const cc = d.class_counts || {};
     let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
-    html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')} · ${d.packet_count} pkts · ${d.finding_count} finding(s)`;
+    const lt = d.link_type ? ` (${escapeHtml(d.link_type)})` : '';
+    html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')}${lt} · ${d.packet_count} pkts · ${d.finding_count} finding(s)`;
     const bits = [];
     if (cc.POSTURE) bits.push(cc.POSTURE + ' posture');
     if (cc.EXPOSURE) bits.push(cc.EXPOSURE + ' exposure');
@@ -9813,6 +9816,7 @@ function runMikroTikGuard() { _runGuard('mikrotik', 'MikroTik', (typeof event !=
 function runArubaGuard() { _runGuard('aruba', 'Aruba', (typeof event !== 'undefined' && event && event.target) ? event.target : null); }
 function runAPCGuard() { _runGuard('apc', 'APC', (typeof event !== 'undefined' && event && event.target) ? event.target : null); }
 function runLiebertGuard() { _runGuard('liebert', 'Liebert', (typeof event !== 'undefined' && event && event.target) ? event.target : null); }
+function runLinuxGuard() { _runGuard('linux', 'Linux', (typeof event !== 'undefined' && event && event.target) ? event.target : null); }
 // --- Dell Guard daemon control (standalone systemd sensor; enable/disable switch) ---
 function _dellGuardRender(d) {
     if (!d) return '<span class="text-red-400">No status returned.</span>';
@@ -10171,13 +10175,14 @@ async function runRadiusWatch() {
 
 // ---- Cert Watch (active certificate & TLS hygiene checker) ------------------
 const _CERT_VERDICT_STYLE = {
-    'cert-cve':         ['bg-red-950/60 border-red-800 text-red-300', '🛑 certificate CVE (CurveBall / non-prime field / ROCA)'],
+    'cert-cve':         ['bg-red-950/60 border-red-800 text-red-300', '🛑 certificate CVE (key or curve flaw)'],
     valid:              ['bg-green-950/40 border-green-900 text-green-400', '✓ valid'],
     clean:              ['bg-green-950/40 border-green-900 text-green-400', '✓ All certificates valid, trusted and in-date'],
     expiring:           ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ expiring soon'],
     'deprecated-tls':   ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ deprecated TLS'],
     'weak-crypto':      ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ weak crypto'],
     'hostname-mismatch':['bg-red-950/60 border-red-800 text-red-300', '🛑 hostname mismatch'],
+    'ca-distrust':      ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ P-256 CA distrusted (Chrome/Edge 2027-03-15)'],
     untrusted:          ['bg-red-950/60 border-red-800 text-red-300', '🛑 untrusted chain'],
     'self-signed':      ['bg-red-950/60 border-red-800 text-red-300', '🛑 self-signed'],
     'not-yet-valid':    ['bg-red-950/60 border-red-800 text-red-300', '🛑 not yet valid'],
@@ -10241,7 +10246,12 @@ async function runCertWatch() {
                     const exp = graded ? `${escapeHtml(t.not_after || '?')} <span class="${t.days_left < 0 ? 'text-red-300' : t.days_left <= 21 ? 'text-amber-300' : 'text-gray-500'}">(${t.days_left}d)</span>` : '—';
                     const keysig = graded ? `${escapeHtml(t.key || '?')} / ${escapeHtml((t.sig_alg || '').toUpperCase())}` : '—';
                     const proto = graded ? escapeHtml(t.proto || '?') : '—';
-                    const finding = escapeHtml((t.reasons || [])[0] || '');
+                    const rs = t.reasons || [];
+                    // First reason inline; the rest (chain findings, the P-256 renewal
+                    // note, "CA chain not checked") behind a "+N more" toggle.
+                    const finding = escapeHtml(rs[0] || '') + (rs.length > 1
+                        ? `<details class="mt-1"><summary class="cursor-pointer text-gray-500">+${rs.length - 1} more</summary><ul class="list-disc pl-5 whitespace-normal max-w-xs">${rs.slice(1).map(r => '<li>' + escapeHtml(r) + '</li>').join('')}</ul></details>`
+                        : '');
                     const sni = t.sni ? ` <span class="text-gray-500">SNI ${escapeHtml(t.sni)}</span>` : '';
                     return `<tr class="border-t border-slate-800 align-top">
                         <td class="px-2 py-1 font-mono text-gray-200">${escapeHtml(t.target)}${sni}${t.cert_changed ? ' <span class="text-red-300">⟳changed</span>' : ''}</td>
@@ -13784,7 +13794,7 @@ async function runRoutingSelftest() {
                         dns_passive: 'DNS Watch (KeyTrap / NSEC3 / NXNSAttack / MaginotDNS / SAD DNS)',
                         modbus: 'Modbus + LoRaWAN Watch (PLC write / listen-only / UMAS / libmodbus framing; EtherNet/IP writes / CPU mode / public peers; CODESYS PLC2SHELL overrun; LoRaWAN GWMP census / impersonation / replay)',
                         cisco_guard: 'Cisco Guard (IOS/IOS-XE/NX-OS CVEs)', juniper_guard: 'Juniper Guard (J-Web/SSR/Space CVEs)', arista_guard: 'Arista Guard (EOS CVEs)', comware_guard: 'Comware Guard (VRF-hop / MPLS CVEs)',
-                        mikrotik_guard: 'MikroTik Guard (RouterOS CVEs)', aruba_guard: 'Aruba Guard (ArubaOS PAPI CVEs)', apc_guard: 'APC Guard (NMC Ripple20)', liebert_guard: 'Liebert Guard (RomPager / RDU101)', dell_guard: 'Dell Guard (OS10 SmartFabric CVE)',
+                        mikrotik_guard: 'MikroTik Guard (RouterOS CVEs)', aruba_guard: 'Aruba Guard (ArubaOS PAPI CVEs)', apc_guard: 'APC Guard (NMC Ripple20)', liebert_guard: 'Liebert Guard (RomPager / RDU101)', linux_guard: 'Linux Guard (kernel network stack CVEs)', dell_guard: 'Dell Guard (OS10 SmartFabric CVE)',
                         bgp_speaker: 'BGP Speaker (codec/FSM/RIB)', path_asymmetry: 'Path Asymmetry (OWD)' };
         const overall = d.success
             ? '<div class="mb-2 px-3 py-2 rounded border bg-green-950/40 border-green-900 text-green-400 text-sm">✓ All detector self-tests passed' + (d.scapy_available ? ' (including Scapy end-to-end)' : ' — install Scapy for the end-to-end leg') + '</div>'
@@ -13793,7 +13803,7 @@ async function runRoutingSelftest() {
             '<table class="min-w-full text-xs text-gray-300 whitespace-nowrap"><thead>' +
             '<tr class="text-left text-gray-500"><th class="px-2 py-1">Scanner</th><th class="px-2 py-1">Scenarios</th><th class="px-2 py-1">End-to-end</th><th class="px-2 py-1">Result</th></tr>' +
             '</thead><tbody>';
-        const order = ['igmp', 'ipv6', 'ndp', 'raguard', 'ntp', 'icmp', 'snmp', 'cert', 'tls', 'ssh', 'telnet', 'stp', 'smb', 'relay', 'ldap', 'dtp', 'cdp', 'lldp', 'vtp', 'eigrp', 'isis', 'fhrp', 'ospf', 'arp', 'mac', 'dhcp', 'dns', 'bgp', 'lacp', 'oam', 'cfm', 'rpc', 'bfd', 'ptp', 'srmpls', 'ipsec', 'dns_passive', 'ftp', 'smtp', 'http', 'rmm', 'modbus', 'cisco_guard', 'juniper_guard', 'arista_guard', 'comware_guard', 'mikrotik_guard', 'aruba_guard', 'apc_guard', 'liebert_guard', 'dell_guard', 'bgp_speaker', 'path_asymmetry'];
+        const order = ['igmp', 'ipv6', 'ndp', 'raguard', 'ntp', 'icmp', 'snmp', 'cert', 'tls', 'ssh', 'telnet', 'stp', 'smb', 'relay', 'ldap', 'dtp', 'cdp', 'lldp', 'vtp', 'eigrp', 'isis', 'fhrp', 'ospf', 'arp', 'mac', 'dhcp', 'dns', 'bgp', 'lacp', 'oam', 'cfm', 'rpc', 'bfd', 'ptp', 'srmpls', 'ipsec', 'dns_passive', 'ftp', 'smtp', 'http', 'rmm', 'modbus', 'cisco_guard', 'juniper_guard', 'arista_guard', 'comware_guard', 'mikrotik_guard', 'aruba_guard', 'apc_guard', 'liebert_guard', 'linux_guard', 'dell_guard', 'bgp_speaker', 'path_asymmetry'];
         // Append any suite the backend returned that isn't in the preferred order,
         // so a newly-wired detector can never again be counted toward pass/fail yet
         // stay invisible in the table.

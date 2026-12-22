@@ -1,0 +1,14 @@
+[Unit]
+Description=Weekly Chrome Root Store refresh for certwatch (Ragnar)
+Documentation=https://github.com/<you>/ragnar/tree/lcdhat
+
+[Timer]
+# Weekly is well inside the 90-day staleness bound certwatch warns at, and
+# the store changes a few times a year. Randomised so a fleet does not all
+# fetch at once.
+OnCalendar=weekly
+RandomizedDelaySec=6h
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
