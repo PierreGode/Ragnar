@@ -178,6 +178,8 @@ default** (`RAGNAR_RNDIS_GADGET=1` at install/update time, or the marker
   `usb0` and `172.20.3.50–200` on `usb1` only. It never touches
   wlan0/eth0/Tailscale and its DNS is disabled, so it cannot clash with the
   system/AP dnsmasq.
+  It also sends no router or DNS option (`dhcp-option=3` and `dhcp-option=6`
+  with no address), so a host on the USB link keeps its normal default route.
 - `scripts/hid_gadget.sh up` links RNDIS live when the marker is present;
   otherwise a reboot applies the gadget change.
 - The passive observer retries binding gadget interfaces every couple of

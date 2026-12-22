@@ -2260,6 +2260,11 @@ interface=usb0
 interface=usb1
 dhcp-range=172.20.2.50,172.20.2.200,255.255.255.0,12h
 dhcp-range=172.20.3.50,172.20.3.200,255.255.255.0,12h
+# Do not advertise the Pi as the host's default router or DNS server.
+# Without this, a Mac plugged into the USB gadget prefers 172.20.2.1
+# over the home router and loses internet.
+dhcp-option=3
+dhcp-option=6
 dhcp-leasefile=/var/lib/misc/dnsmasq-gadget.leases
 log-dhcp
 GADGETDHCP
