@@ -572,8 +572,8 @@ def ble_hid_keyboard():
     payload = request.get_json(silent=True) or {}
     if 'text' in payload:
         text = str(payload.get('text') or '')
-        if len(text) > 4096:
-            return jsonify({'error': 'text too large (max 4096 chars)'}), 400
+        if len(text) > 256:
+            return jsonify({'error': 'text too large (max 256 chars for synchronous BLE HID typing)'}), 400
         try:
             from python.rubber_ducky import resolve_char
         except Exception:
@@ -583,7 +583,8 @@ def ble_hid_keyboard():
             keycode, mods = resolve_char(ch)
             if keycode is None:
                 continue
-            srv.send_keyboard(mods, [keycode])
+            if not srv.send_keyboard(mods, [keycode]):
+                return jsonify({'error': 'keyboard report not sent (host not subscribed/connected?)', 'sent': sent}), 409
             time.sleep(0.01)
             srv.send_keyboard(0, [])
             time.sleep(0.01)

@@ -222,7 +222,7 @@ class BleHidPeripheral:
         report = keyboard_report(modifiers, keys)
         self._kbd_report = report
         ch = self._kbd_input_ch
-        if not self._running or ch is None:
+        if not self._running or ch is None or not getattr(ch, 'notifying', False):
             return False
         try:
             self._glib.idle_add(ch.notify_report, report)
@@ -234,7 +234,7 @@ class BleHidPeripheral:
         report = mouse_report(buttons, x, y, wheel)
         self._mouse_report = report
         ch = self._mouse_input_ch
-        if not self._running or ch is None:
+        if not self._running or ch is None or not getattr(ch, 'notifying', False):
             return False
         try:
             self._glib.idle_add(ch.notify_report, report)
@@ -362,8 +362,8 @@ class BleHidPeripheral:
                             'Value': dbus.Array([dbus.Byte(b) for b in report], signature='y')
                         }, [])
                     except Exception:
-                        pass
-                    return False
+                        return False
+                    return True
 
             class Desc(dbus.service.Object):
                 def __init__(self, bus, ch, idx, uuid, flags, value=b''):
