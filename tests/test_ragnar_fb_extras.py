@@ -19,6 +19,79 @@ from PIL import Image, ImageDraw  # noqa: E402
 import ragnar_fb_extras as fx  # noqa: E402
 
 
+# ---- Portrait layout approved 2026-12-23 (ceb1a45e): gold name, one rounded top card with
+# four stats (alive, known, ports, creds), status/SSID + mode row, speech bubble, large
+# Freydis with three unlabelled AI-symbol stats on each side, page dots bottom-right.
+# The unified bottom block (URL, Tailscale badge, clock, SSID, chips, footer rule) is gone.
+TOP_CARD = (5, 41, 315, 77)          # rounded stats card, outer edges
+TOP_CARD_DIVIDERS = (83, 160, 237)  # vertical dividers between the four top stats
+TOP_CELLS = ((6, 83), (83, 160), (160, 237), (237, 314))
+STATUS_ROW = (78, 113)              # house + status/SSID on the left, mode icon + label on the right
+LEFT_SIDE = (0, 68)                 # coins / loot / level column
+RIGHT_SIDE = (252, 320)             # zombies / vulns / attacks column
+SIDE_BANDS = ((264, 322), (322, 380), (380, 440))   # icon + number of each side stat
+SIDE_LABEL_GAPS = ((317, 328), (375, 386), (433, 461))  # where side labels used to be drawn
+CARD_SKIP = None  # filled lazily below
+
+
+def portrait_dash(**kw):
+    """Render the portrait dashboard; keyword args are set on StubShared (ssid= sets the facts SSID)."""
+    ssid = kw.pop("ssid", None)
+    facts_cache = kw.pop("facts_cache", None)
+    sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+    for k, v in kw.items():
+        setattr(sh, k, v)
+    if ssid is not None:
+        facts = {"network": dict(fx.SAMPLE_NETWORK, ssid=ssid),
+                 "header": dict(fx.SAMPLE_HEADER, ssid=ssid, battery_pct=None)}
+
+        class F:
+            def get(self, n):
+                return facts.get(n, {})
+        facts_cache = F()
+    img = Image.new("RGB", fx.PORTRAIT, (0, 0, 0))
+    fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT, facts_cache)
+    return img
+
+
+def portrait_without_avatar(**kw):
+    """Same render with Freydis left out, so side stats and page dots can be measured alone."""
+    real = fx._draw_full_body_avatar
+    fx._draw_full_body_avatar = lambda *a, **k: None
+    try:
+        return portrait_dash(**kw)
+    finally:
+        fx._draw_full_body_avatar = real
+
+
+def avatar_mask(**kw):
+    """Mask (255 where Freydis is drawn) for overlap checks."""
+    from PIL import ImageChops
+    diff = ImageChops.difference(portrait_dash(**kw), portrait_without_avatar(**kw)).convert("L")
+    return diff.point(lambda v: 255 if v else 0)
+
+
+def ink_bbox(img, box, skip=()):
+    """Bounding box (x0, y0, x1, y1) of pixels in box that are not background or in skip."""
+    px = img.load()
+    x0, y0, x1, y1 = box
+    pts = [(x, y) for y in range(y0, y1) for x in range(x0, x1)
+           if px[x, y] != (0, 0, 0) and px[x, y] not in skip]
+    if not pts:
+        return None
+    return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+def count_colour(img, colour, box):
+    px = img.load()
+    x0, y0, x1, y1 = box
+    return sum(1 for y in range(y0, y1) for x in range(x0, x1) if px[x, y] == colour)
+
+
+def card_skip():
+    return (fx.CARD_FILL, fx.PORTRAIT_CARD_DIVIDER, fx.CARD_BORDER)
+
+
 class FakeClock:
     def __init__(self):
         self.t = 1000.0
@@ -251,12 +324,14 @@ class AvatarAnchor(unittest.TestCase):
         disp = fx.StubDisplay(self._shared())
         img = Image.new("RGB", (320, 480))
         fx.render_dashboard(disp, img, ImageDraw.Draw(img), 320, 480, None)
-        # Combined layout (2026-12-22): Freydis stands just above the footer rule, no band rule.
+        # 2026-12-23 layout: the bottom block and its rule are gone; Freydis stands on the bottom edge.
         px = img.load()
-        foot_rule = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        self.assertEqual(px[16, foot_rule], fx.COLORS["frame"])
-        rows = [y for y in range(250, foot_rule) for x in range(90, 230) if sum(px[x, y]) > 40]
-        self.assertLessEqual(foot_rule - 430, 6)
+        old_foot_rule = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
+        self.assertNotEqual(px[16, old_foot_rule], fx.COLORS["frame"], "footer rule removed")
+        rows = self._red_rows(img, 0, 320)
+        self.assertTrue(rows, "avatar art drawn")
+        self.assertGreaterEqual(max(rows), 470, "Freydis reaches the bottom edge")
+        self.assertLessEqual(max(rows), 479, "Freydis stays on screen")
         band = [y for y in range(216, 262) if px[16, y] == fx.COLORS["frame"] and px[300, y] == fx.COLORS["frame"]]
         self.assertEqual(band, [], "no band rule between bubble and Freydis")
 
@@ -443,22 +518,18 @@ class ChromeSwap(unittest.TestCase):
         gold = self._gold_rows(img)
         cyan = self._cyan_rows(img)
         self.assertTrue(gold, "title gold ink missing")
-        self.assertTrue(cyan, "status URL cyan missing")
-        # Portrait dashboard: the name sits above the speech bubble, below the top header divider.
-        # Unified layout: no top bar, the name starts near the top edge.
+        self.assertTrue(cyan, "alive-hosts cyan missing")
+        # Portrait dashboard: the name sits at the top, above the stats card and speech bubble.
         self.assertGreaterEqual(min(gold), 4, "name should have top padding")
         self.assertLessEqual(min(gold), 10, "name should start near the top edge")
         self.assertFalse(any(img.getpixel((16, y)) == fx.COLORS["frame"] and img.getpixel((160, y)) == fx.COLORS["frame"]
                              for y in range(0, 37)), "no top header divider above the name")
-        self.assertTrue(any(4 <= y < 40 for y in gold), "name should be above the speech bubble")
+        name_rows = [y for y in gold if y < TOP_CARD[1]]
+        self.assertTrue(name_rows and max(name_rows) <= 36, "name stays above the top stats card")
         self.assertFalse(any(180 < y < 262 for y in gold), "name should no longer sit under Freydis")
-        self.assertFalse(any(y > 440 for y in gold), "footer should no longer carry the name")
-        # Body also uses cyan (tile accents); require *some* cyan in the top status band.
-        # Unified layout: the URL moved into the bottom block.
-        self.assertFalse(any(y < fx.STATUS_H_PORTRAIT for y in cyan), "no status URL at the top")
-        self.assertTrue(any(y > 480 - fx.PORTRAIT_UNIFIED_FOOTER_H for y in cyan), "status URL in bottom block")
-        self.assertFalse(any(y > 480 - 4 for y in cyan), "status URL stays on screen")
-
+        # 2026-12-23: no bottom block, so the status URL is not on the portrait dashboard.
+        # The only cyan left is the alive-hosts number in the top card.
+        self.assertTrue(all(TOP_CARD[1] <= y <= TOP_CARD[3] for y in cyan), ("cyan only in the top stats card", cyan))
     def test_portrait_network_bars_swapped(self):
         disp = fx.StubDisplay(fx.StubShared())
         img = Image.new("RGB", (320, 480), (0, 0, 0))
@@ -542,8 +613,8 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
     @staticmethod
     def _bubble_box(img):
         px = img.load()
-        # Option B: full-width bubble strip at the top of the hero band.
-        pts = [(x, y) for y in range(150, 240) for x in range(0, 320)
+        # Full-width bubble strip under the status row (moved up to y~127 in the condensed layout).
+        pts = [(x, y) for y in range(112, 240) for x in range(0, 320)
                if px[x, y] == fx.BUBBLE_BG]
         return min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts)
 
@@ -563,12 +634,19 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
             self.assertLessEqual(max(x for x, y in ink), bx1 - 4, f"text clips bubble right edge: {says}")
             self.assertGreaterEqual(min(y for x, y in ink), by0 + 3, says)
             self.assertLessEqual(max(y for x, y in ink), by1 - 3, f"text clips bubble bottom: {says}")
-            self.assertLess(bx1, 320 - fx.PP_AVATAR_INSET + 1, says)
-            # Full width, aligned with the stat-tile rail.
-            self.assertLessEqual(bx0, fx.PP_AVATAR_INSET + 2, says)
-            self.assertGreaterEqual(bx1, 320 - fx.PP_AVATAR_INSET - 3, says)
+            # Full width, aligned with the 12 px rail: measure the outline (the cream fill sits 2 px inside it).
+            outline = [x for y in range(by0 - 3, by0 + 20) for x in range(320) if px[x, y] == fx.COLORS["frame"]]
+            self.assertTrue(outline, says)
+            ox0, ox1 = min(outline), max(outline)
+            self.assertGreaterEqual(ox0, fx.PP_AVATAR_INSET, f"bubble crosses the left rail: {says}")
+            self.assertLessEqual(ox1, 320 - fx.PP_AVATAR_INSET, f"bubble crosses the right rail: {says}")
+            self.assertLessEqual(ox0, fx.PP_AVATAR_INSET + 2, says)
+            self.assertGreaterEqual(ox1, 320 - fx.PP_AVATAR_INSET - 3, says)
             # Includes the ~10 px tail pointing down at Freydis.
-            self.assertLessEqual(by1 - by0, fx.PORTRAIT_BUBBLE_STRIP_H + 12, says)
+            # Bubble box is (14, 125, W-14, 217) plus the ~10 px tail pointing down at Freydis.
+            self.assertLessEqual(by1 - by0, (217 - 125) + 12, says)
+            self.assertGreaterEqual(by0, 120, "bubble starts below the status row")
+            self.assertLessEqual(by1, 232, "bubble tail ends above Freydis")
 
     def test_wrap_breaks_only_when_needed(self):
         d = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
@@ -649,40 +727,41 @@ class PortraitZeroTilesAndChrome(unittest.TestCase):
         return img
 
     def test_zero_tiles_are_muted(self):
-        img = self._dash()
+        # 2026-12-23 layout: zero-value muting was dropped with the side labels; a zero still
+        # draws its number in the stat's own colour, and zero stats keep their AI symbol.
+        img = portrait_without_avatar(**self.STATS)
         px = img.load()
-
-        def brightest(box):
-            x0, y0, x1, y1 = box
-            return max(sum(px[x, y]) for y in range(y0, y1) for x in range(x0, x1))
-
-        # FINDINGS: Ports 32 live (row 1 right), Loot 0 muted (row 2 middle).
-        ports_num = brightest((258, 62, 280, 78))
-        loot_num = brightest((160, 106, 180, 122))
-        self.assertGreater(ports_num, 0)
-        alive_lab = brightest((40, 85, 80, 93))
-        loot_lab = brightest((140, 129, 178, 137))
-        self.assertLess(loot_lab, alive_lab * 0.9, "zero label steps back too")
-        self.assertEqual(sum(1 for y in range(40, 148) for x in range(12, 308) if px[x, y] == fx.CARD_FILL), 0)
-
+        loot_zero = count_colour(img, fx.COLORS["b24"], (0, 355, 68, 378))
+        zomb_zero = count_colour(img, fx.COLORS["b6"], (252, 297, 320, 320))
+        self.assertGreater(loot_zero, 10, "Loot 0 number drawn in the loot colour")
+        self.assertGreater(zomb_zero, 10, "Zombies 0 number drawn in the zombies colour")
+        live = portrait_without_avatar(**dict(self.STATS, datanbr=22, zombiesnbr=22))
+        self.assertGreater(count_colour(live, fx.COLORS["b24"], (0, 355, 68, 378)), 10)
+        self.assertGreater(count_colour(live, fx.COLORS["b6"], (252, 297, 320, 320)), 10)
+        # Creds 0 in the top card keeps the creds colour too.
+        self.assertGreater(count_colour(img, fx.COLORS["good"], (270, 42, 314, 77)), 5, "Creds number drawn")
+        # Each side stat still has its symbol above its number.
+        for (x0, x1) in (LEFT_SIDE, RIGHT_SIDE):
+            for (y0, y1) in SIDE_BANDS:
+                icon = ink_bbox(img, (x0, y0, x1, y0 + 34))
+                num = ink_bbox(img, (x0, y0 + 35, x1, y1))
+                self.assertTrue(icon and num, ((x0, x1), (y0, y1), icon, num))
     def test_header_footer_match_tile_rail(self):
         img = self._dash()
         px = img.load()
         frame = fx.COLORS["frame"]
-
-        def span(y):
-            xs = [x for x in range(320) if px[x, y] == frame]
-            return min(xs), max(xs)
-
-        # Unified portrait dashboard: no top divider; one divider above the bottom block.
-        footer = span(480 - fx.PORTRAIT_UNIFIED_FOOTER_H)
-        header = footer
-        # The bubble's outline shares the frame colour, so check the rows above the bubble.
-        self.assertFalse(any(px[x, y] == frame for y in range(0, 37) for x in range(320)))
-        stat_xs = [x for y in range(235, 325) for x in range(320) if px[x, y] != fx.COLORS["bg"]]
-        self.assertGreaterEqual(min(stat_xs), header[0])
-        self.assertLessEqual(max(stat_xs), header[1])
-
+        # 2026-12-23 layout: no top divider and no footer rule.
+        self.assertFalse(any(px[x, y] == frame for y in range(0, 37) for x in range(320)), "no top divider")
+        rule_rows = [y for y in range(430, 462)
+                     if sum(1 for x in range(20, 240) if px[x, y] == frame) > 150]
+        self.assertEqual(rule_rows, [], "no footer rule")
+        # Top card, bubble outline and side stats stay on screen inside the rails.
+        card = ink_bbox(img, (0, TOP_CARD[1] - 1, 320, TOP_CARD[3] + 2))
+        self.assertGreaterEqual(card[0], 4)
+        self.assertLessEqual(card[2], 316)
+        sides = ink_bbox(portrait_without_avatar(**self.STATS), (0, 240, 320, 450))
+        self.assertGreaterEqual(sides[0], 4, "side stats stay on screen")
+        self.assertLessEqual(sides[2], 315, "side stats stay on screen")
 
 class PortraitUnifiedFooter(unittest.TestCase):
     """Portrait dashboard: top bar removed, both bars unified in one bottom block."""
@@ -703,22 +782,25 @@ class PortraitUnifiedFooter(unittest.TestCase):
         return img
 
     def test_top_bar_removed_and_footer_has_all_rows(self):
+        # 2026-12-23 layout: still no top bar, and the bottom block (URL, Tailscale badge,
+        # clock, SSID) is gone too; only the page dots remain at the bottom-right.
         img = self._dash()
         px = img.load()
-        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        # URL cyan appears only in the bottom block (plus tile accents lower down are fine).
         cyan = [y for y in range(0, 40) for x in range(320) if px[x, y] == fx.COLORS["b5"]]
         self.assertFalse(cyan, "URL should not be at the top")
-        self.assertTrue(any(px[x, y] == fx.COLORS["b5"] for y in range(top, 480) for x in range(0, 160)))
-        # TS chip present in the bottom block.
-        self.assertTrue(any(px[x, y] == fx.COLORS["good"] for y in range(top, 480) for x in range(0, 40)))
-        # Content stays inside the 12 px rail.
-        for y in range(top + 1, 480):
-            xs = [x for x in range(320) if px[x, y] != fx.COLORS["bg"]]
+        noav = portrait_without_avatar(ssid="Wi-Fi, Wi-Not?")
+        npx = noav.load()
+        below = ink_bbox(noav, (0, 436, 250, 480))
+        self.assertIsNone(below, ("nothing but Freydis below the side stats on the left", below))
+        dots = ink_bbox(noav, (250, 450, 320, 480))
+        self.assertIsNotNone(dots, "page dots drawn bottom-right")
+        self.assertGreaterEqual(dots[1], 460)
+        # Content stays inside the screen edges.
+        for y in range(0, 480):
+            xs = [x for x in range(320) if px[x, y] != (0, 0, 0)]
             if xs:
-                self.assertGreaterEqual(min(xs), 12, y)
-                self.assertLessEqual(max(xs), 308, y)
-
+                self.assertGreaterEqual(min(xs), 4, y)
+                self.assertLessEqual(max(xs), 315, y)
     # ---- 2026-12-22: state + mode chips on one line, brighter footer text,
     # divider, clearer tile label, digits visible in the bubble.
 
@@ -749,57 +831,77 @@ class PortraitUnifiedFooter(unittest.TestCase):
         return out
 
     def test_state_and_mode_chips_share_one_line_and_size(self):
+        # 2026-12-23 layout: status (house icon + label + SSID) sits left and the mode
+        # (icon + MANUAL/AUTO) sits right, on one row between the top card and the bubble.
+        y0, y1 = STATUS_ROW
         for status in ("IDLE", "Scanning", "NetworkScanner"):
             for manual in (True, False):
-                spans = self._chip_spans(self._dash(status, manual))
-                self.assertEqual(len(spans), 2, (status, manual, spans))
-                (a0, a1, ay0, ay1), (b0, b1, by0, by1) = spans
-                self.assertEqual((ay0, ay1), (by0, by1), "same height, same line")
-                self.assertEqual(a0, fx.PP_AVATAR_INSET)
-                self.assertGreater(b0, a1)
-                self.assertLessEqual(b1, 320 - fx.PP_AVATAR_INSET)
-                self.assertLessEqual(ay1 - ay0 + 1, 17, "chips stay modest")
-        # Idle and Scanning draw identical chips and never shift the mode chip.
-        idle = self._chip_spans(self._dash("IDLE", True))
-        scan = self._chip_spans(self._dash("Scanning", True))
-        self.assertEqual(idle, scan)
-        self.assertEqual(idle[0][1] - idle[0][0], idle[1][1] - idle[1][0], "same width")
-
+                img = portrait_dash(ragnarorch_status=status, manual_mode=manual)
+                left = ink_bbox(img, (0, y0, 48, y1))
+                right = ink_bbox(img, (272, y0, 320, y1))
+                self.assertTrue(left, ("status icon", status, manual))
+                self.assertTrue(right, ("mode label", status, manual))
+                self.assertLess(abs((left[1] + left[3]) - (right[1] + right[3])), 12, "same row")
+                self.assertGreaterEqual(left[0], 8)
+                self.assertLessEqual(right[2], 308, "mode stays on the rail")
+                # Row sits between the top card and the bubble.
+                self.assertGreater(left[1], TOP_CARD[3])
+                self.assertLess(left[3], 125)
+        # Idle and Scanning never shift the mode label.
+        a = ink_bbox(portrait_dash(ragnarorch_status="IDLE", manual_mode=True), (180, y0, 320, y1))
+        b = ink_bbox(portrait_dash(ragnarorch_status="Scanning", manual_mode=True), (180, y0, 320, y1))
+        self.assertEqual(a, b)
     def test_state_chip_is_filled_and_mode_chip_is_outlined(self):
-        for manual in (True, False):
-            img = self._dash("IDLE", manual)
-            px = img.load()
-            (a0, a1, y0, y1), (b0, b1, _, _) = self._chip_spans(img)
-            mid = (y0 + y1) // 2
-            self.assertEqual(px[a0 + 3, mid], fx.COLORS["good"], "state chip is filled")
-            self.assertNotEqual(px[b0 + 1, mid], fx.COLORS["bg"], "mode chip has a border")
-            self.assertEqual(px[b0 + 4, mid], fx.COLORS["bg"], "mode chip interior is empty (outline)")
-
+        # 2026-12-23 layout: no chips; the mode label itself is coloured:
+        # MANUAL orange, AUTO green (SLEEPING purple when automation is off).
+        y0, y1 = STATUS_ROW
+        manual = portrait_dash(ragnarorch_status="IDLE", manual_mode=True)
+        auto = portrait_dash(ragnarorch_status="IDLE", manual_mode=False)
+        self.assertGreater(count_colour(manual, fx.PORTRAIT_MODE_MANUAL, (180, y0, 320, y1)), 40, "MANUAL in orange")
+        self.assertEqual(count_colour(manual, fx.PORTRAIT_MODE_AUTO, (200, y0, 320, y1)), 0)
+        self.assertGreater(count_colour(auto, fx.PORTRAIT_MODE_AUTO, (200, y0, 320, y1)), 40, "AUTO in green")
+        self.assertEqual(count_colour(auto, fx.PORTRAIT_MODE_MANUAL, (180, y0, 320, y1)), 0)
+        # IDLE label is green, on the left.
+        self.assertGreater(count_colour(manual, fx.COLORS["good"], (48, y0, 120, 97)), 20, "IDLE label")
     def test_long_status_is_clipped_and_mode_chip_stays_on_the_rail(self):
-        img = self._dash("SomeExtremelyLongUnknownStatusName", True, ssid="Extremely Long WiFi Network Name Here")
-        spans = self._chip_spans(img, x_max=320)
-        self.assertGreaterEqual(len(spans), 2)
-        chips = [s for s in spans if s[1] < 277]
-        self.assertEqual(len(chips), 2, spans)
-        self.assertLess(chips[0][1] + 4, chips[1][0])
-        self.assertLessEqual(chips[1][1], 277)
-
+        # 2026-12-23 layout: a long status and a long SSID are clipped before the mode icon/label.
+        from PIL import ImageChops
+        y0, y1 = STATUS_ROW
+        for manual in (True, False):
+            img = portrait_dash(ragnarorch_status="SomeExtremelyLongUnknownStatusName", manual_mode=manual,
+                                ssid="Extremely Long WiFi Network Name Here")
+            mode_cols = [x for y in range(y0, y1) for x in range(140, 320)
+                         if img.load()[x, y] in (fx.PORTRAIT_MODE_MANUAL, fx.PORTRAIT_MODE_AUTO)]
+            self.assertTrue(mode_cols)
+            mode_left = min(mode_cols)
+            lab, tint = fx.describe_status_chip("SomeExtremelyLongUnknownStatusName")
+            st_cols = [x for y in range(y0, 97) for x in range(48, 320) if img.load()[x, y] == fx.COLORS[tint]]
+            self.assertTrue(st_cols, "status label drawn")
+            self.assertLess(max(st_cols) + 3, mode_left, ("status clipped before the mode", manual))
+            ssid_cols = [x for y in range(97, y1) for x in range(48, 320) if img.load()[x, y] == fx.CARD_LABEL]
+            if ssid_cols:
+                self.assertLess(max(ssid_cols) + 3, mode_left, ("SSID clipped before the mode", manual))
+            self.assertLessEqual(max(mode_cols), 308, "mode stays on the rail")
+            # The long status really is clipped (ends with an ellipsis), not drawn in full.
+            longer = portrait_dash(ragnarorch_status="SomeExtremelyLongUnknownStatusName Extended",
+                                   manual_mode=manual, ssid="Extremely Long WiFi Network Name Here")
+            self.assertIsNone(ImageChops.difference(img, longer).getbbox(), "clipped status text is identical")
     def test_ssid_clock_and_page_dots_match_the_ip_brightness(self):
+        # 2026-12-23 layout: the clock left the portrait dashboard with the bottom block; the
+        # SSID moved under the status label, and the page dots sit bottom-right.
         luma = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
-        self.assertLessEqual(abs(luma(fx.PORTRAIT_FOOTER_TEXT) - luma(fx.COLORS["b5"])), 20)
         self.assertGreater(luma(fx.PORTRAIT_FOOTER_TEXT), luma(fx.COLORS["dim"]) + 25)
-        img = self._dash()
-        px = img.load()
-        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        row_a, row_b = range(top + 2, top + 21), range(top + 26, top + 44)
-        ssid = [1 for y in row_b for x in range(140, 282) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
-        clock = [1 for y in row_a for x in range(256, 308) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
-        dot = [1 for y in row_a for x in range(200, 250) if px[x, y] == fx.PORTRAIT_FOOTER_TEXT]
-        self.assertTrue(ssid, "SSID uses the lifted colour")
-        self.assertTrue(clock, "clock uses the lifted colour")
-        self.assertTrue(dot, "current page dot is filled in the lifted colour")
-        self.assertFalse([1 for y in list(row_a) + list(row_b) for x in range(36, 308) if px[x, y] == fx.COLORS["dim"]])
-
+        img = portrait_without_avatar(ssid="Wi-Fi, Wi-Not?")
+        ssid = count_colour(img, fx.CARD_LABEL, (48, 97, 200, STATUS_ROW[1]))
+        self.assertGreater(ssid, 10, "SSID drawn under the status label")
+        no_ssid = portrait_without_avatar(ssid="")
+        self.assertEqual(count_colour(no_ssid, fx.CARD_LABEL, (48, 97, 200, STATUS_ROW[1])), 0)
+        dots_on = count_colour(img, fx.COLORS["ink"], (250, 455, 320, 480))
+        dots_off = count_colour(img, fx.PORTRAIT_DOT_OFF, (250, 455, 320, 480))
+        self.assertGreater(dots_on, 5, "current page dot filled")
+        self.assertGreater(dots_off, 5, "other page dots outlined")
+        # No clock anywhere on the portrait dashboard: nothing in the old clock corner.
+        self.assertIsNone(ink_bbox(portrait_without_avatar(), (0, 436, 250, 480)))
     def test_page_indicator_is_dots_with_the_current_page_filled(self):
         slot = fx.PAGE_RING + fx.PAGE_DOT_GAP
         self.assertGreater(fx.PAGE_RING, fx.PAGE_DOT, "hollow rings are larger than the filled dot")
@@ -818,16 +920,16 @@ class PortraitUnifiedFooter(unittest.TestCase):
             self.assertLessEqual(58 - left, 36, "dots are narrower than the old 'Dashboard 1/3'")
 
     def test_divider_separates_network_lines_from_chips(self):
+        # 2026-12-23 layout: the footer divider is gone; the condensed top card has three
+        # vertical dividers separating alive / known / ports / creds.
         img = self._dash()
         px = img.load()
-        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        rule_y = top + 23
-        self.assertTrue(all(px[x, rule_y] == fx.PORTRAIT_FOOTER_RULE for x in range(12, 308)))
-        for a0, a1, y0, y1 in self._chip_spans(img):
-            self.assertGreater(y0, rule_y + 2)
-        # Nothing but the rule sits on the divider row or the two rows above it.
-        self.assertTrue(all(px[x, y] == fx.COLORS["bg"] for y in (rule_y - 1, rule_y + 1) for x in range(0, 320)))
-
+        for dx in TOP_CARD_DIVIDERS:
+            ys = [y for y in range(TOP_CARD[1], TOP_CARD[3] + 1) if px[dx, y] == fx.PORTRAIT_CARD_DIVIDER]
+            self.assertGreaterEqual(len(ys), 18, f"divider at x={dx}")
+        old_rule = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H + 23
+        self.assertFalse(all(px[x, old_rule] == fx.PORTRAIT_FOOTER_RULE for x in range(12, 308)),
+                         "footer divider removed")
     def test_known_tile_label_is_clear_and_clear_of_the_number(self):
         self.assertEqual(fx.PORTRAIT_TILE_LABELS["networkkbnbr"], "Known hosts")
         self.assertIn(("networkkbnbr", "Known", "known", "teal"), fx.TILES)   # landscape label untouched
@@ -882,22 +984,23 @@ class PortraitUnifiedFooter(unittest.TestCase):
         self.assertEqual(fx._balance_two(f, ["one line"]), ["one line"])
 
     def test_portrait_uses_open_sections_with_vertical_divider_and_no_pill_boxes(self):
-        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
-        sh.vulnnbr, sh.crednbr = 59, 0
-        img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
-        fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
+        # 2026-12-23 layout: one rounded, filled card holds the four top stats; the six side
+        # stats draw directly on black.
+        img = portrait_without_avatar(vulnnbr=59, crednbr=0)
         px = img.load()
-        card_fills = sum(1 for y in range(38, 430) for x in range(12, 308) if px[x, y] == fx.CARD_FILL)
-        self.assertEqual(card_fills, 0, "stats draw directly on black, no pill cards")
-        for dx in (110, 208):
-            ys = [y for y in range(55, 146) if px[dx, y] == fx.PORTRAIT_COL_DIVIDER]
-            self.assertGreater(len(ys), 60, f"divider at x={dx}")
-        title_ys = [y for y in range(38, 60) if any(px[x, y] == fx.PORTRAIT_SECTION_TITLE for x in range(130, 190))]
-        self.assertTrue(title_ys, "FINDINGS heading present")
-        for ty in title_ys:
-            flank = [px[x, ty] for x in list(range(24, 120)) + list(range(200, 296)) if px[x, ty] != fx.COLORS["bg"]]
-            self.assertEqual(flank, [], f"no horizontal line beside FINDINGS at y={ty}")
-
+        fill = count_colour(img, fx.CARD_FILL, (12, TOP_CARD[1], 308, TOP_CARD[3] + 1))
+        self.assertGreater(fill, 5000, "top stats card is filled")
+        self.assertEqual(px[90, 59], fx.CARD_FILL, "card fill behind the stats")
+        outside = count_colour(img, fx.CARD_FILL, (0, TOP_CARD[3] + 3, 320, 480))
+        self.assertEqual(outside, 0, "no filled cards below the top card")
+        for dx in TOP_CARD_DIVIDERS:
+            ys = [y for y in range(TOP_CARD[1], TOP_CARD[3] + 1) if px[dx, y] == fx.PORTRAIT_CARD_DIVIDER]
+            self.assertGreater(len(ys), 15, f"divider at x={dx}")
+        # Four cells, each with a symbol and a number.
+        for (a, b) in TOP_CELLS:
+            self.assertIsNotNone(ink_bbox(img, (a + 2, 43, b - 2, 76), skip=card_skip()), (a, b))
+        # No FINDINGS heading between the name and the card.
+        self.assertIsNone(ink_bbox(img, (0, 36, 320, TOP_CARD[1] - 1)), "no heading above the card")
     def test_portrait_bubble_tail_carries_the_outline(self):
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
@@ -987,6 +1090,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
             fx._delta_clock = __import__("time").monotonic
 
     def test_delta_lifecycle_and_rendering(self):
+        from PIL import ImageChops
         sh = self._shared(targetnbr=26, vulnnbr=59)
         clock = [0.0]
         fx._delta_clock = lambda: clock[0]
@@ -1003,16 +1107,24 @@ class PortraitUnifiedFooter(unittest.TestCase):
             key_with = fx.paint_key(fx.StubDisplay(sh), fx.PAGE_DASHBOARD, 320, 480)
             img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
-            px = img.load()
-            hosts_arrow = [1 for y in range(60, 80) for x in range(84, 110) if px[x, y] == fx.COLORS["b5"]]
-            self.assertTrue(hosts_arrow, "+N and arrow drawn in the Hosts tile colour")
+            # Same counters with no delta pending: the difference is the "+N" mark.
+            plain = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+            plain.targetnbr, plain.vulnnbr = sh.targetnbr, sh.vulnnbr
+            ref = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+            fx.render_dashboard(fx.StubDisplay(plain), ref, ImageDraw.Draw(ref), *fx.PORTRAIT)
+            mark = ImageChops.difference(img, ref).getbbox()
+            self.assertIsNotNone(mark, "+N drawn for the alive-hosts increase")
+            # 2026-12-23 layout: the mark sits just right of the alive number in the top card.
+            self.assertTrue(TOP_CELLS[0][0] <= mark[0] and mark[2] <= TOP_CELLS[0][1], ("mark inside the alive cell", mark))
+            self.assertTrue(TOP_CARD[1] <= mark[1] and mark[3] <= TOP_CARD[3], mark)
+            num = [x for y in range(50, 68) for x in range(*TOP_CELLS[0]) if ref.load()[x, y] == fx.COLORS["b5"]]
+            self.assertGreater(mark[0], min(num), "mark follows the number")
             clock[0] = 102.0 + fx.DELTA_HOLD_S + 1
             self.assertEqual(fx._track_deltas(sh), {}, "expires after DELTA_HOLD_S")
             self.assertNotEqual(key_with, fx.paint_key(fx.StubDisplay(sh), fx.PAGE_DASHBOARD, 320, 480),
                                 "the paint key changes when +N expires, so the screen repaints")
         finally:
             fx._delta_clock = __import__("time").monotonic
-
     def test_first_render_has_no_delta_marks(self):
         sh = self._shared(targetnbr=26)
         img_a = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
@@ -1025,20 +1137,18 @@ class PortraitUnifiedFooter(unittest.TestCase):
         self.assertFalse(getattr(sh, "_fb_delta_state")["shown"])
 
     def test_bottom_block_is_two_rows_and_gives_height_back(self):
-        self.assertLessEqual(fx.PORTRAIT_UNIFIED_FOOTER_H, 48)
-        img = self._dash()
-        px = img.load()
-        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        rows = []
-        for y in range(top + 1, 480):
-            has = any(px[x, y] != fx.COLORS["bg"] for x in range(0, 320))
-            if has and not (rows and rows[-1][1] == y):
-                rows.append([y, y + 1])
-            elif has:
-                rows[-1][1] = y + 1
-        # below the top rule: network row, divider, status row.
-        self.assertEqual(len(rows), 3, rows)
-
+        # 2026-12-23 layout: the bottom block is gone; Freydis and the side stats use that height,
+        # and only the page dots remain at the bottom-right.
+        img = portrait_without_avatar(ssid="Wi-Fi, Wi-Not?")
+        self.assertIsNone(ink_bbox(img, (0, 436, 250, 480)), "no footer rows")
+        full = self._dash()
+        av = avatar_mask().getbbox()
+        self.assertGreaterEqual(av[3], 470, "Freydis extends into the former footer area")
+        sides = ink_bbox(img, (0, 380, 320, 440))
+        self.assertIsNotNone(sides, "third side stats drawn")
+        self.assertGreater(sides[3], 420)
+        px = full.load()
+        self.assertFalse(any(px[x, 480 - fx.PORTRAIT_UNIFIED_FOOTER_H] == fx.COLORS["frame"] for x in range(16, 60)))
     # ---- 2026-12-22 (Critiquito, second pass)
 
     @staticmethod
@@ -1058,23 +1168,21 @@ class PortraitUnifiedFooter(unittest.TestCase):
         self.assertGreaterEqual(fx.PORTRAIT_GROUP_GAP, 10)
 
     def test_hosts_and_known_labels_say_what_they_count(self):
+        # Label strings are still defined for the tiles; the 2026-12-23 portrait layout draws
+        # symbols instead of text labels.
         self.assertEqual(fx.PORTRAIT_TILE_LABELS["targetnbr"], "Alive hosts")
         self.assertEqual(fx.PORTRAIT_TILE_LABELS["networkkbnbr"], "Known hosts")
-        self.assertEqual(fx.PORTRAIT_TILE_SHORT, {"targetnbr": "Alive", "networkkbnbr": "Known"})
         self.assertIn(("targetnbr", "Hosts", "hosts", "b5"), fx.TILES)          # landscape label untouched
-        sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
-        for hosts, known in ((27, 28), (9999, 12345)):
-            sh.targetnbr, sh.networkkbnbr = hosts, known
-            img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
-            fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
-            px = img.load()
-            for x0, x1 in ((12, 110), (111, 208)):
-                lab = [1 for y in range(84, 94) for x in range(x0, x1) if sum(px[x, y]) > 200]
-                num = [x for y in range(60, 80) for x in range(x0, x1) if sum(px[x, y]) > 60]
-                self.assertTrue(lab and num, (hosts, known, x0))
-                self.assertGreater(min(num), x0, "number stays inside its column")
-                self.assertLess(max(num), x1 - 1, "number stays inside its column")
-
+        for hosts, known in ((27, 28), (999, 999), (123456, 123456)):
+            img = portrait_dash(targetnbr=hosts, networkkbnbr=known)
+            for (a, b) in TOP_CELLS[:2]:
+                bb = ink_bbox(img, (a + 1, 43, b - 1, 76), skip=card_skip())
+                self.assertIsNotNone(bb, (hosts, known, a))
+                self.assertGreater(bb[0], a, "stat stays inside its cell")
+                self.assertLess(bb[2], b - 1, "stat stays inside its cell")
+        # No text labels in the top card: label grey is not used there.
+        img = portrait_dash(targetnbr=27, networkkbnbr=28)
+        self.assertEqual(count_colour(img, fx.CARD_LABEL, (6, 42, 314, 77)), 0, "no text labels in the top card")
     def test_label_and_delta_do_not_collide_on_the_hosts_tiles(self):
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         clock = [0.0]
@@ -1098,28 +1206,45 @@ class PortraitUnifiedFooter(unittest.TestCase):
             fx._delta_clock = __import__("time").monotonic
 
     def test_level_bar_is_taller_with_a_lighter_track(self):
-        # Arron 2026-12-22: no segmented Level bar in the combined portrait layout.
+        # Arron 2026-12-22: no segmented Level bar in the portrait layout.
+        # 2026-12-23: Level is the third stat on the left of Freydis, under its symbol.
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         sh.coinnbr, sh.points_per_level = 27050, 200
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         px = img.load()
-        bar = [1 for y in range(240, 432) for x in range(320)
+        bar = [1 for y in range(240, 480) for x in range(320)
                if px[x, y] in (fx.PORTRAIT_BAR_FILL, fx.PORTRAIT_BAR_TRACK)]
         self.assertEqual(bar, [], "Level progress bar removed")
-        level_ink = [1 for y in range(378, 397) for x in range(14, 70) if px[x, y] == fx.COLORS["ink"]]
-        self.assertTrue(level_ink, "Level number still drawn")
-
+        noav = portrait_without_avatar(coinnbr=27050, points_per_level=200, levelnbr=sh.levelnbr)
+        y0, y1 = SIDE_BANDS[2]
+        icon = ink_bbox(noav, (LEFT_SIDE[0], y0, LEFT_SIDE[1], y0 + 34))
+        level_ink = count_colour(noav, fx.COLORS["ink"], (LEFT_SIDE[0], y0 + 35, LEFT_SIDE[1], y1))
+        self.assertIsNotNone(icon, "Level symbol drawn")
+        self.assertGreater(level_ink, 10, "Level number still drawn")
+        # Changing the level changes that number.
+        other = portrait_without_avatar(coinnbr=27050, points_per_level=200, levelnbr=sh.levelnbr + 7)
+        from PIL import ImageChops
+        d = ImageChops.difference(noav, other).getbbox()
+        self.assertTrue(d and LEFT_SIDE[0] <= d[0] and d[2] < LEFT_SIDE[1] and y0 + 35 <= d[1], d)
     def test_tailscale_badge_says_tailscale_when_it_fits(self):
+        # 2026-12-23 layout: the Tailscale badge and URL left the portrait dashboard with the
+        # bottom block (they stay on the Network page). Check they are not drawn here, and
+        # that the Network page still shows its Tailscale pill.
         img = self._dash()
         px = img.load()
-        top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
-        chip = [x for y in range(top + 3, top + 20) for x in range(12, 200) if px[x, y] == fx.COLORS["good"]]
-        self.assertGreater(max(chip) - min(chip), 45, "badge is wide enough to hold 'Tailscale'")
-        cyan = [x for y in range(top + 3, top + 20) for x in range(12, 220) if px[x, y] == fx.COLORS["b5"]]
-        self.assertGreater(min(cyan), max(chip), "URL follows the badge")
+        old_top = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
+        self.assertFalse([1 for y in range(old_top, 480) for x in range(320)
+                          if px[x, y] in (fx.COLORS["b5"], fx.PORTRAIT_FOOTER_RULE)], "no URL/footer at the bottom")
+        net = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
+        facts = {"network": dict(fx.SAMPLE_NETWORK, tailscale_ip="100.64.0.1"), "header": dict(fx.SAMPLE_HEADER)}
 
-
+        class F:
+            def get(self, n):
+                return facts.get(n, {})
+        fx.render_page(fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, ".."))), fx.PAGE_NETWORK,
+                       net, ImageDraw.Draw(net), *fx.PORTRAIT, facts_cache=F())
+        self.assertGreater(count_colour(net, fx.COLORS["good"], (0, 0, 320, 480)), 200, "Network page keeps Tailscale pill")
     def test_portrait_keeps_its_own_colours_when_the_panel_palette_lacks_them(self):
         class Panel:
             """Mimics display._WD_COLORS: no teal / pink / gold, unknown keys answer with ink."""
@@ -1136,6 +1261,68 @@ class PortraitUnifiedFooter(unittest.TestCase):
             self.assertEqual(fx._c(panel, landscape, key), Panel.PAL["ink"], "landscape stays as it was")
         self.assertEqual(fx._c(panel, portrait, "b5"), Panel.PAL["b5"])
         self.assertEqual(fx._c(panel, portrait, "ink"), Panel.PAL["ink"])
+
+
+class PortraitThreePerSideLayout(unittest.TestCase):
+    """Approved 2026-12-23 layout: three unlabelled AI-symbol stats on each side of Freydis."""
+
+    SIDE = (("coinnbr", LEFT_SIDE, 0), ("datanbr", LEFT_SIDE, 1), ("levelnbr", LEFT_SIDE, 2),
+            ("zombiesnbr", RIGHT_SIDE, 0), ("vulnnbr", RIGHT_SIDE, 1), ("attacksnbr", RIGHT_SIDE, 2))
+
+    def test_three_stats_on_each_side_of_freydis(self):
+        from PIL import ImageChops
+        base = portrait_without_avatar()
+        for key, (x0, x1), band in self.SIDE:
+            cur = getattr(fx.StubShared(), key)
+            other = portrait_without_avatar(**{key: cur + 7 if cur < 900 else 3})
+            d = ImageChops.difference(base, other).getbbox()
+            self.assertIsNotNone(d, f"{key} number drawn")
+            y0, y1 = SIDE_BANDS[band]
+            self.assertTrue(x0 <= d[0] and d[2] < x1, (key, d))
+            self.assertTrue(y0 + 30 <= d[1] and d[3] < y1, (key, d))
+        # Top card holds the other four stats.
+        for key, (a, b) in zip(("targetnbr", "networkkbnbr", "portnbr", "crednbr"), TOP_CELLS):
+            cur = getattr(fx.StubShared(), key)
+            d = ImageChops.difference(base, portrait_without_avatar(**{key: cur + 7 if cur < 900 else 3})).getbbox()
+            self.assertTrue(d and a <= d[0] and d[2] < b and TOP_CARD[1] <= d[1] and d[3] <= TOP_CARD[3], (key, d))
+
+    def test_side_stats_have_no_text_labels(self):
+        img = portrait_without_avatar()
+        for (x0, x1) in (LEFT_SIDE, (RIGHT_SIDE[0], 300)):
+            for (y0, y1) in SIDE_LABEL_GAPS:
+                self.assertIsNone(ink_bbox(img, (x0, y0, x1, y1)), ("side label came back", x0, y0))
+
+    def test_side_stats_and_top_card_use_the_ai_symbols(self):
+        from PIL import ImageChops
+        base = portrait_dash()
+        real = fx._load_ai_icon
+        fx._load_ai_icon = lambda *a, **k: None
+        try:
+            fallback = portrait_dash()
+        finally:
+            fx._load_ai_icon = real
+        d = ImageChops.difference(base, fallback).load()
+        regions = {"top:" + k: (a, 42, b, 77) for k, (a, b) in
+                   zip(("alive", "known", "ports", "creds"), TOP_CELLS)}
+        regions["house"] = (0, 50, 78, 113)
+        for side, (x0, x1) in (("L", LEFT_SIDE), ("R", RIGHT_SIDE)):
+            for i, (y0, y1) in enumerate(SIDE_BANDS):
+                regions[f"{side}{i}"] = (x0, y0, x1, y0 + 34)
+        for name, (x0, y0, x1, y1) in regions.items():
+            n = sum(1 for y in range(y0, y1) for x in range(x0, x1) if d[x, y] != (0, 0, 0))
+            self.assertGreater(n, 100, f"AI symbol missing for {name}")
+
+    def test_side_stats_do_not_overlap_freydis(self):
+        for v in ({}, dict(coinnbr=123456, datanbr=123456, levelnbr=999, zombiesnbr=123456,
+                           vulnnbr=123456, attacksnbr=123456)):
+            av = avatar_mask(**v).load()
+            sides = portrait_without_avatar(**v).load()
+            hits = [(x, y) for y in range(240, 480) for x in range(320)
+                    if av[x, y] and sides[x, y] != (0, 0, 0)]
+            self.assertEqual(hits, [], ("side stats overlap Freydis", v, hits[:5]))
+            box = avatar_mask(**v).getbbox()
+            self.assertGreater(box[0], 60)
+            self.assertLess(box[2], 256)
 
 
 if __name__ == "__main__":
