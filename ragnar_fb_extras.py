@@ -1065,7 +1065,7 @@ PORTRAIT_CHIP_GAP = 6
 PORTRAIT_FOOTER_TEXT = (178, 184, 194)
 PORTRAIT_FOOTER_RULE = (84, 92, 104)         # thin divider between network lines and chips
 PORTRAIT_LIVE_BORDER = 0.38     # share of the accent colour mixed into a live tile border
-PORTRAIT_ZERO_DIM = 0.42       # zero-value tiles: ~42% brightness (mid-grey)
+PORTRAIT_ZERO_DIM = 0.50       # zero-value stats on black: ~50% brightness (readable, quieter than live)
 
 
 _ICON_MASK_CACHE = {}
@@ -1249,7 +1249,8 @@ def _draw_tile(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=
 
 
 def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, shared=None, isz=20, pad=10,
-                   radius=None, mute_zero=False, fit_label=False, delta=0, progress=None, short_label=None):
+                   radius=None, mute_zero=False, fit_label=False, delta=0, progress=None, short_label=None,
+                   card=True):
     """Wide card for portrait: icon + label left, number right, one line.
 
     mute_zero (portrait): a zero value dims the 0, its icon and the border to
@@ -1271,12 +1272,13 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     if muted and rgb:
         accent = tuple(int(round(v * PORTRAIT_ZERO_DIM)) for v in accent)
         border = tuple(int(round(CARD_FILL[i] + (CARD_BORDER[i] - CARD_FILL[i]) * PORTRAIT_ZERO_DIM)) for i in range(3))
-    if rgb:
-        _rrect(draw, box, radius or CARD_RADIUS, fill=CARD_FILL, outline=border, width=1)
-    else:
-        _rrect(draw, box, radius or CARD_RADIUS, outline=0, width=1)
+    if card:
+        if rgb:
+            _rrect(draw, box, radius or CARD_RADIUS, fill=CARD_FILL, outline=border, width=1)
+        else:
+            _rrect(draw, box, radius or CARD_RADIUS, outline=0, width=1)
     label_f, num_f = shared
-    cy0 = y0 + h / 2 - (3 if (progress is not None and rgb) else 0)   # lift the row to leave room for the bar
+    cy0 = y0 + h / 2 - ((4 if not card else 3) if (progress is not None and rgb) else 0)   # lift the row to leave room for the bar
     draw_icon(image, icon_name, x0 + pad + isz / 2, cy0, isz, accent)
     label_x = x0 + pad + isz + pad * 0.7
     delta_w = 0
@@ -1309,13 +1311,31 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
         cy = cy0 + 1
         draw.polygon([(ax - 3, cy + 3), (ax + 3, cy + 3), (ax, cy - 3)], fill=accent)
     if progress is not None and rgb:
-        # Real progress to the next level (points % points_per_level): a 5 px bar along the bottom
-        # edge, on a lighter track so the empty part reads against the tile.
-        bx0, bx1, by = x0 + pad, x1 - pad, y1 - 9
-        draw.rounded_rectangle((bx0, by, bx1, by + 4), radius=2, fill=PORTRAIT_BAR_TRACK)
-        fill_w = int(round((bx1 - bx0) * max(0.0, min(1.0, progress))))
-        if fill_w > 0:
-            draw.rounded_rectangle((bx0, by, bx0 + max(fill_w, 5), by + 4), radius=2, fill=_c(disp, draw, "b6"))
+        # Real progress to the next level (points % points_per_level).
+        bx0, bx1 = x0 + pad, x1 - pad
+        frac = max(0.0, min(1.0, float(progress)))
+        if not card:
+            # Open-section portrait layout: row of small segmented blocks under Level.
+            n = PORTRAIT_LEVEL_BLOCKS
+            bgap = PORTRAIT_LEVEL_BLOCK_GAP
+            bh = PORTRAIT_LEVEL_BLOCK_H
+            bw = max(3, (bx1 - bx0 - (n - 1) * bgap) // n)
+            total_w = n * bw + (n - 1) * bgap
+            sx0 = bx0 + max(0, (bx1 - bx0 - total_w) // 2)
+            by = y1 - bh - 2
+            filled = int(round(frac * n)) if frac > 0 else 0
+            if frac > 0 and filled == 0:
+                filled = 1
+            for i in range(n):
+                rx = sx0 + i * (bw + bgap)
+                col = PORTRAIT_BAR_FILL if i < filled else PORTRAIT_BAR_TRACK
+                draw.rectangle((rx, by, rx + bw - 1, by + bh - 1), fill=col)
+        else:
+            by = y1 - 9
+            draw.rounded_rectangle((bx0, by, bx1, by + 4), radius=2, fill=PORTRAIT_BAR_TRACK)
+            fill_w = int(round((bx1 - bx0) * frac))
+            if fill_w > 0:
+                draw.rounded_rectangle((bx0, by, bx0 + max(fill_w, 5), by + 4), radius=2, fill=_c(disp, draw, "b6"))
 
 
 def fit_wrapped(disp, text, max_w, max_h, max_lines, name="Creamy.ttf", sizes=(22, 20, 18, 16, 14, 13, 12, 11, 10, 9), leading=4,
@@ -1616,17 +1636,29 @@ PAGE_DOT = 6                    # filled (current page) dot diameter
 PAGE_RING = 8                   # hollow ring for the other pages (each dot takes one PAGE_RING slot)
 PAGE_DOT_GAP = 4
 PORTRAIT_DOT_OFF = (146, 154, 166)
-# Portrait dashboard tiles, grouped by meaning (2 columns, so each group is whole rows):
-#   findings (6 cells: Hosts, Known hosts, Ports, Vulns, Creds, Loot - loot is data pulled from hosts),
-#   activity (Zombies, Attacks), progress (Coins, Level + a real level-progress bar).
-PORTRAIT_TILE_GROUPS = (
-    ("targetnbr", "networkkbnbr", "portnbr", "vulnnbr", "crednbr", "datanbr"),
-    ("zombiesnbr", "attacksnbr"),
-    ("coinnbr", "levelnbr"),
+# Portrait dashboard stats: open sections (no pill grid), 2 columns with a faint centre vertical divider.
+#   FINDINGS: Alive/Known, Ports/Vulns, Loot/Creds
+#   ACTIVITY: Zombies/Attacks
+#   PROGRESS: Coins/Level (+ segmented level-progress blocks)
+PORTRAIT_SECTIONS = (
+    ("FINDINGS", ("targetnbr", "networkkbnbr", "portnbr", "vulnnbr", "datanbr", "crednbr")),
+    ("ACTIVITY", ("zombiesnbr", "attacksnbr")),
+    ("PROGRESS", ("coinnbr", "levelnbr")),
 )
-PORTRAIT_BAR_TRACK = (84, 90, 106)   # empty part of the level bar (lighter than the tile fill)
-PORTRAIT_GROUP_GAP = 11         # between groups (3 px inside a group)
-PORTRAIT_ZERO_LABEL_DIM = 0.74  # a zero tile's label steps back but stays above 4.5:1 on the tile (live labels ~9:1)
+PORTRAIT_TILE_GROUPS = tuple(keys for _, keys in PORTRAIT_SECTIONS)
+PORTRAIT_SECTION_TITLE = (138, 144, 154)   # muted centred section headings (FINDINGS, ACTIVITY, PROGRESS)
+PORTRAIT_COL_DIVIDER = (46, 52, 62)        # faint vertical divider between the two stat columns
+PORTRAIT_SECTION_H = 14                    # section title band height
+PORTRAIT_SECTION_GAP = 6                   # vertical space between sections
+PORTRAIT_OPEN_ROW_H = 28                   # standard open stat row height
+PORTRAIT_PROGRESS_ROW_H = 34               # taller row for Coins | Level + segmented block bar
+PORTRAIT_LEVEL_BLOCKS = 16                 # segmented Level bar block count
+PORTRAIT_LEVEL_BLOCK_GAP = 3               # gap between Level blocks
+PORTRAIT_LEVEL_BLOCK_H = 5                 # height of each Level block
+PORTRAIT_BAR_FILL = (220, 224, 232)        # filled Level blocks (light silver/white)
+PORTRAIT_BAR_TRACK = (66, 72, 84)          # empty Level blocks (dark grey, visible as slots on black)
+PORTRAIT_GROUP_GAP = 11                    # kept for compatibility
+PORTRAIT_ZERO_LABEL_DIM = 0.74             # zero-value label steps back while staying above 4.5:1
 # "+N" beside a count that just went up. Previous counts live in process memory on shared_data.
 DELTA_HOLD_S = 45.0
 DELTA_WARMUP_S = 30.0           # ignore the counters loading in right after a start
@@ -1821,13 +1853,14 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     # full-width speech bubble strip on top (same rail as the stat tiles),
     # Freydis below it standing on the band rule, and the status + mode pills
     # locked in one fixed stacked column beside her. Then 5 rows x 2 wide cards.
-    gap = 3
-    row_h = PORTRAIT_STAT_ROW_H
-    group_rows = [(len(g) + 1) // 2 for g in PORTRAIT_TILE_GROUPS]
-    grid_h = (sum(group_rows) * row_h
-              + sum(max(0, n - 1) * gap for n in group_rows)
-              + (len(group_rows) - 1) * PORTRAIT_GROUP_GAP)
-    band_bot = body_bot - grid_h - 7
+    gap = 2
+    section_rows = [(len(keys) + 1) // 2 for _, keys in PORTRAIT_SECTIONS]
+    section_row_hs = [PORTRAIT_PROGRESS_ROW_H if title == "PROGRESS" else PORTRAIT_OPEN_ROW_H
+                      for title, _ in PORTRAIT_SECTIONS]
+    grid_h = (sum(PORTRAIT_SECTION_H + n * rh + max(0, n - 1) * gap
+                  for n, rh in zip(section_rows, section_row_hs))
+              + (len(PORTRAIT_SECTIONS) - 1) * PORTRAIT_SECTION_GAP)
+    band_bot = body_bot - grid_h - 5
     draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
 
     # 1. Centred gold name right under the top header divider.
@@ -1861,26 +1894,39 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     draw_portrait_unified_footer(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, rgb, label, mode_label,
                                  state_tint=tint, mode_tint="warn" if mode_manual else "b5")
 
-    top = band_bot + 7
-    cw = ((W - 2 * inset) - gap) // 2
-    label_f = _fit_font(disp, "ArialB.TTF", 13, 10, lambda f: all(f.getlength(PORTRAIT_TILE_LABELS.get(t[0], t[1])) <= cw - 80
-                                                                  or t[0] in PORTRAIT_TILE_LABELS for t in TILES))
-    num_f = _fit_font(disp, "ArialB.TTF", 22, 12, lambda f: all(f.getlength(v) <= 60 for v in values))
+    top = band_bot + 5
+    mid_x = W // 2
+    col_gap = 6
+    col_boxes = ((inset, mid_x - col_gap), (mid_x + col_gap, W - inset))
+    cw = col_boxes[0][1] - col_boxes[0][0]
+    sec_f = _font(disp, "Arial.ttf", 10, fallback="ArialB.TTF")
+    label_f = _fit_font(disp, "Arial.ttf", 13, 10, lambda f: all(f.getlength(PORTRAIT_TILE_SHORT.get(t[0], t[1])) <= cw - 72
+                                                                 for t in TILES))
+    num_f = _fit_font(disp, "ArialB.TTF", 21, 12, lambda f: all(f.getlength(v) <= 56 for v in values))
     deltas = _track_deltas(sd)
     progress = level_progress(sd)
     by_key = {t[0]: t for t in TILES}
     y = top
-    for g, keys in enumerate(PORTRAIT_TILE_GROUPS):
+    for idx, (title, keys) in enumerate(PORTRAIT_SECTIONS):
+        rh = section_row_hs[idx]
+        n_rows = section_rows[idx]
+        draw.text((W / 2, y + PORTRAIT_SECTION_H / 2 - 1), title, font=sec_f,
+                  fill=PORTRAIT_SECTION_TITLE if rgb else 0, anchor="mm")
+        rows_top = y + PORTRAIT_SECTION_H
+        rows_bot = rows_top + n_rows * rh + max(0, n_rows - 1) * gap
+        if rgb:
+            draw.line((mid_x, rows_top + 2, mid_x, rows_bot - 2), fill=PORTRAIT_COL_DIVIDER, width=1)
         for i, key in enumerate(keys):
             _, lab, icon, tnt = by_key[key]
             r, c = divmod(i, 2)
-            bx = inset + c * (cw + gap)
-            by = y + r * (row_h + gap)
-            _draw_tile_wide(disp, image, draw, (bx, by, bx + cw, by + row_h), key, PORTRAIT_TILE_LABELS.get(key, lab),
-                            icon, tnt, rgb, (label_f, num_f), isz=17, pad=8, radius=6, mute_zero=True, fit_label=True,
+            x0, x1 = col_boxes[c]
+            by = rows_top + r * (rh + gap)
+            short_lab = PORTRAIT_TILE_SHORT.get(key, lab)
+            _draw_tile_wide(disp, image, draw, (x0, by, x1, by + rh), key, short_lab,
+                            icon, tnt, rgb, (label_f, num_f), isz=16, pad=4, mute_zero=True, fit_label=True,
                             delta=deltas.get(key, 0), progress=progress if key == "levelnbr" else None,
-                            short_label=PORTRAIT_TILE_SHORT.get(key, lab))
-        y += group_rows[g] * row_h + (group_rows[g] - 1) * gap + PORTRAIT_GROUP_GAP
+                            short_label=short_lab, card=False)
+        y = rows_bot + PORTRAIT_SECTION_GAP
 
 
 def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f, label_fill=None, dots=()):

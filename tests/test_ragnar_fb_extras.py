@@ -649,23 +649,24 @@ class PortraitZeroTilesAndChrome(unittest.TestCase):
     def test_zero_tiles_are_muted(self):
         img = self._dash()
         px = img.load()
+        # Open-section portrait rows: no pill boxes on pure black; check left-column rows via icon/label band.
         bands, start = [], None
-        for y in range(230, 430):          # left column: Hosts, Ports, Creds, Zombies, Coins
-            on = px[12, y] != fx.COLORS["bg"]
+        for y in range(235, 428):
+            on = any(px[x, y] != fx.COLORS["bg"] for x in range(14, 38))
             if on and start is None:
                 start = y
             elif not on and start is not None:
-                bands.append((start, y))
+                if y - start >= 8:
+                    bands.append((start, y))
                 start = None
         self.assertEqual(len(bands), 5, bands)
 
         def brightest(band, x0, x1):
-            return max(sum(px[x, y]) for y in range(band[0] + 2, band[1] - 2) for x in range(x0, x1))
+            return max(sum(px[x, y]) for y in range(band[0], band[1]) for x in range(x0, x1))
 
-        ports, creds = bands[1], bands[2]            # Ports 32 (live), Creds 0
-        self.assertLess(brightest(creds, 105, 156), brightest(ports, 105, 156) * 0.75)    # the numeral
-        self.assertLess(brightest(creds, 36, 100), brightest(ports, 36, 100) * 0.8)       # the label steps back too
-        self.assertLess(sum(px[12, (creds[0] + creds[1]) // 2]), sum(px[12, (ports[0] + ports[1]) // 2]))
+        ports, loot = bands[1], bands[2]            # Ports 32 (live), Loot 0 (zero)
+        self.assertLess(brightest(loot, 105, 154), brightest(ports, 105, 154) * 0.75)     # the numeral
+        self.assertLess(brightest(loot, 36, 100), brightest(ports, 36, 100) * 0.82)       # the label steps back too
 
     def test_header_footer_match_tile_rail(self):
         img = self._dash()
@@ -681,11 +682,9 @@ class PortraitZeroTilesAndChrome(unittest.TestCase):
         header = footer
         # The bubble's outline shares the frame colour, so check the rows above the bubble.
         self.assertFalse(any(px[x, y] == frame for y in range(0, 37) for x in range(320)))
-        tile_left = min(x for x in range(160) if px[x, 280] != fx.COLORS["bg"])
-        tile_right = max(x for x in range(160, 320) if px[x, 280] != fx.COLORS["bg"])
-        # draw.line end points are inclusive, so the divider ends one px past the tile edge.
-        self.assertEqual(header[0], tile_left)
-        self.assertLessEqual(abs(header[1] - tile_right), 1)
+        stat_xs = [x for y in range(235, 325) for x in range(320) if px[x, y] != fx.COLORS["bg"]]
+        self.assertGreaterEqual(min(stat_xs), header[0])
+        self.assertLessEqual(max(stat_xs), header[1])
 
 
 class PortraitUnifiedFooter(unittest.TestCase):
@@ -883,14 +882,24 @@ class PortraitUnifiedFooter(unittest.TestCase):
         self.assertLess(abs(f.getlength(lines[0]) - f.getlength(lines[1])), f.getlength(first) - f.getlength(last))
         self.assertEqual(fx._balance_two(f, ["one line"]), ["one line"])
 
-    def test_live_tiles_get_tinted_border_zero_tiles_stay_dim(self):
+    def test_portrait_uses_open_sections_with_vertical_divider_and_no_pill_boxes(self):
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         sh.vulnnbr, sh.crednbr = 59, 0
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         px = img.load()
-        col = [px[307, y] for y in range(240, 345)]           # right edge of the right-hand tiles
-        self.assertTrue([c for c in col if c[0] > c[2] + 15], "live Vulns border picks up red")
+        # No pill-card fill in the stats area.
+        card_fills = sum(1 for y in range(230, 425) for x in range(12, 308) if px[x, y] == fx.CARD_FILL)
+        self.assertEqual(card_fills, 0, "open-section stats draw directly on black, no pill cards")
+        # Faint vertical divider between the two columns (at x = W // 2 = 160), broken at section titles.
+        mid_ys = [y for y in range(230, 428) if px[160, y] == fx.PORTRAIT_COL_DIVIDER]
+        self.assertGreater(len(mid_ys), 100, "faint vertical divider spans the stat rows")
+        # No horizontal lines beside FINDINGS / ACTIVITY / PROGRESS headings (flanks at x=30..80 are black).
+        title_ys = [y for y in range(220, 400) if any(px[x, y] == fx.PORTRAIT_SECTION_TITLE for x in range(130, 190))]
+        self.assertTrue(title_ys, "centred section titles present")
+        for ty in title_ys:
+            flank = [px[x, ty] for x in range(24, 90) if px[x, ty] != fx.COLORS["bg"]]
+            self.assertEqual(flank, [], f"no horizontal line beside section heading at y={ty}")
 
     def test_portrait_bubble_tail_carries_the_outline(self):
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
@@ -929,29 +938,28 @@ class PortraitUnifiedFooter(unittest.TestCase):
         return sh
 
     def test_tiles_are_grouped_by_meaning_with_a_wider_gap_between_groups(self):
+        self.assertEqual([t for t, _ in fx.PORTRAIT_SECTIONS], ["FINDINGS", "ACTIVITY", "PROGRESS"])
         keys = [k for g in fx.PORTRAIT_TILE_GROUPS for k in g]
         self.assertEqual(sorted(keys), sorted(t[0] for t in fx.TILES), "every tile appears exactly once")
-        self.assertEqual(fx.PORTRAIT_TILE_GROUPS[0][:5], ("targetnbr", "networkkbnbr", "portnbr", "vulnnbr", "crednbr"))
-        self.assertEqual(fx.PORTRAIT_TILE_GROUPS[1][:2], ("zombiesnbr", "attacksnbr"))
+        self.assertEqual(fx.PORTRAIT_TILE_GROUPS[0], ("targetnbr", "networkkbnbr", "portnbr", "vulnnbr", "datanbr", "crednbr"))
+        self.assertEqual(fx.PORTRAIT_TILE_GROUPS[1], ("zombiesnbr", "attacksnbr"))
         self.assertEqual(fx.PORTRAIT_TILE_GROUPS[2], ("coinnbr", "levelnbr"))
         sh = self._shared(targetnbr=5, networkkbnbr=5, portnbr=5, vulnnbr=5, crednbr=5, datanbr=5,
                           zombiesnbr=5, attacksnbr=5, coinnbr=5, levelnbr=5)
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         px = img.load()
-        bands, start = [], None
-        for y in range(230, 430):
-            on = px[12, y] != fx.COLORS["bg"]
+        # The centre vertical divider breaks cleanly into 3 segments (FINDINGS, ACTIVITY, PROGRESS).
+        segs, start = [], None
+        for y in range(220, 430):
+            on = px[160, y] == fx.PORTRAIT_COL_DIVIDER
             if on and start is None:
                 start = y
             elif not on and start is not None:
-                bands.append((start, y))
+                segs.append((start, y))
                 start = None
-        self.assertEqual(len(bands), 5, bands)
-        gaps = [bands[i + 1][0] - bands[i][1] for i in range(4)]
-        self.assertEqual(gaps[0], gaps[1])
-        self.assertEqual(gaps[2], gaps[3])
-        self.assertEqual(gaps[2] - gaps[0], fx.PORTRAIT_GROUP_GAP - 3, gaps)
+        self.assertEqual(len(segs), 3, segs)
+        self.assertGreater(segs[0][1] - segs[0][0], (segs[1][1] - segs[1][0]) * 2)
 
     def test_level_progress_is_the_real_points_fraction_or_nothing(self):
         sh = self._shared(coinnbr=27110, points_per_level=200)
@@ -967,11 +975,11 @@ class PortraitUnifiedFooter(unittest.TestCase):
             img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(sd), img, ImageDraw.Draw(img), *fx.PORTRAIT)
             px = img.load()
-            return sum(1 for y in range(420, 432) for x in range(170, 304) if px[x, y] == fx.COLORS["b6"])
+            return sum(1 for y in range(415, 432) for x in range(166, 310) if px[x, y] == fx.PORTRAIT_BAR_FILL)
 
         half = level_bar_pixels(self._shared(coinnbr=27100, points_per_level=200))
         none = level_bar_pixels(self._shared(coinnbr=27000, points_per_level=200))
-        self.assertEqual(none, 0, "0 % draws an empty track, not a fake fill")
+        self.assertEqual(none, 0, "0 % draws empty slots, not a fake fill")
         self.assertGreater(half, 100)
 
     def test_delta_ignores_the_first_render_and_the_warm_up_window(self):
@@ -1106,16 +1114,23 @@ class PortraitUnifiedFooter(unittest.TestCase):
             fx._delta_clock = __import__("time").monotonic
 
     def test_level_bar_is_taller_with_a_lighter_track(self):
-        self.assertGreaterEqual(self._contrast(fx.PORTRAIT_BAR_TRACK, fx.CARD_FILL), 2.0)
+        self.assertGreaterEqual(self._contrast(fx.PORTRAIT_BAR_TRACK, fx.COLORS["bg"]), 2.0)
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         sh.coinnbr, sh.points_per_level = 27050, 200
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         px = img.load()
-        rows_track = [y for y in range(380, 435) if px[290, y] == fx.PORTRAIT_BAR_TRACK]
-        rows_fill = [y for y in range(380, 435) if px[180, y] == fx.COLORS["b6"]]
-        self.assertGreaterEqual(len(rows_track), 3, "track visible at the empty end, 3+ px tall")
-        self.assertGreaterEqual(len(rows_fill), 4, "filled part is a 5 px bar")
+        # Find the row containing the segmented blocks and count distinct blocks (filled + empty).
+        bar_ys = [y for y in range(410, 434) if any(px[x, y] == fx.PORTRAIT_BAR_FILL for x in range(166, 310))]
+        self.assertGreaterEqual(len(bar_ys), fx.PORTRAIT_LEVEL_BLOCK_H)
+        mid_y = bar_ys[len(bar_ys) // 2]
+        blocks, on = 0, False
+        for x in range(166, 310):
+            is_blk = px[x, mid_y] in (fx.PORTRAIT_BAR_FILL, fx.PORTRAIT_BAR_TRACK)
+            if is_blk and not on:
+                blocks += 1
+            on = is_blk
+        self.assertEqual(blocks, fx.PORTRAIT_LEVEL_BLOCKS, "segmented level bar draws discrete blocks")
 
     def test_tailscale_badge_says_tailscale_when_it_fits(self):
         img = self._dash()
