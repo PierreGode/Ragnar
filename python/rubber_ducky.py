@@ -7,12 +7,16 @@ WARNING: This module contains tools for hardware-level input emulation.
 Only use on systems you own or have explicit permission to test.
 """
 
+import base64
+import csv
+import difflib
 import hashlib
 import io
 import os
 import re
 import json
 import select
+import shutil
 import subprocess
 import threading
 import time
@@ -2467,7 +2471,9 @@ def list_ragnar_scripts() -> Dict:
     if not repo:
         return {'available': False, 'repo': None, 'scripts': []}
     lib = repo / RAGNAR_SCRIPTS_SUBDIR
+    repo_git = _payload_source_git_info(repo)
     scripts = []
+    pins = _load_payload_pins()
     if lib.is_dir():
         for p in sorted(lib.glob('*')):
             if p.is_file() and p.suffix in ('.ducky', '.txt'):
@@ -2476,7 +2482,11 @@ def list_ragnar_scripts() -> Dict:
                     info = _hak5_compat(p)
                     target_os = _payload_file_target_os(p, 'ragnar', p.name, description)
                     installed, modified = _payload_install_state(p, p.name, '')
-                    scripts.append({
+                    payload_meta = _payload_metadata_for_file(
+                        p, 'ragnar', 'ragnar', p.name, description,
+                        rel_key=p.name, root=lib, target_os=target_os,
+                        source_commit=repo_git.get('commit', ''))
+                    item = {
                         'name': p.name,
                         'description': description,
                         'size': p.stat().st_size,
@@ -2489,16 +2499,121 @@ def list_ragnar_scripts() -> Dict:
                         'source': 'ragnar',
                         'source_short': 'RagnarScripts',
                         'source_name': 'RagnarScripts',
+                        'trust': 'curated',
                         'extra_files': [],
                         'target_os': target_os,
                         **info,
-                    })
+                        **payload_meta,
+                    }
+                    scripts.append(_annotate_payload_pin('ragnar', item, pins))
                 except Exception as e:
                     logger.error(f"Error reading RagnarScripts payload {p}: {e}")
     return {'available': True, 'repo': str(lib), 'scripts': scripts}
 
 
-def install_ragnar_script(name: str) -> Dict:
+
+def _install_render_stage(body: str, src_parent: Path, dst_name: str,
+                          header: str, meta: Dict, params=None,
+                          companions=None) -> Dict:
+    """Render parameters, inline companion tokens and stage a companion bundle.
+
+    Returns ``{ok, written, rendered, parameters_used, companions_installed,
+    bundle_dir, errors}``. When no params/companions are requested this is a
+    no-op that returns ``header + body`` unchanged (preserving legacy installs).
+    """
+    rendered_body = body
+    parameters_used = []
+    rendered_flag = False
+    if params is not None:
+        rr = render_payload_source(body, params, meta)
+        if not rr.get('success'):
+            return {'ok': False,
+                    'error': '; '.join(rr.get('errors') or ['Invalid parameters']),
+                    'errors': list(rr.get('errors') or []),
+                    'missing': list(rr.get('missing') or []),
+                    'parameters': rr.get('parameters') or meta.get('parameters') or []}
+        rendered_body = rr.get('rendered') or body
+        parameters_used = [p['name'] for p in (rr.get('parameters') or [])]
+        rendered_flag = bool(rr.get('changed'))
+    specs = meta.get('companion_specs') or []
+    if specs:
+        rendered_body, _inlined, inline_errors = _apply_inline_companions(
+            rendered_body, src_parent, specs)
+        if inline_errors:
+            return {'ok': False,
+                    'error': '; '.join(inline_errors),
+                    'errors': inline_errors}
+    comp = {'companions_installed': [], 'bundle_dir': '', 'errors': []}
+    if companions and specs:
+        only = None
+        if isinstance(companions, dict):
+            only = companions.get('files') or companions.get('names')
+        elif isinstance(companions, (list, tuple)):
+            only = list(companions)
+        if only is not None:
+            only = [str(x) for x in only]
+        comp = _stage_payload_companions(src_parent, dst_name, specs, only=only)
+        if comp.get('errors'):
+            return {'ok': False,
+                    'error': '; '.join(comp['errors']),
+                    'errors': list(comp['errors']),
+                    'companions_installed': comp.get('companions_installed', []),
+                    'bundle_dir': comp.get('bundle_dir', '')}
+    return {
+        'ok': True,
+        'written': header + rendered_body,
+        'rendered': rendered_flag,
+        'parameters_used': parameters_used,
+        'companions_installed': comp.get('companions_installed', []),
+        'bundle_dir': comp.get('bundle_dir', ''),
+        'errors': [],
+    }
+
+
+def _unified_diff_limited(installed_text: str, expected_text: str,
+                          filename: str, limit: int = 20000) -> str:
+    try:
+        lines = list(difflib.unified_diff(
+            (installed_text or '').splitlines(),
+            (expected_text or '').splitlines(),
+            fromfile=f'installed/{filename}', tofile=f'library/{filename}',
+            lineterm=''))
+        out = '\n'.join(lines)
+        if len(out) > limit:
+            out = out[:limit] + '\n... (diff truncated)'
+        return out
+    except Exception:
+        return ''
+
+
+def _detail_install_fields(dst_name: str, content: str, header: str,
+                           scripts_dir=None):
+    root = Path(scripts_dir) if scripts_dir else DEFAULT_SCRIPTS_DIR
+    path = root / dst_name
+    if not path.is_file():
+        return {'installed': False, 'installed_modified': False,
+                'installed_content': '', 'installed_diff': '',
+                'installed_hash': ''}
+    try:
+        installed_text = path.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return {'installed': True, 'installed_modified': False,
+                'installed_content': '', 'installed_diff': '',
+                'installed_hash': ''}
+    expected = header + content
+    diff = '' if installed_text == expected else _unified_diff_limited(
+        installed_text, expected, dst_name)
+    return {
+        'installed': True,
+        'installed_modified': installed_text != expected,
+        'installed_content': installed_text,
+        'installed_diff': diff,
+        'installed_hash': script_revision(installed_text),
+    }
+
+
+
+def install_ragnar_script(name: str, params=None, companions=None) -> Dict:
     """Copy a payload from the RagnarScripts repo into the editable folder."""
     base = _safe_script_name(name)
     if not base:
@@ -2506,14 +2621,40 @@ def install_ragnar_script(name: str) -> Dict:
     repo = _ragnar_scripts_repo()
     if not repo:
         return {'success': False, 'error': 'RagnarScripts repo not found'}
-    src = repo / RAGNAR_SCRIPTS_SUBDIR / base
+    lib = repo / RAGNAR_SCRIPTS_SUBDIR
+    src = lib / base
     if not src.is_file():
         return {'success': False, 'error': f'Not in RagnarScripts: {base}'}
-    DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-    dst = DEFAULT_SCRIPTS_DIR / base
     try:
-        dst.write_text(src.read_text(encoding='utf-8', errors='replace'), encoding='utf-8')
-        return {'success': True, 'name': base}
+        body = src.read_text(encoding='utf-8', errors='replace')
+        description = _payload_description(src)
+        target_os = _payload_target_os('ragnar', base, description, body)
+        git_info = _payload_source_git_info(repo)
+        meta = _payload_metadata_for_file(
+            src, 'ragnar', 'ragnar', base, description, rel_key=base,
+            root=lib, target_os=target_os,
+            source_commit=git_info.get('commit', ''))
+        prep = _install_render_stage(body, src.parent, base, '', meta,
+                                     params=params, companions=companions)
+        if not prep.get('ok'):
+            return {'success': False, 'error': prep.get('error', 'Install failed'),
+                    'errors': prep.get('errors', []),
+                    'missing': prep.get('missing', [])}
+        DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+        dst = DEFAULT_SCRIPTS_DIR / base
+        dst.write_text(prep['written'], encoding='utf-8')
+        _record_payload_install(base, 'ragnar', base, meta,
+                                script_revision(prep['written']),
+                                meta.get('content_hash', ''),
+                                parameters=meta.get('parameters'),
+                                companions=prep.get('companions_installed', []),
+                                rendered=prep.get('rendered', False))
+        return {'success': True, 'name': base,
+                'rendered': prep.get('rendered', False),
+                'parameters_used': prep.get('parameters_used', []),
+                'companions_installed': prep.get('companions_installed', []),
+                'bundle_dir': prep.get('bundle_dir', ''),
+                'content_hash': meta.get('content_hash', '')}
     except Exception as e:
         logger.error(f"Error installing RagnarScripts payload {base}: {e}")
         return {'success': False, 'error': str(e)}
@@ -2542,6 +2683,7 @@ def list_library(library_dir=None) -> List[Dict]:
     lib = Path(library_dir) if library_dir else DEFAULT_LIBRARY_DIR
     if not lib.exists():
         return out
+    pins = _load_payload_pins()
     try:
         for p in sorted(lib.glob('*')):
             if p.is_file() and p.suffix in ['.ducky', '.txt']:
@@ -2549,7 +2691,10 @@ def list_library(library_dir=None) -> List[Dict]:
                 info = _hak5_compat(p)
                 target_os = _payload_file_target_os(p, 'bundled', p.name, description)
                 installed, modified = _payload_install_state(p, p.name, '')
-                out.append({
+                payload_meta = _payload_metadata_for_file(
+                    p, 'bundled', 'bundled', p.name, description,
+                    rel_key=p.name, root=lib, target_os=target_os)
+                item = {
                     'name': p.name,
                     'description': description,
                     'size': p.stat().st_size,
@@ -2560,12 +2705,15 @@ def list_library(library_dir=None) -> List[Dict]:
                     'source': 'bundled',
                     'source_short': 'Bundled',
                     'source_name': 'Bundled with Ragnar',
+                    'trust': 'trusted',
                     'extra_files': [],
                     'target_os': target_os,
                     'installed': installed,
                     'installed_modified': modified,
                     **info,
-                })
+                    **payload_meta,
+                }
+                out.append(_annotate_payload_pin('bundled', item, pins))
     except Exception as e:
         logger.error(f"Error listing payload library: {e}")
     return out
@@ -2583,7 +2731,8 @@ def _safe_script_name(name: str) -> Optional[str]:
     return base
 
 
-def install_payload(name: str) -> Dict:
+
+def install_payload(name: str, params=None, companions=None) -> Dict:
     """Copy a bundled library payload into the editable scripts folder."""
     base = _safe_script_name(name)
     if not base:
@@ -2591,11 +2740,34 @@ def install_payload(name: str) -> Dict:
     src = DEFAULT_LIBRARY_DIR / base
     if not src.is_file():
         return {'success': False, 'error': f'Not in library: {base}'}
-    DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-    dst = DEFAULT_SCRIPTS_DIR / base
     try:
-        dst.write_text(src.read_text(encoding='utf-8', errors='replace'), encoding='utf-8')
-        return {'success': True, 'name': base}
+        body = src.read_text(encoding='utf-8', errors='replace')
+        description = _payload_description(src)
+        target_os = _payload_target_os('bundled', base, description, body)
+        meta = _payload_metadata_for_file(
+            src, 'bundled', 'bundled', base, description, rel_key=base,
+            root=DEFAULT_LIBRARY_DIR, target_os=target_os)
+        prep = _install_render_stage(body, src.parent, base, '', meta,
+                                     params=params, companions=companions)
+        if not prep.get('ok'):
+            return {'success': False, 'error': prep.get('error', 'Install failed'),
+                    'errors': prep.get('errors', []),
+                    'missing': prep.get('missing', [])}
+        DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+        dst = DEFAULT_SCRIPTS_DIR / base
+        dst.write_text(prep['written'], encoding='utf-8')
+        _record_payload_install(base, 'bundled', base, meta,
+                                script_revision(prep['written']),
+                                meta.get('content_hash', ''),
+                                parameters=meta.get('parameters'),
+                                companions=prep.get('companions_installed', []),
+                                rendered=prep.get('rendered', False))
+        return {'success': True, 'name': base,
+                'rendered': prep.get('rendered', False),
+                'parameters_used': prep.get('parameters_used', []),
+                'companions_installed': prep.get('companions_installed', []),
+                'bundle_dir': prep.get('bundle_dir', ''),
+                'content_hash': meta.get('content_hash', '')}
     except Exception as e:
         logger.error(f"Error installing payload {base}: {e}")
         return {'success': False, 'error': str(e)}
@@ -2712,6 +2884,7 @@ def list_hak5_payloads() -> Dict:
         return {'available': False, 'repo': None, 'payloads': [], 'count': 0,
                 'compatible': 0}
     payloads = []
+    git_info = _payload_source_git_info(root.parent.parent)
     for src in sorted(root.rglob('payload.txt')):
         try:
             rel_dir = src.parent.relative_to(root)
@@ -2733,6 +2906,10 @@ def list_hak5_payloads() -> Dict:
             installed, modified = _payload_install_state(
                 src, dst_name,
                 f"REM Installed from the Hak5 payload library: {rel_key}\n")
+            payload_meta = _payload_metadata_for_file(
+                src, 'hak5', category, '/'.join(name_parts), description,
+                rel_key=rel_key, root=root, target_os=target_os,
+                source_commit=git_info.get('commit', ''))
             payloads.append({
                 'category': category,
                 'name': parts[-1],
@@ -2740,15 +2917,13 @@ def list_hak5_payloads() -> Dict:
                 'rel': rel_key,
                 'description': description,
                 'size': src.stat().st_size,
-                'extra_files': [p.name for p in src.parent.iterdir()
-                                if p.is_file()
-                                and p.name != 'payload.txt'
-                                and p.name.lower() not in ('readme.md', 'readme.txt')],
+                'extra_files': _payload_extra_files(src.parent),
                 'install_name': dst_name,
                 'target_os': target_os,
                 'installed': installed,
                 'installed_modified': modified,
                 **info,
+                **payload_meta,
             })
         except Exception as e:
             logger.error(f"Error reading Hak5 payload {src}: {e}")
@@ -2803,13 +2978,15 @@ def _resolve_hak5_payload(rel):
     }
 
 
-def install_hak5_payload(rel: str) -> Dict:
+
+def install_hak5_payload(rel: str, params=None, companions=None) -> Dict:
     """Copy ``<category>/<PayloadName>[/<variant>]/payload.txt`` into the folder.
 
     The copy is prefixed ``hak5_`` and gains one REM line naming where it came
-    from; nothing else in the payload is rewritten. Companion files are not
-    copied — a payload that needs them reports them in the listing instead of
-    silently installing a script that cannot finish.
+    from. Optional ``params`` renders parameterised payloads and ``companions``
+    (truthy / list of names) stages companion files under
+    ``files/rubber-ducky/<script-stem>_files/``. Without either option the
+    installed file is exactly header + source, as before.
     """
     res = _resolve_hak5_payload(rel)
     if res.get('error'):
@@ -2818,14 +2995,1668 @@ def install_hak5_payload(rel: str) -> Dict:
     dst_name = res['dst_name']
     try:
         body = src.read_text(encoding='utf-8', errors='replace')
+        description = _payload_description(src)
+        target_os = _payload_target_os(
+            res['category'], res['label'], description, body)
+        git_info = _payload_source_git_info(res['root'].parent.parent)
+        meta = _payload_metadata_for_file(
+            src, 'hak5', res['category'], res['label'], description,
+            rel_key=res['rel_key'], root=res['root'], target_os=target_os,
+            source_commit=git_info.get('commit', ''))
+        prep = _install_render_stage(body, src.parent, dst_name, res['header'],
+                                     meta, params=params, companions=companions)
+        if not prep.get('ok'):
+            return {'success': False, 'error': prep.get('error', 'Install failed'),
+                    'errors': prep.get('errors', []),
+                    'missing': prep.get('missing', []),
+                    'parameters': prep.get('parameters')}
         DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
         (DEFAULT_SCRIPTS_DIR / dst_name).write_text(
-            res['header'] + body, encoding='utf-8')
-        return {'success': True, 'name': dst_name,
-                'compat': _hak5_compat(src)['compat']}
+            prep['written'], encoding='utf-8')
+        compat = (_hak5_compat(src)['compat'] if prep['written'] == res['header'] + body
+                  else _compat_for_text(prep['written'])['compat'])
+        _record_payload_install(dst_name, 'hak5', res['rel_key'], meta,
+                                script_revision(prep['written']),
+                                meta.get('content_hash', ''),
+                                parameters=meta.get('parameters'),
+                                companions=prep.get('companions_installed', []),
+                                rendered=prep.get('rendered', False))
+        return {'success': True, 'name': dst_name, 'compat': compat,
+                'rendered': prep.get('rendered', False),
+                'parameters_used': prep.get('parameters_used', []),
+                'companions_installed': prep.get('companions_installed', []),
+                'bundle_dir': prep.get('bundle_dir', ''),
+                'content_hash': meta.get('content_hash', '')}
     except Exception as e:
         logger.error(f"Error installing Hak5 payload {rel}: {e}")
         return {'success': False, 'error': str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Structured payload metadata, MITRE ATT&CK / risk inference, parameterised
+# rendering and companion bundles.
+#
+# Metadata comes from (in order) a ``payload.json`` sidecar beside payload.txt
+# (or ``<name>.payload.json`` beside a flat file), a ``payload-index.json`` at
+# the scanned library root, then static heuristics over the script text. Every
+# payload gets a content hash, target OS tags, MITRE tactics/techniques, risk
+# flags/level, parameter schema and companion-file specs, so the UI can filter
+# and warn without re-reading the script on the client.
+# ---------------------------------------------------------------------------
+
+PAYLOAD_METADATA_MAX_BYTES = 65536
+PAYLOAD_COMPANION_MAX_BYTES = 2 * 1024 * 1024
+PAYLOAD_COMPANION_MAX_FILES = 25
+PAYLOAD_PARAM_MAX_LEN = 512
+
+PAYLOAD_SOURCES_REGISTRY_FILE = (
+    Path(__file__).resolve().parent.parent / 'config' / 'payload_sources.json')
+ENGAGEMENT_PROFILE_FILE = (
+    Path(__file__).resolve().parent.parent / 'data' / 'ducky_engagement.json')
+PAYLOAD_PINS_FILE = (
+    Path(__file__).resolve().parent.parent / 'data' / 'ducky_payload_pins.json')
+PAYLOAD_INSTALLS_FILE = (
+    Path(__file__).resolve().parent.parent / 'data' / 'ducky_payload_installs.json')
+
+PAYLOAD_TRUST_LEVELS = ('trusted', 'curated', 'community', 'untrusted')
+PAYLOAD_SOURCE_LAYOUTS = ('hak5', 'flat', 'payload_dirs')
+PAYLOAD_RISK_LEVELS = ('low', 'medium', 'high')
+
+_payload_index_cache: Dict[str, Tuple[float, Dict]] = {}
+
+
+def _runtime_path(env_var: str, default: Path) -> Path:
+    raw = os.environ.get(env_var)
+    if raw and str(raw).strip():
+        return Path(raw).expanduser()
+    return default
+
+
+def payload_sources_registry_path() -> Path:
+    return _runtime_path('RAGNAR_PAYLOAD_SOURCES_FILE',
+                         PAYLOAD_SOURCES_REGISTRY_FILE)
+
+
+def engagement_profile_path() -> Path:
+    return _runtime_path('RAGNAR_ENGAGEMENT_FILE', ENGAGEMENT_PROFILE_FILE)
+
+
+def payload_pins_path() -> Path:
+    return _runtime_path('RAGNAR_PAYLOAD_PINS_FILE', PAYLOAD_PINS_FILE)
+
+
+def payload_installs_path() -> Path:
+    return _runtime_path('RAGNAR_PAYLOAD_INSTALLS_FILE', PAYLOAD_INSTALLS_FILE)
+
+
+def _read_json_file(path, max_bytes: Optional[int] = None):
+    try:
+        p = Path(path)
+        if not p.is_file():
+            return None
+        if max_bytes is not None and p.stat().st_size > max_bytes:
+            return None
+        return json.loads(p.read_text(encoding='utf-8'))
+    except Exception as e:
+        logger.debug(f"Could not read JSON {path}: {e}")
+        return None
+
+
+def _write_json_file(path, data) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(p, json.dumps(data, indent=2) + '\n')
+
+
+def _payload_index_metadata(root, rel_key: str) -> Dict:
+    """Look up ``rel_key`` in a generated ``payload-index.json`` at the root."""
+    if not root or not rel_key:
+        return {}
+    root = Path(root)
+    for idx_name in ('payload-index.json', '.ragnar-payload-index.json'):
+        idx_path = root / idx_name
+        try:
+            st = idx_path.stat()
+        except OSError:
+            continue
+        cached = _payload_index_cache.get(str(idx_path))
+        if not cached or cached[0] != st.st_mtime:
+            raw = _read_json_file(idx_path, PAYLOAD_METADATA_MAX_BYTES * 8)
+            if isinstance(raw, dict) and isinstance(raw.get('payloads'), dict):
+                raw = raw['payloads']
+            cached = (st.st_mtime, raw if isinstance(raw, dict) else {})
+            _payload_index_cache[str(idx_path)] = cached
+        data = cached[1]
+        for candidate in (rel_key, Path(rel_key).with_suffix('').as_posix(),
+                          Path(rel_key).name):
+            ent = data.get(candidate)
+            if isinstance(ent, dict):
+                return ent
+    return {}
+
+
+def _payload_sidecar_metadata(src: Path, rel_key: str = '', root=None):
+    """Return (raw metadata dict, source tag) from a sidecar or index."""
+    src = Path(src)
+    candidates = [src.parent / 'payload.json']
+    if src.name != 'payload.txt':
+        candidates.append(src.with_suffix('.payload.json'))
+        candidates.append(Path(str(src) + '.json'))
+    for candidate in candidates:
+        if candidate.is_file():
+            data = _read_json_file(candidate, PAYLOAD_METADATA_MAX_BYTES)
+            if isinstance(data, dict):
+                return data, 'sidecar'
+    if root is not None and rel_key:
+        data = _payload_index_metadata(root, rel_key)
+        if data:
+            return data, 'index'
+    return {}, ''
+
+
+_PAYLOAD_MITRE_RULES = (
+    ('Execution', 'T1059.001', 'PowerShell',
+     r'powershell(?:\.exe)?\b|\bpwsh\b|invoke-expression|\biex\b|'
+     r'downloadstring|frombase64string|-[ed]nc(?:odedcommand)?\b|'
+     r'net\.sockets\.tcpclient'),
+    ('Execution', 'T1059.003', 'Windows Command Shell',
+     r'\bcmd(?:\.exe)?\b|%comspec%'),
+    ('Execution', 'T1059.004', 'Unix Shell',
+     r'/bin/(?:ba|z)?sh\b|\bbash\s+-[ic]|\bsh\s+-c\b|\bzsh\b|'
+     r'\bosascript\b|\bgnome-terminal\b|\bxfce4?-terminal\b'),
+    ('Execution', 'T1047', 'Windows Management Instrumentation',
+     r'\bwmic\b|invoke-wmimethod|win32_process'),
+    ('Execution', 'T1053.005', 'Scheduled Task',
+     r'\bschtasks\b|register-scheduledtask|schtasks\.exe'),
+    ('Persistence', 'T1547.001', 'Registry Run Keys / Startup Folder',
+     r'currentversion\\run|startup folder|shell:startup|'
+     r'launchctl\s+load|crontab|systemctl\s+enable'),
+    ('Credential Access', 'T1003', 'OS Credential Dumping',
+     r'mimikatz|sekurlsa|lsass|sam\.hiv|ntds\.dit|hashdump|'
+     r'procdump.*lsass|netsh\s+wlan\s+export\s+profile.*key=clear'),
+    ('Credential Access', 'T1056.001', 'Keylogging',
+     r'keylog|keystroke.{0,20}log|getasync keystate'),
+    ('Credential Access', 'T1555', 'Credentials from Password Stores',
+     r'logins\.json|login data|cookies\.sqlite|key4\.db|'
+     r'vaultcmd|credential manager|get-storedcredential'),
+    ('Command and Control', 'T1071', 'Application Layer Protocol',
+     r'https?://[^\s]+|invoke-webrequest|\biwr\b|downloadstring|'
+     r'\bcurl\s|\bwget\s|\bbitsadmin\b|\bftp\s|\bnet\s+use\b'),
+    ('Command and Control', 'T1105', 'Ingress Tool Transfer',
+     r'certutil\s+-urlcache|bitsadmin|\biwr\s|invoke-webrequest|'
+     r'\bwget\s|\bcurl\s.*\s-o\b|downloadfile'),
+    ('Exfiltration', 'T1041', 'Exfiltration Over C2 Channel',
+     r'exfil|upload|post\s+https?://|\bnc\s+.*-e\b|\bncat\b|netcat|'
+     r'\bscp\s|\bpython\d?\s+-c.*socket'),
+    ('Discovery', 'T1082', 'System Information Discovery',
+     r'systeminfo|uname\s+-a|sw_vers|\bver\b|hostname|get-computerinfo'),
+    ('Discovery', 'T1087', 'Account Discovery',
+     r'net\s+user|whoami|/etc/passwd|dscl\s+\.\s+-list|'
+     r'get-localuser|net\s+localgroup'),
+    ('Discovery', 'T1018', 'Remote System Discovery',
+     r'arp\s+-a|net\s+view|nltest|ipconfig|ifconfig\s+-a|ip\s+addr'),
+    ('Discovery', 'T1046', 'Network Service Discovery',
+     r'\bnmap\b|\bnetstat\b|\bss\s+-'),
+    ('Discovery', 'T1083', 'File and Directory Discovery',
+     r'\bdir\b|\bls\s+-la\b|\bfind\s+/\b|get-childitem'),
+    ('Defense Evasion', 'T1562.001', 'Disable or Modify Tools',
+     r'disable.{0,30}(?:defender|firewall|antivirus)|'
+     r'set-netfirewallprofile|netsh\s+advfirewall\s+set|'
+     r'set-mppreference|ufw\s+disable|stop\s+firewalld|auditpol|'
+     r'add-mppreference\s+-exclusion'),
+    ('Defense Evasion', 'T1070', 'Indicator Removal',
+     r'wevtutil\s+cl|clear-eventlog|rm\s+-rf\s+.*log|del\s+.*log'),
+    ('Defense Evasion', 'T1027', 'Obfuscated Files or Information',
+     r'frombase64string|-enc(?:odedcommand)?\b|-[eE]\s+[A-Za-z0-9+/=]{20,}'),
+    ('Privilege Escalation', 'T1548', 'Abuse Elevation Control Mechanism',
+     r'\bsudo\b|\brunas\b|bypassuac|useraccountcontrol|'
+     r'runas\s+/user:administrator'),
+    ('Impact', 'T1485', 'Data Destruction',
+     r'rm\s+-rf\s+/(?:\s|$|\*)|\bformat\s+[a-z]:|\bdiskpart\b|'
+     r'\bdel\s+/[sfq]|\bvssadmin\s+delete|\bbcdedit\b|\bmkfs\.|'
+     r'\bdd\s+if=.*of=/dev/'),
+    ('Impact', 'T1489', 'Service Stop',
+     r'net\s+stop|sc\s+stop|systemctl\s+stop|killall|taskkill\s+/f'),
+)
+
+_PAYLOAD_TECHNIQUE_REASONS = {
+    'T1059.001': 'Runs PowerShell commands (T1059.001)',
+    'T1059.003': 'Runs cmd.exe commands (T1059.003)',
+    'T1059.004': 'Runs shell/terminal commands (T1059.004)',
+    'T1047': 'Uses WMI execution (T1047)',
+    'T1053.005': 'Creates scheduled tasks (T1053.005)',
+    'T1547.001': 'Persistence via startup/registry/cron (T1547.001)',
+    'T1003': 'Credential dumping / saved-secret theft (T1003)',
+    'T1056.001': 'Keystroke capture indicators (T1056.001)',
+    'T1555': 'Reads browser or OS credential stores (T1555)',
+    'T1071': 'Network command-and-control traffic (T1071)',
+    'T1105': 'Downloads a remote file/tool (T1105)',
+    'T1041': 'Network exfiltration indicators (T1041)',
+    'T1562.001': 'Disables or weakens security controls (T1562.001)',
+    'T1070': 'Clears logs or removes evidence (T1070)',
+    'T1027': 'Obfuscated / encoded commands (T1027)',
+    'T1548': 'Privilege escalation / elevation abuse (T1548)',
+    'T1485': 'Destructive wipe/format/delete commands (T1485)',
+    'T1489': 'Stops services or processes (T1489)',
+}
+
+_PAYLOAD_RISK_PATTERNS = {
+    'destructive': (
+        r'rm\s+-rf\s+/(?:\s|$|\*)', r'\bformat\s+[a-z]:', r'\bdiskpart\b',
+        r'\bdel\s+/[sfq]', r'\bvssadmin\s+delete', r'\bbcdedit\b',
+        r'\bmkfs\.', r'\bdd\s+if=.*of=/dev/', r'\bwipefs\b',
+        r'cipher\s+/w', r'shred\s+',
+    ),
+    'credential_access': (
+        r'mimikatz', r'sekurlsa', r'\blsass\b', r'sam\.hiv', r'ntds\.dit',
+        r'hashdump', r'keylog', r'logins\.json', r'login data',
+        r'cookies\.sqlite', r'key4\.db', r'vaultcmd', r'get-storedcredential',
+        r'key=clear', r'wifi.*pass(?:word|phrase)', r'password',
+        r'/etc/shadow', r'credential',
+    ),
+    'exfiltration': (
+        r'\bexfil', r'upload', r'post\s+https?://', r'webhook',
+        r'discord(?:app)?\.com/api/webhooks', r'curl\s+.*(?:-F|-d|--data)',
+        r'invoke-restmethod.*-method\s+post', r'\bscp\s',
+    ),
+    'remote_access': (
+        r'\bnc\s+.*-[ce]\b', r'\bncat\b.*-[ce]', r'netcat.*-[ce]',
+        r'bash\s+-i', r'/dev/tcp/', r'socat\s+.*exec',
+        r'new-object\s+net\.sockets\.tcpclient', r'tcpclient\(',
+        r'msfvenom', r'meterpreter', r'reverse\s+shell',
+        r'python\d?\s+-c.*socket',
+    ),
+    'network': (
+        r'https?://', r'\bcurl\s', r'\bwget\s', r'\bnc\s', r'\bncat\b',
+        r'netcat', r'\bssh\s', r'\bscp\s', r'\bftp\s', r'\bping\s',
+        r'invoke-webrequest', r'\biwr\b', r'net\.sockets', r'net\s+use',
+        r'bitsadmin', r'certutil\s+-urlcache', r'\bnmap\b', r'netstat',
+        r'wlan\s+export', r'smb|\\\\[a-z0-9]',
+    ),
+    'privileged': (
+        r'\bsudo\b', r'\brunas\b', r'administrator', r'bypassuac',
+        r'runas\s+/user', r'hklm:', r'net\s+localgroup\s+administrators',
+        r'\bsetuid\b', r'permission\s+denied.*root',
+    ),
+    'persistence': (
+        r'schtasks', r'register-scheduledtask', r'currentversion\\run',
+        r'shell:startup', r'startup folder', r'crontab', r'systemctl\s+enable',
+        r'launchctl\s+load', r'\bat\s+\d', r'reg\s+add',
+    ),
+    'evasion': (
+        r'disable.{0,30}(?:defender|firewall|antivirus)',
+        r'set-netfirewallprofile', r'set-mppreference', r'ufw\s+disable',
+        r'stop\s+firewalld', r'auditpol', r'-windowstyle\s+hidden',
+        r'\s-w\s+hidden\b', r'-nop\b', r'-noprofile',
+        r'frombase64string', r'-enc(?:odedcommand)?\b', r'wevtutil\s+cl',
+        r'clear-eventlog', r'vssadmin', r'bypass',
+    ),
+    'disk': (
+        r'>\s*[~%$/\w]', r'out-file', r'set-content', r'add-content',
+        r'\bcopy\s', r'\bmove\s', r'\bdel\s', r'\brm\s', r'\bmkdir\b',
+        r'\bcp\s', r'\bmv\s', r'\bfind\s+/\s', r'export\s+profile',
+        r'\btee\s', r'>>', r'\bwrite\b',
+    ),
+    'noisy': (
+        r'\bgui\s+r\b', r'ctrl\s+alt\s+t', r'\bgui\s+space\b',
+        r'\bnotepad\b', r'\bexplorer\b', r'\bxdg-open\b', r'\bstart\s+',
+        r'\bopen\s+-a\b', r'gnome-terminal', r'xfce4?-terminal',
+    ),
+}
+
+_PAYLOAD_RISK_REASONS = {
+    'destructive': 'Destructive commands (wipe/format/delete system data)',
+    'credential_access': 'Credential access / password theft indicators',
+    'exfiltration': 'Data exfiltration indicators',
+    'remote_access': 'Reverse shell / remote-control behaviour',
+    'network': 'Network activity or remote downloads',
+    'privileged': 'Runs commands with elevated privileges (sudo/runas/UAC)',
+    'persistence': 'Persistence indicators (startup/tasks/cron)',
+    'evasion': 'Stealth, obfuscation or security-tool tampering',
+    'disk': 'Writes or deletes files on disk',
+    'noisy': 'Opens visible windows or terminal UIs on the host',
+}
+
+_PAYLOAD_HIGH_RISK_FLAGS = {
+    'destructive', 'credential_access', 'exfiltration', 'remote_access'}
+
+_KNOWN_PLACEHOLDERS = {
+    'LHOST': {
+        'label': 'Listener host / IP', 'type': 'host', 'required': True,
+        'default': '', 'help': 'IP or hostname the target connects back to',
+    },
+    'LPORT': {
+        'label': 'Listener port', 'type': 'port', 'required': True,
+        'default': '4444', 'help': 'TCP port (1-65535)',
+    },
+    'DOMAIN': {
+        'label': 'Domain', 'type': 'hostname', 'required': True,
+        'default': '', 'help': 'Target domain name',
+    },
+    'PAYLOAD_URL': {
+        'label': 'Payload URL', 'type': 'url', 'required': True,
+        'default': '', 'help': 'http(s) URL of the file to download',
+    },
+    'FILENAME': {
+        'label': 'Filename', 'type': 'filename', 'required': True,
+        'default': '', 'help': 'Filename written on the target (no path)',
+    },
+}
+
+
+def _dedupe(items):
+    out = []
+    for item in items:
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _infer_payload_risk_and_mitre(content: str, description: str = '') -> Dict:
+    """Static heuristic pass: risk flags/level and MITRE ATT&CK mappings."""
+    text = (content or '') + '\n' + (description or '')
+    techniques = []
+    tactics = []
+    for tactic, tid, tname, pattern in _PAYLOAD_MITRE_RULES:
+        try:
+            if re.search(pattern, text, re.IGNORECASE):
+                tactics.append(tactic)
+                techniques.append({'id': tid, 'name': tname})
+        except re.error:
+            continue
+    flags = []
+    for flag, patterns in _PAYLOAD_RISK_PATTERNS.items():
+        for pattern in patterns:
+            try:
+                if re.search(pattern, text, re.IGNORECASE):
+                    flags.append(flag)
+                    break
+            except re.error:
+                continue
+    if 'destructive' in flags:
+        flags.append('disk')
+    if any(f in flags for f in ('network', 'exfiltration', 'remote_access')):
+        flags.append('network')
+    flags = _dedupe(flags)
+    reasons = []
+    for flag in flags:
+        reason = _PAYLOAD_RISK_REASONS.get(flag)
+        if reason:
+            reasons.append(reason)
+    for tech in techniques:
+        reason = _PAYLOAD_TECHNIQUE_REASONS.get(tech['id'])
+        if reason:
+            reasons.append(reason)
+    technique_ids = {t['id'] for t in techniques}
+    high = bool(set(flags) & _PAYLOAD_HIGH_RISK_FLAGS) or bool(
+        technique_ids & {'T1003', 'T1485', 'T1562.001', 'T1041'})
+    if high:
+        level = 'high'
+    elif flags:
+        level = 'medium'
+    elif techniques:
+        level = 'low'
+    else:
+        level = 'low'
+    return {
+        'level': level,
+        'flags': flags,
+        'reasons': _dedupe(reasons),
+        'tactics': _dedupe(tactics),
+        'techniques': techniques,
+    }
+
+
+def _safe_companion_rel(path_value) -> Optional[str]:
+    """Validate a companion path relative to the payload directory."""
+    if not isinstance(path_value, str):
+        return None
+    raw = path_value.strip().replace('\\', '/')
+    if not raw or raw.startswith('/') or raw.startswith('~'):
+        return None
+    parts = [p for p in raw.split('/') if p not in ('', '.')]
+    if not parts or any(p == '..' for p in parts):
+        return None
+    return '/'.join(parts)
+
+
+def _normalize_companion_specs(raw, extra_files=None) -> List[Dict]:
+    specs = []
+    seen = set()
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str):
+                item = {'file': item}
+            if not isinstance(item, dict):
+                continue
+            rel = item.get('path') or item.get('file') or item.get('name')
+            rel = _safe_companion_rel(rel)
+            if not rel or rel in seen:
+                continue
+            seen.add(rel)
+            fname = rel.split('/')[-1]
+            install_as = _safe_companion_rel(item.get('install_as'))
+            name = install_as.split('/')[-1] if install_as else fname
+            if not name or name in ('.', '..'):
+                name = fname
+            specs.append({
+                'path': rel,
+                'file': fname,
+                'name': name,
+                'install_as': name,
+                'inline': bool(item.get('inline')),
+                'description': str(item.get('description') or ''),
+            })
+    if not specs and extra_files:
+        for fname in extra_files:
+            rel = _safe_companion_rel(fname)
+            if not rel or rel in seen:
+                continue
+            seen.add(rel)
+            base = rel.split('/')[-1]
+            specs.append({
+                'path': rel, 'file': base, 'name': base,
+                'install_as': base, 'inline': False, 'description': '',
+            })
+    return specs
+
+
+def _normalize_mitre_technique(item):
+    if isinstance(item, dict):
+        tid = str(item.get('id') or item.get('technique_id')
+                  or item.get('technique') or '').strip()
+        tname = str(item.get('name') or item.get('title') or '').strip()
+        return {'id': tid, 'name': tname} if tid else None
+    if isinstance(item, str) and item.strip():
+        m = re.match(r'^(T\d{4}(?:\.\d{3})?)\s*[-—:]?\s*(.*)$',
+                     item.strip(), re.IGNORECASE)
+        if m:
+            return {'id': m.group(1).upper(), 'name': m.group(2).strip()}
+        return {'id': item.strip().upper(), 'name': ''}
+    return None
+
+
+def _payload_parameter_schema(content: str, metadata=None) -> List[Dict]:
+    """Merge metadata parameter schema with placeholders found in the script."""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    explicit_order = []
+    explicit = {}
+    raw_params = metadata.get('parameters')
+    if isinstance(raw_params, dict):
+        raw_params = [dict(v, name=k) if isinstance(v, dict) else {'name': k, 'default': v}
+                      for k, v in raw_params.items()]
+    if isinstance(raw_params, list):
+        for item in raw_params:
+            if isinstance(item, str):
+                item = {'name': item}
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get('name') or item.get('key')
+                       or item.get('token') or '').strip()
+            if not name:
+                continue
+            name = re.sub(r'[^A-Za-z0-9_]+', '_', name).strip('_').upper()
+            if not name or not re.match(r'^[A-Z_][A-Z0-9_]*$', name):
+                continue
+            entry = dict(item)
+            entry['name'] = name
+            if name not in explicit:
+                explicit_order.append(name)
+            explicit[name] = entry
+
+    possible = {}
+    text = content or ''
+    # {{NAME}} and ${NAME} are unambiguous placeholders anywhere in the script.
+    token_order = []
+    for pat in (r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}',
+                r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}'):
+        for m in re.finditer(pat, text):
+            tok = m.group(1).upper()
+            if tok not in token_order:
+                token_order.append(tok)
+    # Bare $NAME only for known placeholders or explicit metadata parameters,
+    # and never on a VAR/assignment line where $NAME is a DuckyScript variable.
+    allowed_bare = set(_KNOWN_PLACEHOLDERS) | set(explicit)
+    for line in text.splitlines():
+        stripped = line.strip()
+        decl = re.match(r'^(?:VAR\s+)?\$([A-Za-z_][A-Za-z0-9_]*)\b', stripped)
+        for m in re.finditer(r'\$([A-Za-z_][A-Za-z0-9_]*)', line):
+            tok = m.group(1).upper()
+            if decl and decl.group(1).upper() == tok:
+                continue
+            if tok in allowed_bare and tok not in token_order:
+                token_order.append(tok)
+
+    def mk_spec(name, base=None):
+        spec = {
+            'name': name, 'label': name.replace('_', ' ').title(),
+            'type': 'text', 'required': True, 'default': '',
+            'pattern': '', 'help': '', 'options': None,
+        }
+        if base:
+            spec.update(base)
+        entry = explicit.get(name)
+        if entry:
+            for key in ('label', 'default', 'required', 'type', 'pattern',
+                        'help', 'options', 'placeholder'):
+                if key in entry and entry[key] is not None:
+                    spec[key] = entry[key]
+            if spec.get('default') is None:
+                spec['default'] = ''
+            spec['default'] = str(spec['default'])
+            if 'required' not in entry:
+                spec['required'] = spec['default'] == ''
+        elif name not in _KNOWN_PLACEHOLDERS:
+            spec['help'] = 'Value substituted for {{' + name + '}} / $' + name
+        # drop aliases / unknown fields, keep JSON-friendly values
+        out = {k: spec.get(k) for k in (
+            'name', 'label', 'type', 'required', 'default', 'pattern',
+            'help')}
+        if isinstance(spec.get('options'), list):
+            out['options'] = [str(o) for o in spec['options']]
+        if spec.get('placeholder'):
+            out['placeholder'] = str(spec['placeholder'])
+        return out
+
+    schema = []
+    seen = set()
+    for name in explicit_order + token_order:
+        if name in seen:
+            continue
+        seen.add(name)
+        schema.append(mk_spec(name, _KNOWN_PLACEHOLDERS.get(name)))
+    return schema
+
+
+def _validate_payload_param(spec: Dict, raw_value) -> Tuple[str, str]:
+    """Return (clean value, error message or '')."""
+    name = spec.get('name') or 'value'
+    value = '' if raw_value is None else str(raw_value)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return '', f'{name}: control characters/newlines are not allowed'
+    value = value.strip()
+    if value == '':
+        if spec.get('required') and not spec.get('default'):
+            return '', f'{name}: required parameter is missing'
+        value = str(spec.get('default') or '')
+        if value == '' and not spec.get('required'):
+            return '', ''
+        if value == '':
+            return '', f'{name}: required parameter is missing'
+    if len(value) > PAYLOAD_PARAM_MAX_LEN:
+        return '', f'{name}: exceeds {PAYLOAD_PARAM_MAX_LEN} characters'
+    options = spec.get('options')
+    if isinstance(options, list) and options and value not in [str(o) for o in options]:
+        return '', f'{name}: must be one of {", ".join(str(o) for o in options)}'
+    kind = str(spec.get('type') or 'text').lower()
+    if kind == 'port':
+        try:
+            port = int(value)
+        except ValueError:
+            return '', f'{name}: must be a TCP port number (1-65535)'
+        if port < 1 or port > 65535:
+            return '', f'{name}: port must be between 1 and 65535'
+        value = str(port)
+    elif kind in ('host', 'hostname', 'domain'):
+        if not re.match(r'^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,251}[A-Za-z0-9])?$', value):
+            return '', f'{name}: enter a hostname or IP address (no spaces/paths)'
+        if '..' in value:
+            return '', f'{name}: invalid host value'
+    elif kind == 'url':
+        if len(value) > 2048 or not re.match(r'^https?://[^\s]+$', value, re.IGNORECASE):
+            return '', f'{name}: must be an http:// or https:// URL'
+    elif kind == 'filename':
+        if (len(value) > 128 or not re.match(r'^[A-Za-z0-9._-]+$', value)
+                or value in ('.', '..')):
+            return '', f'{name}: use a plain filename (letters, digits, . _ -)'
+    elif kind == 'int':
+        if not re.match(r'^-?\d+$', value):
+            return '', f'{name}: must be an integer'
+    pattern = spec.get('pattern')
+    if pattern:
+        try:
+            if not re.fullmatch(str(pattern), value):
+                return '', f'{name}: does not match the required pattern'
+        except re.error:
+            pass
+    return value, ''
+
+
+def _substitute_payload_tokens(source: str, values: Dict[str, str],
+                               schema: List[Dict]) -> str:
+    names = [s['name'] for s in schema if s['name'] in values]
+    if not names:
+        return source
+    out_lines = []
+    for line in source.splitlines(keepends=True):
+        decl = re.match(r'^\s*(?:VAR\s+)?\$([A-Za-z_][A-Za-z0-9_]*)\b', line)
+        declared = decl.group(1).upper() if decl else ''
+        for name in names:
+            val = values.get(name, '')
+            line = re.sub(r'\{\{\s*' + re.escape(name) + r'\s*\}\}',
+                          lambda _m, v=val: v, line, flags=re.IGNORECASE)
+            line = re.sub(r'\$\{\s*' + re.escape(name) + r'\s*\}',
+                          lambda _m, v=val: v, line, flags=re.IGNORECASE)
+            if declared != name:
+                line = re.sub(
+                    r'(?<![A-Za-z0-9_$])\$' + re.escape(name) + r'\b',
+                    lambda _m, v=val: v, line)
+        out_lines.append(line)
+    return ''.join(out_lines)
+
+
+def render_payload_source(source, values=None, metadata=None) -> Dict:
+    """Validate parameter values and render a DuckyScript template."""
+    if not isinstance(source, str):
+        return {'success': False, 'errors': ['Source must be text.'],
+                'missing': [], 'parameters': [], 'rendered': None}
+    schema = _payload_parameter_schema(source, metadata)
+    values = values if isinstance(values, dict) else {}
+    by_upper = {str(k).upper(): v for k, v in values.items()}
+    resolved = {}
+    errors = []
+    missing = []
+    for spec in schema:
+        name = spec['name']
+        supplied = by_upper.get(name)
+        if supplied is None or (isinstance(supplied, str) and supplied.strip() == ''):
+            supplied = spec.get('default', '')
+        value, err = _validate_payload_param(spec, supplied)
+        if err:
+            errors.append(err)
+            if 'required' in err or 'missing' in err:
+                missing.append(name)
+        else:
+            resolved[name] = value
+    if errors:
+        return {'success': False, 'errors': errors, 'missing': missing,
+                'parameters': schema, 'rendered': None, 'values': resolved}
+    rendered = _substitute_payload_tokens(source, resolved, schema)
+    return {
+        'success': True, 'errors': [], 'missing': [],
+        'parameters': schema, 'values': resolved, 'rendered': rendered,
+        'changed': rendered != source,
+    }
+
+
+def _normalize_payload_metadata(raw, content: str = '', description: str = '',
+                                target_os=None, base_commit: str = '',
+                                metadata_source: str = '') -> Dict:
+    """Combine explicit metadata with static heuristics into one shape."""
+    raw = raw if isinstance(raw, dict) else {}
+    content = content or ''
+    heur = _infer_payload_risk_and_mitre(content, description)
+    flags = list(heur['flags'])
+    reasons = list(heur['reasons'])
+    techniques = list(heur['techniques'])
+    tactics = list(heur['tactics'])
+
+    risk_raw = raw.get('risk') if isinstance(raw.get('risk'), dict) else {}
+    explicit_flags = risk_raw.get('flags') or raw.get('risk_flags') or []
+    if isinstance(explicit_flags, str):
+        explicit_flags = [f.strip() for f in explicit_flags.split(',') if f.strip()]
+    for flag in explicit_flags:
+        if isinstance(flag, str) and flag.strip():
+            flag = flag.strip().lower()
+            flags.append(flag)
+    for reason in (risk_raw.get('reasons') or raw.get('risk_reasons') or []):
+        if isinstance(reason, str) and reason.strip():
+            reasons.append(reason.strip())
+
+    bool_flags = {}
+    for key in ('privileged', 'network', 'disk', 'destructive', 'noisy'):
+        val = raw.get(key)
+        if isinstance(val, bool):
+            bool_flags[key] = val
+            if val:
+                flags.append(key)
+        else:
+            bool_flags[key] = key in flags
+    if 'destructive' in flags:
+        if raw.get('disk') is not True:
+            bool_flags['disk'] = True
+        flags.append('disk')
+    if any(f in flags for f in ('network', 'exfiltration', 'remote_access')):
+        if raw.get('network') is not True:
+            bool_flags['network'] = True
+        flags.append('network')
+    if bool_flags.get('destructive'):
+        flags.append('destructive')
+    if bool_flags.get('privileged'):
+        flags.append('privileged')
+    if bool_flags.get('noisy'):
+        flags.append('noisy')
+    flags = _dedupe([str(f).lower() for f in flags if f])
+    for key in ('privileged', 'network', 'disk', 'destructive', 'noisy'):
+        bool_flags[key] = key in flags
+
+    mitre_raw = raw.get('mitre') if isinstance(raw.get('mitre'), dict) else {}
+    raw_tactics = mitre_raw.get('tactics') or raw.get('mitre_tactics') \
+        or raw.get('tactics') or []
+    if isinstance(raw_tactics, str):
+        raw_tactics = [t.strip() for t in raw_tactics.split(',') if t.strip()]
+    for tactic in raw_tactics:
+        if isinstance(tactic, str) and tactic.strip():
+            tactics.append(tactic.strip())
+    raw_techs = mitre_raw.get('techniques') or raw.get('mitre_techniques') \
+        or raw.get('techniques') or []
+    if isinstance(raw_techs, (str, dict)):
+        raw_techs = [raw_techs]
+    for item in raw_techs:
+        tech = _normalize_mitre_technique(item)
+        if tech:
+            techniques.append(tech)
+    # keep first occurrence per technique id (preserve order)
+    deduped = []
+    seen_ids = set()
+    for tech in techniques:
+        tid = str(tech.get('id') or '').upper()
+        key = tid or str(tech.get('name') or '')
+        if not key or key in seen_ids:
+            continue
+        seen_ids.add(key)
+        deduped.append({'id': tid, 'name': str(tech.get('name') or '')})
+    techniques = deduped
+
+    explicit_level = str(risk_raw.get('level') or raw.get('risk_level')
+                         or raw.get('level') or '').strip().lower()
+    if explicit_level in PAYLOAD_RISK_LEVELS:
+        level = explicit_level
+    else:
+        level = heur['level']
+        if flags and level == 'low':
+            level = 'medium'
+        if set(flags) & _PAYLOAD_HIGH_RISK_FLAGS:
+            level = 'high'
+    if not reasons and level == 'high':
+        reasons.append('High-risk behaviour detected by static analysis')
+    reasons = _dedupe(reasons)
+
+    if target_os is None:
+        raw_os = raw.get('target_os')
+        if isinstance(raw_os, str):
+            raw_os = [raw_os]
+        if isinstance(raw_os, list) and raw_os:
+            target_os = [str(o).strip().lower() for o in raw_os
+                         if str(o).strip().lower() in _PAYLOAD_OS_ORDER]
+        else:
+            target_os = _payload_target_os(
+                raw.get('category', ''), raw.get('label', '') or raw.get('title', ''),
+                description, content)
+    elif not target_os:
+        raw_os = raw.get('target_os')
+        if isinstance(raw_os, str):
+            raw_os = [raw_os]
+        if isinstance(raw_os, list) and raw_os:
+            target_os = [str(o).strip().lower() for o in raw_os
+                         if str(o).strip().lower() in _PAYLOAD_OS_ORDER]
+    target_os = list(target_os) if isinstance(target_os, (list, tuple)) else []
+
+    parameters = _payload_parameter_schema(content, raw)
+    extra_files = raw.get('extra_files') if isinstance(raw.get('extra_files'), list) else []
+    companions = _normalize_companion_specs(raw.get('companions'),
+                                             extra_files or None)
+    tags = raw.get('tags')
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(',') if t.strip()]
+    if not isinstance(tags, list):
+        tags = []
+    tags = [str(t).strip() for t in tags if str(t).strip()]
+
+    def s(key, default=''):
+        val = raw.get(key)
+        return str(val).strip() if val is not None and str(val).strip() else default
+
+    return {
+        'title': s('title'),
+        'description': s('description', description or ''),
+        'author': s('author'),
+        'license': s('license'),
+        'commit': s('commit', base_commit or ''),
+        'source_url': s('source_url'),
+        'category': s('category'),
+        'tags': tags,
+        'notes': s('notes'),
+        'metadata_source': metadata_source or ('metadata' if raw else 'heuristic'),
+        'target_os': target_os,
+        'mitre_tactics': _dedupe(tactics),
+        'mitre_techniques': techniques,
+        'risk_level': level,
+        'risk_flags': flags,
+        'risk_reasons': reasons,
+        'privileged': bool_flags['privileged'],
+        'network': bool_flags['network'],
+        'disk': bool_flags['disk'],
+        'destructive': bool_flags['destructive'],
+        'noisy': bool_flags['noisy'],
+        'parameters': parameters,
+        'cleanup': s('cleanup'),
+        'companion_specs': companions,
+        'content_hash': hashlib.sha256(content.encode('utf-8')).hexdigest(),
+    }
+
+
+def _payload_metadata_for_file(src: Path, source_id: str, category, label,
+                               description='', rel_key: str = '', root=None,
+                               target_os=None, source_commit: str = '') -> Dict:
+    """Read a payload file + sidecar/index metadata and return its metadata."""
+    try:
+        content = Path(src).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        content = ''
+    raw, meta_src = _payload_sidecar_metadata(Path(src), rel_key, root)
+    raw = dict(raw) if isinstance(raw, dict) else {}
+    raw.setdefault('category', category or '')
+    if rel_key:
+        raw.setdefault('rel', rel_key)
+    meta = _normalize_payload_metadata(
+        raw, content, description=description, target_os=target_os,
+        base_commit=source_commit, metadata_source=meta_src or 'heuristic')
+    if description and not meta.get('description'):
+        meta['description'] = description
+    return meta
+
+
+def _compat_for_text(text: str) -> Dict:
+    duck = RubberDuckyScript()
+    ok = duck.parse_ducky_format(text)
+    return {
+        'compat': 'ok' if ok else 'unsupported',
+        'error_count': len(duck.errors),
+        'first_error': duck.errors[0] if duck.errors else '',
+    }
+
+
+
+def _read_companion_bytes(parent: Path, rel_path: str):
+    """Read one companion file safely (inside ``parent``, bounded size)."""
+    rel = _safe_companion_rel(rel_path)
+    if not rel:
+        return None, 'Invalid companion path'
+    try:
+        parent = Path(parent).resolve()
+        raw_target = parent / rel
+        if raw_target.is_symlink():
+            return None, f'Refusing symbolic-link companion: {rel}'
+        target = raw_target.resolve()
+        if parent != target and parent not in target.parents:
+            return None, 'Invalid companion path'
+        if not target.is_file():
+            return None, f'Companion file not found: {rel}'
+        if target.stat().st_size > PAYLOAD_COMPANION_MAX_BYTES:
+            return None, f'Companion file too large: {rel}'
+        return target.read_bytes(), ''
+    except OSError as e:
+        return None, str(e)
+
+
+def _apply_inline_companions(source: str, parent: Path, companions: List[Dict],
+                             only=None):
+    """Replace {{B64:file}} / $B64_FILE tokens with base64 companion contents.
+
+    Companion files that are not referenced by an inline token are skipped
+    without reading them (so this is safe to call even when no bundle is
+    requested).
+    """
+    transformed = source
+    inlined = []
+    errors = []
+    only_set = set(only) if only else None
+    for comp in companions or []:
+        rel = comp.get('path') or comp.get('name')
+        name = comp.get('name') or comp.get('file')
+        if not rel or not name:
+            continue
+        if only_set is not None and name not in only_set and rel not in only_set:
+            continue
+        sanitized = re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_').upper()
+        token_pats = [
+            r'\{\{\s*B64\s*:\s*' + re.escape(rel) + r'\s*\}\}',
+            r'\{\{\s*B64\s*:\s*' + re.escape(name) + r'\s*\}\}',
+            r'\{\{\s*FILE_B64\s*:\s*' + re.escape(rel) + r'\s*\}\}',
+            r'\{\{\s*FILE_B64\s*:\s*' + re.escape(name) + r'\s*\}\}',
+        ]
+        literal_tokens = (
+            f'{{{{B64:{rel}}}}}', f'{{{{B64:{name}}}}}',
+            f'{{{{FILE_B64:{rel}}}}}', f'{{{{FILE_B64:{name}}}}}',
+            f'${{B64_{sanitized}}}', f'$B64_{sanitized}',
+        )
+        if not any(tok in transformed for tok in literal_tokens) and not any(
+                re.search(pat, transformed) for pat in token_pats):
+            continue
+        data, err = _read_companion_bytes(parent, rel)
+        if err:
+            errors.append(err)
+            continue
+        b64 = base64.b64encode(data).decode('ascii')
+        before = transformed
+        for token in literal_tokens:
+            if token in transformed:
+                transformed = transformed.replace(token, b64)
+        for pat in token_pats:
+            transformed = re.sub(pat, lambda _m, v=b64: v, transformed)
+        if transformed != before:
+            inlined.append(name)
+    return transformed, _dedupe(inlined), errors
+
+
+def _stage_payload_companions(src_parent: Path, dst_name: str,
+                              companions: List[Dict], only=None):
+    """Copy companion files to files/rubber-ducky/<script-stem>_files/."""
+    installed = []
+    errors = []
+    bundle_name = Path(dst_name).stem + '_files'
+    only_set = set(only) if only else None
+    selected = []
+    for comp in companions or []:
+        if not comp.get('name') or not comp.get('path'):
+            continue
+        if only_set is not None and comp['name'] not in only_set and comp['path'] not in only_set:
+            continue
+        selected.append(comp)
+    if not selected:
+        return {'companions_installed': [], 'bundle_dir': '', 'errors': []}
+    if len(selected) > PAYLOAD_COMPANION_MAX_FILES:
+        return {'companions_installed': [], 'bundle_dir': '',
+                'errors': [f'Too many companion files (max {PAYLOAD_COMPANION_MAX_FILES})']}
+    # Read and validate every requested companion before creating anything,
+    # so a refused symlink/oversize/missing file leaves no empty bundle dir.
+    staged = []
+    for comp in selected:
+        data, err = _read_companion_bytes(src_parent, comp['path'])
+        if err:
+            errors.append(err)
+            continue
+        staged.append((comp, data))
+    if errors:
+        return {'companions_installed': [], 'bundle_dir': '', 'errors': errors}
+    bundle_dir = Path(DEFAULT_SCRIPTS_DIR) / bundle_name
+    try:
+        if bundle_dir.is_symlink():
+            return {'companions_installed': [], 'bundle_dir': '',
+                    'errors': ['Bundle directory must not be a symbolic link']}
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return {'companions_installed': [], 'bundle_dir': '', 'errors': [str(e)]}
+    for comp, data in staged:
+        target = bundle_dir / comp['name']
+        try:
+            if target.is_symlink():
+                errors.append(f'Refusing symbolic-link companion target: {comp["name"]}')
+                continue
+            target.write_bytes(data)
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+            installed.append(f'{bundle_name}/{comp["name"]}')
+        except OSError as e:
+            errors.append(str(e))
+    return {'companions_installed': installed, 'bundle_dir': bundle_name,
+            'errors': errors}
+
+
+# Curated discovery index. Built-in sources are always present; the extra
+# entries are suggestions a user can add (or copy/adapt) from the source
+# registry UI. Any Git URL (GitHub/GitLab/Codeberg/Forgejo/self-hosted) or
+# local folder can be registered as a custom source.
+CURATED_PAYLOAD_SOURCES = (
+    {
+        'id': 'hak5', 'name': 'Hak5 USB Rubber Ducky', 'short': 'Hak5',
+        'repo_url': 'https://github.com/hak5/usbrubberducky-payloads.git',
+        'forge': 'github', 'branch': '', 'subpath': '', 'layout': 'hak5',
+        'prefix': HAK5_INSTALL_PREFIX, 'trust': 'trusted',
+        'auto_clone': False, 'builtin': True,
+        'notes': 'Official Hak5 USB Rubber Ducky payload library.',
+    },
+    {
+        'id': 'duckyscript', 'name': 'DuckyScriptPayloads (UndedInside)',
+        'short': 'DuckyScriptPayloads',
+        'repo_url': 'https://github.com/UndedInside/DuckyScriptPayloads.git',
+        'forge': 'github', 'branch': '', 'subpath': '', 'layout': 'flat',
+        'prefix': 'duckyscript_', 'trust': 'curated',
+        'auto_clone': True, 'builtin': True,
+        'notes': 'Small flat .txt collection, safe to auto-clone.',
+    },
+    {
+        'id': 'dsymbol', 'name': 'ducky-payloads (dsymbol)', 'short': 'dsymbol',
+        'repo_url': 'https://github.com/dsymbol/ducky-payloads.git',
+        'forge': 'github', 'branch': '', 'subpath': '',
+        'layout': 'payload_dirs', 'prefix': 'dsymbol_', 'trust': 'curated',
+        'auto_clone': True, 'builtin': True,
+        'notes': 'Nested payload.txt payloads with companion helpers.',
+    },
+    {
+        'id': 'flipper', 'name': 'Flipper BadUSB payloads (my-flipper-shits)',
+        'short': 'Flipper',
+        'repo_url': 'https://github.com/aleff-github/my-flipper-shits.git',
+        'forge': 'github', 'branch': '', 'subpath': '',
+        'layout': 'payload_dirs', 'prefix': 'flipper_', 'trust': 'curated',
+        'auto_clone': False, 'builtin': True,
+        'notes': 'Large Flipper BadUSB collection; pull on demand.',
+    },
+    {
+        'id': 'gitlab-ducky-mirror',
+        'name': 'Rubber Ducky payloads (GitLab mirror)',
+        'short': 'GitLab ducky',
+        'repo_url': 'https://gitlab.com/peteneve/rubber-ducky-payloads.git',
+        'forge': 'gitlab', 'branch': 'master', 'subpath': '',
+        'layout': 'hak5', 'prefix': 'gitlabducky_', 'trust': 'community',
+        'auto_clone': False, 'builtin': False,
+        'notes': 'Community GitLab mirror; review payloads before installing.',
+    },
+    {
+        'id': 'gitlab-badusb',
+        'name': 'BadUSB payload collection (GitLab)',
+        'short': 'GitLab BadUSB',
+        'repo_url': 'https://gitlab.com/Tr3m0r-404/payloads.git',
+        'forge': 'gitlab', 'branch': 'main', 'subpath': '',
+        'layout': 'payload_dirs', 'prefix': 'gitlabbadusb_',
+        'trust': 'community', 'auto_clone': False, 'builtin': False,
+        'notes': 'Mixed Hak5/Flipper payload collection on GitLab; adjust '
+                 'layout or subpath after adding if needed.',
+    },
+    {
+        'id': 'gitlab-flipper-scripts',
+        'name': 'Flipper scripts (GitLab)',
+        'short': 'GitLab Flipper',
+        'repo_url': 'https://gitlab.com/afsh4ck/flipper-scripts.git',
+        'forge': 'gitlab', 'branch': 'main', 'subpath': '',
+        'layout': 'payload_dirs', 'prefix': 'gitlabflipper_',
+        'trust': 'community', 'auto_clone': False, 'builtin': False,
+        'notes': 'Flipper BadUSB scripts on GitLab; pick the right subpath.',
+    },
+)
+
+PAYLOAD_SOURCE_FORGE_TEMPLATES = (
+    {
+        'forge': 'github',
+        'repo_url': 'https://github.com/<owner>/<repo>.git',
+        'notes': 'GitHub repository (default branch or branch field).',
+    },
+    {
+        'forge': 'gitlab',
+        'repo_url': 'https://gitlab.com/<group>/<repo>.git',
+        'notes': 'GitLab repository; branch and subpath are supported.',
+    },
+    {
+        'forge': 'codeberg',
+        'repo_url': 'https://codeberg.org/<owner>/<repo>.git',
+        'notes': 'Codeberg/Forgejo repository; public HTTPS clone works '
+                 'without credentials.',
+    },
+    {
+        'forge': 'self-hosted',
+        'repo_url': 'https://git.example.org/<group>/<repo>.git',
+        'notes': 'Any self-hosted Git HTTP(S)/SSH remote, or a local_path '
+                 'folder for an already-cloned checkout.',
+    },
+)
+
+
+def _normalize_source_spec(raw, builtin=None) -> Optional[Dict]:
+    spec = dict(builtin or {})
+    raw = raw if isinstance(raw, dict) else {}
+    spec.update({k: v for k, v in raw.items() if v is not None})
+    sid = str(spec.get('id') or '').strip().lower()
+    if not sid:
+        return None
+    spec['id'] = sid
+    spec['name'] = str(spec.get('name') or sid).strip() or sid
+    spec['short'] = str(spec.get('short') or spec['name']).strip() or spec['name']
+    spec['repo_url'] = str(spec.get('repo_url') or '').strip()
+    spec['local_path'] = str(spec.get('local_path') or '').strip()
+    spec['branch'] = str(spec.get('branch') or '').strip()
+    subpath = str(spec.get('subpath') or '').strip().strip('/')
+    spec['subpath'] = _safe_companion_rel(subpath) or '' if subpath else ''
+    layout = str(spec.get('layout') or '').strip().lower()
+    if layout not in PAYLOAD_SOURCE_LAYOUTS:
+        layout = 'hak5' if sid == 'hak5' else 'payload_dirs'
+    spec['layout'] = layout
+    trust = str(spec.get('trust') or '').strip().lower()
+    if trust not in PAYLOAD_TRUST_LEVELS:
+        if builtin:
+            trust = 'trusted' if sid == 'hak5' else 'curated'
+        else:
+            trust = 'untrusted'
+    spec['trust'] = trust
+    prefix = spec.get('prefix')
+    if prefix is None or str(prefix) == '':
+        prefix = HAK5_INSTALL_PREFIX if layout == 'hak5' else f'{sid}_'
+    spec['prefix'] = str(prefix)
+    spec['auto_clone'] = bool(spec.get('auto_clone', False))
+    pinned = str(spec.get('pinned_commit') or '').strip()
+    spec['pinned_commit'] = pinned
+    spec['env'] = str(spec.get('env') or '').strip()
+    clone_dir = str(spec.get('clone_dir') or '').strip()
+    if not clone_dir:
+        clone_dir = f'ragnar-payload-{sid}' if not builtin else sid
+    spec['clone_dir'] = clone_dir
+    spec['custom'] = bool(spec.get('custom', not bool(builtin)))
+    return spec
+
+
+def _load_payload_registry_entries() -> List[Dict]:
+    raw = _read_json_file(payload_sources_registry_path(), 1024 * 1024)
+    if isinstance(raw, dict):
+        raw = raw.get('sources', [])
+    if not isinstance(raw, list):
+        return []
+    return [dict(e) for e in raw
+            if isinstance(e, dict) and str(e.get('id') or '').strip()]
+
+
+def _save_payload_registry_entries(entries: List[Dict]) -> None:
+    _write_json_file(payload_sources_registry_path(), {
+        'version': 1,
+        'sources': entries,
+    })
+
+
+def _all_payload_source_specs() -> List[Dict]:
+    specs = []
+    by_id = {}
+    for raw in PAYLOAD_SOURCE_SPECS:
+        spec = _normalize_source_spec(raw, builtin=raw)
+        if not spec:
+            continue
+        spec['custom'] = False
+        specs.append(spec)
+        by_id[spec['id']] = spec
+    for entry in _load_payload_registry_entries():
+        sid = str(entry.get('id') or '').strip().lower()
+        if not sid:
+            continue
+        if sid in by_id:
+            idx = next(i for i, s in enumerate(specs) if s['id'] == sid)
+            merged = dict(specs[idx])
+            merged.update({k: v for k, v in entry.items() if k != 'id'})
+            merged['id'] = sid
+            builtin = next((b for b in PAYLOAD_SOURCE_SPECS
+                            if b.get('id') == sid), specs[idx])
+            norm = _normalize_source_spec(merged, builtin=builtin)
+            if norm:
+                norm['custom'] = False
+                specs[idx] = norm
+                by_id[sid] = norm
+        else:
+            entry = dict(entry)
+            entry['custom'] = True
+            norm = _normalize_source_spec(entry, builtin={})
+            if norm and norm['id']:
+                norm['custom'] = True
+                specs.append(norm)
+                by_id[norm['id']] = norm
+    return specs
+
+
+def _payload_source_forge(spec: Dict) -> str:
+    if spec.get('local_path') or not spec.get('repo_url'):
+        return 'local'
+    url = str(spec.get('repo_url') or '').lower()
+    if 'github.com' in url:
+        return 'github'
+    if 'gitlab' in url:
+        return 'gitlab'
+    if 'codeberg.org' in url:
+        return 'codeberg'
+    return 'self-hosted'
+
+
+def payload_source_registry() -> Dict:
+    """Return the data-driven registry specs + curated discovery index."""
+    path = payload_sources_registry_path()
+    specs = []
+    for spec in _all_payload_source_specs():
+        item = {k: spec.get(k) for k in (
+            'id', 'name', 'short', 'repo_url', 'local_path', 'branch',
+            'subpath', 'layout', 'prefix', 'trust', 'auto_clone',
+            'pinned_commit', 'custom', 'env', 'clone_dir')}
+        item['forge'] = _payload_source_forge(spec)
+        specs.append(item)
+    return {
+        'success': True,
+        'sources': specs,
+        'curated': [dict(c) for c in CURATED_PAYLOAD_SOURCES],
+        'forge_templates': [dict(t) for t in PAYLOAD_SOURCE_FORGE_TEMPLATES],
+        'trust_levels': list(PAYLOAD_TRUST_LEVELS),
+        'layouts': list(PAYLOAD_SOURCE_LAYOUTS),
+        'config_path': str(path),
+        'config_exists': path.is_file(),
+    }
+
+
+def upsert_payload_source(data) -> Dict:
+    """Validate and persist one custom source in the registry file."""
+    if not isinstance(data, dict):
+        return {'success': False, 'error': 'Source definition must be an object'}
+    sid = str(data.get('id') or '').strip().lower()
+    if not re.match(r'^[a-z0-9][a-z0-9_-]{0,39}$', sid):
+        return {'success': False,
+                'error': 'Source id must be 1-40 chars: lowercase letters, digits, - or _'}
+    builtin_ids = {s['id'] for s in PAYLOAD_SOURCE_SPECS}
+    if sid in builtin_ids:
+        return {'success': False,
+                'error': f'{sid} is a built-in source id; choose another id'}
+    repo_url = str(data.get('repo_url') or '').strip()
+    local_path = str(data.get('local_path') or '').strip()
+    if repo_url and not re.match(r'^(https?://|ssh://|git://|git@|file://)', repo_url, re.IGNORECASE):
+        if not local_path and (repo_url.startswith(('/', '~', './')) or Path(repo_url).expanduser().exists()):
+            local_path, repo_url = repo_url, ''
+        else:
+            return {'success': False,
+                    'error': 'repo_url must be an https://, ssh://, git:// or git@ Git URL'}
+    if not repo_url and not local_path:
+        return {'success': False, 'error': 'Enter a Git repo URL or a local folder path'}
+    if local_path:
+        lp = Path(local_path).expanduser()
+        if not lp.is_dir():
+            return {'success': False, 'error': f'Local folder not found: {local_path}'}
+        local_path = str(lp.resolve())
+    layout = str(data.get('layout') or 'payload_dirs').strip().lower()
+    if layout not in PAYLOAD_SOURCE_LAYOUTS:
+        return {'success': False,
+                'error': f'layout must be one of: {", ".join(PAYLOAD_SOURCE_LAYOUTS)}'}
+    trust = str(data.get('trust') or 'untrusted').strip().lower()
+    if trust not in PAYLOAD_TRUST_LEVELS:
+        return {'success': False,
+                'error': f'trust must be one of: {", ".join(PAYLOAD_TRUST_LEVELS)}'}
+    prefix = str(data.get('prefix') or f'{sid}_').strip()
+    if not re.match(r'^[A-Za-z0-9._-]{0,40}$', prefix):
+        return {'success': False,
+                'error': 'prefix may only contain letters, digits, dot, underscore and dash (max 40)'}
+    branch = str(data.get('branch') or '').strip()
+    if branch and (not re.match(r'^[A-Za-z0-9._/-]{1,100}$', branch) or '..' in branch):
+        return {'success': False, 'error': 'Invalid branch name'}
+    subpath = str(data.get('subpath') or '').strip().strip('/')
+    if subpath and _safe_companion_rel(subpath) is None:
+        return {'success': False, 'error': 'subpath must be a relative path inside the repo'}
+    pinned = str(data.get('pinned_commit') or '').strip()
+    if pinned and not re.match(r'^[0-9a-fA-F]{7,40}$', pinned):
+        return {'success': False,
+                'error': 'pinned_commit must be a 7-40 character Git commit hash'}
+    entry = {
+        'id': sid,
+        'name': str(data.get('name') or sid).strip() or sid,
+        'short': str(data.get('short') or data.get('name') or sid).strip() or sid,
+        'repo_url': repo_url,
+        'local_path': local_path,
+        'branch': branch,
+        'subpath': subpath,
+        'layout': layout,
+        'prefix': prefix,
+        'trust': trust,
+        'auto_clone': bool(data.get('auto_clone')) and trust != 'untrusted',
+        'pinned_commit': pinned,
+        'custom': True,
+    }
+    entries = [e for e in _load_payload_registry_entries()
+               if str(e.get('id') or '').strip().lower() != sid]
+    entries.append(entry)
+    try:
+        _save_payload_registry_entries(entries)
+    except Exception as e:
+        logger.error(f"Could not save payload source registry: {e}")
+        return {'success': False, 'error': str(e)}
+    spec = _payload_source_spec(sid) or _normalize_source_spec(entry, {})
+    spec = dict(spec or {})
+    spec['forge'] = _payload_source_forge(spec)
+    return {'success': True, 'source': spec, 'registry': payload_source_registry()}
+
+
+def remove_payload_source(source_id) -> Dict:
+    sid = str(source_id or '').strip().lower()
+    if sid in {s['id'] for s in PAYLOAD_SOURCE_SPECS}:
+        return {'success': False,
+                'error': f'{sid} is a built-in source and cannot be removed'}
+    entries = _load_payload_registry_entries()
+    kept = [e for e in entries
+            if str(e.get('id') or '').strip().lower() != sid]
+    if len(kept) == len(entries):
+        return {'success': False, 'error': f'Custom source not found: {sid}'}
+    try:
+        _save_payload_registry_entries(kept)
+    except Exception as e:
+        return {'success': False, 'error': str(e)}
+    return {'success': True, 'id': sid, 'registry': payload_source_registry()}
+
+
+# ---------------------------------------------------------------------------
+# Engagement / operation profile
+# ---------------------------------------------------------------------------
+
+_ENGAGEMENT_FIELDS = ('engagement', 'authorization_ref', 'operator', 'scope_notes')
+_ENGAGEMENT_MAX_LEN = {
+    'engagement': 200, 'authorization_ref': 200,
+    'operator': 120, 'scope_notes': 4000,
+}
+
+
+def _clean_engagement(data: Dict) -> Dict:
+    data = data if isinstance(data, dict) else {}
+    out = {}
+    for key in _ENGAGEMENT_FIELDS:
+        val = data.get(key, '')
+        out[key] = str(val).strip() if val is not None else ''
+        if key != 'scope_notes':
+            out[key] = re.sub(r'[\r\n]+', ' ', out[key])
+    return out
+
+
+def get_engagement_profile() -> Dict:
+    raw = _read_json_file(engagement_profile_path(), 256 * 1024)
+    prof = _clean_engagement(raw if isinstance(raw, dict) else {})
+    prof['updated_at'] = str(raw.get('updated_at') or '') if isinstance(raw, dict) else ''
+    prof['configured'] = any(prof[key] for key in _ENGAGEMENT_FIELDS)
+    return prof
+
+
+def save_engagement_profile(data) -> Dict:
+    if not isinstance(data, dict):
+        return {'success': False, 'error': 'Engagement profile must be an object'}
+    merged = get_engagement_profile()
+    merged.update({k: v for k, v in data.items() if k in _ENGAGEMENT_FIELDS})
+    prof = _clean_engagement(merged)
+    for key, limit in _ENGAGEMENT_MAX_LEN.items():
+        if len(prof[key]) > limit:
+            return {'success': False,
+                    'error': f'{key} is too long (max {limit} characters)'}
+    prof['updated_at'] = datetime.now(timezone.utc).isoformat()
+    try:
+        _write_json_file(engagement_profile_path(), prof)
+    except Exception as e:
+        logger.error(f"Could not save engagement profile: {e}")
+        return {'success': False, 'error': str(e)}
+    return {'success': True, 'profile': get_engagement_profile()}
+
+
+# ---------------------------------------------------------------------------
+# Payload hash pins (detect a pulled/updated file drifting from what was
+# reviewed) and the installed-payload metadata ledger.
+# ---------------------------------------------------------------------------
+
+def _pin_key(source_id, rel) -> str:
+    return f"{str(source_id or '').strip().lower()}:{rel or ''}"
+
+
+def _load_payload_pins() -> Dict:
+    raw = _read_json_file(payload_pins_path(), 1024 * 1024)
+    if isinstance(raw, dict) and isinstance(raw.get('pins'), dict):
+        raw = raw['pins']
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, val in raw.items():
+        if isinstance(val, dict) and val.get('hash'):
+            out[str(key)] = val
+    return out
+
+
+def _save_payload_pins(pins: Dict) -> None:
+    _write_json_file(payload_pins_path(), {'version': 1, 'pins': pins})
+
+
+def list_payload_pins() -> Dict:
+    pins = _load_payload_pins()
+    entries = []
+    for key, val in pins.items():
+        item = dict(val)
+        item['key'] = key
+        entries.append(item)
+    entries.sort(key=lambda x: str(x.get('pinned_at') or ''), reverse=True)
+    return {'success': True, 'pins': entries, 'count': len(entries)}
+
+
+def pin_payload_hash(source_id, rel) -> Dict:
+    detail = get_payload_source_details(source_id, rel)
+    if not detail.get('success'):
+        return {'success': False, 'error': detail.get('error', 'Payload not found')}
+    sid = str(source_id or '').strip().lower()
+    rel_key = detail.get('rel') or rel
+    content_hash = detail.get('content_hash') or hashlib.sha256(
+        (detail.get('content') or '').encode('utf-8')).hexdigest()
+    pin = {
+        'source': sid,
+        'rel': rel_key,
+        'name': detail.get('name') or rel_key,
+        'label': detail.get('label') or detail.get('name') or rel_key,
+        'hash': content_hash,
+        'pinned_at': datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        pins = _load_payload_pins()
+        pins[_pin_key(sid, rel_key)] = pin
+        _save_payload_pins(pins)
+    except Exception as e:
+        logger.error(f"Could not save payload pin: {e}")
+        return {'success': False, 'error': str(e)}
+    return {'success': True, 'pin': pin, 'hash_mismatch': False}
+
+
+def unpin_payload_hash(source_id, rel) -> Dict:
+    sid = str(source_id or '').strip().lower()
+    pins = _load_payload_pins()
+    removed = []
+    for key in list(pins.keys()):
+        val = pins.get(key) or {}
+        if key == _pin_key(sid, rel) or (
+                val.get('source') == sid and val.get('rel') == rel):
+            removed.append(key)
+            del pins[key]
+    if not removed:
+        return {'success': False, 'error': 'Payload is not pinned'}
+    try:
+        _save_payload_pins(pins)
+    except Exception as e:
+        return {'success': False, 'error': str(e)}
+    return {'success': True, 'source': sid, 'rel': rel}
+
+
+def _annotate_payload_pin(source_id, item: Dict, pins=None) -> Dict:
+    pins = pins if pins is not None else _load_payload_pins()
+    key = _pin_key(source_id, item.get('rel', ''))
+    pin = pins.get(key)
+    if pin:
+        item['pinned'] = True
+        item['pinned_hash'] = pin.get('hash', '')
+        item['pinned_at'] = pin.get('pinned_at', '')
+        current = item.get('content_hash') or ''
+        item['hash_mismatch'] = bool(current and item['pinned_hash'] != current)
+    else:
+        item['pinned'] = False
+        item['pinned_hash'] = ''
+        item['pinned_at'] = ''
+        item['hash_mismatch'] = False
+    return item
+
+
+def _load_payload_installs() -> Dict:
+    raw = _read_json_file(payload_installs_path(), 4 * 1024 * 1024)
+    if isinstance(raw, dict) and isinstance(raw.get('installs'), dict):
+        raw = raw['installs']
+    return raw if isinstance(raw, dict) else {}
+
+
+def _save_payload_installs(data: Dict) -> None:
+    _write_json_file(payload_installs_path(), {'version': 1, 'installs': data})
+
+
+def _record_payload_install(name: str, source_id: str, rel: str,
+                            metadata: Dict, installed_hash: str,
+                            source_hash: str, parameters=None,
+                            companions=None, rendered: bool = False) -> None:
+    """Best-effort ledger so installed scripts keep risk metadata/provenance."""
+    try:
+        ledger = _load_payload_installs()
+        meta_summary = {k: metadata.get(k) for k in (
+            'title', 'author', 'license', 'commit', 'source_url',
+            'target_os', 'mitre_tactics', 'mitre_techniques', 'risk_level',
+            'risk_flags', 'risk_reasons', 'privileged', 'network', 'disk',
+            'destructive', 'noisy', 'parameters', 'cleanup', 'tags',
+            'metadata_source')}
+        ledger[str(name)] = {
+            'name': str(name),
+            'source': str(source_id or ''),
+            'rel': str(rel or ''),
+            'installed_hash': installed_hash,
+            'source_hash': source_hash,
+            'rendered': bool(rendered),
+            'parameters_used': [p.get('name') for p in (parameters or [])
+                                if isinstance(p, dict) and p.get('name')],
+            'companions': list(companions or []),
+            'installed_at': datetime.now(timezone.utc).isoformat(),
+            'metadata': meta_summary,
+        }
+        _save_payload_installs(ledger)
+    except Exception as e:
+        logger.warning(f"Could not update payload install ledger: {e}")
+
+
+def get_installed_payload_metadata(name: str, current_source=None) -> Dict:
+    entry = _load_payload_installs().get(str(name or ''))
+    if not isinstance(entry, dict):
+        return {}
+    out = dict(entry)
+    if current_source is not None:
+        out['stale'] = script_revision(current_source) != entry.get('installed_hash')
+    return out
+
+
+def _forget_payload_install(name: str) -> None:
+    try:
+        ledger = _load_payload_installs()
+        if str(name) in ledger:
+            del ledger[str(name)]
+            _save_payload_installs(ledger)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Risk assessment + preflight summary for execution arming.
+# ---------------------------------------------------------------------------
+
+def assess_payload_risk(source: str, metadata=None, name: str = '',
+                        description: str = '', category: str = '',
+                        label: str = '') -> Dict:
+    meta = _normalize_payload_metadata(
+        metadata if isinstance(metadata, dict) else {}, source or '',
+        description=description, metadata_source=(
+            'metadata' if isinstance(metadata, dict) and metadata else 'heuristic'))
+    level = meta['risk_level']
+    techniques = meta['mitre_techniques']
+    tactics = meta['mitre_tactics']
+    side_effects = list(meta['risk_reasons'])
+    if not side_effects:
+        side_effects = ['No destructive, credential or network behaviour '
+                        'detected by static analysis.']
+    preflight = {
+        'side_effects': side_effects,
+        'requires_admin': bool(meta['privileged']),
+        'network_activity': bool(meta['network']),
+        'writes_to_disk': bool(meta['disk']),
+        'destructive': bool(meta['destructive']),
+        'noisy': bool(meta['noisy']),
+        'flags': list(meta['risk_flags']),
+        'mitre_tactics': tactics,
+        'mitre_techniques': techniques,
+        'cleanup': meta.get('cleanup') or '',
+    }
+    return {
+        'name': name,
+        'level': level,
+        'risk_level': level,
+        'high_risk': level == 'high',
+        'requires_arming': level == 'high',
+        'flags': list(meta['risk_flags']),
+        'risk_flags': list(meta['risk_flags']),
+        'reasons': list(meta['risk_reasons']),
+        'risk_reasons': list(meta['risk_reasons']),
+        'mitre': {'tactics': tactics, 'techniques': techniques},
+        'mitre_tactics': tactics,
+        'mitre_techniques': techniques,
+        'privileged': bool(meta['privileged']),
+        'network': bool(meta['network']),
+        'disk': bool(meta['disk']),
+        'destructive': bool(meta['destructive']),
+        'noisy': bool(meta['noisy']),
+        'parameters': meta['parameters'],
+        'cleanup': meta.get('cleanup') or '',
+        'preflight': preflight,
+        'revision': script_revision(source or ''),
+        'metadata_source': meta.get('metadata_source', 'heuristic'),
+    }
+
+
+def installed_script_risk(script_name: str, content: str) -> Dict:
+    """Risk assessment using the install ledger when the script is unmodified."""
+    ledger = get_installed_payload_metadata(script_name, current_source=content)
+    meta_doc = None
+    if ledger and not ledger.get('stale'):
+        meta_doc = ledger.get('metadata') if isinstance(ledger.get('metadata'), dict) else None
+    risk = assess_payload_risk(content, metadata=meta_doc,
+                               name=script_name or '')
+    if ledger:
+        risk['source'] = ledger.get('source', '')
+        risk['rel'] = ledger.get('rel', '')
+        risk['installed_metadata_stale'] = bool(ledger.get('stale'))
+        if ledger.get('stale'):
+            risk['metadata_source'] = 'heuristic (installed copy modified)'
+    return risk
+
+
+def preflight_script(script_name=None, source=None, device: str = '',
+                     metadata=None) -> Dict:
+    """Preflight side-effect summary for a script before execution."""
+    if source is None:
+        if not script_name:
+            return {'success': False, 'error': 'Script or source required'}
+        read = read_workspace_script(script_name)
+        if not read.get('success'):
+            return {'success': False,
+                    'error': read.get('error', 'Script not found')}
+        content = read.get('source', '')
+        name = read.get('name') or script_name
+        revision = read.get('revision') or script_revision(content)
+    else:
+        if not isinstance(source, str):
+            return {'success': False, 'error': 'Source must be text'}
+        content = source
+        name = script_name or 'inline.ducky'
+        revision = script_revision(content)
+    if metadata is not None:
+        risk = assess_payload_risk(content, metadata=metadata, name=name)
+    else:
+        risk = installed_script_risk(name, content)
+    check = check_script_source(content)
+    sim = check.get('simulation') if isinstance(check.get('simulation'), dict) else {}
+    check_summary = {
+        'success': bool(check.get('success')),
+        'errors': list(check.get('errors') or []),
+        'warnings': list(check.get('warnings') or []),
+        'command_count': int(check.get('command_count') or 0),
+        'estimated_seconds': sim.get('estimated_seconds'),
+        'simulated_executions': sim.get('executed'),
+    }
+    engagement = get_engagement_profile()
+    return {
+        'success': True,
+        'name': name,
+        'device': device or '',
+        'revision': revision,
+        'risk': risk,
+        'level': risk['level'],
+        'requires_arming': risk['requires_arming'],
+        'high_risk': risk['high_risk'],
+        'preflight': risk['preflight'],
+        'check': check_summary,
+        'engagement': engagement,
+        'installed_metadata': {
+            'source': risk.get('source', ''),
+            'rel': risk.get('rel', ''),
+            'stale': risk.get('installed_metadata_stale', False),
+        } if risk.get('source') else {},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2897,7 +4728,7 @@ PAYLOAD_SYNC_MIN_INTERVAL = 30
 
 def _payload_source_spec(source_id) -> Optional[Dict]:
     sid = str(source_id or '').strip().lower()
-    for spec in PAYLOAD_SOURCE_SPECS:
+    for spec in _all_payload_source_specs():
         if spec['id'] == sid:
             return spec
     return None
@@ -2919,9 +4750,13 @@ def _payload_source_bases() -> List[Path]:
     return bases
 
 
+
 def _payload_source_candidate_dirs(spec) -> List[Path]:
     candidates = []
-    env = os.environ.get(spec['env'])
+    if spec.get('local_path'):
+        candidates.append(Path(spec['local_path']).expanduser())
+    env_name = spec.get('env')
+    env = os.environ.get(env_name) if env_name else None
     if env:
         candidates.append(Path(env).expanduser())
     for base in _payload_source_bases():
@@ -2929,9 +4764,18 @@ def _payload_source_candidate_dirs(spec) -> List[Path]:
     return candidates
 
 
+
 def _payload_source_repo_dir(spec) -> Optional[Path]:
     """Return the existing checkout root for ``spec``, or None."""
-    if spec['layout'] == 'hak5':
+    if spec.get('local_path'):
+        try:
+            p = Path(spec['local_path']).expanduser()
+            if p.is_dir():
+                return p.resolve()
+        except OSError:
+            pass
+        return None
+    if spec['layout'] == 'hak5' and spec['id'] == 'hak5' and not spec.get('custom'):
         for c in _hak5_candidate_dirs():
             try:
                 if (c / HAK5_LIBRARY_SUBDIR).is_dir():
@@ -2958,16 +4802,40 @@ def _payload_source_repo_dir(spec) -> Optional[Path]:
     return None
 
 
+
 def _payload_scan_root(spec, repo: Path) -> Optional[Path]:
+    base = Path(repo)
+    sub = str(spec.get('subpath') or '').strip().strip('/')
+    if sub:
+        cand = (base / sub)
+        try:
+            if not cand.is_dir():
+                return None
+        except OSError:
+            return None
+        base = cand.resolve()
     if spec['layout'] == 'hak5':
-        sub = repo / HAK5_LIBRARY_SUBDIR
-        return sub.resolve() if sub.is_dir() else None
+        sub_dir = base / HAK5_LIBRARY_SUBDIR
+        if sub_dir.is_dir():
+            return sub_dir.resolve()
+        if spec['id'] == 'hak5':
+            return None
+        if (base / 'payloads').is_dir() and next(
+                (base / 'payloads').rglob('payload.txt'), None) is not None:
+            return (base / 'payloads').resolve()
+        try:
+            if next(base.rglob('payload.txt'), None) is not None:
+                return base.resolve()
+        except OSError:
+            pass
+        return None
     if spec['layout'] == 'payload_dirs':
-        sub = repo / 'payloads'
-        if sub.is_dir() and next(sub.rglob('payload.txt'), None) is not None:
-            return sub.resolve()
-        return repo.resolve()
-    return repo.resolve()
+        sub_dir = base / 'payloads'
+        if sub_dir.is_dir() and next(sub_dir.rglob('payload.txt'), None) is not None:
+            return sub_dir.resolve()
+        return base.resolve()
+    return base.resolve()
+
 
 
 def payload_source_dir(source_id) -> Optional[Path]:
@@ -2975,7 +4843,9 @@ def payload_source_dir(source_id) -> Optional[Path]:
     spec = _payload_source_spec(source_id)
     if not spec:
         return None
-    if spec['layout'] == 'hak5':
+    if (spec['layout'] == 'hak5' and spec['id'] == 'hak5'
+            and not spec.get('custom') and not spec.get('local_path')
+            and not spec.get('subpath')):
         return hak5_library_dir()
     repo = _payload_source_repo_dir(spec)
     return _payload_scan_root(spec, repo) if repo else None
@@ -3004,10 +4874,13 @@ def _payload_description(path: Path) -> str:
 
 def _payload_extra_files(parent: Path) -> List[str]:
     try:
-        return [p.name for p in parent.iterdir()
-                if p.is_file()
-                and p.name != 'payload.txt'
-                and p.name.lower() not in ('readme.md', 'readme.txt')]
+        skip = {'readme.md', 'readme.txt', 'payload.json',
+                'payload-index.json', '.ragnar-payload-index.json'}
+        return sorted(p.name for p in parent.iterdir()
+                      if p.is_file()
+                      and p.name != 'payload.txt'
+                      and p.name.lower() not in skip
+                      and not p.name.lower().endswith('.payload.json'))
     except OSError:
         return []
 
@@ -3116,6 +4989,7 @@ def _payload_source_git_info(repo: Optional[Path]) -> Dict:
         return {}
 
 
+
 def _payload_source_entry(spec) -> Dict:
     """List one payload source (also handles the legacy Hak5 layout)."""
     sid = spec['id']
@@ -3125,15 +4999,31 @@ def _payload_source_entry(spec) -> Dict:
         'short': spec['short'],
         'repo_url': spec['repo_url'],
         'prefix': spec['prefix'],
+        'trust': spec.get('trust', 'untrusted'),
+        'forge': _payload_source_forge(spec),
+        'layout': spec.get('layout', 'payload_dirs'),
+        'custom': bool(spec.get('custom')),
+        'branch': spec.get('branch', ''),
+        'subpath': spec.get('subpath', ''),
+        'local_path': spec.get('local_path', ''),
+        'pinned_commit': spec.get('pinned_commit', ''),
+        'auto_clone': bool(spec.get('auto_clone')),
     }
-    if spec['layout'] == 'hak5':
+    pins = _load_payload_pins()
+
+    # Built-in Hak5 keeps its dedicated path (the global hak5 library
+    # resolver) so existing install/listing behaviour is unchanged.
+    if (spec['layout'] == 'hak5' and sid == 'hak5'
+            and not spec.get('custom') and not spec.get('local_path')
+            and not spec.get('subpath')):
         raw = list_hak5_payloads()
         payloads = []
         for p in raw.get('payloads', []):
             item = dict(p)
             item.update({'source': sid, 'source_name': spec['name'],
-                         'source_short': spec['short']})
-            payloads.append(item)
+                         'source_short': spec['short'],
+                         'trust': spec.get('trust', 'trusted')})
+            payloads.append(_annotate_payload_pin(sid, item, pins))
         repo = _payload_source_repo_dir(spec)
         base.update({
             'available': bool(raw.get('available')),
@@ -3156,6 +5046,7 @@ def _payload_source_entry(spec) -> Dict:
 
     payloads = []
     layout = spec['layout']
+    git_info = _payload_source_git_info(repo)
     try:
         if layout == 'flat':
             entries = sorted(root.rglob('*.txt'))
@@ -3188,6 +5079,8 @@ def _payload_source_entry(spec) -> Dict:
                 rel_dir = src.parent.relative_to(root)
                 parts = rel_dir.parts
                 if not parts:
+                    if layout == 'hak5':
+                        continue
                     continue
                 rel_key = rel_dir.as_posix()
                 if len(parts) >= 2:
@@ -3208,7 +5101,11 @@ def _payload_source_entry(spec) -> Dict:
             target_os = _payload_file_target_os(
                 src, category, label, description)
             installed, modified = _payload_install_state(src, dst_name, header)
-            payloads.append({
+            payload_meta = _payload_metadata_for_file(
+                src, sid, category, label, description, rel_key=rel_key,
+                root=root, target_os=target_os,
+                source_commit=git_info.get('commit', ''))
+            item = {
                 'category': category,
                 'name': name,
                 'label': label,
@@ -3223,8 +5120,11 @@ def _payload_source_entry(spec) -> Dict:
                 'source': sid,
                 'source_name': spec['name'],
                 'source_short': spec['short'],
+                'trust': spec.get('trust', 'untrusted'),
                 **info,
-            })
+                **payload_meta,
+            }
+            payloads.append(_annotate_payload_pin(sid, item, pins))
         except Exception as e:
             logger.error(f"Error reading payload {src} from {sid}: {e}")
 
@@ -3235,7 +5135,7 @@ def _payload_source_entry(spec) -> Dict:
         'payloads': payloads,
         'count': len(payloads),
         'compatible': sum(1 for p in payloads if p.get('compat') == 'ok'),
-        **_payload_source_git_info(repo),
+        **git_info,
     })
     return base
 
@@ -3252,14 +5152,17 @@ def list_payload_source(source_id) -> Dict:
 def list_payload_sources() -> Dict:
     """Aggregate every registered payload library for the dashboard."""
     sources = []
-    for spec in PAYLOAD_SOURCE_SPECS:
+    for spec in _all_payload_source_specs():
         try:
             sources.append(_payload_source_entry(spec))
         except Exception as e:
             logger.error(f"Error listing payload source {spec['id']}: {e}")
             sources.append({
                 'id': spec['id'], 'name': spec['name'], 'short': spec['short'],
-                'repo_url': spec['repo_url'], 'prefix': spec['prefix'],
+                'repo_url': spec.get('repo_url', ''), 'prefix': spec.get('prefix', ''),
+                'trust': spec.get('trust', 'untrusted'),
+                'forge': _payload_source_forge(spec),
+                'custom': bool(spec.get('custom')),
                 'available': False, 'root': None, 'payloads': [],
                 'count': 0, 'compatible': 0, 'error': str(e),
             })
@@ -3348,13 +5251,16 @@ def _resolve_registered_payload(spec, rel):
     }
 
 
-def install_payload_from_source(source_id, rel) -> Dict:
+
+def install_payload_from_source(source_id, rel, params=None, companions=None) -> Dict:
     """Copy one payload from a registered source into files/rubber-ducky/."""
     spec = _payload_source_spec(source_id)
     if not spec:
         return {'success': False, 'error': f'Unknown payload source: {source_id}'}
-    if spec['layout'] == 'hak5':
-        result = install_hak5_payload(rel)
+    if (spec['layout'] == 'hak5' and spec['id'] == 'hak5'
+            and not spec.get('custom') and not spec.get('local_path')
+            and not spec.get('subpath')):
+        result = install_hak5_payload(rel, params=params, companions=companions)
         result['source'] = 'hak5'
         return result
 
@@ -3365,15 +5271,45 @@ def install_payload_from_source(source_id, rel) -> Dict:
     dst_name = res['dst_name']
     try:
         body = src.read_text(encoding='utf-8', errors='replace')
+        description = _payload_description(src)
+        target_os = _payload_target_os(
+            res['category'], res['label'], description, body)
+        repo = _payload_source_repo_dir(spec)
+        git_info = _payload_source_git_info(repo)
+        meta = _payload_metadata_for_file(
+            src, spec['id'], res['category'], res['label'], description,
+            rel_key=res['rel_key'], root=res['root'], target_os=target_os,
+            source_commit=git_info.get('commit', ''))
+        prep = _install_render_stage(body, src.parent, dst_name, res['header'],
+                                     meta, params=params, companions=companions)
+        if not prep.get('ok'):
+            return {'success': False, 'error': prep.get('error', 'Install failed'),
+                    'errors': prep.get('errors', []),
+                    'missing': prep.get('missing', []),
+                    'parameters': prep.get('parameters')}
         DEFAULT_SCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
         (DEFAULT_SCRIPTS_DIR / dst_name).write_text(
-            res['header'] + body, encoding='utf-8')
+            prep['written'], encoding='utf-8')
+        compat = (_hak5_compat(src)['compat'] if prep['written'] == res['header'] + body
+                  else _compat_for_text(prep['written'])['compat'])
+        _record_payload_install(dst_name, spec['id'], res['rel_key'], meta,
+                                script_revision(prep['written']),
+                                meta.get('content_hash', ''),
+                                parameters=meta.get('parameters'),
+                                companions=prep.get('companions_installed', []),
+                                rendered=prep.get('rendered', False))
         return {'success': True, 'name': dst_name,
-                'compat': _hak5_compat(src)['compat'],
-                'source': spec['id']}
+                'compat': compat,
+                'source': spec['id'],
+                'rendered': prep.get('rendered', False),
+                'parameters_used': prep.get('parameters_used', []),
+                'companions_installed': prep.get('companions_installed', []),
+                'bundle_dir': prep.get('bundle_dir', ''),
+                'content_hash': meta.get('content_hash', '')}
     except Exception as e:
         logger.error(f"Error installing payload {rel} from {spec['id']}: {e}")
         return {'success': False, 'error': str(e)}
+
 
 
 def _local_payload_details(source_id: str, rel) -> Dict:
@@ -3385,8 +5321,9 @@ def _local_payload_details(source_id: str, rel) -> Dict:
         root = DEFAULT_LIBRARY_DIR
         meta = {'source': 'bundled', 'source_name': 'Bundled with Ragnar',
                 'source_short': 'Bundled', 'category': 'bundled',
-                'repo_url': ''}
+                'repo_url': '', 'trust': 'trusted'}
         missing = f'Not in library: {base}'
+        commit = ''
     else:
         repo = _ragnar_scripts_repo()
         if not repo:
@@ -3394,8 +5331,9 @@ def _local_payload_details(source_id: str, rel) -> Dict:
         root = repo / RAGNAR_SCRIPTS_SUBDIR
         meta = {'source': 'ragnar', 'source_name': 'RagnarScripts',
                 'source_short': 'RagnarScripts', 'category': 'ragnar',
-                'repo_url': ''}
+                'repo_url': '', 'trust': 'curated'}
         missing = f'Not in RagnarScripts: {base}'
+        commit = _payload_source_git_info(repo).get('commit', '')
     src = root / base
     if not src.is_file():
         return {'success': False, 'error': missing}
@@ -3406,15 +5344,11 @@ def _local_payload_details(source_id: str, rel) -> Dict:
     description = _payload_description(src)
     info = _hak5_compat(src)
     target_os = _payload_target_os(meta['category'], base, description, content)
-    installed_path = DEFAULT_SCRIPTS_DIR / base
-    installed = installed_path.is_file()
-    modified = False
-    if installed:
-        try:
-            modified = installed_path.read_text(encoding='utf-8', errors='replace') != content
-        except OSError:
-            modified = False
-    return {
+    payload_meta = _payload_metadata_for_file(
+        src, meta['source'], meta['category'], base, description,
+        rel_key=base, root=root, target_os=target_os, source_commit=commit)
+    install_fields = _detail_install_fields(base, content, '')
+    result = {
         'success': True,
         'rel': base,
         'name': base,
@@ -3425,11 +5359,13 @@ def _local_payload_details(source_id: str, rel) -> Dict:
         'content': content,
         'extra_files': [],
         'target_os': target_os,
-        'installed': installed,
-        'installed_modified': modified,
         **meta,
         **info,
+        **payload_meta,
+        **install_fields,
     }
+    return _annotate_payload_pin(source_id, result)
+
 
 
 def get_payload_source_details(source_id, rel) -> Dict:
@@ -3441,7 +5377,9 @@ def get_payload_source_details(source_id, rel) -> Dict:
     if not spec:
         return {'success': False,
                 'error': f'Unknown payload source: {source_id}'}
-    if spec['layout'] == 'hak5':
+    if (spec['layout'] == 'hak5' and sid == 'hak5'
+            and not spec.get('custom') and not spec.get('local_path')
+            and not spec.get('subpath')):
         res = _resolve_hak5_payload(rel)
     else:
         res = _resolve_registered_payload(spec, rel)
@@ -3454,14 +5392,22 @@ def get_payload_source_details(source_id, rel) -> Dict:
         info = _hak5_compat(src)
         target_os = _payload_target_os(
             res['category'], res['label'], description, content)
-        installed, modified = _payload_install_state(
-            src, res['dst_name'], res['header'])
-        return {
+        repo = _payload_source_repo_dir(spec)
+        git_info = _payload_source_git_info(repo)
+        payload_meta = _payload_metadata_for_file(
+            src, sid, res['category'], res['label'], description,
+            rel_key=res['rel_key'], root=res['root'], target_os=target_os,
+            source_commit=git_info.get('commit', ''))
+        install_fields = _detail_install_fields(
+            res['dst_name'], content, res['header'])
+        result = {
             'success': True,
             'source': sid,
             'source_name': spec['name'],
             'source_short': spec['short'],
             'repo_url': spec['repo_url'],
+            'trust': spec.get('trust', 'untrusted'),
+            'forge': _payload_source_forge(spec),
             'rel': res['rel_key'],
             'name': res['name'],
             'label': res['label'],
@@ -3472,10 +5418,11 @@ def get_payload_source_details(source_id, rel) -> Dict:
             'install_name': res['dst_name'],
             'extra_files': res['extra_files'],
             'target_os': target_os,
-            'installed': installed,
-            'installed_modified': modified,
             **info,
+            **payload_meta,
+            **install_fields,
         }
+        return _annotate_payload_pin(sid, result)
     except Exception as e:
         logger.error(f"Error reading payload {rel} from {sid}: {e}")
         return {'success': False, 'error': str(e)}
@@ -3499,22 +5446,123 @@ def _payload_clone_target(spec) -> Path:
     return Path(__file__).resolve().parent.parent.parent / spec['clone_dir']
 
 
+
+def _source_hash_map(spec, root=None) -> Dict[str, str]:
+    """Map every payload rel key in a source root to its SHA-256 content hash."""
+    root = Path(root) if root is not None else payload_source_dir(spec['id'])
+    if not root or not Path(root).is_dir():
+        return {}
+    root = Path(root)
+    out = {}
+    try:
+        if spec.get('layout') == 'flat':
+            entries = sorted(root.rglob('*.txt'))
+        else:
+            entries = sorted(root.rglob('payload.txt'))
+    except OSError:
+        return {}
+    for src in entries:
+        try:
+            rel_path = src.relative_to(root)
+            if any(part.startswith('.') for part in rel_path.parts):
+                continue
+            if spec.get('layout') == 'flat':
+                if src.name.lower().startswith('readme'):
+                    continue
+                key = rel_path.as_posix()
+            else:
+                if not rel_path.parts:
+                    continue
+                key = rel_path.parent.as_posix()
+            out[key] = hashlib.sha256(
+                src.read_bytes()).hexdigest()
+        except OSError:
+            continue
+    return out
+
+
+def _source_diff(before: Dict[str, str], after: Dict[str, str]) -> Dict:
+    before = before or {}
+    after = after or {}
+    added = sorted(set(after) - set(before))
+    removed = sorted(set(before) - set(after))
+    changed = sorted(k for k in (set(before) & set(after))
+                     if before[k] != after[k])
+    return {
+        'added': added, 'removed': removed, 'changed': changed,
+        'before_count': len(before), 'after_count': len(after),
+        'unchanged': not (added or removed or changed),
+    }
+
+
+
 def _sync_one_payload_source(spec, timeout=45):
+    if spec.get('local_path'):
+        root = payload_source_dir(spec['id'])
+        return {'source': spec['id'], 'ok': True,
+                'dir': str(Path(spec['local_path'])),
+                'action': 'local', 'changed': False,
+                'diff': _source_diff({}, {})}
     repo = _payload_source_repo_dir(spec)
+    pinned = str(spec.get('pinned_commit') or '').strip()
+    branch = str(spec.get('branch') or '').strip()
     if repo:
         if not (repo / '.git').exists():
             return {'source': spec['id'], 'ok': False, 'dir': str(repo),
                     'action': 'skip',
                     'error': 'folder exists but is not a git checkout'}
         try:
-            r = _run_git(['pull', '--ff-only'], repo, timeout)
-            if r.returncode != 0:
-                return {'source': spec['id'], 'ok': False, 'dir': str(repo),
-                        'action': 'pull',
-                        'error': (r.stderr or r.stdout).strip()[:300]}
-            out = r.stdout or ''
+            before = _source_hash_map(
+                spec, _payload_scan_root(spec, repo))
+            strategy = 'ff-only'
+            out = ''
+            if pinned:
+                strategy = 'pinned'
+                r = _run_git(['fetch', '--depth', '1', 'origin', pinned],
+                             repo, timeout)
+                if r.returncode != 0:
+                    return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                            'action': 'pull', 'strategy': strategy,
+                            'error': (r.stderr or r.stdout).strip()[:300]}
+                r = _run_git(['checkout', '--detach', pinned], repo, timeout)
+                if r.returncode != 0:
+                    return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                            'action': 'pull', 'strategy': strategy,
+                            'error': (r.stderr or r.stdout).strip()[:300]}
+            elif branch:
+                strategy = 'branch'
+                r = _run_git(['fetch', 'origin', branch], repo, timeout)
+                if r.returncode != 0:
+                    return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                            'action': 'pull', 'strategy': strategy,
+                            'error': (r.stderr or r.stdout).strip()[:300]}
+                r = _run_git(['checkout', branch], repo, timeout)
+                if r.returncode != 0:
+                    return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                            'action': 'pull', 'strategy': strategy,
+                            'error': (r.stderr or r.stdout).strip()[:300]}
+                r = _run_git(['pull', '--ff-only', 'origin', branch],
+                             repo, timeout)
+                if r.returncode != 0:
+                    return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                            'action': 'pull', 'strategy': strategy,
+                            'error': (r.stderr or r.stdout).strip()[:300]}
+                out = r.stdout or ''
+            else:
+                r = _run_git(['pull', '--ff-only'], repo, timeout)
+                if r.returncode != 0:
+                    return {'source': spec['id'], 'ok': False, 'dir': str(repo),
+                            'action': 'pull', 'strategy': strategy,
+                            'error': (r.stderr or r.stdout).strip()[:300]}
+                out = r.stdout or ''
+            after = _source_hash_map(spec, _payload_scan_root(spec, repo))
+            diff = _source_diff(before, after)
+            changed = not diff['unchanged']
+            if not pinned and not branch:
+                changed = 'up to date' not in out.lower()
             return {'source': spec['id'], 'ok': True, 'dir': str(repo),
-                    'action': 'pull', 'changed': 'up to date' not in out.lower()}
+                    'action': 'pull', 'strategy': strategy,
+                    'changed': changed, 'diff': diff}
         except subprocess.TimeoutExpired:
             return {'source': spec['id'], 'ok': False, 'dir': str(repo),
                     'action': 'pull', 'error': f'git timed out after {timeout}s'}
@@ -3533,14 +5581,39 @@ def _sync_one_payload_source(spec, timeout=45):
                 'action': 'clone', 'error': str(e)}
     try:
         # Shallow clone keeps initial sync small; a later pull still updates.
-        r = _run_git(['clone', '--depth', '1', spec['repo_url'], str(target)],
-                     target.parent, timeout)
+        args = ['clone', '--depth', '1']
+        if branch:
+            args += ['--branch', branch]
+        args += [spec['repo_url'], str(target)]
+        r = _run_git(args, target.parent, timeout)
         if r.returncode != 0:
             return {'source': spec['id'], 'ok': False, 'dir': str(target),
                     'action': 'clone',
                     'error': (r.stderr or r.stdout).strip()[:300]}
+        if pinned:
+            r = _run_git(['fetch', '--depth', '1', 'origin', pinned],
+                         target, timeout)
+            if r.returncode != 0:
+                return {'source': spec['id'], 'ok': False, 'dir': str(target),
+                        'action': 'clone', 'strategy': 'pinned',
+                        'error': (r.stderr or r.stdout).strip()[:300]}
+            r = _run_git(['checkout', '--detach', pinned], target, timeout)
+            if r.returncode != 0:
+                return {'source': spec['id'], 'ok': False, 'dir': str(target),
+                        'action': 'clone', 'strategy': 'pinned',
+                        'error': (r.stderr or r.stdout).strip()[:300]}
+        after = {}
+        try:
+            if target.is_dir():
+                after = _source_hash_map(
+                    spec, _payload_scan_root(spec, target))
+        except Exception:
+            after = {}
         return {'source': spec['id'], 'ok': True, 'dir': str(target),
-                'action': 'clone', 'changed': True}
+                'action': 'clone', 'changed': True,
+                'strategy': 'pinned' if pinned else (
+                    'branch' if branch else 'default'),
+                'diff': _source_diff({}, after)}
     except subprocess.TimeoutExpired:
         return {'source': spec['id'], 'ok': False, 'dir': str(target),
                 'action': 'clone', 'error': f'git timed out after {timeout}s'}
@@ -3552,12 +5625,15 @@ def _sync_one_payload_source(spec, timeout=45):
                 'action': 'clone', 'error': str(e)}
 
 
+
 def sync_payload_sources(source=None, timeout=45, auto=False) -> Dict:
     """Clone missing / ``git pull`` existing payload libraries (best-effort).
 
     ``source`` limits the sync to one registry id. ``auto=True`` only touches
-    small auto-clone libraries and checkouts that already exist, and is
-    throttled so opening the dashboard repeatedly does not spawn git each time.
+    small auto-clone libraries, trusted/curated sources, and checkouts that
+    already exist, and is throttled so opening the dashboard repeatedly does
+    not spawn git each time. Untrusted custom sources are never auto-synced.
+    Each result carries a before/after payload hash diff.
     """
     timeout = max(5, min(int(timeout or 45), 120))
     results = []
@@ -3568,11 +5644,13 @@ def sync_payload_sources(source=None, timeout=45, auto=False) -> Dict:
                     'error': f'Unknown payload source: {source}'}
         specs = [spec]
     else:
-        specs = list(PAYLOAD_SOURCE_SPECS)
+        specs = _all_payload_source_specs()
 
     with _payload_sync_lock:
         now = time.monotonic()
         for spec in specs:
+            if auto and spec.get('trust') == 'untrusted':
+                continue
             if auto and not spec.get('auto_clone'):
                 try:
                     if _payload_source_repo_dir(spec) is None:
@@ -3789,9 +5867,16 @@ def delete_workspace_script(name: str, revision=None,
     return {'success': True, 'name': base, 'status': 200}
 
 
+
 def record_run_snapshot(name: str, source: str, device: str, result: Dict,
-                        runs_dir=None) -> Dict:
-    """Freeze the exact source that ran, with its outcome, as run history."""
+                        runs_dir=None, armed: bool = False, risk=None,
+                        engagement=None, parameters=None, extra=None) -> Dict:
+    """Freeze the exact source that ran, with its outcome, as run history.
+
+    The snapshot also records whether a high-risk payload was explicitly
+    armed, the risk assessment, the active engagement profile and any
+    parameter values used, so an engagement can be exported and audited later.
+    """
     root = Path(runs_dir) if runs_dir else RUNS_DIR
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
@@ -3799,13 +5884,39 @@ def record_run_snapshot(name: str, source: str, device: str, result: Dict,
     stem = re.sub(r'[^A-Za-z0-9._-]+', '_',
                   os.path.basename(name or 'script')).strip('._-') or 'script'
     source_name = f'{stamp}_{stem}'
+    if risk is None:
+        try:
+            risk = installed_script_risk(name or stem, source)
+        except Exception:
+            risk = assess_payload_risk(source or '', name=name or stem)
+    if engagement is None:
+        try:
+            engagement = get_engagement_profile()
+        except Exception:
+            engagement = {}
+    risk_summary = {k: risk.get(k) for k in (
+        'level', 'risk_level', 'high_risk', 'flags', 'risk_flags',
+        'reasons', 'risk_reasons', 'mitre', 'mitre_tactics',
+        'mitre_techniques', 'privileged', 'network', 'disk', 'destructive',
+        'noisy', 'cleanup', 'preflight', 'source', 'rel',
+        'metadata_source')} if isinstance(risk, dict) else {}
     meta = {
         'name': stem,
         'device': device,
         'revision': script_revision(source),
         'finished_at': now.isoformat(),
         'result': {k: result.get(k) for k in ('success', 'executed', 'total', 'error')},
+        'armed': bool(armed),
+        'risk': risk_summary,
+        'risk_level': risk_summary.get('level', 'low'),
+        'risk_flags': risk_summary.get('flags', []),
+        'engagement': engagement if isinstance(engagement, dict) else {},
+        'parameters': parameters if isinstance(parameters, dict) else {},
     }
+    if isinstance(extra, dict):
+        for key, val in extra.items():
+            if key not in meta:
+                meta[key] = val
     _atomic_write_text(root / (source_name + '.json'),
                        json.dumps(meta, indent=2) + '\n')
     (root / (source_name + '.ducky')).write_text(source or '', encoding='utf-8')
@@ -3817,7 +5928,8 @@ def record_run_snapshot(name: str, source: str, device: str, result: Dict,
     except Exception as e:  # pruning must never fail a completed run
         logger.warning(f"Run-history pruning failed: {e}")
     return {'snapshot': source_name + '.ducky', 'revision': meta['revision'],
-            'recorded': meta['finished_at'], 'name': stem}
+            'recorded': meta['finished_at'], 'name': stem,
+            'armed': meta['armed'], 'risk_level': meta['risk_level']}
 
 
 def list_run_history(limit: int = 20, runs_dir=None) -> Dict:
@@ -3838,3 +5950,230 @@ def list_run_history(limit: int = 20, runs_dir=None) -> Dict:
             continue
     return {'success': True, 'runs': runs}
 
+
+
+def export_run_history(fmt: str = 'json', limit: int = 100,
+                       runs_dir=None) -> Dict:
+    """Export run-history snapshots as JSON or CSV with audit metadata."""
+    fmt = str(fmt or 'json').strip().lower()
+    if fmt not in ('json', 'csv'):
+        return {'success': False, 'error': 'format must be json or csv'}
+    try:
+        limit = max(1, min(int(limit or 100), RUN_HISTORY_KEEP))
+    except (TypeError, ValueError):
+        limit = 100
+    history = list_run_history(limit=limit, runs_dir=runs_dir)
+    runs = history.get('runs', [])
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    if fmt == 'json':
+        payload = {
+            'success': True,
+            'exported_at': datetime.now(timezone.utc).isoformat(),
+            'engagement': get_engagement_profile(),
+            'count': len(runs),
+            'runs': runs,
+        }
+        return {
+            'success': True,
+            'format': 'json',
+            'mimetype': 'application/json',
+            'filename': f'ragnar-ducky-runs-{stamp}.json',
+            'content': json.dumps(payload, indent=2) + '\n',
+            'count': len(runs),
+        }
+    buf = io.StringIO()
+    fieldnames = [
+        'finished_at', 'name', 'device', 'revision', 'success', 'executed',
+        'total', 'error', 'armed', 'risk_level', 'risk_flags', 'mitre_tactics',
+        'mitre_techniques', 'source', 'engagement', 'authorization_ref',
+        'operator', 'scope_notes', 'parameters',
+    ]
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction='ignore')
+    writer.writeheader()
+    for run in runs:
+        eng = run.get('engagement') if isinstance(run.get('engagement'), dict) else {}
+        risk = run.get('risk') if isinstance(run.get('risk'), dict) else {}
+        res = run.get('result') if isinstance(run.get('result'), dict) else {}
+        writer.writerow({
+            'finished_at': run.get('finished_at', ''),
+            'name': run.get('name', ''),
+            'device': run.get('device', ''),
+            'revision': run.get('revision', ''),
+            'success': res.get('success', ''),
+            'executed': res.get('executed', ''),
+            'total': res.get('total', ''),
+            'error': res.get('error') or '',
+            'armed': run.get('armed', False),
+            'risk_level': run.get('risk_level') or risk.get('level', ''),
+            'risk_flags': ','.join(run.get('risk_flags') or risk.get('flags') or []),
+            'mitre_tactics': ','.join(risk.get('mitre_tactics') or []),
+            'mitre_techniques': ','.join(
+                f"{t.get('id', '')} {t.get('name', '')}".strip()
+                for t in (risk.get('mitre_techniques') or [])
+                if isinstance(t, dict)),
+            'source': (run.get('risk') or {}).get('source', ''),
+            'engagement': eng.get('engagement', ''),
+            'authorization_ref': eng.get('authorization_ref', ''),
+            'operator': eng.get('operator', ''),
+            'scope_notes': eng.get('scope_notes', ''),
+            'parameters': json.dumps(
+                run.get('parameters') if isinstance(run.get('parameters'), dict)
+                else {}, sort_keys=True),
+        })
+    return {
+        'success': True,
+        'format': 'csv',
+        'mimetype': 'text/csv',
+        'filename': f'ragnar-ducky-runs-{stamp}.csv',
+        'content': buf.getvalue(),
+        'count': len(runs),
+    }
+
+
+def search_payload_bodies(query: str, source=None, limit: int = 200) -> Dict:
+    """Full-text search across payload script bodies (and metadata/labels)."""
+    query = str(query or '').strip()
+    if len(query) < 2:
+        return {'success': False,
+                'error': 'Enter at least 2 characters to search.',
+                'results': [], 'count': 0}
+    try:
+        limit = max(1, min(int(limit or 200), 500))
+    except (TypeError, ValueError):
+        limit = 200
+    try:
+        q_re = re.compile(re.escape(query), re.IGNORECASE)
+    except re.error:
+        return {'success': False, 'error': 'Invalid query', 'results': [],
+                'count': 0}
+    listing = list_payload_sources()
+    sources = listing.get('sources', [])
+    if source:
+        sid = str(source).strip().lower()
+        sources = [s for s in sources if s.get('id') == sid]
+    # Include bundled and RagnarScripts collections.
+    pseudo = []
+    try:
+        pseudo.append(('bundled', list_library()))
+    except Exception:
+        pass
+    try:
+        rs = list_ragnar_scripts()
+        if rs.get('available'):
+            pseudo.append(('ragnar', rs.get('scripts', [])))
+    except Exception:
+        pass
+    results = []
+    for src_id, payloads in pseudo:
+        if source and str(source).strip().lower() != src_id and not any(
+                s.get('id') == src_id for s in sources):
+            if source:
+                continue
+        for p in payloads:
+            if len(results) >= limit:
+                break
+            if q_re.search(p.get('description') or '') or q_re.search(
+                    p.get('label') or '') or q_re.search(p.get('name') or ''):
+                results.append({
+                    'source': src_id,
+                    'rel': p.get('rel', p.get('name', '')),
+                    'name': p.get('name', ''),
+                    'label': p.get('label', ''),
+                    'category': p.get('category', ''),
+                    'description': p.get('description', ''),
+                    'install_name': p.get('install_name', ''),
+                    'compat': p.get('compat', ''),
+                    'risk_level': p.get('risk_level', 'low'),
+                    'matched_in': 'metadata',
+                    'line_number': None,
+                    'match_line': (p.get('description') or p.get('label') or ''),
+                    'source_short': p.get('source_short', src_id),
+                    'trust': p.get('trust', 'trusted'),
+                })
+                continue
+            try:
+                detail = get_payload_source_details(src_id, p.get('rel', p.get('name', '')))
+            except Exception:
+                detail = {}
+            content = detail.get('content') or ''
+            m = q_re.search(content)
+            if not m:
+                continue
+            start = content.rfind('\n', 0, m.start()) + 1
+            end = content.find('\n', m.start())
+            if end == -1:
+                end = len(content)
+            line_text = content[start:end].strip()
+            results.append({
+                'source': src_id,
+                'rel': p.get('rel', p.get('name', '')),
+                'name': p.get('name', ''),
+                'label': p.get('label', ''),
+                'category': p.get('category', ''),
+                'description': p.get('description', ''),
+                'install_name': p.get('install_name', ''),
+                'compat': p.get('compat', ''),
+                'risk_level': p.get('risk_level', 'low'),
+                'matched_in': 'body',
+                'line_number': content.count('\n', 0, m.start()) + 1,
+                'match_line': line_text[:300],
+                'source_short': p.get('source_short', src_id),
+                'trust': p.get('trust', 'trusted'),
+            })
+    for s in sources:
+        if len(results) >= limit:
+            break
+        sid = s.get('id')
+        for p in s.get('payloads', []):
+            if len(results) >= limit:
+                break
+            if q_re.search(p.get('description') or '') or q_re.search(
+                    p.get('label') or '') or q_re.search(p.get('name') or ''):
+                results.append({
+                    'source': sid,
+                    'rel': p.get('rel', ''),
+                    'name': p.get('name', ''),
+                    'label': p.get('label', ''),
+                    'category': p.get('category', ''),
+                    'description': p.get('description', ''),
+                    'install_name': p.get('install_name', ''),
+                    'compat': p.get('compat', ''),
+                    'risk_level': p.get('risk_level', 'low'),
+                    'matched_in': 'metadata',
+                    'line_number': None,
+                    'match_line': (p.get('description') or p.get('label') or ''),
+                    'source_short': p.get('source_short', sid),
+                    'trust': p.get('trust', s.get('trust', 'untrusted')),
+                })
+                continue
+            try:
+                detail = get_payload_source_details(sid, p.get('rel', ''))
+            except Exception:
+                detail = {}
+            content = detail.get('content') or ''
+            m = q_re.search(content)
+            if not m:
+                continue
+            start = content.rfind('\n', 0, m.start()) + 1
+            end = content.find('\n', m.start())
+            if end == -1:
+                end = len(content)
+            line_text = content[start:end].strip()
+            results.append({
+                'source': sid,
+                'rel': p.get('rel', ''),
+                'name': p.get('name', ''),
+                'label': p.get('label', ''),
+                'category': p.get('category', ''),
+                'description': p.get('description', ''),
+                'install_name': p.get('install_name', ''),
+                'compat': p.get('compat', ''),
+                'risk_level': p.get('risk_level', 'low'),
+                'matched_in': 'body',
+                'line_number': content.count('\n', 0, m.start()) + 1,
+                'match_line': line_text[:300],
+                'source_short': p.get('source_short', sid),
+                'trust': p.get('trust', s.get('trust', 'untrusted')),
+            })
+    return {'success': True, 'query': query, 'results': results,
+            'count': len(results)}

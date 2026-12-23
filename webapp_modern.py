@@ -23564,7 +23564,8 @@ def rubber_ducky_execute():
         if not script_name or not device_path:
             return jsonify({'error': 'Script and device required'}), 400
 
-        from python.rubber_ducky import RubberDuckyScript, list_scripts
+        from python.rubber_ducky import (RubberDuckyScript, list_scripts,
+                                         installed_script_risk)
 
         # Validate device path (security check): only the HID keyboard gadget
         # node may be written to, never an arbitrary file.
@@ -23585,6 +23586,26 @@ def rubber_ducky_execute():
         # Read script content
         with open(script_path, 'r') as f:
             content = f.read()
+
+        # High-risk payloads require explicit arming for this request. The
+        # caller has already seen the preflight side-effect summary; without
+        # it we return 409 with the preflight so the UI can confirm.
+        try:
+            risk = installed_script_risk(script_name, content)
+        except Exception as e:
+            logger.warning(f"Risk assessment failed for {script_name}: {e}")
+            risk = {'level': 'low', 'high_risk': False, 'requires_arming': False,
+                    'flags': [], 'reasons': [], 'preflight': {}}
+        armed = bool(data.get('armed')) or bool(data.get('arm_high_risk'))
+        if risk.get('requires_arming') and not armed:
+            return jsonify({
+                'success': False,
+                'error': 'High-risk payload requires explicit arming (armed: true).',
+                'code': 'arming_required',
+                'arming_required': True,
+                'risk': risk,
+                'preflight': risk.get('preflight', {}),
+            }), 409
 
         # Parse based on file extension
         duck = RubberDuckyScript()
@@ -23608,13 +23629,17 @@ def rubber_ducky_execute():
         # a history failure must never mask the execution result.
         try:
             from python.rubber_ducky import record_run_snapshot
+            params_used = data.get('parameters') or data.get('params') or {}
             result = {**result,
                       'snapshot': record_run_snapshot(
-                          script_name, content, device_path, result)}
+                          script_name, content, device_path, result,
+                          armed=armed, risk=risk,
+                          parameters=params_used if isinstance(params_used, dict) else {})}
         except Exception as e:
             logger.warning(f"Rubber Ducky run-history snapshot failed: {e}")
 
-        logger.info(f"Rubber Ducky execution on {device_path}: {result}")
+        logger.info(f"Rubber Ducky execution on {device_path} (armed={armed}, "
+                    f"risk={risk.get('level')}): {result}")
 
         return jsonify(result)
 
@@ -23714,6 +23739,25 @@ def rubber_ducky_history():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/rubber-ducky/history/export', methods=['GET'])
+def rubber_ducky_history_export():
+    """Download run history as an audit JSON/CSV attachment."""
+    try:
+        from python.rubber_ducky import export_run_history
+        fmt = (request.args.get('format') or request.args.get('fmt') or 'json').lower()
+        limit = request.args.get('limit', 100)
+        exported = export_run_history(fmt=fmt, limit=limit)
+        if not exported.get('success'):
+            return jsonify(exported), 400
+        resp = Response(exported['content'], mimetype=exported['mimetype'])
+        resp.headers['Content-Disposition'] = (
+            f"attachment; filename=\"{exported['filename']}\"")
+        return resp
+    except Exception as e:
+        logger.error(f"Error exporting run history: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 def _rubber_ducky_gadget(cmd):
     """Run scripts/hid_gadget.sh <cmd> and return (parsed_json, http_status).
 
@@ -23788,8 +23832,10 @@ def rubber_ducky_library_install():
         if guard:
             return guard
         from python.rubber_ducky import install_payload
-        name = (request.get_json() or {}).get('name')
-        result = install_payload(name)
+        data = request.get_json(silent=True) or {}
+        name = data.get('name')
+        result = install_payload(name, params=data.get('params'),
+                                 companions=data.get('companions'))
         return jsonify(result), (200 if result.get('success') else 400)
     except Exception as e:
         logger.error(f"Error installing payload: {e}")
@@ -23815,8 +23861,10 @@ def rubber_ducky_ragnar_scripts_install():
         if guard:
             return guard
         from python.rubber_ducky import install_ragnar_script
-        name = (request.get_json(silent=True) or {}).get('name')
-        result = install_ragnar_script(name)
+        data = request.get_json(silent=True) or {}
+        name = data.get('name')
+        result = install_ragnar_script(name, params=data.get('params'),
+                                       companions=data.get('companions'))
         return jsonify(result), (200 if result.get('success') else 400)
     except Exception as e:
         logger.error(f"Error installing RagnarScripts payload: {e}")
@@ -23842,8 +23890,10 @@ def rubber_ducky_hak5_install():
         if guard:
             return guard
         from python.rubber_ducky import install_hak5_payload
-        rel = (request.get_json(silent=True) or {}).get('rel')
-        result = install_hak5_payload(rel)
+        data = request.get_json(silent=True) or {}
+        rel = data.get('rel')
+        result = install_hak5_payload(rel, params=data.get('params'),
+                                      companions=data.get('companions'))
         return jsonify(result), (200 if result.get('success') else 400)
     except Exception as e:
         logger.error(f"Error installing Hak5 payload: {e}")
@@ -23855,9 +23905,15 @@ def rubber_ducky_hak5_install():
 def rubber_ducky_payload_sources():
     """List every registered DuckyScript payload library (Hak5 + community clones)."""
     try:
-        from python.rubber_ducky import list_payload_sources
+        from python.rubber_ducky import list_payload_sources, payload_source_registry
         data = list_payload_sources()
         data['success'] = True
+        try:
+            reg = payload_source_registry()
+            for key in ('curated', 'forge_templates', 'trust_levels', 'layouts'):
+                data[key] = reg.get(key, [])
+        except Exception as e:
+            logger.warning(f"Payload registry metadata unavailable: {e}")
         return jsonify(data)
     except Exception as e:
         logger.error(f"Error listing payload libraries: {e}")
@@ -23874,7 +23930,9 @@ def rubber_ducky_payload_sources_install():
             return guard
         from python.rubber_ducky import install_payload_from_source
         data = request.get_json(silent=True) or {}
-        result = install_payload_from_source(data.get('source'), data.get('rel'))
+        result = install_payload_from_source(
+            data.get('source'), data.get('rel'),
+            params=data.get('params'), companions=data.get('companions'))
         if result.get('success'):
             logger.info(f"Installed payload {result.get('name')} from {result.get('source')}")
         return jsonify(result), (200 if result.get('success') else 400)
@@ -23924,6 +23982,155 @@ def rubber_ducky_payload_sources_sync():
     except Exception as e:
         logger.warning(f"Payload library sync error: {e}")
         return jsonify({'ok': False, 'error': str(e), 'results': []}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/registry',
+           methods=['GET', 'POST', 'DELETE'])
+def rubber_ducky_payload_sources_registry():
+    """Read, upsert or remove data-driven custom payload sources."""
+    try:
+        from python.rubber_ducky import (payload_source_registry,
+                                         upsert_payload_source,
+                                         remove_payload_source)
+        if request.method == 'GET':
+            return jsonify(payload_source_registry())
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        if request.method == 'DELETE':
+            sid = data.get('id') or request.args.get('id')
+            result = remove_payload_source(sid)
+            return jsonify(result), (200 if result.get('success') else 400)
+        result = upsert_payload_source(data)
+        if not result.get('success'):
+            return jsonify(result), 400
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Error updating payload registry: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/registry/<source_id>', methods=['DELETE'])
+def rubber_ducky_payload_sources_registry_delete(source_id=None):
+    """Remove a custom payload source from the registry."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        from python.rubber_ducky import remove_payload_source
+        data = request.get_json(silent=True) or {}
+        sid = source_id or data.get('id') or request.args.get('id')
+        result = remove_payload_source(sid)
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error removing payload source: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/render', methods=['POST'])
+def rubber_ducky_payload_sources_render():
+    """Validate/render a parameterised payload without touching hardware."""
+    try:
+        from python.rubber_ducky import (render_payload_source,
+                                         get_payload_source_details,
+                                         _compat_for_text)
+        data = request.get_json(silent=True) or {}
+        source_text = data.get('source')
+        metadata = data.get('metadata') if isinstance(data.get('metadata'), dict) else None
+        detail = None
+        if source_text is None:
+            detail = get_payload_source_details(data.get('source_id') or data.get('source'),
+                                               data.get('rel'))
+            if not detail.get('success'):
+                return jsonify(detail), 404
+            source_text = detail.get('content', '')
+            metadata = metadata or detail
+        result = render_payload_source(source_text, data.get('params') or {}, metadata)
+        if result.get('success') and isinstance(result.get('rendered'), str):
+            result['compat'] = _compat_for_text(result['rendered']).get('compat')
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Error rendering payload params: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/search', methods=['GET'])
+def rubber_ducky_payload_sources_search():
+    """Full-text search across payload labels/descriptions/script bodies."""
+    try:
+        from python.rubber_ducky import search_payload_bodies
+        result = search_payload_bodies(
+            request.args.get('q', ''), source=request.args.get('source') or None,
+            limit=request.args.get('limit', 200))
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error searching payload bodies: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/pins', methods=['GET', 'POST', 'DELETE'])
+def rubber_ducky_pins():
+    """List, pin or unpin payload content hashes."""
+    try:
+        from python.rubber_ducky import (list_payload_pins, pin_payload_hash,
+                                         unpin_payload_hash)
+        if request.method == 'GET':
+            return jsonify(list_payload_pins())
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        sid = data.get('source') or request.args.get('source')
+        rel = data.get('rel') or request.args.get('rel')
+        action = str(data.get('action') or request.args.get('action') or '').lower()
+        if request.method == 'DELETE' or action == 'unpin':
+            result = unpin_payload_hash(sid, rel)
+        else:
+            result = pin_payload_hash(sid, rel)
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error updating payload pins: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/engagement', methods=['GET', 'POST'])
+def rubber_ducky_engagement():
+    """Read or update the active engagement/authorization profile."""
+    try:
+        from python.rubber_ducky import get_engagement_profile, save_engagement_profile
+        if request.method == 'GET':
+            return jsonify({'success': True, 'profile': get_engagement_profile()})
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        result = save_engagement_profile(data.get('profile') if isinstance(
+            data.get('profile'), dict) else data)
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error updating engagement profile: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/preflight', methods=['POST'])
+def rubber_ducky_preflight():
+    """Side-effect / risk preflight summary for a script before execution."""
+    try:
+        from python.rubber_ducky import preflight_script
+        data = request.get_json(silent=True) or {}
+        metadata = data.get('metadata') if isinstance(data.get('metadata'), dict) else None
+        result = preflight_script(
+            script_name=data.get('script') or data.get('name'),
+            source=data.get('source'), device=data.get('device') or '',
+            metadata=metadata)
+        if not result.get('success'):
+            status = 404 if 'not found' in str(result.get('error', '')).lower() else 400
+            return jsonify(result), status
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Error computing payload preflight: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 @app.route('/api/rubber-ducky/detect-os', methods=['POST'])

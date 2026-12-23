@@ -5338,6 +5338,14 @@
                     </label>
                 </div>
                 <p id="rubber-ducky-unit-note" class="text-xs text-amber-300/80 mb-3 hidden"></p>
+                <div class="flex flex-wrap items-center gap-2 mb-3 bg-slate-900/40 border border-slate-700 rounded px-3 py-2">
+                    <label class="flex items-center gap-1.5 text-xs text-amber-200 cursor-pointer" title="High-risk payloads (destructive, credential access, exfiltration, remote shells) require explicit arming before each execution. The run snapshot records whether arming was on.">
+                        <input type="checkbox" id="rubber-ducky-armed-toggle" onchange="rubberDuckyArmedChanged()">
+                        <span class="font-semibold uppercase tracking-wide">Armed</span>
+                    </label>
+                    <span id="rubber-ducky-risk-summary" class="text-[11px] text-gray-400">Risk: select a script to preflight.</span>
+                    <button type="button" onclick="rubberDuckyPreflightSelected()" class="text-[11px] bg-slate-700 hover:bg-slate-600 text-white px-2 py-0.5 rounded ml-auto" title="Show side effects, MITRE mapping and arming status without touching the device">Preflight</button>
+                </div>
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
                         <label class="text-xs uppercase tracking-wide text-gray-400">Select Script</label>
@@ -5459,6 +5467,51 @@
                     <!-- Payloads list -->
                     <div id="rd-pane-browse">
                         <div id="rubber-ducky-source-chips" class="flex flex-wrap gap-1.5 mb-2" aria-label="Payload sources"></div>
+                        <div class="flex flex-wrap items-center gap-1.5 mb-2">
+                            <button type="button" onclick="rubberDuckyRegistryToggle()" class="text-[11px] bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Register a custom Git repo (GitHub, GitLab, Codeberg, self-hosted) or local payload folder">+ Custom source</button>
+                            <span id="rubber-ducky-registry-status" class="text-[11px] text-gray-500" role="status" aria-live="polite"></span>
+                        </div>
+                        <div id="rubber-ducky-registry-panel" class="hidden mb-3 bg-slate-900/50 border border-slate-700 rounded p-3 text-xs">
+                            <div class="flex flex-wrap items-center gap-2 mb-2">
+                                <label class="text-gray-400">Curated / multi-forge suggestions:</label>
+                                <select id="rubber-ducky-reg-curated" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs">
+                                    <option value="">Choose a curated source…</option>
+                                </select>
+                                <button type="button" onclick="rubberDuckyRegistryAddCurated()" class="bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded">Add curated</button>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <label class="text-gray-400">Source id *<input id="rd-reg-id" placeholder="my-lab-payloads" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-gray-400">Display name<input id="rd-reg-name" placeholder="Lab payloads" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-gray-400 sm:col-span-2">Git repo URL<input id="rd-reg-repo" placeholder="https://github.com/owner/repo.git (GitLab/Codeberg/self-hosted also work)" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-gray-400 sm:col-span-2">Local folder path (alternative to URL)<input id="rd-reg-local" placeholder="/home/ragnar/my-payloads" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-gray-400">Branch<input id="rd-reg-branch" placeholder="main (blank = default)" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-gray-400">Subpath inside repo<input id="rd-reg-subpath" placeholder="payloads/library" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-gray-400">Layout
+                                    <select id="rd-reg-layout" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs">
+                                        <option value="payload_dirs">payload_dirs (…/payload.txt)</option>
+                                        <option value="flat">flat (*.txt)</option>
+                                        <option value="hak5">hak5 (payloads/library/…)</option>
+                                    </select>
+                                </label>
+                                <label class="text-gray-400">Install name prefix<input id="rd-reg-prefix" placeholder="mysource_" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-gray-400">Trust level
+                                    <select id="rd-reg-trust" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs">
+                                        <option value="untrusted">untrusted (never auto-synced)</option>
+                                        <option value="community">community</option>
+                                        <option value="curated">curated</option>
+                                        <option value="trusted">trusted</option>
+                                    </select>
+                                </label>
+                                <label class="text-gray-400">Pinned commit (optional)<input id="rd-reg-pin" placeholder="40-char SHA or tag hash" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="flex items-center gap-1.5 text-gray-300 sm:col-span-2"><input type="checkbox" id="rd-reg-auto"> Auto-clone/sync when Ragnar loads (untrusted sources are always excluded)</label>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 mt-2">
+                                <button type="button" onclick="rubberDuckyRegistrySave()" class="bg-yellow-600 hover:bg-yellow-700 text-white px-3 py-1 rounded font-semibold">Save source</button>
+                                <button type="button" onclick="rubberDuckyRegistryToggle()" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 text-gray-300 px-2 py-1 rounded">Close</button>
+                                <span id="rubber-ducky-reg-custom" class="text-gray-500"></span>
+                            </div>
+                        </div>
+                        <div id="rubber-ducky-recent" class="hidden flex-wrap items-center gap-1 mb-2 text-[11px] text-gray-500"></div>
                         <div class="flex flex-wrap items-center gap-2 mb-2">
                             <div class="relative flex-1 min-w-[12rem]">
                                 <input id="rubber-ducky-hak5-search" type="search" placeholder="Search name, description or category…  (press /)" autocomplete="off"
@@ -5478,6 +5531,19 @@
                                     title="Filter by category" aria-label="Filter by category">
                                 <option value="">All categories</option>
                             </select>
+                            <select id="rubber-ducky-hak5-risk" onchange="rubberDuckyHak5FilterChange()"
+                                    class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"
+                                    title="Filter by risk level" aria-label="Filter by risk level">
+                                <option value="">Any risk</option>
+                                <option value="high">High risk</option>
+                                <option value="medium">Medium risk</option>
+                                <option value="low">Low risk</option>
+                            </select>
+                            <select id="rubber-ducky-hak5-tactic" onchange="rubberDuckyHak5FilterChange()"
+                                    class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"
+                                    title="Filter by MITRE ATT&CK tactic" aria-label="Filter by MITRE tactic">
+                                <option value="">All tactics</option>
+                            </select>
                             <select id="rubber-ducky-hak5-sort" onchange="rubberDuckyHak5FilterChange()"
                                     class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"
                                     title="Sort payloads" aria-label="Sort payloads">
@@ -5485,8 +5551,10 @@
                                 <option value="name">Sort: Name A–Z</option>
                                 <option value="source">Sort: Source</option>
                                 <option value="category">Sort: Category</option>
+                                <option value="risk">Sort: Risk (high first)</option>
                             </select>
                             <button id="rubber-ducky-hak5-sync-all" onclick="rubberDuckySyncPayloadSources()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Clone or git-pull every payload library"><span class="inline-block">Pull all</span></button>
+                            <button type="button" id="rubber-ducky-body-search-btn" onclick="rubberDuckyBodySearch()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Search inside script bodies on the server (not just names and descriptions)">Search bodies</button>
                         </div>
                         <div id="rubber-ducky-hak5-filters" class="flex flex-wrap items-center gap-1.5 mb-2" role="group" aria-label="Compatibility filters">
                             <div class="inline-flex rounded border border-slate-700 overflow-hidden">
@@ -5500,9 +5568,13 @@
                             <button type="button" id="rubber-ducky-hak5-installed-toggle" onclick="rubberDuckyHak5ToggleInstalled()" aria-pressed="false"
                                     class="text-[11px] px-2 py-0.5 rounded-full border border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700"
                                     title="Only show payloads already copied into files/rubber-ducky/">Installed (<span data-hak5-count="installed">0</span>)</button>
+                            <button type="button" id="rubber-ducky-hak5-favorites-toggle" onclick="rubberDuckyHak5ToggleFavorites()" aria-pressed="false"
+                                    class="text-[11px] px-2 py-0.5 rounded-full border border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700"
+                                    title="Only show payloads you starred (stored in this browser)">★ Favorites (<span data-hak5-count="favorites">0</span>)</button>
                             <button type="button" onclick="rubberDuckyHak5ResetFilters()" class="text-[11px] px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700" title="Clear search and filters">Reset filters</button>
                             <span id="rubber-ducky-hak5-count" class="text-[11px] text-gray-500 ml-auto"></span>
                         </div>
+                        <div id="rubber-ducky-body-results" class="hidden mb-2 bg-slate-900/60 border border-slate-700 rounded p-2 text-[11px]"></div>
                         <div id="rubber-ducky-hak5" class="space-y-2 max-h-[28rem] overflow-y-auto text-xs pr-1" aria-live="polite">
                             <p class="text-gray-500">Loading…</p>
                         </div>
@@ -5584,10 +5656,28 @@
 
                     <!-- Run history -->
                     <div id="rd-pane-history">
-                        <div class="flex items-center justify-between mb-2">
+                        <div class="flex items-center justify-between mb-2 gap-2 flex-wrap">
                             <span class="text-xs uppercase tracking-wide text-gray-400">Run history</span>
-                            <button onclick="rubberDuckyLoadHistory()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Refresh run history">↺</button>
+                            <div class="flex items-center gap-1.5">
+                                <a href="/api/rubber-ducky/history/export?format=json&limit=100" download class="text-[11px] bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Download audit JSON with engagement metadata and risk/arming records">Export JSON</a>
+                                <a href="/api/rubber-ducky/history/export?format=csv&limit=100" download class="text-[11px] bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Download audit CSV with engagement metadata and risk/arming records">Export CSV</a>
+                                <button onclick="rubberDuckyLoadHistory()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded" title="Refresh run history">↺</button>
+                            </div>
                         </div>
+                        <details id="rubber-ducky-engagement-box" class="mb-3 bg-slate-900/50 border border-slate-700 rounded p-2 text-xs">
+                            <summary class="cursor-pointer select-none text-gray-300">Engagement profile <span id="rubber-ducky-engagement-summary" class="text-gray-500"></span></summary>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+                                <input id="rd-engagement-name" type="text" placeholder="Engagement name" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400">
+                                <input id="rd-engagement-auth" type="text" placeholder="Authorization reference (RoE / ticket)" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400">
+                                <input id="rd-engagement-operator" type="text" placeholder="Operator" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400">
+                                <textarea id="rd-engagement-scope" rows="2" placeholder="Scope notes (targets, constraints, cleanup owner)" class="sm:col-span-2 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus:border-yellow-400"></textarea>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 mt-2">
+                                <button type="button" onclick="rubberDuckyEngagementSave()" class="bg-yellow-600 hover:bg-yellow-700 text-white px-2 py-1 rounded font-semibold text-xs">Save engagement profile</button>
+                                <span id="rubber-ducky-engagement-status" class="text-[11px] text-gray-500" role="status" aria-live="polite"></span>
+                            </div>
+                            <p class="text-[11px] text-gray-500 mt-1">Attached to every new run snapshot and included in JSON/CSV audit exports. Authorized engagements only.</p>
+                        </details>
                         <div id="rubber-ducky-history" class="space-y-2 max-h-[28rem] overflow-y-auto text-xs">
                             <p class="text-gray-500">No runs recorded yet.</p>
                         </div>
@@ -5611,6 +5701,23 @@
                         <div id="rubber-ducky-detail-meta" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"></div>
                         <p id="rubber-ducky-detail-desc" class="text-xs text-gray-400"></p>
                         <div id="rubber-ducky-detail-warning" class="hidden text-xs rounded border border-amber-700/70 bg-amber-900/30 text-amber-200 px-3 py-2 whitespace-pre-line"></div>
+                        <div id="rubber-ducky-detail-params" class="hidden bg-slate-950/50 border border-slate-700 rounded p-3 text-xs">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-[11px] uppercase tracking-wide text-gray-400">Parameters</span>
+                                <button type="button" onclick="rubberDuckyDetailRenderParams()" class="bg-slate-700 hover:bg-slate-600 text-white px-2 py-0.5 rounded text-[11px]">Preview rendered</button>
+                            </div>
+                            <div id="rubber-ducky-detail-param-fields" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                            <div id="rubber-ducky-detail-param-status" class="text-[11px] text-gray-500 mt-2" role="status" aria-live="polite"></div>
+                            <pre id="rubber-ducky-detail-rendered" class="hidden mt-2 bg-slate-950/70 border border-slate-800 rounded p-2 max-h-48 overflow-auto text-[11px] font-mono text-emerald-200 whitespace-pre-wrap"></pre>
+                        </div>
+                        <label id="rubber-ducky-detail-bundle-wrap" class="hidden flex items-center gap-2 text-xs text-gray-300 bg-slate-900/50 border border-slate-700 rounded px-3 py-2">
+                            <input type="checkbox" id="rubber-ducky-detail-bundle" onchange="this.dataset.touched='1'">
+                            <span>Stage companion files into <code class="bg-slate-800 px-1 rounded">&lt;script&gt;_files/</code> on install (required for payloads that reference helper files)</span>
+                        </label>
+                        <details id="rubber-ducky-detail-diff-wrap" class="hidden bg-slate-950/50 border border-amber-700/60 rounded p-3 text-xs">
+                            <summary class="cursor-pointer text-amber-200">Installed copy differs from the library version — compare</summary>
+                            <pre id="rubber-ducky-detail-diff" class="mt-2 bg-slate-950/70 border border-slate-800 rounded p-2 max-h-56 overflow-auto text-[11px] font-mono text-gray-300 whitespace-pre"></pre>
+                        </details>
                         <div>
                             <div class="flex items-center justify-between mb-1">
                                 <span class="text-xs uppercase tracking-wide text-gray-400">Script preview</span>
@@ -5625,6 +5732,7 @@
                         <button id="rubber-ducky-detail-install-edit" type="button" onclick="rubberDuckyDetailInstall(true)" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded font-semibold">Install &amp; Edit</button>
                         <button id="rubber-ducky-detail-check-btn" type="button" onclick="rubberDuckyDetailCheck()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded" title="Parse and simulate without installing or touching the HID gadget">Check (dry-run)</button>
                         <button id="rubber-ducky-detail-copy" type="button" onclick="rubberDuckyDetailCopy()" class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-600 text-gray-300 px-3 py-1.5 rounded">Copy</button>
+                        <button id="rubber-ducky-detail-pin" type="button" onclick="rubberDuckyDetailPin()" class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-600 text-gray-300 px-3 py-1.5 rounded" title="Pin this payload's content hash so library updates that change it are flagged">Pin hash</button>
                         <span id="rubber-ducky-detail-status" class="text-[11px] text-gray-400 w-full" role="status" aria-live="polite"></span>
                     </div>
                 </aside>

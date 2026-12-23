@@ -237,10 +237,15 @@ behind a tab, so every payload lives in one place.
     hints derived from the payload's path/name and script text; untagged
     payloads stay visible with **Any OS**. After a probe, the workspace also
     shows a **Detected host: … · show recommended** button.
+  - **Risk** (High / Medium / Low), **MITRE ATT&CK tactic**, an optional
+    **Search bodies** server-side full-text search, and **Sort: Risk (high
+    first)**. Rows show risk, trust and MITRE badges, and a **★ Favorites**
+    toggle backed by `localStorage`; recently opened payloads appear in a
+    **Recent** strip.
   - **Category** (with counts for the current slice), **Sort** (library order,
-    name, source, category), and compatibility pills **Runnable / All /
-    Unsupported** plus an **Installed** toggle. Filter state is kept in
-    `localStorage`; **Reset filters** clears it.
+    name, source, category, risk), and compatibility pills **Runnable / All /
+    Unsupported** plus **Installed** / **Favorites** toggles. Filter state is
+    kept in `localStorage`; **Reset filters** clears it.
   - Rows badged **Unsupported** failed to parse on this executor and require an
     explicit **Install anyway** confirmation; they still install but will not
     run. Rows with companion files report them instead of silently copying an
@@ -250,11 +255,19 @@ behind a tab, so every payload lives in one place.
 
 - **Preview drawer** — click any payload's title or **Preview** to open a
   right-side drawer with its full script text, description, metadata (source,
-  category, target OS, library path, install filename, size, companion files),
-  warnings for unsupported syntax or companions, and metadata for the installed
-  copy. **Check (dry-run)** parses and simulates the payload with no HID hardware
+  category, target OS, library path, install filename, size, companion files,
+  risk level/reasons, MITRE tactics & techniques, author/license, source commit,
+  content SHA-256 and metadata origin), warnings for unsupported syntax,
+  companions or high risk/pin drift, and metadata for the installed copy.
+  **Check (dry-run)** parses and simulates the payload with no HID hardware
   touched, showing runtime errors/warnings, command count, estimated duration,
-  typed text and final variables. **Install & Select** copies the payload into
+  typed text and final variables. Parameterised payloads show a **Parameters**
+  form with a **Preview rendered** button (validates and renders without
+  touching hardware); when companion files are referenced a **Stage companion
+  files** checkbox stages them into `<script-stem>_files/`. When the installed
+  copy differs from the library version, an expandable unified diff compares
+  them. **Pin hash** / **Unpin hash** stores the current content hash so later
+  upstream drift is flagged. **Install & Select** copies the payload into
   `files/rubber-ducky/` and selects it in the runner; **Install & Edit** opens
   it in the Editor; **Copy** puts the raw script on the clipboard. `Esc` closes
   the drawer; unsupported payloads need a second click to confirm.
@@ -271,7 +284,22 @@ behind a tab, so every payload lives in one place.
   payload, save, run.
 
 - **Run history** — every real run freezes a snapshot of the exact source that
-  executed; this list shows those entries.
+  executed; this list shows those entries with risk/armed badges, engagement
+  context and parameter values. **Export JSON** / **Export CSV** download the
+  audit trail with engagement and risk metadata. The collapsible **Engagement
+  profile** stores the engagement name, authorization reference (RoE/ticket),
+  operator and scope notes; it is attached to every new run snapshot and
+  included in exports.
+
+- **Arming high-risk payloads** — a **Preflight** button (and selecting a
+  script) summarizes risk, side effects, required admin, network/disk activity,
+  destructive/noisy flags, MITRE mapping and cleanup. Execution of a
+  high-risk payload (destructive, credential access, exfiltration, remote
+  access) returns HTTP `409` with `code: "arming_required"` and the preflight
+  unless the request carries `armed: true`. Tick the visible **Armed** checkbox
+  to arm; it is per-execution and disarms automatically after the next
+  execution attempt. Non-high-risk scripts run without arming. The run snapshot
+  records `armed`, the risk summary and the engagement profile.
 
 Installing from a cloned library writes `files/rubber-ducky/` as
 `<source>_<name>.ducky` with a `REM` provenance line; bundled and
@@ -282,6 +310,161 @@ never touched.
 > USB-HID appliance, not a payload collection — its "Payload Library" is local
 > storage on the device (`/var/lib/raspiducky`) seeded with three demo scripts,
 > with no DuckyScript repo to clone/pull, so it is not registered here.
+
+
+## Payload metadata, MITRE and risk
+
+Every listed/detailed payload is enriched with structured metadata so the UI
+can filter, warn and audit without re-parsing scripts on the client:
+
+- `risk_level` (`low` / `medium` / `high`), `risk_flags`, `risk_reasons`, plus
+  booleans `privileged`, `network`, `disk`, `destructive`, `noisy` and
+  optional `cleanup` / `tags` / `notes`.
+- `mitre_tactics` and `mitre_techniques` (`[{id, name}]`).
+- `author`, `license`, `commit`, `source_url`, `title`, `description`,
+  `target_os`, `content_hash` (SHA-256 of the payload body), `parameters` and
+  `companion_specs`.
+
+Metadata is resolved in this order:
+
+1. **Sidecar** beside the payload: `payload.txt` directories use
+   `payload.json`; flat files use `<stem>.payload.json` (or `<file>.json`).
+2. **Library index** at the scanned root: `payload-index.json` (or
+   `.ragnar-payload-index.json`) mapping relative payload keys to metadata.
+3. **Static heuristics** over script text + description: PowerShell/cmd/shell,
+   credential dumping, exfil/upload/webhook, reverse shells, network downloads,
+   destructive commands, persistence, evasions, writes, noisy windows and MITRE
+   ATT&CK technique/tactic mappings. High-risk flags are `destructive`,
+   `credential_access`, `exfiltration` and `remote_access` (plus specific
+   destructive/credential techniques).
+
+Explicit sidecar/index values override/augment heuristic results (for example
+`{"risk": {"level": "high", "flags": ["exfiltration"], "reasons": [...]},
+"mitre": {"tactics": ["Command and Control"], "techniques": [{"id": "T1071",
+"name": "Application Layer Protocol"}]}}`).
+
+## Custom sources, trust and pinning
+
+Built-in sources keep their existing ids (`hak5`, `duckyscript`, `dsymbol`,
+`flipper`). Additional sources live in a data-driven registry at
+`config/payload_sources.json` (override with `RAGNAR_PAYLOAD_SOURCES_FILE`):
+
+```json
+{
+  "sources": [
+    {
+      "id": "my-lab",
+      "name": "My Lab Payloads",
+      "repo_url": "https://gitlab.com/example/payloads.git",
+      "local_path": "",
+      "branch": "main",
+      "subpath": "payloads/library",
+      "layout": "payload_dirs",
+      "prefix": "mylab_",
+      "trust": "community",
+      "auto_clone": false,
+      "pinned_commit": "0123456789abcdef0123456789abcdef01234567"
+    }
+  ]
+}
+```
+
+- **Forge-agnostic:** any `https://` / `ssh://` / `git://` / `git@` Git URL
+  (GitHub, GitLab, Codeberg, Forgejo, self-hosted) or a `local_path` folder.
+  The curated index (`CURATED_PAYLOAD_SOURCES`) and forge templates are
+  returned separately by the registry API and can be added from the UI.
+- **Layouts:** `payload_dirs` (`…/<Name>/payload.txt`, or `payloads/<Name>/…`),
+  `flat` (`*.txt`), `hak5` (`payloads/library/<category>/<name>/payload.txt`).
+- **Trust levels:** `trusted`, `curated`, `community`, `untrusted`. Sources
+  default to `untrusted`; untrusted sources are **never** auto-synced and
+  `auto_clone` is forced off. Custom source trust is shown as a badge in the
+  UI.
+- **Branch / subpath / pin:** branch is passed to clone/fetch; `subpath` scopes
+  scanning inside the repo; `pinned_commit` fetches and checks out that exact
+  commit (detached). Unpinned sources keep the legacy `git clone --depth 1 <url>
+  <target>` and `git pull --ff-only` behavior.
+- **Sync diff:** pull/clone results include `diff: {added, removed, changed,
+  before_count, after_count, unchanged}` computed from before/after payload
+  content hashes.
+- **Pins:** `POST /api/rubber-ducky/pins {source, rel}` stores the current
+  `content_hash` in `data/ducky_payload_pins.json` (override
+  `RAGNAR_PAYLOAD_PINS_FILE`); `DELETE` unpins. Listing/detail set `pinned`,
+  `pinned_hash`, `pinned_at` and `hash_mismatch` when upstream content drifts.
+- **Install ledger:** installs record source/rel, source/installed hashes,
+  rendered flag, parameters used, companion paths and a metadata snapshot in
+  `data/ducky_payload_installs.json` (override
+  `RAGNAR_PAYLOAD_INSTALLS_FILE`). Unmodified installs reuse this metadata for
+  risk assessment.
+
+## Parameterised payloads
+
+Payload templates can use `$LHOST`, `$LPORT`, `$DOMAIN`, `$PAYLOAD_URL`,
+`$FILENAME`, `${NAME}`, `{{NAME}}` and metadata-declared parameters. Bare
+`$NAME` is only substituted for known placeholders or explicitly declared
+metadata parameters, and never on a `VAR $NAME`/assignment line where it is a
+DuckyScript variable. Unknown `{{NAME}}` placeholders become required text
+parameters.
+
+A sidecar/index can declare a schema:
+
+```json
+{"parameters": [
+  {"name": "LHOST", "label": "Callback host", "type": "host", "required": true,
+   "pattern": "10\\.0\\.0\\.[0-9]+"},
+  {"name": "LPORT", "label": "Callback port", "type": "port", "default": "4444"}
+]}
+```
+
+Supported types: `text`, `host`/`hostname`/`domain`, `port` (1–65535), `url`
+(http/https), `filename` (plain, no path), `int`; plus `required`, `default`,
+`options`, `pattern` and `help`. Values with control characters/newlines,
+over 512 characters, or failing validation are rejected before any file is
+written. `POST /api/rubber-ducky/payload-sources/render` validates/renders a
+preview without hardware. Install endpoints accept an optional
+`params: {NAME: value}` object and return `rendered`, `parameters_used` and
+`content_hash`. Omitting `params` preserves the raw template exactly (legacy
+install behavior).
+
+## Companion bundles and inline files
+
+When a payload directory contains extra helper files (or sidecar `companions`),
+install endpoints accept `companions: true` (or a list of filenames) to stage
+them under `files/rubber-ducky/<script-stem>_files/<safe_name>`; the main script
+stays top-level so `list_scripts` picks it up. Installs return
+`companions_installed` and `bundle_dir`. Without the option no files are copied
+(preserving prior behavior).
+
+Companion content can be inlined into the installed script with
+`{{B64:<file>}}`, `{{FILE_B64:<file>}}` or `$B64_<SANITIZED_NAME>` tokens; the
+tokens are replaced with base64 of the file bytes (even when staging is not
+requested). Safety limits: relative paths only, no traversal/absolute paths,
+symlinks refused, max 2 MiB per file (`PAYLOAD_COMPANION_MAX_BYTES`) and max 25
+files per bundle. Validation happens before the bundle directory is created so
+a refused install leaves no partial artifacts.
+
+## Engagement profile, preflight and audit export
+
+- **Engagement profile:** `GET/POST /api/rubber-ducky/engagement`
+  (`engagement`, `authorization_ref`, `operator`, `scope_notes`,
+  `updated_at`, `configured`), stored in `data/ducky_engagement.json`
+  (override `RAGNAR_ENGAGEMENT_FILE`). Newlines are flattened in single-line
+  fields; length limits are enforced.
+- **Preflight:** `POST /api/rubber-ducky/preflight {script | source, device?}`
+  returns risk, side effects, arming requirement, dry-run check summary,
+  active engagement and installed provenance (without touching hardware).
+- **Execute:** `POST /api/rubber-ducky/execute {script, device, armed?}`. If
+  the script is high risk and `armed` is not true, it returns HTTP 409
+  `{success: false, code: "arming_required", arming_required: true, risk,
+  preflight}` and executes nothing.
+- **Run history / export:** snapshots include `armed`, `risk`, `risk_level`,
+  `risk_flags`, `engagement` and `parameters`. `GET
+  /api/rubber-ducky/history/export?format=json|csv&limit=100` returns an
+  attachment with those audit fields (CSV flattens engagement, risk, MITRE and
+  JSON parameters).
+- **Body search:** `GET /api/rubber-ducky/payload-sources/search?q=…&source=…`
+  scans labels/descriptions and script bodies (server-side), returning
+  `matched_in` (`metadata`/`body`), `line_number` and `match_line`; queries
+  shorter than 2 characters are rejected.
 
 ## Workflow
 
@@ -352,8 +535,17 @@ as typing on the physically connected host.
 | `/api/rubber-ducky/{scripts,devices,preview,execute}` | Script endpoints |
 | `/api/rubber-ducky/{library,library/install,save}` | Payload library + inline-editor endpoints |
 | `/api/rubber-ducky/detect-os` | `POST` HID NumLock LED-reflection OS probe (`windows_or_linux` vs `unknown`/`likely_macos`) |
-| `/api/rubber-ducky/payload-sources` (alias `/api/rubber-ducky/payloads`) | Multi-source payload libraries (`GET` list, `/install` `{source, rel}`, `/sync`); sync alias `/api/rubber-ducky/sources/sync`. Payload metadata includes `target_os`, `installed`, `installed_modified`; sources include git `updated_at`/`commit` |
-| `/api/rubber-ducky/payload-sources/payload?source=&rel=` | Full script text + metadata for one payload (also `source=bundled` / `source=ragnar`), used by the preview drawer and dry-run |
+| `/api/rubber-ducky/payload-sources` (alias `/api/rubber-ducky/payloads`) | Multi-source payload libraries (`GET` list, `/install` `{source, rel, params?, companions?}`, `/sync`); sync alias `/api/rubber-ducky/sources/sync`. Payload metadata includes risk/MITRE/parameters/companions/pin fields; sources include trust/forge/custom/pin fields and git `updated_at`/`commit`. Also returns `curated`, `forge_templates`, `trust_levels`, `layouts` |
+| `/api/rubber-ducky/payload-sources/payload?source=&rel=` | Full script text + metadata (including installed diff and pin state) for one payload (also `source=bundled` / `source=ragnar`), used by the preview drawer and dry-run |
+| `/api/rubber-ducky/payload-sources/registry` (`/<source_id>`) | `GET`/`POST`/`DELETE` custom source registry (built-ins immutable); `config/payload_sources.json` |
+| `/api/rubber-ducky/payload-sources/render` | `POST` validate/parameter-render preview (no hardware) |
+| `/api/rubber-ducky/payload-sources/search` | `GET` full-text payload body/metadata search |
+| `/api/rubber-ducky/pins` | `GET`/`POST`/`DELETE` payload content-hash pins |
+| `/api/rubber-ducky/engagement` | `GET`/`POST` active engagement/authorization profile |
+| `/api/rubber-ducky/preflight` | `POST` risk/side-effect preflight for a script or inline source |
+| `/api/rubber-ducky/history/export?format=json\|csv` | Download run-history audit trail (engagement, risk, armed, parameters) |
+| `config/payload_sources.json` (env `RAGNAR_PAYLOAD_SOURCES_FILE`) | Custom payload source registry (absent by default) |
+| `data/ducky_{engagement,payload_pins,payload_installs}.json` | Engagement profile, payload hash pins, install ledger (env-overridable; `data/*.json` is gitignored) |
 | `/api/rubber-ducky/gadget/{status,enable,disable}` | On-demand gadget control endpoints |
 | `/etc/ragnar/hid_gadget.enabled` | Opt-in marker (persists the gadget across updates) |
 

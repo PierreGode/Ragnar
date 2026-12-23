@@ -25085,7 +25085,7 @@ async function runManualLynisPentest() {
 // mesh peer id, sent as X-Ragnar-Target so this unit's secret-gated mesh gateway
 // relays each call there (the peer must also tick "Allow mesh units to run
 // payloads"). Mirrors the Device Console's scState.
-const duckyState = { unit: 'local', units: [], gateway: false };
+const duckyState = { unit: 'local', units: [], gateway: false, armed: false };
 
 function rdTarget() {
     return (duckyState.unit && duckyState.unit !== 'local') ? duckyState.unit : null;
@@ -25103,6 +25103,7 @@ function rdFetch(url, opts = {}) {
 async function rubberDuckyInit() {
     /**Initialize rubber ducky UI on pentest tab load*/
     _rdLoadFilters();
+    _rdLoadPrefs();
     _rdUpdateDetectedBadge();
     rubberDuckyShowTab('browse');
     await rubberDuckyRefreshUnits();
@@ -25112,6 +25113,7 @@ async function rubberDuckyInit() {
     await rubberDuckyGadgetStatus();
     rubberDuckyLoadLibrary();
     rubberDuckyLoadHistory();
+    rubberDuckyLoadEngagement();
     revshellInit();
 }
 
@@ -25285,6 +25287,9 @@ async function rubberDuckyLoadPayloads(force) {
             hak5State.payloads = extRes.payloads || [];
             hak5State.available = !!extRes.available_sources;
             hak5State.compatible = extRes.compatible || 0;
+            hak5State.curated = Array.isArray(extRes.curated) ? extRes.curated : [];
+            hak5State.forgeTemplates = Array.isArray(extRes.forge_templates) ? extRes.forge_templates : [];
+            _rdRenderRegistryPanel();
         } else {
             if (!hak5State.loaded) {
                 hak5State.unit = duckyState.unit;
@@ -25320,21 +25325,44 @@ async function rubberDuckyLoadPayloads(force) {
 // scripts and the preview drawer state.
 const RD_OS_LABELS = { windows: 'Windows', linux: 'Linux', macos: 'macOS', windows_or_linux: 'Windows/Linux' };
 const RD_FILTERS_KEY = 'ragnar.ducky.payloadFilters.v1';
+const RD_FAVORITES_KEY = 'ragnar.ducky.favorites.v1';
+const RD_RECENT_KEY = 'ragnar.ducky.recent.v1';
+const RD_RISK_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
+const RD_TRUST_LABELS = { trusted: 'trusted', curated: 'curated', community: 'community', untrusted: 'untrusted' };
 
 const hak5State = {
     unit: null, loaded: false, available: false,
     payloads: [], sources: [], localPayloads: [],
     ragnarAvailable: false, ragnarRepo: '',
     sourceFilter: '', osFilter: '', category: '', sort: 'default',
+    riskFilter: '', tacticFilter: '', search: '',
     repo: '', compatible: 0, loading: false, syncing: false,
     syncingSources: new Set(),
-    compatFilter: 'runnable', installedOnly: false,
+    compatFilter: 'runnable', installedOnly: false, favoritesOnly: false,
+    favorites: new Set(), recent: [],
+    curated: [], forgeTemplates: [], registryOpen: false,
     installedScripts: new Set(), installedList: [],
     confirmRel: null, installing: new Set(), lastInstallError: '',
     statusTimer: null, searchTimer: null,
     activeTab: 'browse', detectedFamily: null,
     detail: null, filtersLoaded: false,
 };
+
+function _rdLoadPrefs() {
+    try {
+        const rawF = localStorage.getItem(RD_FAVORITES_KEY);
+        if (rawF) (JSON.parse(rawF) || []).forEach(k => hak5State.favorites.add(String(k)));
+    } catch (e) { /* ignore */ }
+    try {
+        const rawR = localStorage.getItem(RD_RECENT_KEY);
+        if (rawR) hak5State.recent = (JSON.parse(rawR) || []).filter(x => x && x.source && x.rel);
+    } catch (e) { hak5State.recent = []; }
+}
+
+function _rdSavePrefs() {
+    try { localStorage.setItem(RD_FAVORITES_KEY, JSON.stringify([...hak5State.favorites])); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(RD_RECENT_KEY, JSON.stringify(hak5State.recent.slice(0, 8))); } catch (e) { /* ignore */ }
+}
 
 function _hak5IsRunnable(p) {
     return p.compat === 'ok';
@@ -25356,10 +25384,27 @@ function _hak5IsInstalled(p) {
 function _hak5MatchesSearch(p, q, cat) {
     if (cat && p.category !== cat) return false;
     if (!q) return true;
-    return ((p.label || p.name) + ' ' + (p.description || '') + ' '
+    const techs = (p.mitre_techniques || []).map(x => typeof x === 'string' ? x : (x.id + ' ' + x.name));
+    return ((p.label || p.name || '') + ' ' + (p.description || '') + ' '
         + (p.category || '') + ' ' + (p.source_short || p.source_name || p.source || '') + ' '
-        + ((p.target_os || []).join(' ')))
+        + ((p.target_os || []).join(' ')) + ' ' + ((p.tags || []).join(' ')) + ' '
+        + (p.author || '') + ' ' + ((p.risk_flags || []).join(' ')) + ' '
+        + ((p.mitre_tactics || []).join(' ')) + ' ' + techs.join(' '))
         .toLowerCase().includes(q);
+}
+
+function _rdMatchesRisk(p, filter) {
+    if (!filter) return true;
+    const lvl = String(p.risk_level || 'low').toLowerCase();
+    if (filter === 'high') return lvl === 'high';
+    if (filter === 'medium') return lvl === 'medium';
+    if (filter === 'low') return lvl !== 'high' && lvl !== 'medium';
+    return true;
+}
+
+function _rdMatchesTactic(p, filter) {
+    if (!filter) return true;
+    return (p.mitre_tactics || []).some(x => String(x).toLowerCase() === filter.toLowerCase());
 }
 
 function _rdAllSources() {
@@ -25374,6 +25419,7 @@ function _rdAllSources() {
             count: list.length,
             compatible: list.filter(_hak5IsRunnable).length,
             local: true, canPull: false, repo_url: '',
+            trust: isRag ? 'curated' : 'trusted', forge: 'local', custom: false,
             updated_at: '', commit: '', commit_subject: '',
         };
     };
@@ -25413,9 +25459,12 @@ function _rdLoadFilters() {
         if (typeof f.sourceFilter === 'string') hak5State.sourceFilter = f.sourceFilter;
         if (typeof f.osFilter === 'string') hak5State.osFilter = f.osFilter;
         if (typeof f.category === 'string') hak5State.category = f.category;
-        if (['default', 'name', 'source', 'category'].includes(f.sort)) hak5State.sort = f.sort;
+        if (['default', 'name', 'source', 'category', 'risk'].includes(f.sort)) hak5State.sort = f.sort;
         if (['runnable', 'all', 'unsupported'].includes(f.compatFilter)) hak5State.compatFilter = f.compatFilter;
         if (typeof f.installedOnly === 'boolean') hak5State.installedOnly = f.installedOnly;
+        if (typeof f.favoritesOnly === 'boolean') hak5State.favoritesOnly = f.favoritesOnly;
+        if (typeof f.riskFilter === 'string') hak5State.riskFilter = f.riskFilter;
+        if (typeof f.tacticFilter === 'string') hak5State.tacticFilter = f.tacticFilter;
         if (typeof f.search === 'string') {
             hak5State.search = f.search;
             const inp = document.getElementById('rubber-ducky-hak5-search');
@@ -25436,6 +25485,9 @@ function _rdSaveFilters() {
             sort: hak5State.sort || 'default',
             compatFilter: hak5State.compatFilter || 'runnable',
             installedOnly: !!hak5State.installedOnly,
+            favoritesOnly: !!hak5State.favoritesOnly,
+            riskFilter: hak5State.riskFilter || '',
+            tacticFilter: hak5State.tacticFilter || '',
         }));
     } catch (e) { /* ignore */ }
 }
@@ -25480,6 +25532,178 @@ function _rdFormatSize(bytes) {
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+
+function _rdTrustBadge(trust) {
+    const t = String(trust || 'untrusted').toLowerCase();
+    const colors = {
+        trusted: 'bg-emerald-900/50 text-emerald-300',
+        curated: 'bg-cyan-900/50 text-cyan-300',
+        community: 'bg-amber-900/50 text-amber-300',
+        untrusted: 'bg-red-900/60 text-red-300',
+    };
+    const titles = {
+        trusted: 'Trusted source (official / bundled)',
+        curated: 'Curated source (reviewed collection)',
+        community: 'Community source — review payloads before installing',
+        untrusted: 'Untrusted custom source — never auto-synced; review before installing',
+    };
+    const label = RD_TRUST_LABELS[t] || t;
+    return `<span class="text-[10px] uppercase tracking-wide ${colors[t] || colors.untrusted} px-1.5 py-0.5 rounded shrink-0" title="${escapeHtml(titles[t] || label)}">${escapeHtml(label)}</span>`;
+}
+
+function _rdRiskBadge(p) {
+    const lvl = String(p.risk_level || 'low').toLowerCase();
+    if (!RD_RISK_LABELS[lvl]) return '';
+    const cls = lvl === 'high' ? 'bg-red-900/60 text-red-300'
+        : lvl === 'medium' ? 'bg-amber-900/50 text-amber-300'
+        : 'bg-slate-800 text-gray-400 border border-slate-700';
+    const title = (p.risk_reasons || []).join('; ') || `Risk: ${lvl}`;
+    return `<span class="text-[10px] uppercase tracking-wide ${cls} px-1.5 py-0.5 rounded shrink-0" title="${escapeHtml(title)}">${escapeHtml(RD_RISK_LABELS[lvl])} risk</span>`;
+}
+
+function _rdMitreText(p) {
+    const techs = (p.mitre_techniques || []).map(x => {
+        if (typeof x === 'string') return x;
+        return [x.id, x.name].filter(Boolean).join(' ');
+    }).filter(Boolean);
+    return techs.join(', ');
+}
+
+function _rdToggleFavorite(p) {
+    const key = _hak5Key(p);
+    if (hak5State.favorites.has(key)) hak5State.favorites.delete(key);
+    else hak5State.favorites.add(key);
+    _rdSavePrefs();
+    rubberDuckyHak5Render();
+}
+
+function _rdRecordRecent(p, meta) {
+    if (!p) return;
+    const key = _hak5Key(p);
+    const entry = {
+        key,
+        source: p.source || '',
+        rel: p.rel || p.name || '',
+        label: (meta && (meta.label || meta.title)) || p.label || p.name || '',
+        source_short: p.source_short || p.source || '',
+    };
+    hak5State.recent = [entry].concat(hak5State.recent.filter(x => x.key !== key)).slice(0, 8);
+    _rdSavePrefs();
+    _rdRenderRecent();
+}
+
+function _rdRenderRecent() {
+    const box = document.getElementById('rubber-ducky-recent');
+    if (!box) return;
+    const items = hak5State.recent || [];
+    if (!items.length) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+    }
+    box.classList.remove('hidden');
+    box.classList.add('flex');
+    box.innerHTML = '<span class="text-gray-500 uppercase tracking-wide text-[10px] mr-1">Recent:</span>';
+    items.forEach(it => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'text-[11px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-800/70 text-gray-300 hover:bg-slate-700';
+        b.textContent = it.label || it.rel;
+        b.title = `${it.source_short || it.source}: ${it.rel}`;
+        b.onclick = () => {
+            const p = _rdAllPayloads().find(x => x.source === it.source && (x.rel === it.rel || x.name === it.rel));
+            if (p) rubberDuckyDetailOpen(p);
+            else rubberDuckyHak5Status('That payload is not in the loaded libraries.', 'warn');
+        };
+        box.appendChild(b);
+    });
+}
+
+function _rdPopulateTacticSelect() {
+    const sel = document.getElementById('rubber-ducky-hak5-tactic');
+    if (!sel) return;
+    const tactics = new Set();
+    _rdAllPayloads().forEach(p => (p.mitre_tactics || []).forEach(x => tactics.add(String(x))));
+    const list = [...tactics].sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = '<option value="">All tactics</option>'
+        + list.map(x => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');
+    if (!list.includes(hak5State.tacticFilter)) hak5State.tacticFilter = '';
+    sel.value = hak5State.tacticFilter;
+}
+
+async function rubberDuckyBodySearch() {
+    const inp = document.getElementById('rubber-ducky-hak5-search');
+    const q = (inp && inp.value || '').trim();
+    const box = document.getElementById('rubber-ducky-body-results');
+    if (!box) return;
+    if (q.length < 2) {
+        box.classList.remove('hidden');
+        box.innerHTML = '<span class="text-amber-300">Enter at least 2 characters in the search box, then press Search bodies.</span>';
+        return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = '<span class="text-gray-500">Searching script bodies…</span>';
+    try {
+        const r = await rdFetch(`/api/rubber-ducky/payload-sources/search?q=${encodeURIComponent(q)}&limit=200`);
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'search failed');
+        const results = data.results || [];
+        const head = document.createElement('div');
+        head.className = 'flex items-center justify-between mb-1';
+        head.innerHTML = `<span class="text-gray-400">Body search for <strong class="text-yellow-200">${escapeHtml(q)}</strong> — ${results.length} match${results.length === 1 ? '' : 'es'}</span>`;
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'text-[11px] text-gray-400 hover:text-white underline';
+        close.textContent = 'clear';
+        close.onclick = rubberDuckyHak5ClearBodySearch;
+        head.appendChild(close);
+        box.innerHTML = '';
+        box.appendChild(head);
+        if (!results.length) {
+            const none = document.createElement('div');
+            none.className = 'text-gray-500';
+            none.textContent = 'No payload bodies matched.';
+            box.appendChild(none);
+            return;
+        }
+        const list = document.createElement('div');
+        list.className = 'space-y-1 max-h-48 overflow-y-auto';
+        results.forEach(hit => {
+            const row = document.createElement('div');
+            row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-1';
+            const info = document.createElement('div');
+            info.className = 'min-w-0 flex-1';
+            info.innerHTML = `<div class="text-gray-200 truncate">${escapeHtml(hit.label || hit.name || hit.rel)} <span class="text-gray-500">· ${escapeHtml(hit.source_short || hit.source)}</span></div>`
+                + `<div class="text-gray-500 truncate font-mono">${hit.line_number ? 'L' + hit.line_number + ': ' : ''}${escapeHtml(hit.match_line || hit.description || '')}</div>`;
+            const open = document.createElement('button');
+            open.type = 'button';
+            open.className = 'text-[11px] bg-slate-700 hover:bg-slate-600 text-white px-2 py-0.5 rounded shrink-0';
+            open.textContent = 'Preview';
+            open.onclick = () => rubberDuckyDetailOpen({
+                source: hit.source, rel: hit.rel, name: hit.name, label: hit.label,
+                category: hit.category, description: hit.description,
+                install_name: hit.install_name, compat: hit.compat,
+                risk_level: hit.risk_level, source_short: hit.source_short,
+                trust: hit.trust,
+            });
+            row.appendChild(info);
+            row.appendChild(open);
+            list.appendChild(row);
+        });
+        box.appendChild(list);
+    } catch (e) {
+        box.innerHTML = `<span class="text-red-400">Body search failed: ${escapeHtml(e.message)}</span>`;
+    }
+}
+
+function rubberDuckyHak5ClearBodySearch() {
+    const box = document.getElementById('rubber-ducky-body-results');
+    if (box) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+    }
+}
+
 function rubberDuckyHak5SearchInput(immediate) {
     const inp = document.getElementById('rubber-ducky-hak5-search');
     const clear = document.getElementById('rubber-ducky-hak5-search-clear');
@@ -25512,9 +25736,21 @@ function rubberDuckyHak5FilterChange() {
     const osSel = document.getElementById('rubber-ducky-hak5-os');
     const catSel = document.getElementById('rubber-ducky-hak5-category');
     const sortSel = document.getElementById('rubber-ducky-hak5-sort');
+    const riskSel = document.getElementById('rubber-ducky-hak5-risk');
+    const tacticSel = document.getElementById('rubber-ducky-hak5-tactic');
     if (osSel) hak5State.osFilter = osSel.value || '';
     if (catSel) hak5State.category = catSel.value || '';
     if (sortSel) hak5State.sort = sortSel.value || 'default';
+    if (riskSel) hak5State.riskFilter = riskSel.value || '';
+    if (tacticSel) hak5State.tacticFilter = tacticSel.value || '';
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+    _rdSaveFilters();
+}
+
+function rubberDuckyHak5ToggleFavorites() {
+    hak5State.favoritesOnly = !hak5State.favoritesOnly;
     hak5State.confirmRel = null;
     rubberDuckyHak5ClearStatus();
     rubberDuckyHak5Render();
@@ -25569,9 +25805,13 @@ function rubberDuckyHak5ResetFilters() {
     hak5State.category = '';
     hak5State.sort = 'default';
     hak5State.installedOnly = false;
+    hak5State.favoritesOnly = false;
+    hak5State.riskFilter = '';
+    hak5State.tacticFilter = '';
     hak5State.compatFilter = _rdAllPayloads().some(_hak5IsRunnable) ? 'runnable' : 'all';
     hak5State.confirmRel = null;
     rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5ClearBodySearch();
     _rdSaveFilters();
     rubberDuckyHak5Render();
 }
@@ -25669,6 +25909,160 @@ async function rubberDuckySyncPayloadSources(source) {
     }
 }
 
+
+function _rdRenderRegistryPanel() {
+    const panel = document.getElementById('rubber-ducky-registry-panel');
+    if (panel) panel.classList.toggle('hidden', !hak5State.registryOpen);
+    const sel = document.getElementById('rubber-ducky-reg-curated');
+    if (sel) {
+        const keep = sel.value;
+        const cur = (hak5State.curated || []).filter(c => !c.builtin &&
+            !(hak5State.sources || []).some(s => s.id === c.id && s.custom));
+        sel.innerHTML = '<option value="">Choose a curated source…</option>'
+            + cur.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} [${escapeHtml(c.forge || 'git')}]</option>`).join('');
+        if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+    }
+    const customBox = document.getElementById('rubber-ducky-reg-custom');
+    if (customBox) {
+        const custom = (hak5State.sources || []).filter(s => s.custom);
+        customBox.textContent = custom.length
+            ? 'Custom sources: ' + custom.map(s => s.id).join(', ')
+            : 'No custom sources registered yet.';
+    }
+}
+
+function rubberDuckyRegistryToggle() {
+    hak5State.registryOpen = !hak5State.registryOpen;
+    _rdRenderRegistryPanel();
+}
+
+function _rdRegistryStatus(msg, kind) {
+    const el = document.getElementById('rubber-ducky-registry-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'text-[11px] ' + (kind === 'error' ? 'text-red-300' : kind === 'ok' ? 'text-emerald-300' : 'text-gray-500');
+}
+
+async function rubberDuckyRegistrySave() {
+    const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    const body = {
+        id: val('rd-reg-id').toLowerCase(),
+        name: val('rd-reg-name'),
+        short: val('rd-reg-name') || val('rd-reg-id'),
+        repo_url: val('rd-reg-repo'),
+        local_path: val('rd-reg-local'),
+        branch: val('rd-reg-branch'),
+        subpath: val('rd-reg-subpath'),
+        layout: val('rd-reg-layout') || 'payload_dirs',
+        prefix: val('rd-reg-prefix'),
+        trust: val('rd-reg-trust') || 'untrusted',
+        pinned_commit: val('rd-reg-pin'),
+        auto_clone: !!((document.getElementById('rd-reg-auto') || {}).checked),
+    };
+    if (!body.id) { _rdRegistryStatus('Source id is required.', 'error'); return; }
+    if (!body.repo_url && !body.local_path) { _rdRegistryStatus('Enter a Git repo URL or local folder path.', 'error'); return; }
+    _rdRegistryStatus('Saving source…', '');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/registry', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'save failed');
+        _rdRegistryStatus(`Saved ${body.id}. Pull it from its source chip to clone from ${body.forge || 'git'}.`, 'ok');
+        ['rd-reg-id', 'rd-reg-name', 'rd-reg-repo', 'rd-reg-local', 'rd-reg-branch', 'rd-reg-subpath', 'rd-reg-prefix', 'rd-reg-pin']
+            .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+        await rubberDuckyLoadPayloads(true);
+    } catch (e) {
+        _rdRegistryStatus('Save failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyRegistryAddCurated() {
+    const sel = document.getElementById('rubber-ducky-reg-curated');
+    const id = sel ? sel.value : '';
+    const item = (hak5State.curated || []).find(c => c.id === id);
+    if (!item) { _rdRegistryStatus('Pick a curated source first.', 'error'); return; }
+    _rdRegistryStatus(`Adding ${item.name || item.id}…`, '');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/registry', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'add failed');
+        _rdRegistryStatus(`Added ${item.id} (${item.trust || 'community'}). Use its Clone button to fetch it.`, 'ok');
+        await rubberDuckyLoadPayloads(true);
+    } catch (e) {
+        _rdRegistryStatus('Add failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyRegistryRemove(id) {
+    if (!id) return;
+    if (!confirm(`Remove custom source "${id}" from the registry? Cloned files on disk are not deleted.`)) return;
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/registry', {
+            method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id }),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'remove failed');
+        _rdRegistryStatus(`Removed ${id}.`, 'ok');
+        await rubberDuckyLoadPayloads(true);
+    } catch (e) {
+        _rdRegistryStatus('Remove failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyLoadEngagement() {
+    try {
+        const r = await rdFetch('/api/rubber-ducky/engagement');
+        const data = await _rdJson(r);
+        const prof = (data && data.profile) || {};
+        const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
+        set('rd-engagement-name', prof.engagement);
+        set('rd-engagement-auth', prof.authorization_ref);
+        set('rd-engagement-operator', prof.operator);
+        set('rd-engagement-scope', prof.scope_notes);
+        _rdEngagementSummary(prof);
+    } catch (e) { /* profile optional */ }
+}
+
+function _rdEngagementSummary(prof) {
+    const el = document.getElementById('rubber-ducky-engagement-summary');
+    if (!el) return;
+    const bits = [];
+    if (prof && prof.engagement) bits.push(prof.engagement);
+    if (prof && prof.authorization_ref) bits.push('auth ' + prof.authorization_ref);
+    if (prof && prof.operator) bits.push('op ' + prof.operator);
+    el.textContent = bits.length ? '· ' + bits.join(' · ') : '· not configured';
+}
+
+async function rubberDuckyEngagementSave() {
+    const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    const body = {
+        engagement: val('rd-engagement-name'),
+        authorization_ref: val('rd-engagement-auth'),
+        operator: val('rd-engagement-operator'),
+        scope_notes: val('rd-engagement-scope'),
+    };
+    const status = document.getElementById('rubber-ducky-engagement-status');
+    if (status) { status.textContent = 'Saving…'; status.className = 'text-[11px] text-gray-500'; }
+    try {
+        const r = await rdFetch('/api/rubber-ducky/engagement', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'save failed');
+        _rdEngagementSummary(data.profile || body);
+        if (status) { status.textContent = 'Engagement profile saved — future run snapshots and exports include it.'; status.className = 'text-[11px] text-emerald-300'; }
+    } catch (e) {
+        if (status) { status.textContent = 'Save failed: ' + e.message; status.className = 'text-[11px] text-red-300'; }
+    }
+}
+
 function _rdRenderSourceChips() {
     const box = document.getElementById('rubber-ducky-source-chips');
     if (!box) return;
@@ -25705,7 +26099,7 @@ function _rdRenderSourceChips() {
         } else if (installed) {
             status = `${installed} installed`;
         }
-        const bits = [escapeHtml(s.short || s.name || s.id)];
+        const bits = [escapeHtml(s.short || s.name || s.id), _rdTrustBadge(s.trust)];
         if (!unavailable || s.canPull) bits.push(`<span class="text-gray-500">(${count})</span>`);
         if (status) bits.push(`<span class="text-gray-500">· ${escapeHtml(status)}</span>`);
         if (s.commit && s.canPull) filterBtn.title += ` · commit ${s.commit}${s.commit_subject ? ' — ' + s.commit_subject : ''}`;
@@ -25724,6 +26118,15 @@ function _rdRenderSourceChips() {
             if (hak5State.syncing) pull.classList.add('opacity-50', 'cursor-not-allowed');
             pull.onclick = (ev) => { ev.stopPropagation(); rubberDuckySyncPayloadSources(s.id); };
             wrap.appendChild(pull);
+        }
+        if (s.custom) {
+            const rm = document.createElement('button');
+            rm.type = 'button';
+            rm.className = 'px-1.5 py-1 border-l border-slate-700 bg-slate-800 hover:bg-red-900/60 text-red-300';
+            rm.title = `Remove custom source ${s.name || s.id} from the registry (does not delete cloned files)`;
+            rm.textContent = '✕';
+            rm.onclick = (ev) => { ev.stopPropagation(); rubberDuckyRegistryRemove(s.id); };
+            wrap.appendChild(rm);
         }
         box.appendChild(wrap);
     });
@@ -25772,6 +26175,12 @@ function _rdSortRows(rows, mode) {
             String(a.category || '').localeCompare(String(b.category || ''), undefined, { sensitivity: 'base' })
             || String(a.label || a.name || '').localeCompare(String(b.label || b.name || ''), undefined, { sensitivity: 'base', numeric: true }));
     }
+    if (hak5State.sort === 'risk') {
+        const order = { high: 0, medium: 1, low: 2 };
+        return rows.slice().sort((a, b) =>
+            ((order[a.risk_level] ?? 2) - (order[b.risk_level] ?? 2))
+            || String(a.label || a.name || '').localeCompare(String(b.label || b.name || ''), undefined, { sensitivity: 'base', numeric: true }));
+    }
     if (mode === 'all') {
         // Runnable first, keeping the library order within each group.
         return rows.map((p, i) => [p, i]).sort((a, b) =>
@@ -25788,8 +26197,13 @@ function rubberDuckyHak5Render() {
     if (!box) return;
     _rdRenderSourceChips();
     _rdPopulateOsSelect();
+    _rdPopulateTacticSelect();
+    _rdRenderRecent();
+    _rdRenderRegistryPanel();
     const sortSel = document.getElementById('rubber-ducky-hak5-sort');
     if (sortSel) sortSel.value = hak5State.sort;
+    const riskSel = document.getElementById('rubber-ducky-hak5-risk');
+    if (riskSel) riskSel.value = hak5State.riskFilter || '';
 
     const all = _rdAllPayloads();
     const sources = _rdAllSources();
@@ -25798,7 +26212,7 @@ function rubberDuckyHak5Render() {
     if (!all.length) {
         if (countEl) countEl.textContent = '';
         box.innerHTML = '<p class="text-gray-500">No payloads available yet. Use <strong>Pull all</strong> above to clone '
-            + 'Hak5, DuckyScriptPayloads, dsymbol and Flipper BadUSB libraries (bundled payloads load automatically).</p>';
+            + 'Hak5, DuckyScriptPayloads, dsymbol and Flipper BadUSB libraries, or add a custom source (bundled payloads load automatically).</p>';
         return;
     }
     if (source && srcMeta && !srcMeta.available) {
@@ -25817,7 +26231,8 @@ function rubberDuckyHak5Render() {
     // Category options carry counts for the current source/search/OS slice.
     const catSel = document.getElementById('rubber-ducky-hak5-category');
     if (catSel) {
-        const catBase = scoped.filter(p => _hak5MatchesSearch(p, q, '') && _rdMatchesOs(p, hak5State.osFilter));
+        const catBase = scoped.filter(p => _hak5MatchesSearch(p, q, '') && _rdMatchesOs(p, hak5State.osFilter)
+            && _rdMatchesRisk(p, hak5State.riskFilter) && _rdMatchesTactic(p, hak5State.tacticFilter));
         const counts = new Map();
         catBase.forEach(p => { if (p.category) counts.set(p.category, (counts.get(p.category) || 0) + 1); });
         const cats = [...counts.keys()].sort();
@@ -25827,7 +26242,8 @@ function rubberDuckyHak5Render() {
         catSel.value = hak5State.category;
     }
     const cat = hak5State.category || '';
-    const base = scoped.filter(p => _hak5MatchesSearch(p, q, cat) && _rdMatchesOs(p, hak5State.osFilter));
+    const base = scoped.filter(p => _hak5MatchesSearch(p, q, cat) && _rdMatchesOs(p, hak5State.osFilter)
+        && _rdMatchesRisk(p, hak5State.riskFilter) && _rdMatchesTactic(p, hak5State.tacticFilter));
     _hak5UpdatePills(base);
 
     const mode = hak5State.compatFilter;
@@ -25835,6 +26251,7 @@ function rubberDuckyHak5Render() {
     if (mode === 'runnable') pool = base.filter(_hak5IsRunnable);
     else if (mode === 'unsupported') pool = base.filter(p => !_hak5IsRunnable(p));
     let rows = hak5State.installedOnly ? pool.filter(_hak5IsInstalled) : pool.slice();
+    if (hak5State.favoritesOnly) rows = rows.filter(p => hak5State.favorites.has(_hak5Key(p)));
     rows = _rdSortRows(rows, mode);
 
     if (countEl) {
@@ -25856,7 +26273,8 @@ function rubberDuckyHak5Render() {
         }
     }
     if (!rows.length) {
-        box.innerHTML = '<div class="text-gray-500 flex items-center gap-2 flex-wrap"><span>No payloads match these filters.</span>'
+        const extra = hak5State.favoritesOnly ? ' No favorites match — star payloads with ☆ to collect them here.' : '';
+        box.innerHTML = '<div class="text-gray-500 flex items-center gap-2 flex-wrap"><span>No payloads match these filters.' + escapeHtml(extra) + '</span>'
             + '<button type="button" onclick="rubberDuckyHak5ResetFilters()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-0.5 rounded">Reset filters</button></div>';
         return;
     }
@@ -25903,7 +26321,19 @@ function _hak5BuildRow(p) {
         metaBits.push(`<span class="text-sky-300/80">${escapeHtml(RD_OS_LABELS[os] || os)}</span>`);
     });
     if (p.extra_files && p.extra_files.length) {
-        metaBits.push(`<span title="Expects ${escapeHtml(p.extra_files.join(', '))} beside payload.txt — not copied">+${p.extra_files.length} file${p.extra_files.length > 1 ? 's' : ''}</span>`);
+        metaBits.push(`<span title="Expects ${escapeHtml(p.extra_files.join(', '))} beside payload.txt — enable stage companions on install">+${p.extra_files.length} companion${p.extra_files.length > 1 ? 's' : ''}</span>`);
+    }
+    if (Array.isArray(p.parameters) && p.parameters.length) {
+        metaBits.push(`<span class="text-fuchsia-300/80" title="Parameterised payload: ${escapeHtml(p.parameters.map(x => x.name).join(', '))}">${p.parameters.length} param${p.parameters.length > 1 ? 's' : ''}</span>`);
+    }
+    if (p.pinned) {
+        metaBits.push(p.hash_mismatch
+            ? '<span class="text-red-300" title="Pinned hash no longer matches the payload — it changed upstream">pinned · changed</span>'
+            : '<span class="text-emerald-300" title="Content hash is pinned">pinned</span>');
+    }
+    const techText = _rdMitreText(p);
+    if (techText) {
+        metaBits.push(`<span class="text-indigo-300/80" title="${escapeHtml(techText)}">${escapeHtml(techText.slice(0, 64))}${techText.length > 64 ? '…' : ''}</span>`);
     }
 
     const info = document.createElement('div');
@@ -25918,7 +26348,7 @@ function _hak5BuildRow(p) {
             rubberDuckyDetailOpen(p);
         }
     };
-    info.innerHTML = `<div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${_rdHighlight(p.label || p.name, q)}</span>${_rdSourceBadge(p)}${unsupportedBadge}${installedBadge}</div>`
+    info.innerHTML = `<div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${_rdHighlight(p.label || p.name, q)}</span>${_rdSourceBadge(p)}${_rdTrustBadge(p.trust || (hak5State.sources.find(s => s.id === p.source) || {}).trust || (p.source === 'bundled' ? 'trusted' : p.source === 'ragnar' ? 'curated' : 'untrusted'))}${_rdRiskBadge(p)}${unsupportedBadge}${installedBadge}</div>`
         + `<div class="text-gray-500 truncate">${_rdHighlight(p.description || '', q)}</div>`
         + errorNote
         + `<div class="text-[10px] text-gray-600 flex items-center gap-1.5 flex-wrap">${metaBits.join('<span>·</span>')}</div>`;
@@ -25940,6 +26370,11 @@ function _hak5BuildRow(p) {
         return b;
     };
 
+    const fav = hak5State.favorites.has(ckey);
+    actions.appendChild(mkBtn(fav ? '★' : '☆', fav
+        ? 'bg-yellow-900/60 text-yellow-300 border border-yellow-700/60'
+        : 'bg-slate-800 hover:bg-slate-700 text-gray-400 border border-slate-700',
+        () => _rdToggleFavorite(p), fav ? 'Remove from favorites' : 'Add to favorites'));
     actions.appendChild(mkBtn('Preview', 'bg-slate-800 hover:bg-slate-700 text-gray-300 border border-slate-700',
         () => rubberDuckyDetailOpen(p), 'Open full script preview and dry-run'));
 
@@ -25976,6 +26411,7 @@ function _hak5UpdatePills(base) {
         all: base.length,
         unsupported: base.length - runnable,
         installed: base.filter(_hak5IsInstalled).length,
+        favorites: base.filter(p => hak5State.favorites.has(_hak5Key(p))).length,
     };
     document.querySelectorAll('#rubber-ducky-hak5-filters [data-hak5-count]').forEach(el => {
         el.textContent = counts[el.getAttribute('data-hak5-count')] ?? 0;
@@ -25994,6 +26430,14 @@ function _hak5UpdatePills(base) {
         toggle.className = 'text-[11px] px-2 py-0.5 rounded-full border '
             + (hak5State.installedOnly
                 ? 'border-emerald-700 bg-emerald-900/60 text-emerald-300'
+                : 'border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700');
+    }
+    const favToggle = document.getElementById('rubber-ducky-hak5-favorites-toggle');
+    if (favToggle) {
+        favToggle.setAttribute('aria-pressed', hak5State.favoritesOnly ? 'true' : 'false');
+        favToggle.className = 'text-[11px] px-2 py-0.5 rounded-full border '
+            + (hak5State.favoritesOnly
+                ? 'border-yellow-600 bg-yellow-900/60 text-yellow-200'
                 : 'border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700');
     }
 }
@@ -26029,7 +26473,8 @@ function rubberDuckyHak5SelectInstalled(p) {
     rubberDuckyHak5Status(`Selected ${name}.`, 'ok');
 }
 
-async function _rdInstallPayload(p) {
+async function _rdInstallPayload(p, opts) {
+    const options = opts || {};
     let url, body;
     if (p.source === 'bundled') {
         url = '/api/rubber-ducky/library/install';
@@ -26041,6 +26486,8 @@ async function _rdInstallPayload(p) {
         url = '/api/rubber-ducky/payload-sources/install';
         body = { source: p.source || 'hak5', rel: p.rel };
     }
+    if (options.params && typeof options.params === 'object') body.params = options.params;
+    if (options.companions) body.companions = options.companions;
     const r = await rdFetch(url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
@@ -26069,9 +26516,10 @@ async function rubberDuckyInstallHak5(payloadOrRel, opts) {
     hak5State.lastInstallError = '';
     rubberDuckyHak5Render();
     try {
-        const data = await _rdInstallPayload(p);
+        const data = await _rdInstallPayload(p, options);
         p.installed = true;
         p.installed_modified = false;
+        p.content_hash = data.content_hash || p.content_hash;
         await rubberDuckyRefreshScripts();
         if (options.edit) {
             await rubberDuckyEditLoadScript(data.name);
@@ -26086,7 +26534,10 @@ async function rubberDuckyInstallHak5(payloadOrRel, opts) {
         } else if (!_hak5IsRunnable(p)) {
             rubberDuckyHak5Status(`Installed ${data.name} and selected it. It is unsupported, so running it will fail.`, 'warn');
         } else {
-            rubberDuckyHak5Status(`Installed ${data.name} and selected it.`, 'ok', [
+            const extra = (data.companions_installed && data.companions_installed.length)
+                ? ` (${data.companions_installed.length} companion file${data.companions_installed.length > 1 ? 's' : ''} staged)`
+                : (data.rendered ? ' (parameters rendered)' : '');
+            rubberDuckyHak5Status(`Installed ${data.name}${extra} and selected it.`, 'ok', [
                 { label: 'Edit', fn: () => { rubberDuckyEditLoadScript(data.name); rubberDuckyShowTab('editor'); } },
                 { label: 'Run', fn: () => rubberDuckyExecute() },
             ]);
@@ -26249,8 +26700,18 @@ async function rubberDuckyDetailOpen(p) {
         payload: p, content: null, loading: true, error: null,
         check: null, checking: false, confirm: false, busy: false,
         meta: null, status: { msg: '', kind: '' },
+        params: {}, paramsRendered: false, rendered: null, paramMsg: null,
+        pinBusy: false,
     };
     hak5State.detail = detail;
+    const bundleCb = document.getElementById('rubber-ducky-detail-bundle');
+    if (bundleCb) { delete bundleCb.dataset.touched; bundleCb.checked = false; }
+    const paramStatus = document.getElementById('rubber-ducky-detail-param-status');
+    if (paramStatus) paramStatus.textContent = '';
+    const renderedPre = document.getElementById('rubber-ducky-detail-rendered');
+    if (renderedPre) { renderedPre.textContent = ''; renderedPre.classList.add('hidden'); }
+    const diffWrap = document.getElementById('rubber-ducky-detail-diff-wrap');
+    if (diffWrap) diffWrap.classList.add('hidden');
     if (backdrop) backdrop.classList.remove('hidden');
     panel.classList.remove('hidden');
     panel.classList.add('flex');
@@ -26265,6 +26726,7 @@ async function rubberDuckyDetailOpen(p) {
         detail.meta = data;
         detail.content = data.content || '';
         detail.loading = false;
+        if (hak5State.detail === detail) _rdRecordRecent(p, data);
         Object.assign(p, {
             description: data.description ?? p.description,
             compat: data.compat ?? p.compat,
@@ -26274,6 +26736,15 @@ async function rubberDuckyDetailOpen(p) {
             installed_modified: data.installed_modified ?? p.installed_modified,
             extra_files: data.extra_files || p.extra_files,
             size: data.size ?? p.size,
+            risk_level: data.risk_level || p.risk_level,
+            risk_flags: data.risk_flags || p.risk_flags,
+            risk_reasons: data.risk_reasons || p.risk_reasons,
+            mitre_tactics: data.mitre_tactics || p.mitre_tactics,
+            mitre_techniques: data.mitre_techniques || p.mitre_techniques,
+            pinned: data.pinned,
+            hash_mismatch: data.hash_mismatch,
+            parameters: data.parameters || p.parameters,
+            companion_specs: data.companion_specs || p.companion_specs,
         });
         _rdRenderDetail();
         if (typeof rubberDuckyHak5Render === 'function' && hak5State.loaded) rubberDuckyHak5Render();
@@ -26303,6 +26774,7 @@ function _rdRenderDetail() {
     const editBtn = document.getElementById('rubber-ducky-detail-install-edit');
     const checkBtn = document.getElementById('rubber-ducky-detail-check-btn');
     const copyBtn = document.getElementById('rubber-ducky-detail-copy');
+    const pinBtn = document.getElementById('rubber-ducky-detail-pin');
 
     const label = meta.label || p.label || p.name || 'Payload';
     if (title) {
@@ -26319,6 +26791,13 @@ function _rdRenderDetail() {
         bits.push(ok
             ? '<span class="text-[10px] uppercase tracking-wide bg-emerald-900/50 text-emerald-300 px-1.5 py-0.5 rounded">Runnable</span>'
             : '<span class="text-[10px] uppercase tracking-wide bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded">Unsupported</span>');
+        bits.push(_rdTrustBadge(meta.trust || p.trust || (hak5State.sources.find(s => s.id === p.source) || {}).trust || (p.source === 'bundled' ? 'trusted' : p.source === 'ragnar' ? 'curated' : 'untrusted')));
+        bits.push(_rdRiskBadge({ risk_level: meta.risk_level || p.risk_level, risk_reasons: meta.risk_reasons || p.risk_reasons }));
+        if (meta.pinned ?? p.pinned) {
+            bits.push((meta.hash_mismatch ?? p.hash_mismatch)
+                ? '<span class="text-[10px] uppercase tracking-wide bg-red-900/60 text-red-300 px-1.5 py-0.5 rounded" title="The payload changed upstream since it was pinned">Pinned · changed</span>'
+                : '<span class="text-[10px] uppercase tracking-wide bg-emerald-900/50 text-emerald-300 px-1.5 py-0.5 rounded" title="Content hash pinned">Pinned</span>');
+        }
         if (installed) {
             bits.push(modified
                 ? '<span class="text-[10px] uppercase tracking-wide bg-amber-900/50 text-amber-300 px-1.5 py-0.5 rounded" title="Edited locally in files/rubber-ducky/">Modified</span>'
@@ -26340,6 +26819,21 @@ function _rdRenderDetail() {
         ];
         const extras = meta.extra_files || p.extra_files || [];
         if (extras.length) rows.push(['Companion files', extras.join(', '), true]);
+        const riskLvl = String(meta.risk_level || p.risk_level || 'low').toLowerCase();
+        const riskReasons = meta.risk_reasons || p.risk_reasons || [];
+        rows.push(['Risk', `${RD_RISK_LABELS[riskLvl] || riskLvl}${riskReasons.length ? ' — ' + riskReasons.join('; ') : ''}`]);
+        const tactics = meta.mitre_tactics || p.mitre_tactics || [];
+        const techs = _rdMitreText({ mitre_techniques: meta.mitre_techniques || p.mitre_techniques || [] });
+        if (tactics.length) rows.push(['MITRE tactics', tactics.join(', ')]);
+        if (techs) rows.push(['MITRE techniques', techs]);
+        const metaSource = meta.metadata_source || '';
+        const author = meta.author || '';
+        const license = meta.license || '';
+        if (author || license) rows.push(['Author / license', [author, license].filter(Boolean).join(' · ')]);
+        const commit = meta.source_commit || meta.commit || '';
+        if (commit) rows.push(['Source commit', String(commit).slice(0, 12), true]);
+        if (meta.content_hash) rows.push(['Content SHA-256', meta.content_hash, true]);
+        if (metaSource) rows.push(['Metadata', metaSource === 'sidecar' ? 'payload.json sidecar' : (metaSource === 'index' ? 'library index' : 'heuristic')]);
         metaBox.innerHTML = rows.map(([k, v, mono]) =>
             `<div class="bg-slate-800/40 border border-slate-800 rounded px-2 py-1.5 min-w-0">`
             + `<div class="text-[10px] uppercase tracking-wide text-gray-500">${escapeHtml(k)}</div>`
@@ -26357,8 +26851,17 @@ function _rdRenderDetail() {
             warns.push(first ? `Unsupported syntax: ${first} — installs but will not run on this executor.` : 'Failed to parse on this executor — installs but will not run.');
         }
         const extras = meta.extra_files || p.extra_files || [];
+        const compSpecs = meta.companion_specs || p.companion_specs || [];
         if (extras.length) {
-            warns.push(`Expects companion file${extras.length > 1 ? 's' : ''} (${extras.join(', ')}), which Install does not copy beside the payload.`);
+            warns.push(`References companion file${extras.length > 1 ? 's' : ''} (${extras.join(', ')}). Enable “Stage companion files” below to copy them into <script>_files/ on install.`);
+        }
+        const riskLvlW = String(meta.risk_level || p.risk_level || 'low').toLowerCase();
+        if (riskLvlW === 'high') {
+            const rr = meta.risk_reasons || p.risk_reasons || [];
+            warns.push('High-risk payload — execution requires the Armed toggle. Review side effects and have written authorization before running.' + (rr.length ? '\nSide effects: ' + rr.join('; ') : ''));
+        }
+        if (meta.hash_mismatch ?? p.hash_mismatch) {
+            warns.push('This payload no longer matches its pinned hash — upstream content changed since you pinned it. Review before installing.');
         }
         if (warns.length) {
             warning.textContent = warns.join('\n');
@@ -26421,12 +26924,237 @@ function _rdRenderDetail() {
         copyBtn.classList.toggle('opacity-50', copyBtn.disabled);
         copyBtn.classList.toggle('cursor-not-allowed', copyBtn.disabled);
     }
+    if (pinBtn) {
+        const isPinned = !!(meta.pinned ?? p.pinned);
+        pinBtn.textContent = d.pinBusy ? '…' : (isPinned ? 'Unpin hash' : 'Pin hash');
+        pinBtn.title = isPinned
+            ? `Pinned ${meta.pinned_hash || p.pinned_hash || ''}${(meta.hash_mismatch ?? p.hash_mismatch) ? ' — current content differs' : ''}. Click to unpin.`
+            : "Pin this payload's content hash so library updates that change it are flagged";
+        pinBtn.disabled = !!d.pinBusy || d.content == null;
+        pinBtn.classList.toggle('opacity-50', pinBtn.disabled);
+    }
+    _rdRenderDetailParams(d);
+    _rdRenderDetailDiff(d);
     const st = d.status || { msg: '', kind: '' };
     const statusEl = document.getElementById('rubber-ducky-detail-status');
     if (statusEl) {
         statusEl.textContent = st.msg || '';
         statusEl.className = 'text-[11px] w-full '
             + (st.kind === 'error' ? 'text-red-300' : st.kind === 'warn' ? 'text-amber-300' : st.kind === 'ok' ? 'text-emerald-300' : 'text-gray-400');
+    }
+}
+
+
+function _rdParamSchema(d) {
+    if (!d) return [];
+    const meta = d.meta || {};
+    const raw = meta.parameters || d.payload.parameters || [];
+    return Array.isArray(raw) ? raw : [];
+}
+
+function _rdCompanionSpecs(d) {
+    if (!d) return [];
+    const meta = d.meta || {};
+    const raw = meta.companion_specs || d.payload.companion_specs || [];
+    return Array.isArray(raw) ? raw : [];
+}
+
+function _rdDetailBundleChecked(d) {
+    const cb = document.getElementById('rubber-ducky-detail-bundle');
+    return !!(cb && cb.checked);
+}
+
+function _rdRenderDetailParams(d) {
+    const wrap = document.getElementById('rubber-ducky-detail-params');
+    const fields = document.getElementById('rubber-ducky-detail-param-fields');
+    const status = document.getElementById('rubber-ducky-detail-param-status');
+    const rendered = document.getElementById('rubber-ducky-detail-rendered');
+    const bundleWrap = document.getElementById('rubber-ducky-detail-bundle-wrap');
+    const bundle = document.getElementById('rubber-ducky-detail-bundle');
+    if (!wrap || !fields) return;
+    const specs = _rdParamSchema(d);
+    const extras = (d.meta && d.meta.extra_files) || d.payload.extra_files || [];
+    const compSpecs = _rdCompanionSpecs(d);
+    if (bundleWrap) {
+        const showBundle = compSpecs.length > 0 || extras.length > 0;
+        bundleWrap.classList.toggle('hidden', !showBundle);
+        if (bundle && showBundle && !bundle.dataset.touched) {
+            bundle.checked = true;
+        }
+    }
+    if (!specs.length) {
+        wrap.classList.add('hidden');
+        return;
+    }
+    wrap.classList.remove('hidden');
+    const sig = JSON.stringify(specs);
+    if (d._paramSig !== sig) {
+        d._paramSig = sig;
+        fields.innerHTML = '';
+        specs.forEach(spec => {
+            const name = spec.name;
+            const row = document.createElement('label');
+            row.className = 'text-gray-400 flex flex-col gap-1 min-w-0';
+            const head = document.createElement('span');
+            head.className = 'text-[11px]';
+            head.innerHTML = `${escapeHtml(spec.label || name)} <span class="text-gray-500 font-mono">${escapeHtml(name)}</span>${spec.required ? ' <span class="text-red-400">*</span>' : ''}`;
+            row.appendChild(head);
+            let input;
+            if (Array.isArray(spec.options) && spec.options.length) {
+                input = document.createElement('select');
+                spec.options.forEach(opt => {
+                    const o = document.createElement('option');
+                    o.value = opt; o.textContent = opt;
+                    input.appendChild(o);
+                });
+            } else {
+                input = document.createElement('input');
+                input.type = spec.type === 'port' ? 'number' : 'text';
+                if (spec.type === 'port') { input.min = '1'; input.max = '65535'; }
+                if (spec.pattern) input.pattern = spec.pattern;
+                input.placeholder = spec.placeholder || spec.default || '';
+            }
+            input.className = 'bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs text-gray-100 focus:outline-none focus:border-yellow-400';
+            input.dataset.rdParam = name;
+            input.value = d.params && d.params[name] !== undefined ? d.params[name] : (spec.default ?? '');
+            input.addEventListener('input', () => {
+                if (!d.params) d.params = {};
+                d.params[name] = input.value;
+                d.paramsRendered = false;
+            });
+            input.addEventListener('change', () => {
+                if (!d.params) d.params = {};
+                d.params[name] = input.value;
+                d.paramsRendered = false;
+            });
+            row.appendChild(input);
+            if (spec.help) {
+                const help = document.createElement('span');
+                help.className = 'text-[10px] text-gray-500';
+                help.textContent = spec.help;
+                row.appendChild(help);
+            }
+            fields.appendChild(row);
+            if (d.params && d.params[name] === undefined) d.params[name] = input.value;
+        });
+    }
+    if (status && d.paramMsg) {
+        status.textContent = d.paramMsg.msg || '';
+        status.className = 'text-[11px] mt-2 ' + (d.paramMsg.kind === 'error' ? 'text-red-300' : d.paramMsg.kind === 'ok' ? 'text-emerald-300' : 'text-gray-500');
+    }
+    if (rendered) {
+        if (d.rendered) {
+            rendered.textContent = d.rendered;
+            rendered.classList.remove('hidden');
+        } else {
+            rendered.textContent = '';
+            rendered.classList.add('hidden');
+        }
+    }
+}
+
+function _rdRenderDetailDiff(d) {
+    const wrap = document.getElementById('rubber-ducky-detail-diff-wrap');
+    const pre = document.getElementById('rubber-ducky-detail-diff');
+    if (!wrap || !pre) return;
+    const meta = d.meta || {};
+    const diff = meta.installed_diff || d.payload.installed_diff || '';
+    const modified = meta.installed_modified ?? d.payload.installed_modified;
+    if (diff && modified) {
+        pre.textContent = diff;
+        wrap.classList.remove('hidden');
+    } else {
+        pre.textContent = '';
+        wrap.classList.add('hidden');
+    }
+}
+
+function _rdCollectDetailParams(d) {
+    const specs = _rdParamSchema(d);
+    const vals = {};
+    specs.forEach(spec => {
+        const el = document.querySelector(`[data-rd-param="${spec.name}"]`);
+        let v = el ? el.value : (d.params && d.params[spec.name] !== undefined ? d.params[spec.name] : (spec.default ?? ''));
+        vals[spec.name] = v;
+    });
+    return vals;
+}
+
+function _rdDetailParamStatus(d, msg, kind) {
+    d.paramMsg = { msg: msg || '', kind: kind || '' };
+    const status = document.getElementById('rubber-ducky-detail-param-status');
+    if (status) {
+        status.textContent = d.paramMsg.msg;
+        status.className = 'text-[11px] mt-2 ' + (kind === 'error' ? 'text-red-300' : kind === 'ok' ? 'text-emerald-300' : 'text-gray-500');
+    }
+}
+
+async function rubberDuckyDetailRenderParams() {
+    const d = hak5State.detail;
+    if (!d) return;
+    const p = d.payload;
+    const vals = _rdCollectDetailParams(d);
+    d.params = vals;
+    _rdDetailParamStatus(d, 'Rendering preview (validate only — no device touched)…', '');
+    const renderedEl = document.getElementById('rubber-ducky-detail-rendered');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/render', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_id: p.source, rel: p.rel, params: vals }),
+        });
+        const data = await _rdJson(r);
+        if (hak5State.detail !== d) return;
+        if (!data.success) {
+            const errs = data.errors || [data.error || 'render failed'];
+            d.rendered = null;
+            d.paramsRendered = false;
+            _rdDetailParamStatus(d, '✗ ' + errs.join('; '), 'error');
+        } else {
+            d.rendered = data.rendered || '';
+            d.paramsRendered = true;
+            _rdDetailParamStatus(d, '✓ Parameters valid — preview updated (' + (data.rendered || '').split(/\r?\n/).length + ' lines).', 'ok');
+        }
+        if (renderedEl) {
+            renderedEl.textContent = d.rendered || '';
+            renderedEl.classList.toggle('hidden', !d.rendered);
+        }
+    } catch (e) {
+        _rdDetailParamStatus(d, 'Render failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyDetailPin() {
+    const d = hak5State.detail;
+    if (!d || d.pinBusy) return;
+    const p = d.payload;
+    const meta = d.meta || {};
+    const isPinned = !!(meta.pinned ?? p.pinned);
+    d.pinBusy = true;
+    _rdRenderDetail();
+    try {
+        const r = await rdFetch('/api/rubber-ducky/pins', {
+            method: isPinned ? 'DELETE' : 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: p.source, rel: p.rel }),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'pin update failed');
+        if (isPinned) {
+            meta.pinned = false; p.pinned = false; meta.hash_mismatch = false; p.hash_mismatch = false;
+            _rdDetailStatus('Unpinned payload hash.', 'ok');
+        } else {
+            const hash = (data.pin && data.pin.hash) || meta.pinned_hash || '';
+            meta.pinned = true; p.pinned = true; meta.pinned_hash = hash; p.pinned_hash = hash;
+            meta.hash_mismatch = false; p.hash_mismatch = false;
+            _rdDetailStatus('Pinned hash ' + String(hash).slice(0, 16) + '… — future library changes that alter this payload will be flagged.', 'ok');
+        }
+        d.pinBusy = false;
+        _rdRenderDetail();
+        if (hak5State.loaded) rubberDuckyHak5Render();
+    } catch (e) {
+        d.pinBusy = false;
+        _rdDetailStatus('Pin update failed: ' + e.message, 'error');
+        _rdRenderDetail();
     }
 }
 
@@ -26442,11 +27170,45 @@ async function rubberDuckyDetailInstall(edit) {
         return;
     }
     if (d.busy) return;
+    const specs = _rdParamSchema(d);
+    const opts = { select: !edit, edit: !!edit };
+    if (specs.length) {
+        const vals = _rdCollectDetailParams(d);
+        d.params = vals;
+        d.busy = true;
+        _rdDetailStatus('Validating parameters…', '');
+        _rdRenderDetail();
+        try {
+            const rr = await rdFetch('/api/rubber-ducky/payload-sources/render', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ source_id: p.source, rel: p.rel, params: vals }),
+            });
+            const rdata = await _rdJson(rr);
+            if (!rdata.success) {
+                d.busy = false;
+                const errs = rdata.errors || [rdata.error || 'invalid parameters'];
+                _rdDetailParamStatus(d, '✗ ' + errs.join('; '), 'error');
+                _rdDetailStatus('Parameter validation failed — fix the highlighted fields.', 'error');
+                _rdRenderDetail();
+                return;
+            }
+            d.rendered = rdata.rendered || '';
+        } catch (e) {
+            d.busy = false;
+            _rdDetailStatus('Parameter validation failed: ' + e.message, 'error');
+            _rdRenderDetail();
+            return;
+        }
+        opts.params = vals;
+    }
+    if (_rdDetailBundleChecked(d) && (_rdCompanionSpecs(d).length || (d.meta && d.meta.extra_files) || (p.extra_files && p.extra_files.length))) {
+        opts.companions = true;
+    }
     d.busy = true;
     d.confirm = false;
     _rdDetailStatus(edit ? 'Installing and opening the editor…' : 'Installing and selecting…', '');
     _rdRenderDetail();
-    const data = await rubberDuckyInstallHak5(p, { select: !edit, edit: !!edit });
+    const data = await rubberDuckyInstallHak5(p, opts);
     if (!d || hak5State.detail !== d) return;
     if (!data) {
         d.busy = false;
@@ -26455,14 +27217,18 @@ async function rubberDuckyDetailInstall(edit) {
         return;
     }
     d.busy = false;
-    if (d.meta) { d.meta.installed = true; d.meta.installed_modified = false; }
+    if (d.meta) { d.meta.installed = true; d.meta.installed_modified = false; d.meta.installed_diff = ''; }
     p.installed = true;
     p.installed_modified = false;
+    p.installed_diff = '';
     if (edit) {
         rubberDuckyDetailClose();
         return;
     }
-    _rdDetailStatus(`Installed ${data.name} and selected it.`, 'ok');
+    let note = '';
+    if (data.companions_installed && data.companions_installed.length) note += ` (${data.companions_installed.length} companion file${data.companions_installed.length > 1 ? 's' : ''} staged in ${data.bundle_dir || '<script>_files/'})`;
+    if (data.rendered) note += ' — parameters rendered';
+    _rdDetailStatus(`Installed ${data.name} and selected it.${note}`, 'ok');
     _rdRenderDetail();
 }
 
@@ -26754,8 +27520,26 @@ async function rubberDuckyLoadHistory() {
             const badge = result.success
                 ? '<span class="text-[10px] uppercase tracking-wide bg-emerald-900/60 text-emerald-300 px-1.5 py-0.5 rounded shrink-0">ok</span>'
                 : '<span class="text-[10px] uppercase tracking-wide bg-red-900/60 text-red-300 px-1.5 py-0.5 rounded shrink-0">failed</span>';
-            row.innerHTML = `<div class="min-w-0"><div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(run.name || '')}</span>${badge}</div>`
-                + `<div class="text-gray-500 truncate">${escapeHtml(when)} · ${escapeHtml(String(result.executed ?? ''))}/${escapeHtml(String(result.total ?? ''))} commands${result.error ? ' · ' + escapeHtml(result.error) : ''}</div></div>`;
+            const rlvl = String(run.risk_level || (run.risk && run.risk.level) || 'low').toLowerCase();
+            const riskBadge = rlvl === 'high'
+                ? '<span class="text-[10px] uppercase tracking-wide bg-red-900/60 text-red-300 px-1.5 py-0.5 rounded shrink-0">high risk</span>'
+                : rlvl === 'medium'
+                    ? '<span class="text-[10px] uppercase tracking-wide bg-amber-900/50 text-amber-300 px-1.5 py-0.5 rounded shrink-0">medium risk</span>'
+                    : '';
+            const armedBadge = run.armed
+                ? '<span class="text-[10px] uppercase tracking-wide bg-red-800/70 text-red-200 px-1.5 py-0.5 rounded shrink-0" title="Executed with high-risk arming enabled">armed</span>'
+                : '';
+            const eng = run.engagement && typeof run.engagement === 'object' ? run.engagement : {};
+            const engBits = [];
+            if (eng.engagement) engBits.push(eng.engagement);
+            if (eng.authorization_ref) engBits.push('auth ' + eng.authorization_ref);
+            if (eng.operator) engBits.push('op ' + eng.operator);
+            const paramKeys = run.parameters && typeof run.parameters === 'object' ? Object.keys(run.parameters) : [];
+            row.innerHTML = `<div class="min-w-0"><div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(run.name || '')}</span>${badge}${riskBadge}${armedBadge}</div>`
+                + `<div class="text-gray-500 truncate">${escapeHtml(when)} · ${escapeHtml(String(result.executed ?? ''))}/${escapeHtml(String(result.total ?? ''))} commands${result.error ? ' · ' + escapeHtml(result.error) : ''}</div>`
+                + (engBits.length ? `<div class="text-gray-500 truncate">Engagement: ${escapeHtml(engBits.join(' · '))}</div>` : '')
+                + (paramKeys.length ? `<div class="text-gray-500 truncate">Params: ${escapeHtml(run.parameters && paramKeys.map(k => `${k}=${run.parameters[k]}`).join(', ') || '')}</div>` : '')
+                + `</div>`;
             box.appendChild(row);
         });
     } catch (e) {
@@ -27058,10 +27842,78 @@ async function rubberDuckyOnScriptSelect() {
         }
 
         previewDiv.classList.remove('hidden');
+        if (typeof rubberDuckyPreflightSelected === 'function') rubberDuckyPreflightSelected(true);
     } catch (error) {
         console.error('Error loading preview:', error);
         document.getElementById('rubber-ducky-preview-content').textContent = `Error: ${error.message}`;
     }
+}
+
+function rubberDuckyArmedChanged() {
+    const cb = document.getElementById('rubber-ducky-armed-toggle');
+    duckyState.armed = !!(cb && cb.checked);
+    const summary = document.getElementById('rubber-ducky-risk-summary');
+    if (summary) {
+        summary.className = 'text-[11px] ' + (duckyState.armed ? 'text-red-300 font-semibold' : 'text-gray-400');
+        if (duckyState.armed) {
+            summary.textContent = 'ARMED — high-risk payloads will run without another confirmation. Disarms after the next execution.';
+        }
+    }
+}
+
+function _rdFormatRiskSummary(risk, preflight) {
+    const r = risk || {};
+    const pf = preflight || r.preflight || {};
+    const level = String(r.level || r.risk_level || 'low').toLowerCase();
+    const bits = [`Risk: ${(RD_RISK_LABELS[level] || level).toUpperCase()}`];
+    if (r.requires_arming) bits.push('ARMING REQUIRED');
+    const effects = (pf.side_effects || r.reasons || r.risk_reasons || []);
+    if (effects.length) bits.push(effects.join('; '));
+    return bits.join(' · ');
+}
+
+async function rubberDuckyPreflightSelected(silent) {
+    const sel = document.getElementById('rubber-ducky-script-select');
+    const dev = document.getElementById('rubber-ducky-device-select');
+    const script = sel && sel.value;
+    const summary = document.getElementById('rubber-ducky-risk-summary');
+    if (!script) {
+        if (summary && !silent) summary.textContent = 'Risk: select a script first.';
+        return null;
+    }
+    try {
+        const r = await rdFetch('/api/rubber-ducky/preflight', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ script, device: (dev && dev.value) || '' }),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) {
+            if (summary && !silent) summary.textContent = 'Preflight failed: ' + (data.error || r.status);
+            return null;
+        }
+        const text = _rdFormatRiskSummary(data.risk, data.preflight);
+        if (summary) {
+            const armed = !!(document.getElementById('rubber-ducky-armed-toggle') || {}).checked;
+            summary.textContent = text;
+            summary.title = text;
+            summary.className = 'text-[11px] ' + (data.requires_arming ? (armed ? 'text-red-300 font-semibold' : 'text-amber-300') : 'text-gray-400');
+        }
+        return data;
+    } catch (e) {
+        if (summary && !silent) summary.textContent = 'Preflight failed: ' + e.message;
+        return null;
+    }
+}
+
+function rubberDuckyDisarm() {
+    const cb = document.getElementById('rubber-ducky-armed-toggle');
+    if (cb) cb.checked = false;
+    duckyState.armed = false;
+    const summary = document.getElementById('rubber-ducky-risk-summary');
+    if (summary) {
+        summary.className = 'text-[11px] text-gray-400';
+    }
+    if (typeof rubberDuckyPreflightSelected === 'function') rubberDuckyPreflightSelected(true);
 }
 
 async function rubberDuckyExecute() {
@@ -27087,24 +27939,43 @@ async function rubberDuckyExecute() {
         statusMsg.className = 'rounded-lg border border-blue-700 bg-blue-900/70 px-4 py-3 text-sm text-blue-200';
         statusDiv.classList.remove('hidden');
 
+        const armed = !!(document.getElementById('rubber-ducky-armed-toggle') || {}).checked;
         const response = await rdFetch('/api/rubber-ducky/execute', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 script: scriptName,
-                device: devicePath
+                device: devicePath,
+                armed
             })
         });
 
         const result = await response.json();
 
-        if (result.success) {
+        if (response.status === 409 && result.arming_required) {
+            const risk = result.risk || {};
+            const effects = (result.preflight && result.preflight.side_effects) || risk.reasons || [];
+            const list = effects.map(x => `<li>${escapeHtml(x)}</li>`).join('');
+            statusMsg.innerHTML = `⚠️ <strong>Arming required — nothing was executed.</strong><br>`
+                + `This script is rated <strong>high risk</strong>. Review its side effects, then tick <strong>Armed</strong> and run again:`
+                + (list ? `<ul class="list-disc ml-5 mt-1">${list}</ul>` : '');
+            statusMsg.className = 'rounded-lg border border-amber-700 bg-amber-900/70 px-4 py-3 text-sm text-amber-100';
+            const summary = document.getElementById('rubber-ducky-risk-summary');
+            if (summary) {
+                summary.textContent = _rdFormatRiskSummary(risk, result.preflight);
+                summary.title = summary.textContent;
+                summary.className = 'text-[11px] text-amber-300';
+            }
+        } else if (result.success) {
             statusMsg.innerHTML = `✅ <strong>Script executed successfully!</strong><br>Executed ${result.executed}/${result.total} commands`;
             statusMsg.className = 'rounded-lg border border-green-700 bg-green-900/70 px-4 py-3 text-sm text-green-200';
         } else {
-            statusMsg.innerHTML = `❌ <strong>Execution failed:</strong><br>${result.error || 'Unknown error'}`;
+            statusMsg.innerHTML = `❌ <strong>Execution failed:</strong><br>${escapeHtml(result.error || 'Unknown error')}`;
             statusMsg.className = 'rounded-lg border border-red-700 bg-red-900/70 px-4 py-3 text-sm text-red-200';
         }
+
+        // Arming is per-execution: disarm once the attempt has been sent.
+        if (armed) rubberDuckyDisarm();
 
         // Refresh run history so the new snapshot shows up without a reload.
         if (typeof rubberDuckyLoadHistory === 'function') rubberDuckyLoadHistory();
