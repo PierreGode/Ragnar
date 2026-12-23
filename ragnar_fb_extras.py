@@ -1852,87 +1852,107 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
                             (label_f, num_f), isz=16, pad=8)
         return
 
-    # Portrait 320x480, Option B (Arron 2026-12-18, Critiquito fixes):
-    # full-width speech bubble strip on top (same rail as the stat tiles),
-    # Freydis below it standing on the band rule, and the status + mode pills
-    # locked in one fixed stacked column beside her. Then 5 rows x 2 wide cards.
-    gap = 1
-    section_rows = [(len(keys) + 1) // 2 for _, keys in PORTRAIT_SECTIONS]
-    section_row_hs = [PORTRAIT_PROGRESS_ROW_H if title == "PROGRESS" else PORTRAIT_OPEN_ROW_H
-                      for title, _ in PORTRAIT_SECTIONS]
-    grid_h = (sum(PORTRAIT_SECTION_H + n * rh + max(0, n - 1) * gap
-                  for n, rh in zip(section_rows, section_row_hs))
-              + (len(PORTRAIT_SECTIONS) - 1) * PORTRAIT_SECTION_GAP)
-    # Keep band_bot fixed so name, bubble, and Freydis stay at their exact size/position.
-    band_bot = body_bot - max(PORTRAIT_STATS_BAND_H, grid_h + 5)
-    draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
+    # Portrait 320x480, combined layout (Arron 2026-12-22: "yes this is much better",
+    # then "implement this" on the version without the Level progress bar):
+    #   name, thin rule,
+    #   FINDINGS 2x3 (Alive Known Ports / Vulns Loot Creds): icon beside number, label under,
+    #   thin rule, speech bubble with a downward tail,
+    #   large Freydis near the bottom, Coins/Level stacked on her left,
+    #   Zombies/Attacks stacked on her right, unified two-row footer.
+    frame = _c(disp, draw, "frame")
+    draw.line((inset, 37, W - inset, 37), fill=frame)
+    draw.line((inset, 149, W - inset, 149), fill=frame)
 
-    # 1. Centred gold name right under the top header divider.
+    # 1. Centred gold name at the top.
     name_font = _font(disp, "Viking.TTF", 20, fallback="Arial.ttf")
     cfg = getattr(sd, "config", None) or {}
     full = " ".join(str(cfg.get("mesh_viking_name") or "").split()).upper()
     hero_name = full if (cfg.get("mesh_enabled") and full) else _title(disp)
-    name_top = 7
-    draw.text((W / 2, name_top), hero_name, font=name_font, fill=_c(disp, draw, "gold"), anchor="mt")
-    name_box = draw.textbbox((W / 2, name_top), hero_name, font=name_font, anchor="mt")
-
-    # 2. Full-width bubble strip below the name.
-    bub_top = name_box[3] + 5
-    bub_bot = bub_top + PORTRAIT_BUBBLE_STRIP_H
-
-    # 3. Freydis centred below the bubble, standing on the band rule above the
-    #    stat tiles. The quiet state + mode badges live in the footer bar.
-    hero_top = bub_bot + 7           # room for the bubble tail
-    av_bot = band_bot
-    av_size = av_bot - hero_top      # square art, height-limited
-    av_x0 = (W - av_size) // 2
-    av_x1 = av_x0 + av_size
-    _draw_avatar(image, sd, (av_x0, hero_top, av_x1, av_bot), rgb, align="bottom")
-    # Bubble tail points down at Freydis.
-    _draw_bubble(disp, draw, (inset, bub_top, W - inset, bub_bot), rgb, tail="down", max_lines=2,
-                 font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
-                 tail_x=(av_x0 + av_x1) // 2, pad_x=PORTRAIT_BUBBLE_PAD_X, pad_y=PORTRAIT_BUBBLE_PAD_Y, leading=3, attempts=PORTRAIT_BUBBLE_ATTEMPTS, glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True, tail_outline=True)
+    draw.text((W / 2, 7), hero_name, font=name_font, fill=_c(disp, draw, "gold"), anchor="mt")
 
     mode_manual = bool(getattr(sd, "manual_mode", False))
     mode_label = "MANUAL" if mode_manual else "AUTO"
     draw_portrait_unified_footer(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, rgb, label, mode_label,
                                  state_tint=tint, mode_tint="warn" if mode_manual else "b5")
 
-    # Centre the tightened stats block cleanly between the band rule and footer.
-    top = band_bot + max(4, (body_bot - band_bot - grid_h) // 2)
-    mid_x = W // 2
-    col_gap = PORTRAIT_STATS_COL_GAP
-    sx = PORTRAIT_STATS_INSET_X
-    col_boxes = ((sx, mid_x - col_gap), (mid_x + col_gap, W - sx))
-    cw = col_boxes[0][1] - col_boxes[0][0]
-    sec_f = _font(disp, "Arial.ttf", 10, fallback="ArialB.TTF")
-    label_f = _fit_font(disp, "Arial.ttf", 13, 10, lambda f: all(f.getlength(PORTRAIT_TILE_SHORT.get(t[0], t[1])) <= cw - 66
-                                                                 for t in TILES))
-    num_f = _fit_font(disp, "ArialB.TTF", 20, 12, lambda f: all(f.getlength(v) <= 52 for v in values))
-    deltas = _track_deltas(sd)
-    progress = level_progress(sd)
     by_key = {t[0]: t for t in TILES}
-    y = top
-    for idx, (title, keys) in enumerate(PORTRAIT_SECTIONS):
-        rh = section_row_hs[idx]
-        n_rows = section_rows[idx]
-        draw.text((W / 2, y + PORTRAIT_SECTION_H / 2 - 1), title, font=sec_f,
-                  fill=PORTRAIT_SECTION_TITLE if rgb else 0, anchor="mm")
-        rows_top = y + PORTRAIT_SECTION_H
-        rows_bot = rows_top + n_rows * rh + max(0, n_rows - 1) * gap
-        if rgb:
-            draw.line((mid_x, rows_top + 1, mid_x, rows_bot - 1), fill=PORTRAIT_COL_DIVIDER, width=1)
-        for i, key in enumerate(keys):
+    deltas = _track_deltas(sd)
+
+    def stat(key):
+        try:
+            return int(getattr(sd, key, 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def colours(key, tnt):
+        val = stat(key)
+        accent = _c(disp, draw, tnt) if rgb else 0
+        lab_ink = CARD_LABEL
+        if val == 0 and rgb:
+            accent = tuple(int(round(v * PORTRAIT_ZERO_DIM)) for v in accent)
+            lab_ink = tuple(int(round(v * PORTRAIT_ZERO_LABEL_DIM)) for v in CARD_LABEL)
+        return val, accent, lab_ink
+
+    def delta_mark(key, x, cy, accent, font_size=9):
+        d = deltas.get(key, 0)
+        if d > 0 and rgb:
+            df = _font(disp, "ArialB.TTF", font_size)
+            draw.text((x + 3, cy), "+" + short_stat(d), font=df, fill=accent, anchor="lm")
+
+    # 2. FINDINGS: compact 2 rows x 3 columns, faint vertical dividers, no boxes.
+    sec_f = _font(disp, "Arial.ttf", 10, fallback="ArialB.TTF")
+    draw.text((W / 2, 49), "FINDINGS", font=sec_f, fill=PORTRAIT_SECTION_TITLE if rgb else 0, anchor="mm")
+    if rgb:
+        for dx in (110, 208):
+            draw.line((dx, 61, dx, 139), fill=PORTRAIT_COL_DIVIDER, width=1)
+    f_num = _font(disp, "ArialB.TTF", 20, fallback="Arial.ttf")
+    f_lab = _font(disp, "Arial.ttf", 11, fallback="ArialB.TTF")
+    f_rows = ((("targetnbr", "networkkbnbr", "portnbr"), 70, 89),
+              (("vulnnbr", "datanbr", "crednbr"), 114, 133))
+    col_cx = (60, 159, 256)
+    icon_s, icon_gap = 16, 7
+    for keys, row_cy, lab_cy in f_rows:
+        for key, cx in zip(keys, col_cx):
             _, lab, icon, tnt = by_key[key]
-            r, c = divmod(i, 2)
-            x0, x1 = col_boxes[c]
-            by = rows_top + r * (rh + gap)
-            short_lab = PORTRAIT_TILE_SHORT.get(key, lab)
-            _draw_tile_wide(disp, image, draw, (x0, by, x1, by + rh), key, short_lab,
-                            icon, tnt, rgb, (label_f, num_f), isz=15, pad=2, mute_zero=True, fit_label=True,
-                            delta=deltas.get(key, 0), progress=progress if key == "levelnbr" else None,
-                            short_label=short_lab, card=False)
-        y = rows_bot + PORTRAIT_SECTION_GAP
+            val, accent, lab_ink = colours(key, tnt)
+            text = short_stat(val)
+            gw = icon_s + icon_gap + f_num.getlength(text)
+            gx = cx - gw / 2
+            draw_icon(image, icon, gx + icon_s / 2, row_cy, icon_s, accent)
+            nx = gx + icon_s + icon_gap
+            draw.text((nx, row_cy), text, font=f_num, fill=accent if rgb else 0, anchor="lm")
+            delta_mark(key, nx + f_num.getlength(text), row_cy, accent)
+            draw.text((cx, lab_cy), PORTRAIT_TILE_SHORT.get(key, lab), font=f_lab,
+                      fill=lab_ink if rgb else 0, anchor="mm")
+
+    # 3. Speech bubble under the findings rule, tail pointing down at Freydis.
+    _draw_bubble(disp, draw, (inset, 159, W - inset, 227), rgb, tail="down", max_lines=2,
+                 font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
+                 tail_x=W // 2, pad_x=PORTRAIT_BUBBLE_PAD_X, pad_y=PORTRAIT_BUBBLE_PAD_Y, leading=3,
+                 attempts=PORTRAIT_BUBBLE_ATTEMPTS, glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True,
+                 tail_outline=True)
+
+    # 4. Larger Freydis standing just above the footer rule.
+    _draw_avatar(image, sd, (66, 263, 254, 430), rgb, align="bottom")
+
+    # 5. Side stats stacked icon / number / label. No Level progress bar (Arron 2026-12-22).
+    s_num = _font(disp, "ArialB.TTF", 18, fallback="Arial.ttf")
+    s_lab = _font(disp, "Arial.ttf", 10, fallback="ArialB.TTF")
+    side = ((("coinnbr", 42), ("zombiesnbr", 277)), (("levelnbr", 42), ("attacksnbr", 277)))
+    side_y = ((294, 314, 329), (368, 388, 403))
+    for pair, (icon_cy, num_cy, lab_cy) in zip(side, side_y):
+        for key, cx in pair:
+            _, lab, icon, tnt = by_key[key]
+            val, accent, lab_ink = colours(key, tnt)
+            draw_icon(image, icon, cx, icon_cy, 17, accent)
+            text = short_stat(val)
+            draw.text((cx, num_cy), text, font=s_num, fill=accent if rgb else 0, anchor="mm")
+            d = deltas.get(key, 0)
+            if d > 0 and rgb:
+                df = _font(disp, "ArialB.TTF", 9)
+                draw.text((cx, icon_cy - 13), "+" + short_stat(d), font=df, fill=accent, anchor="mm")
+            draw.text((cx, lab_cy), PORTRAIT_TILE_SHORT.get(key, lab), font=s_lab,
+                      fill=lab_ink if rgb else 0, anchor="mm")
 
 
 def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f, label_fill=None, dots=()):
