@@ -181,6 +181,8 @@ class BleHidPeripheral:
     def status(self) -> dict:
         t = self._thread
         starting = bool(not self._running and self._error is None and t is not None and t.is_alive())
+        kbd = self._kbd_input_ch
+        mouse = self._mouse_input_ch
         return {
             'running': self._running,
             'starting': starting,
@@ -189,6 +191,8 @@ class BleHidPeripheral:
             'name': self.name,
             'experimental': True,
             'profile': 'HOGP keyboard+mouse',
+            'keyboard_subscribed': bool(getattr(kbd, 'notifying', False)),
+            'mouse_subscribed': bool(getattr(mouse, 'notifying', False)),
         }
 
     def start(self, timeout: float = 8.0) -> bool:

@@ -554,6 +554,107 @@ def ble_hid_toggle():
         return jsonify({'enabled': False, 'running': False, 'error': None})
 
 
+def _ble_hid_require_running():
+    with _ble_hid_lock:
+        srv = _ble_hid_server
+        st = srv.status() if srv is not None else None
+        if srv is None or not (st and st.get('running')):
+            return None, (jsonify({'error': 'BLE HID is not running (enable experimental BLE HID first).'}), 400)
+        return srv, None
+
+
+@app.route('/api/ble/hid/keyboard', methods=['POST'])
+def ble_hid_keyboard():
+    """Experimental: send a keyboard report or type text over BLE HID."""
+    srv, err = _ble_hid_require_running()
+    if err:
+        return err
+    payload = request.get_json(silent=True) or {}
+    if 'text' in payload:
+        text = str(payload.get('text') or '')
+        if len(text) > 4096:
+            return jsonify({'error': 'text too large (max 4096 chars)'}), 400
+        try:
+            from python.rubber_ducky import resolve_char
+        except Exception:
+            from rubber_ducky import resolve_char
+        sent = 0
+        for ch in text:
+            keycode, mods = resolve_char(ch)
+            if keycode is None:
+                continue
+            srv.send_keyboard(mods, [keycode])
+            time.sleep(0.01)
+            srv.send_keyboard(0, [])
+            time.sleep(0.01)
+            sent += 1
+        return jsonify({'success': True, 'sent': sent, 'mode': 'text'})
+    modifiers = int(payload.get('modifiers', 0) or 0) & 0xFF
+    keys = payload.get('keys') or []
+    if not isinstance(keys, list):
+        return jsonify({'error': 'keys must be a list'}), 400
+    keys = [int(k) & 0xFF for k in keys[:6]]
+    ok = srv.send_keyboard(modifiers, keys)
+    if not ok:
+        return jsonify({'error': 'failed to send keyboard report'}), 500
+    return jsonify({'success': True, 'mode': 'report'})
+
+
+@app.route('/api/ble/hid/mouse', methods=['POST'])
+def ble_hid_mouse():
+    """Experimental: send a mouse report over BLE HID."""
+    srv, err = _ble_hid_require_running()
+    if err:
+        return err
+    payload = request.get_json(silent=True) or {}
+    try:
+        buttons = int(payload.get('buttons', 0) or 0) & 0x07
+        x = max(-127, min(127, int(payload.get('x', 0) or 0)))
+        y = max(-127, min(127, int(payload.get('y', 0) or 0)))
+        wheel = max(-127, min(127, int(payload.get('wheel', 0) or 0)))
+    except Exception:
+        return jsonify({'error': 'invalid mouse report fields'}), 400
+    ok = srv.send_mouse(buttons, x, y, wheel)
+    if not ok:
+        return jsonify({'error': 'failed to send mouse report'}), 500
+    return jsonify({'success': True})
+
+
+@app.route('/api/ble/hid/execute', methods=['POST'])
+def ble_hid_execute():
+    """Experimental: execute DuckyScript content over BLE HID."""
+    srv, err = _ble_hid_require_running()
+    if err:
+        return err
+    payload = request.get_json(silent=True) or {}
+    content = payload.get('content')
+    if not isinstance(content, str) or not content.strip():
+        return jsonify({'error': 'content is required'}), 400
+    if len(content) > 256 * 1024:
+        return jsonify({'error': 'content too large'}), 400
+    try:
+        from python.rubber_ducky import RubberDuckyScript
+    except Exception:
+        from rubber_ducky import RubberDuckyScript
+    duck = RubberDuckyScript()
+    try:
+        ok = duck.parse_ducky_format(content)
+        if not ok:
+            duck2 = RubberDuckyScript()
+            ok2 = duck2.parse_text_format(content)
+            if ok2:
+                duck, ok = duck2, True
+    except Exception as e:
+        return jsonify({'error': f'parse failed: {e}'}), 400
+    if not ok:
+        return jsonify({'error': 'script parse failed', 'errors': duck.errors[:20]}), 400
+    timeout = int(payload.get('timeout', 30) or 30)
+    timeout = max(1, min(timeout, 120))
+    result = duck.execute_on_ble_hid(srv, timeout=timeout)
+    status = 200 if result.get('success') else 500
+    return jsonify(result), status
+
+
 @app.route('/api/ble/link/sim', methods=['POST'])
 def ble_link_sim():
     """Development only (config ``ble_link_sim``): one Bluetooth-link message

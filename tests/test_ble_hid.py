@@ -42,3 +42,38 @@ def test_status_shape_defaults():
     assert st['starting'] is False
     assert st['adapter'] == 'hci9'
     assert st['experimental'] is True
+
+
+def test_execute_on_ble_hid_sends_keyboard_and_mouse_reports():
+    # Import parser without requiring real bluetooth stack.
+    import os, sys
+    here = os.path.dirname(__file__)
+    for cand in (os.path.join(here, '..', 'python'), os.path.join(here, '..')):
+        if os.path.exists(os.path.join(cand, 'rubber_ducky.py')):
+            sys.path.insert(0, os.path.abspath(cand))
+            break
+    from rubber_ducky import RubberDuckyScript
+
+    class FakeHid:
+        def __init__(self):
+            self.kbd = []
+            self.mouse = []
+        def send_keyboard(self, modifiers=0, keys=None):
+            self.kbd.append((modifiers, list(keys or [])))
+            return True
+        def send_mouse(self, buttons=0, x=0, y=0, wheel=0):
+            self.mouse.append((buttons, x, y, wheel))
+            return True
+
+    hid = FakeHid()
+    duck = RubberDuckyScript()
+    ok = duck.parse_ducky_format("STRING hi\nMOUSE_MOVE 5 -3\nMOUSE_CLICK LEFT\n")
+    assert ok, duck.errors
+    res = duck.execute_on_ble_hid(hid, timeout=5)
+    assert res['success'] is True
+    # 'h' and 'i' each produce press+release (4 reports) plus possible shifts; just ensure we got some keyboard traffic.
+    assert len(hid.kbd) >= 4
+    assert (0, 5, -3, 0) in hid.mouse
+    # click: down then up
+    assert (1, 0, 0, 0) in hid.mouse
+    assert (0, 0, 0, 0) in hid.mouse

@@ -1293,6 +1293,120 @@ class RubberDuckyScript:
 
         return "\n".join(preview)
 
+    def execute_on_ble_hid(self, hid, timeout: int = 30) -> Dict:
+        """Execute parsed payload over an experimental BLE HID peripheral.
+
+        This reuses the Ducky parser/executor but sends HID reports through a
+        BleHidPeripheral instead of /dev/hidg*. It is opt-in and best-effort:
+        hosts that do not send LED lock reports will make lock-wait commands
+        time out (same as USB gadget on hosts without LED feedback).
+        """
+        class _KbdShim:
+            def __init__(self, hidp):
+                self.hidp = hidp
+            def write(self, data):
+                b = bytes(data)
+                if len(b) == 8:
+                    mods = b[0]
+                    keys = [k for k in b[2:8] if k]
+                    self.hidp.send_keyboard(mods, keys)
+                return len(b)
+            def flush(self):
+                return None
+        class _MouseShim:
+            def __init__(self, hidp):
+                self.hidp = hidp
+            def write(self, data):
+                b = bytes(data)
+                if len(b) == 4:
+                    self.hidp.send_mouse(b[0], b[1] if b[1] < 128 else b[1]-256,
+                                         b[2] if b[2] < 128 else b[2]-256,
+                                         b[3] if b[3] < 128 else b[3]-256)
+                return len(b)
+            def flush(self):
+                return None
+            def close(self):
+                return None
+
+        self._ble_hid_transport = hid
+        self._keyboard_path = 'blehid:'
+        # Monkeypatch mouse handle resolution to use BLE HID shim.
+        orig_mouse_handle = self._mouse_handle
+        orig_close_mouse = self._close_mouse
+        def _ble_mouse_handle(_keyboard_fh):
+            if self._mouse_fh is None:
+                self._mouse_fh = _MouseShim(hid)
+            return self._mouse_fh
+        def _ble_close_mouse():
+            fh = self._mouse_fh
+            held = self._held_mouse
+            self._mouse_fh = None
+            self._held_mouse = 0
+            if fh is not None and held:
+                try:
+                    hid.send_mouse(0, 0, 0, 0)
+                except Exception:
+                    pass
+        self._mouse_handle = _ble_mouse_handle
+        self._close_mouse = _ble_close_mouse
+        try:
+            # Reuse execute_on_device state machine by faking a device path.
+            # We bypass file-open by running the core directly.
+            state = {
+                'executed': 0,
+                'start': time.time(),
+                'timeout': timeout,
+                'depth': 0,
+                'iterations': 0,
+            }
+            self._vars = {}
+            self._rand_min = 0
+            self._rand_max = 9
+            self._held_mods = 0
+            self._held_keys = []
+            self._held_mouse = 0
+            self._mouse_fh = None
+            self._lock_state = None
+            self._saved_lock_state = None
+            self._received_led_reply = False
+            program = self._program if self._program is not None else list(self.commands)
+            restarts = 0
+            fh = _KbdShim(hid)
+            self._fh = fh
+            try:
+                while True:
+                    try:
+                        self._run(program, fh, state)
+                        break
+                    except _RestartSignal:
+                        restarts += 1
+                        if restarts > 100:
+                            raise DuckyError("RESTART_PAYLOAD loop limit reached")
+                        self._vars = {}
+                        self._held_mods = 0
+                        self._held_keys = []
+                        self._held_mouse = 0
+            finally:
+                self._fh = None
+                self._close_mouse()
+            return {'success': True, 'executed': state['executed']}
+        except _StopSignal:
+            return {'success': True, 'executed': state.get('executed', 0), 'stopped': True}
+        except _TimeoutSignal:
+            return {'success': False, 'executed': state.get('executed', 0), 'error': f"Timeout after {state.get('executed', 0)} commands"}
+        except _ReturnSignal:
+            return {'success': False, 'executed': state.get('executed', 0), 'error': "RETURN outside of a function"}
+        except DuckyError as e:
+            return {'success': False, 'executed': state.get('executed', 0), 'error': str(e)}
+        except Exception as e:
+            logger.error(f"BLE HID script execution error: {e}")
+            return {'success': False, 'executed': state.get('executed', 0), 'error': str(e)}
+        finally:
+            self._ble_hid_transport = None
+            self._keyboard_path = ''
+            self._mouse_handle = orig_mouse_handle
+            self._close_mouse = orig_close_mouse
+
     def execute_on_device(self, device_path: str, timeout: int = 30) -> Dict:
         """Execute the parsed payload on a USB HID keyboard gadget.
 
@@ -1687,6 +1801,8 @@ class RubberDuckyScript:
     def _poll_host_leds(self) -> None:
         """Consume any queued host LED output reports without blocking."""
         if self._dry_run:
+            return
+        if getattr(self, '_ble_hid_transport', None) is not None:
             return
         fh = self._fh
         if fh is None:
