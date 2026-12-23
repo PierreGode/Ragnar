@@ -17849,6 +17849,16 @@ def _http_analyze(packets, ports):
                     % (ev.get('carrier') or 'filter', ev.get('column') or 'target_id',
                        (' to the user\'s %s field' % leaf) if leaf else '',
                        '; over h2c' if ev.get('transport') == 'h2c' else ''))
+        if f.get('code') == 'HTTP-109' and ev.get('tool') == 'PentestCode':
+            return (' — PentestCode\'s own User-Agent, which it sends from its installer and '
+                    'when a page fetch is retried after a 403 challenge')
+        if f.get('code') == 'HTTP-135':
+            return (' — PentestCode\'s injection tester: its default %s in a %s value%s; '
+                    'it sends a browser User-Agent, so only this payload shows it'
+                    % ('template probe' if ev.get('attribution') else 'payload',
+                       ev.get('carrier') or 'query',
+                       ' (two numbers only, so another scanner could send it too)'
+                       if ev.get('attribution') else ''))
         if f.get('code') == 'HTTP-134':
             return (' — this Drupal site lists the resources it withheld from the caller '
                     '(meta.omitted): its JSON:API is from before the December 2026 fix, '
@@ -18129,7 +18139,9 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     (SA-CORE-2026-020, CVE-2026-154269: a filter or sort path that goes on past
     target_id / target_revision_id, critical when it reaches the user's mail / pass /
     init, plus a JSON:API response listing withheld resources as posture; see
-    result['drupal_jsonapi']), Brotli
+    result['drupal_jsonapi']), the v25 PentestCode tool marker (HTTP-135: its injection
+    tester's default payloads as a whole query or cookie value, a template probe named
+    as the tool's default probe; its own User-Agent rides HTTP-109), Brotli
     block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
@@ -18197,7 +18209,10 @@ def _http_selftest():
     bytes never kept) and the v22 IIS path equivalence (literal critical, encoded high
     or critical with Exchange context, the unpatched error page and the login
     redirect annotations, cross-linked with NemesIIS, over h2c, its own row once the
-    server showed the unpatched page), each
+    server showed the unpatched page) and the v25 PentestCode marker (all fifteen
+    payloads, the cookie carrier and the payload a Cookie header cuts in two, every
+    Cookie field, whole values only, the template attribution, the latch, IPv6 and the
+    tool's own User-Agent), each
     with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
@@ -18799,6 +18814,55 @@ def _http_selftest():
     ck('tool_marker_ipv6_parity',
        'HTTP-109' in {f.code for f in tcodes(tget(ua=b'artex-enrich/1.0'),
                                              src='fd00::9')[0]})
+
+    # v25 HTTP-135: PentestCode's injection-tester defaults (a nonce tag, five echo
+    # payloads, nine template probes) as a WHOLE query value (percent- and '+'-decoded)
+    # or a raw cookie value. inject_probe sends a browser User-Agent, so this is the only
+    # rule that sees it; the tool's own name rides HTTP-109 (installer / retry traffic).
+    import urllib.parse as _upt
+
+    def pc(fs):
+        return [f for f in fs if f.code == 'HTTP-135']
+    _pc_all = sorted(hw.TOOL_MARKER_PCTST_ALL)
+    _pc_q = [pc(tcodes(tget(b'/item?id=' + _upt.quote_plus(m).encode()))[0]) for m in _pc_all]
+    ck('http135_all_fifteen_query_markers',
+       len(_pc_all) == 15 and all(len(x) == 1 and x[0].severity == 'high' for x in _pc_q)
+       and {x[0].evidence['marker'].encode('latin-1') for x in _pc_q} == set(_pc_all))
+    _f = pc(tcodes(tget(extra=b'Cookie: sid=1; pref=<pctsttag>\r\n'))[0])
+    _fs2 = pc(tcodes(tget(extra=b'Cookie: theme=; echo pctstcmd\r\n'))[0])
+    ck('http135_cookie_raw_and_split_payload',
+       len(_f) == 1 and _f[0].evidence['carrier'] == 'cookie'
+       and _f[0].evidence['param'] == 'pref'
+       and len(_fs2) == 1 and _fs2[0].evidence.get('split_at_cookie_separator') is True
+       and _fs2[0].evidence['marker'] == '; echo pctstcmd'
+       # every Cookie field is read (h2c may split the list, RFC 9113 8.2.3), and a
+       # cookie value is compared raw: percent-encoding is a query-only decode
+       and len(pc(tcodes(tget(extra=b'Cookie: a=1\r\nCookie: b=<pctsttag>\r\n'))[0])) == 1
+       and not pc(tcodes(tget(extra=b'Cookie: pref=%3Cpctsttag%3E\r\n'))[0]))
+    _ft = pc(tcodes(tget(b'/p?name=%7B%7B7919*6841%7D%7D'))[0])
+    _fn = pc(tcodes(tget(b'/p?name=%3Cpctsttag%3E'))[0])
+    ck('http135_template_attributed_weaker',
+       len(_ft) == 1 and _ft[0].evidence.get('attribution') == 'PentestCode default template probe'
+       and len(_fn) == 1 and 'attribution' not in _fn[0].evidence
+       and _fn[0].evidence.get('tool') == 'PentestCode')
+    ck('http135_whole_value_only_bodies_silent',
+       not pc(tcodes(tget(b'/s?q=x%3Cpctsttag%3E'))[0])
+       and not pc(tcodes(tget(b'/s?q=%3Cpctsttag%3Ex'))[0])
+       and not pc(tcodes(b'POST /s HTTP/1.1\r\nHost: app\r\nContent-Type: '
+                         b'application/x-www-form-urlencoded\r\nContent-Length: 13\r\n'
+                         b'\r\nq=<pctsttag>')[0])
+       and not pc(tcodes(tget(extra=b'Cookie: note=see <pctsttag>\r\n'))[0]))
+    ck('http135_query_splits_on_ampersand_only',
+       len(pc(tcodes(tget(b'/r?cmd=%3B+echo+pctstcmd&x=1'))[0])) == 1)
+    _fs, _w = tcodes(*[tget(b'/a?q=%3Cpctsttag%3E')] * 3)
+    ck('http135_latched_counted_ipv6_parity',
+       [f.code for f in _fs] == ['HTTP-135'] and _w.stats.get('tool_markers_suppressed') == 2
+       and len(pc(tcodes(tget(b'/a?q=%3Cpctsttag%3E'), src='fd00::9')[0])) == 1)
+    ck('http109_pentestcode_user_agent_both_forms',
+       all(('HTTP-109', 'high') in {(f.code, f.severity) for f in tcodes(tget(ua=u))[0]}
+           for u in (b'pentestcode', b'pentestcode/local/local/cli',
+                     b'PentestCode/latest/0.2.6/cli'))
+       and not tcodes(tget(ua=b'Mozilla/5.0 (X11) Chrome/143.0.0.0 Safari/537.36'))[0])
 
     # v13 HTTP-113: GeoDjango raster definition that writes a file (Django4Shell).
     # Fires only on all five keys Django needs to create a raster (driver, name,
@@ -19718,7 +19782,8 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 88 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # catalog shape: 89 codes over tiers A-G plus T (tool markers, v13, and v25's
+    # PentestCode probe HTTP-135; the v14 Drupal,
     # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E, the v20
     # ScreenConnect rule in E and the Automate one in C, the v21 and v22 IIS rules in
     # B, the v23 Oracle XDB trigger in E and its listener posture in C, both v24 Drupal
@@ -19729,7 +19794,9 @@ def _http_selftest():
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     _unscored = {c for c in attributed if not hw.CVE_CATALOG.get(c, {}).get('score')}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 88
+       len(hw.FINDING_REGISTRY) == 89
+       and hw.FINDING_REGISTRY['HTTP-135'].tier == 'T'
+       and not hw.FINDING_REGISTRY['HTTP-135'].cves
        and hw.FINDING_REGISTRY['HTTP-131'].tier == 'E'
        and hw.FINDING_REGISTRY['HTTP-132'].tier == 'C'
        and not hw.FINDING_REGISTRY['HTTP-132'].cves
@@ -20038,6 +20105,15 @@ def _http_selftest():
             / TCP(sport=40142, dport=8080, flags='PA')
             / Raw(load=ja_req(b'/jsonapi/node/article?filter[uid.target_id]=5'
                               b'&sort=-created')),
+            # v25 PentestCode (HTTP-135): over IPv6 behind a Hop-by-Hop header, the
+            # '; echo pctstcmd' payload that a Cookie header cuts in half; over IPv4, a
+            # template probe in a query value.
+            Ether(**em) / IPv6(src='fd00::f0', dst='fd00::f1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40150, dport=80, flags='PA')
+            / Raw(load=tget(b'/account', extra=b'Cookie: lang=; echo pctstcmd\r\n')),
+            Ether(**em) / IP(src='192.168.1.80', dst='192.168.1.81')
+            / TCP(sport=40151, dport=80, flags='PA')
+            / Raw(load=tget(b'/greet?name=%24%7B7919*6841%7D')),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -20210,6 +20286,14 @@ def _http_selftest():
            and not any(f.get('client') == 'fd00::e2' for f in rr.get('findings', []))
            and 'ragnarJaCanary' not in json.dumps(rr.get('findings', []), default=str)
            and 'ragnarJaOmitCanary' not in json.dumps(rr, default=str))
+        _pc_rows = sorted((f['af'], f['severity'], (f.get('evidence') or {}).get('carrier'),
+                           (f.get('evidence') or {}).get('marker'),
+                           (f.get('evidence') or {}).get('attribution'))
+                          for f in rr.get('findings', []) if f['code'] == 'HTTP-135')
+        ck('pcap_http135_pentestcode_rows',
+           _pc_rows == [('ipv4', 'high', 'query', '${7919*6841}',
+                         'PentestCode default template probe'),
+                        ('ipv6', 'high', 'cookie', '; echo pctstcmd', None)])
         ck('pcap_drupal_jsonapi_reported',
            rr.get('drupal_jsonapi') == {
                'column_traversal': 3, 'sensitive_leaf': 1, 'filter': 2, 'sort': 1,

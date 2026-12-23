@@ -852,7 +852,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v24). **88 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v25). **89 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1198,7 +1198,7 @@ name-matched field) or `posture`:
   accepts 2.5 MiB, so a definition placed past 1 MiB is not seen — the result counts such bodies as
   `django_raster_body_truncated` so a quiet result is never read as proof of absence. The GeoDjango
   VRT SSRF (`CVE-2026-87890`) stays out (attacker latitude) and is named as context only.
-- **Tier T — AI pentest-framework tool markers** (*v13*; no CVE). Four rules fire on a literal
+- **Tier T — AI pentest-framework tool markers** (*v13*, PentestCode *v25*; no CVE). Four rules fire on a literal
   default value, taken from each tool's own source, in a field that decodes one way:
   `HTTP-109` (high) the agent User-Agents of ARTEX (`artex-enrich`), the norma agent library and
   HexStrike; `HTTP-110` (high) HexStrike's reflected-XSS probe token as a whole query value;
@@ -1212,6 +1212,23 @@ name-matched field) or `posture`:
   string evades them, and every finding says so; the structural rules stay the backstop.
   CyberStrikeAI's malleable-profile mode carries the implant token in a cookie, which is out of
   reach by design. Ragnar ships none of these tools, so no source is allow-listed.
+  - **PentestCode** (*v25*; `HTTP-135`, high, no CVE). An open-source AI pentest agent; Censys
+    reported on 22 December 2026 that an attacker used it to swap the downloads on public sites for
+    malware. The rule sees its **injection tester** probing a cleartext web app with default
+    payloads: fifteen values rebuilt from the tool's two constants (the nonce prefix `pctst` and the
+    multiplication `7919*6841`) — the tag `<pctsttag>`, five `echo pctstcmd` command forms (one per
+    shell separator) and nine template probes (one per template-engine syntax). A **query value**
+    is percent- and `+`-decoded and split on `&` only; a **cookie value** is compared raw, every
+    `Cookie` field is read (h2c may split the list), and `; echo pctstcmd` — which a Cookie header
+    cuts in two at its own semicolon — is matched as the nameless pair it becomes and reported as the
+    payload it came from. Only a **whole value** matches, so a page quoting one of these strings stays
+    silent; bodies are not read. A template probe carries only the multiplication, so it is reported
+    as a *PentestCode default template probe* rather than the tool itself. The tester sends a stock
+    Chrome User-Agent, so `HTTP-135` is the rule that sees it; the tool's own User-Agent
+    (`pentestcode`, or `pentestcode/<channel>/<version>/cli`, sent by its installer and when a page
+    fetch is retried after a 403 challenge) joins `HTTP-109`. It reports through the same
+    once-per-hour latch as the other tool markers. The register was checked against the tool's own
+    source at a pinned commit; the tool itself is never run.
 - **Drupal tier** (*v14*; `HTTP-114..119`, seven CVEs, five on CISA KEV). A site arms only from headers
   Drupal itself sends — `X-Drupal-Cache` / `X-Drupal-Dynamic-Cache`, or an installer answer of
   `Drupal already installed` — keyed on the request `Host` plus the server address, so several sites
@@ -1518,7 +1535,15 @@ JSON:API response, with a charset parameter too, the omitted entries never in th
 `omitted`, plain `application/json` and an ordinary `meta` silent; one `HTTP-134` per server), with
 pcap legs for a sort reaching `mail` and, from a second client, a filter past `target_revision_id`
 over IPv4, and a filter past `target_id` answered with `meta.omitted` plus an ordinary JSON:API
-request over IPv6 behind a Hop-by-Hop header on 8080.
+request over IPv6 behind a Hop-by-Hop header on 8080. v25 adds PentestCode cases (all fifteen
+markers as a query value, each named; the nonce tag as a cookie value and the `; echo` payload cut
+in two by the cookie separator; a marker in a second `Cookie` field; the template probe attributed
+as a default probe and the nonce tag as the tool; a marker inside a longer value, at the start of
+one, in a form body, percent-encoded in a cookie and quoted in a cookie silent; the `+`-encoded
+command payload kept whole; one finding per source and destination with the rest counted; IPv6; the
+tool's own User-Agent in its bare and versioned forms, and a stock Chrome User-Agent silent), with
+pcap legs for a template probe in a query over IPv4 and the split cookie payload over IPv6 behind a
+Hop-by-Hop header.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
