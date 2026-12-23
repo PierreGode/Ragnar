@@ -126,6 +126,32 @@ in milliseconds, and `key:` sends a combo like `ctrl+alt+t`.
 Typing is Shift-aware on a US layout, so capitals and shifted symbols
 (`!`, `?`, `_`, …) are sent correctly.
 
+## DuckyScript 3.0 host lock-key feedback
+
+The same `/dev/hidg0` handle used for typing is opened read/write, so the
+executor can consume the 1-byte LED output report a host sends back to the
+keyboard (Caps Lock, Num Lock and Scroll Lock state). That enables:
+
+- `WAIT_FOR_CAPS_ON` / `_OFF` / `_CHANGE`, and the matching `_NUM_` and
+  `_SCROLL_` waits. `_ON` / `_OFF` unblock when the host reports that lock
+  state; `_CHANGE` records the current state as a baseline and unblocks on a
+  later report that differs. A wait with no matching report times out with the
+  payload's overall execution timeout instead of hanging forever.
+- `SAVE_HOST_KEYBOARD_LOCK_STATE` and `RESTORE_HOST_KEYBOARD_LOCK_STATE`.
+  Save records the latest reported state (also seeded at execution start from
+  any report the host already queued). Restore toggles only the lock keys whose
+  current state differs from the saved state.
+- `$_CAPSLOCK_ON`, `$_NUMLOCK_ON`, `$_SCROLLLOCK_ON`, their `$_SAVED_*`
+  counterparts, and `$_RECEIVED_HOST_LOCK_LED_REPLY` in expressions. Before a
+  host report arrives, current/saved lock states read as off (`0`).
+
+Dry-run checks (`Check` in the preview drawer and the arming preflight) accept
+all of these commands without touching hardware and record them as simulation
+events. Hosts that never send LED reports (notably macOS for Caps Lock) will
+cause waits to time out; a timeout is reported as a failed run. Hardware the
+gadget does not expose — `WAIT_FOR_BUTTON_PRESS`, `BUTTON_DEF` and `EXFIL` —
+is still rejected with a loud parse error rather than silently skipped.
+
 ## Uploading scripts
 
 Scripts live in `files/rubber-ducky/`, which is exposed in the **Files** tab as

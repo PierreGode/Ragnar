@@ -450,7 +450,7 @@ _CALL_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*$')
 
 _OP_TYPES = frozenset({
     'string', 'key', 'key_with_modifier', 'delay', 'hold', 'release',
-    'random_char',
+    'random_char', 'wait_lock', 'save_lock', 'restore_lock',
 })
 
 # Names that appear bare (no ``$`` or ``#``) inside DuckyScript expressions.
@@ -500,11 +500,23 @@ _IF_DEFINED_HEADS = {
 # rather than silently dropping a payload that would otherwise half-run.
 _UNSUPPORTED_HARDWARE = frozenset({
     'WAIT_FOR_BUTTON_PRESS',
-    'WAIT_FOR_CAPS_ON', 'WAIT_FOR_CAPS_OFF', 'WAIT_FOR_CAPS_CHANGE',
-    'WAIT_FOR_NUM_ON', 'WAIT_FOR_NUM_OFF', 'WAIT_FOR_NUM_CHANGE',
-    'WAIT_FOR_SCROLL_ON', 'WAIT_FOR_SCROLL_OFF', 'WAIT_FOR_SCROLL_CHANGE',
     'EXFIL',
 })
+
+# Host lock-key feedback waits. The boot-keyboard report descriptor exposes a
+# 1-byte LED output report (NumLock/CapsLock/ScrollLock bits), readable from
+# /dev/hidg0, so the executor can wait for the host's reported lock state.
+_WAIT_FOR_LOCK_COMMANDS = {
+    'WAIT_FOR_CAPS_ON': ('caps', 'on'),
+    'WAIT_FOR_CAPS_OFF': ('caps', 'off'),
+    'WAIT_FOR_CAPS_CHANGE': ('caps', 'change'),
+    'WAIT_FOR_NUM_ON': ('num', 'on'),
+    'WAIT_FOR_NUM_OFF': ('num', 'off'),
+    'WAIT_FOR_NUM_CHANGE': ('num', 'change'),
+    'WAIT_FOR_SCROLL_ON': ('scroll', 'on'),
+    'WAIT_FOR_SCROLL_OFF': ('scroll', 'off'),
+    'WAIT_FOR_SCROLL_CHANGE': ('scroll', 'change'),
+}
 
 
 class RubberDuckyScript:
@@ -527,6 +539,9 @@ class RubberDuckyScript:
         self._held_mods = 0
         self._held_keys: List[str] = []
         self._fh = None
+        self._lock_state: Optional[int] = None
+        self._saved_lock_state: Optional[int] = None
+        self._received_led_reply = False
         # Dry-run simulation (see :meth:`simulate`): delays are accumulated
         # instead of slept, and send methods are replaced with recorders.
         self._dry_run = False
@@ -543,8 +558,9 @@ class RubberDuckyScript:
         comparisons, logical and bitwise operators, IF / ELSE IF / ELSE /
         END_IF, WHILE / END_WHILE, FUNCTION / END_FUNCTION with parameters and
         RETURN, STOP_PAYLOAD, RESTART_PAYLOAD, REPEAT, IF_DEFINED_TRUE/FALSE
-        blocks, HOLD/RELEASE, INJECT_MOD, the RANDOM_* keystroke commands, and
-        the STRINGLN_BASH / *_POWERSHELL string blocks.
+        blocks, HOLD/RELEASE, INJECT_MOD, the RANDOM_* keystroke commands,
+        the WAIT_FOR_* lock-key waits, SAVE/RESTORE_HOST_KEYBOARD_LOCK_STATE,
+        and the STRINGLN_BASH / *_POWERSHELL string blocks.
 
         Parsing builds an AST (``self._program``) that :meth:`execute_on_device`
         walks at run time, because branch bodies and loop counts depend on
@@ -693,9 +709,7 @@ class RubberDuckyScript:
                 continue
 
             if head in ('ATTACKMODE', 'SAVE_ATTACKMODE', 'RESTORE_ATTACKMODE',
-                        'HIDE_PAYLOAD', 'RESTORE_PAYLOAD', 'RESET',
-                        'SAVE_HOST_KEYBOARD_LOCK_STATE',
-                        'RESTORE_HOST_KEYBOARD_LOCK_STATE'):
+                        'HIDE_PAYLOAD', 'RESTORE_PAYLOAD', 'RESET'):
                 self.warnings.append(
                     f"Line {line_num}: {head} has no effect on Ragnar's fixed USB gadget")
                 continue
@@ -703,6 +717,19 @@ class RubberDuckyScript:
                         'WAIT_FOR_STORAGE_ACTIVITY'):
                 self.warnings.append(
                     f"Line {line_num}: {head} ignored (no addressable LED/button)")
+                continue
+            if head in _WAIT_FOR_LOCK_COMMANDS:
+                lock, mode = _WAIT_FOR_LOCK_COMMANDS[head]
+                nodes.append({'type': 'wait_lock', 'lock': lock,
+                              'mode': mode, 'line': line_num})
+                continue
+            if head in ('SAVE_HOST_KEYBOARD_LOCK_STATE',
+                        'RESTORE_HOST_KEYBOARD_LOCK_STATE'):
+                nodes.append({
+                    'type': ('save_lock' if head.startswith('SAVE')
+                             else 'restore_lock'),
+                    'line': line_num,
+                })
                 continue
             if head in _UNSUPPORTED_HARDWARE:
                 self.errors.append(
@@ -1084,6 +1111,17 @@ class RubberDuckyScript:
             elif kind == 'random_char':
                 preview.append(f"{i}. Type random: {cmd.get('label', 'CHAR')}")
 
+            elif kind == 'wait_lock':
+                mode = {'on': 'on', 'off': 'off'}.get(cmd.get('mode'),
+                                                      'to change')
+                preview.append(f"{i}. Wait for {cmd.get('lock')} lock {mode}")
+
+            elif kind == 'save_lock':
+                preview.append(f"{i}. Save host lock-key state")
+
+            elif kind == 'restore_lock':
+                preview.append(f"{i}. Restore host lock-key state")
+
         if self.errors:
             preview.append("\n⚠ Parsing Errors:")
             for err in self.errors:
@@ -1126,6 +1164,9 @@ class RubberDuckyScript:
         self._rand_max = 9
         self._held_mods = 0
         self._held_keys = []
+        self._lock_state = None
+        self._saved_lock_state = None
+        self._received_led_reply = False
 
         program = self._program if self._program is not None else list(self.commands)
         restarts = 0
@@ -1139,6 +1180,12 @@ class RubberDuckyScript:
             with open(device_path, 'r+b', buffering=0) as fh:
                 self._fh = fh
                 try:
+                    # Seed lock state from any LED report the host already
+                    # queued (e.g. sent at enumeration), and remember it for
+                    # $_SAVED_* / RESTORE_HOST_KEYBOARD_LOCK_STATE.
+                    self._poll_host_leds()
+                    if self._lock_state is not None:
+                        self._saved_lock_state = self._lock_state
                     while True:
                         try:
                             self._run(program, fh, state)
@@ -1279,12 +1326,29 @@ class RubberDuckyScript:
             self._release_key(fh, node['key'])
         elif kind == 'random_char':
             self._send_char(fh, random.choice(node['charset']))
+        elif kind == 'wait_lock':
+            if self._dry_run:
+                self._sim_record({'type': 'wait_lock',
+                                  'lock': node['lock'], 'mode': node['mode']})
+            else:
+                self._wait_for_lock(fh, node['lock'], node['mode'], state)
+        elif kind == 'save_lock':
+            if self._dry_run:
+                self._sim_record({'type': 'save_lock'})
+            else:
+                self._save_lock_state()
+        elif kind == 'restore_lock':
+            if self._dry_run:
+                self._sim_record({'type': 'restore_lock'})
+            else:
+                self._restore_lock_state(fh)
 
         state['executed'] += 1
 
         # DEFAULT_DELAY is the breathing room between commands; an explicit
-        # DELAY already provided its own pause.
-        if self.default_delay and kind != 'delay':
+        # DELAY or host-state wait/state command does not get an extra pause.
+        if self.default_delay and kind not in ('delay', 'wait_lock',
+                                               'save_lock', 'restore_lock'):
             if self._dry_run:
                 self._sim_seconds += self.default_delay / 1000.0
             else:
@@ -1424,10 +1488,119 @@ class RubberDuckyScript:
             return 1                      # HID is the gadget's only mode
         if name == '$_SYSTEM_LEDS_ENABLED':
             return 1
-        # Lock-key state and other host-fed internals are not readable from a
-        # write-only HID gadget; report them as off rather than failing a
-        # payload that merely tests them.
+        if name == '$_RECEIVED_HOST_LOCK_LED_REPLY':
+            self._poll_host_leds()
+            return 1 if self._received_led_reply else 0
+        lock_vars = {
+            '$_CAPSLOCK_ON': ('caps', False),
+            '$_NUMLOCK_ON': ('num', False),
+            '$_SCROLLLOCK_ON': ('scroll', False),
+            '$_SAVED_CAPSLOCK_ON': ('caps', True),
+            '$_SAVED_NUMLOCK_ON': ('num', True),
+            '$_SAVED_SCROLLLOCK_ON': ('scroll', True),
+        }
+        if name in lock_vars:
+            self._poll_host_leds()
+            lock, saved = lock_vars[name]
+            state_bits = self._saved_lock_state if saved else self._lock_state
+            return 1 if (state_bits is not None
+                         and state_bits & _LOCK_LED_BITS[lock]) else 0
+        # Other optional host-fed internals are reported as off rather than
+        # failing a payload that merely tests them.
         return 0
+
+    def _poll_host_leds(self) -> None:
+        """Consume any queued host LED output reports without blocking."""
+        if self._dry_run:
+            return
+        fh = self._fh
+        if fh is None:
+            return
+        try:
+            fd = fh.fileno()
+        except Exception:
+            return
+        reports = _drain_led_reports(fd)
+        if reports:
+            self._apply_led_reports(reports)
+
+    def _apply_led_reports(self, reports) -> None:
+        for raw in reports:
+            self._lock_state = raw & 0xFF
+            self._received_led_reply = True
+
+    def _save_lock_state(self) -> None:
+        self._poll_host_leds()
+        self._saved_lock_state = (self._lock_state
+                                  if self._lock_state is not None else 0)
+
+    def _restore_lock_state(self, fh) -> None:
+        """Toggle host lock keys whose current state differs from saved."""
+        self._poll_host_leds()
+        if self._lock_state is None or self._saved_lock_state is None:
+            return
+        changed = False
+        for lock, key in (('caps', 'CAPSLOCK'), ('num', 'NUMLOCK'),
+                          ('scroll', 'SCROLLLOCK')):
+            bit = _LOCK_LED_BITS[lock]
+            if (self._lock_state & bit) != (self._saved_lock_state & bit):
+                self._send_key(fh, key)
+                self._lock_state ^= bit
+                changed = True
+        if changed:
+            self._poll_host_leds()
+
+    def _wait_for_lock(self, fh, lock: str, mode: str, state) -> None:
+        """Block until the host reports the requested lock-key state/change."""
+        bit = _LOCK_LED_BITS[lock]
+        self._poll_host_leds()
+        current = self._lock_state
+        if mode == 'on' and current is not None and (current & bit):
+            return
+        if mode == 'off' and current is not None and not (current & bit):
+            return
+        baseline = bool(current & bit) if current is not None else None
+        deadline = state['start'] + state['timeout']
+        try:
+            fd = fh.fileno()
+        except Exception as e:
+            raise DuckyError(f"Cannot wait for {lock} lock: {e}")
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise _TimeoutSignal()
+            try:
+                ready, _, _ = select.select([fd], [], [],
+                                            min(remaining, 0.1))
+            except (OSError, ValueError) as e:
+                raise DuckyError(f"Cannot wait for {lock} lock: {e}")
+            if not ready:
+                continue
+            try:
+                chunk = os.read(fd, 64)
+            except BlockingIOError:
+                continue
+            except OSError as e:
+                raise DuckyError(f"Cannot wait for {lock} lock: {e}")
+            if not chunk:
+                raise DuckyError(
+                    f"HID gadget closed while waiting for {lock} lock")
+            matched = False
+            for raw in chunk:
+                self._lock_state = raw & 0xFF
+                self._received_led_reply = True
+                now = bool(self._lock_state & bit)
+                if mode == 'on' and now:
+                    matched = True
+                elif mode == 'off' and not now:
+                    matched = True
+                elif mode == 'change':
+                    if baseline is None:
+                        baseline = now
+                    elif now != baseline:
+                        matched = True
+            if matched:
+                return
 
     def _call_function(self, name, values, fh, state):
         function = self._functions.get(name)
@@ -1506,6 +1679,9 @@ class RubberDuckyScript:
         self._sim_seconds = 0.0
         self._sim_events = []
         self._sim_chars = 0
+        self._lock_state = None
+        self._saved_lock_state = None
+        self._received_led_reply = False
         state = {
             'executed': 0, 'start': time.time(), 'timeout': timeout,
             'depth': 0, 'iterations': 0,
@@ -1689,6 +1865,11 @@ class RubberDuckyScript:
 LED_NUMLOCK = 0x01
 LED_CAPSLOCK = 0x02
 LED_SCROLLLOCK = 0x04
+_LOCK_LED_BITS = {
+    'caps': LED_CAPSLOCK,
+    'num': LED_NUMLOCK,
+    'scroll': LED_SCROLLLOCK,
+}
 
 
 def _led_report_bytes(value: int) -> bytes:
