@@ -57,11 +57,14 @@ def portrait_dash(**kw):
 def portrait_without_avatar(**kw):
     """Same render with Freydis left out, so side stats and page dots can be measured alone."""
     real = fx._draw_full_body_avatar
+    real_c = fx._vikingc_avatar
     fx._draw_full_body_avatar = lambda *a, **k: None
+    fx._vikingc_avatar = lambda *a, **k: None
     try:
         return portrait_dash(**kw)
     finally:
         fx._draw_full_body_avatar = real
+        fx._vikingc_avatar = real_c
 
 
 def avatar_mask(**kw):
@@ -90,6 +93,45 @@ def count_colour(img, colour, box):
 
 def card_skip():
     return (fx.CARD_FILL, fx.PORTRAIT_CARD_DIVIDER, fx.CARD_BORDER)
+
+
+# ---- Refined layout C, approved 2026-12-23: gold name on top, one gold-outlined status strip
+# (status icon + label + SSID on the left, mode icon + MANUAL/AUTO/SLEEPING on the right),
+# knotwork band, speech bubble with its tail down at full-body Freydis, three gold-outlined
+# stat badges on each side of her, the four recon stats in one gold-outlined row at the
+# bottom, centred page dots, and inset corner knots on every portrait RGB page.
+C_STRIP = (14, 42, 306, 70)          # status strip, outer edges
+C_STRIP_ROW = (42, 71)
+C_BAND_ROWS = (79, 90)              # knotwork band between the strip and the bubble
+C_BUBBLE = (14, 98, 306, 178)       # speech bubble body; the tail reaches about y=194
+C_AVATAR_BOX = (76, 198, 244, 386)  # full-body Freydis, bottom-aligned in this box
+C_LEFT_BADGES = (10, 68)            # coins / loot / level badges
+C_RIGHT_BADGES = (252, 310)         # zombies / vulns / attacks badges
+C_BADGE_CY = (224, 286, 348)
+C_BADGE_GAPS = ((250, 260), (312, 322))   # black gaps between stacked badges
+C_RECON = (10, 396, 310, 438)       # recon row: alive, known, ports, creds
+C_RECON_DIVIDERS = (85, 160, 235)
+C_RECON_CELLS = ((10, 85), (85, 160), (160, 235), (235, 310))
+C_DOTS_Y = 462
+C_FOOTER_NAME_X = 48                # Network/System footer: short name at the left
+
+
+def portrait_page(page, facts=None, hdr=None, net=None):
+    """Render one portrait RGB page (dashboard, network or system) with the stub device."""
+    sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+    img = Image.new("RGB", fx.PORTRAIT, (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if page == fx.PAGE_DASHBOARD:
+        fx.render_dashboard(fx.StubDisplay(sh), img, d, *fx.PORTRAIT, facts)
+    elif page == fx.PAGE_NETWORK:
+        fx.render_network(fx.StubDisplay(sh), img, d, *fx.PORTRAIT, facts, hdr)
+    else:
+        fx.render_system(fx.StubDisplay(sh), img, d, *fx.PORTRAIT, facts, hdr, net)
+    return img
+
+
+def near_colour(c, ref, tol=24):
+    return all(abs(a - b) <= tol for a, b in zip(c, ref))
 
 
 class FakeClock:
@@ -320,21 +362,21 @@ class AvatarAnchor(unittest.TestCase):
             best = max(best, run)
         self.assertLess(best, 16)
 
+
     def test_portrait_stands_on_band_rule(self):
-        disp = fx.StubDisplay(self._shared())
-        img = Image.new("RGB", (320, 480))
-        fx.render_dashboard(disp, img, ImageDraw.Draw(img), 320, 480, None)
-        # 2026-12-23 layout: the bottom block and its rule are gone; Freydis stands on the bottom edge.
-        px = img.load()
+        # Refined C: full-body Freydis stands below the bubble, between the side badges,
+        # and ends above the recon row at the bottom.
+        av = avatar_mask().getbbox()
+        self.assertIsNotNone(av, "avatar art drawn")
+        x0, y0, x1, y1 = C_AVATAR_BOX
+        self.assertGreaterEqual(av[0], x0, "Freydis stays inside her box")
+        self.assertLessEqual(av[2], x1, "Freydis stays inside her box")
+        self.assertGreaterEqual(av[1], y0 - 2, "Freydis starts below the speech bubble")
+        self.assertLessEqual(av[3], y1, "Freydis ends above the recon row")
+        self.assertGreater(av[3], C_RECON[1] - 40, "Freydis fills the space down to the recon row")
+        px = portrait_dash().load()
         old_foot_rule = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H
         self.assertNotEqual(px[16, old_foot_rule], fx.COLORS["frame"], "footer rule removed")
-        rows = self._red_rows(img, 0, 320)
-        self.assertTrue(rows, "avatar art drawn")
-        self.assertGreaterEqual(max(rows), 470, "Freydis reaches the bottom edge")
-        self.assertLessEqual(max(rows), 479, "Freydis stays on screen")
-        band = [y for y in range(216, 262) if px[16, y] == fx.COLORS["frame"] and px[300, y] == fx.COLORS["frame"]]
-        self.assertEqual(band, [], "no band rule between bubble and Freydis")
-
 class Inputs(unittest.TestCase):
     def test_find_touch_device(self):
         with tempfile.NamedTemporaryFile("w", delete=False) as fh:
@@ -511,6 +553,7 @@ class ChromeSwap(unittest.TestCase):
         self.assertEqual(fx.status_bar_height(480, 320), fx.STATUS_H)
         self.assertEqual(fx.status_bar_height(320, 480), fx.STATUS_H_PORTRAIT)
 
+
     def test_portrait_dashboard_bars_swapped(self):
         disp = fx.StubDisplay(fx.StubShared())
         img = Image.new("RGB", (320, 480), (0, 0, 0))
@@ -519,17 +562,17 @@ class ChromeSwap(unittest.TestCase):
         cyan = self._cyan_rows(img)
         self.assertTrue(gold, "title gold ink missing")
         self.assertTrue(cyan, "alive-hosts cyan missing")
-        # Portrait dashboard: the name sits at the top, above the stats card and speech bubble.
+        # Refined C: the name sits at the top, above the status strip and the speech bubble.
         self.assertGreaterEqual(min(gold), 4, "name should have top padding")
-        self.assertLessEqual(min(gold), 10, "name should start near the top edge")
-        self.assertFalse(any(img.getpixel((16, y)) == fx.COLORS["frame"] and img.getpixel((160, y)) == fx.COLORS["frame"]
-                             for y in range(0, 37)), "no top header divider above the name")
-        name_rows = [y for y in gold if y < TOP_CARD[1]]
-        self.assertTrue(name_rows and max(name_rows) <= 36, "name stays above the top stats card")
-        self.assertFalse(any(180 < y < 262 for y in gold), "name should no longer sit under Freydis")
-        # 2026-12-23: no bottom block, so the status URL is not on the portrait dashboard.
-        # The only cyan left is the alive-hosts number in the top card.
-        self.assertTrue(all(TOP_CARD[1] <= y <= TOP_CARD[3] for y in cyan), ("cyan only in the top stats card", cyan))
+        self.assertLessEqual(min(gold), 12, "name should start near the top edge")
+        name_rows = [y for y in gold if y < C_STRIP[1]]
+        self.assertTrue(name_rows and max(name_rows) < C_STRIP[1], "name stays above the status strip")
+        # The status URL is not on the portrait dashboard; the only cyan is the alive-hosts
+        # number in the recon row at the bottom.
+        self.assertTrue(all(C_RECON[1] <= y <= C_RECON[3] for y in cyan), ("cyan only in the recon row", cyan))
+        # Only the centred page dots (and corner knots) sit below the recon row.
+        self.assertTrue(all(y >= 450 for y in gold if y > C_RECON[3]), gold)
+
     def test_portrait_network_bars_swapped(self):
         disp = fx.StubDisplay(fx.StubShared())
         img = Image.new("RGB", (320, 480), (0, 0, 0))
@@ -537,10 +580,13 @@ class ChromeSwap(unittest.TestCase):
                           fx.SAMPLE_NETWORK, dict(fx.SAMPLE_HEADER, battery_pct=None, dbm=-52))
         gold = self._gold_rows(img)
         self.assertTrue(gold)
-        self.assertGreater(min(gold), 400)
-        # Network hides duplicate URL in status; page label still in top band via divider+stamp.
-        # Title gold only in bottom TITLE_H band.
-        self.assertTrue(all(y >= 480 - fx.TITLE_H - 2 for y in gold))
+        # Refined C: the NETWORK title is gold at the top; the bottom footer carries the
+        # short gold name at the left.
+        self.assertLessEqual(min(gold), 14, "NETWORK title at the top")
+        self.assertLess(max(y for y in gold if y < 40), C_STRIP[1], "title stays above the subtitle pill")
+        foot = [y for y in gold if y > 440]
+        self.assertTrue(foot and min(foot) >= 448, ("footer name near the bottom", foot))
+        self.assertFalse([y for y in gold if 40 <= y <= 440], "no gold title bar in the body")
 
     def test_portrait_system_bars_swapped(self):
         disp = fx.StubDisplay(fx.StubShared())
@@ -552,9 +598,11 @@ class ChromeSwap(unittest.TestCase):
         cyan = self._cyan_rows(img)
         self.assertTrue(gold)
         self.assertTrue(cyan)
-        self.assertGreater(min(gold), 400)
-        self.assertTrue(any(y < fx.STATUS_H_PORTRAIT for y in cyan))
-
+        # Refined C: the SYSTEM title is gold at the top, the address line under it is cyan.
+        self.assertLessEqual(min(gold), 14, "SYSTEM title at the top")
+        self.assertTrue(any(C_STRIP[1] <= y <= C_STRIP[3] for y in cyan), "address line in the subtitle pill")
+        foot = [y for y in gold if y > 440]
+        self.assertTrue(foot and min(foot) >= 448, ("footer name near the bottom", foot))
     def test_landscape_bars_swapped(self):
         disp = fx.StubDisplay(fx.StubShared())
         img = Image.new("RGB", (480, 320), (0, 0, 0))
@@ -618,36 +666,37 @@ class PortraitBubbleAndAvatar(unittest.TestCase):
                if px[x, y] == fx.BUBBLE_BG]
         return min(x for x, y in pts), min(y for x, y in pts), max(x for x, y in pts), max(y for x, y in pts)
 
+
     def test_long_words_stay_inside_bubble(self):
+        # Refined C: full-width bubble (14, 98, 306, 178) under the knotwork band, tail down.
         for says in ("Scanning for vulnerabilities",
                      "Looking for vulnerabilities everywhere",
                      "Supercalifragilisticexpialidocious antidisestablishmentarianism",
                      "Time to hack the Planet!",
                      "Did you hear about the hacker who broke into a shoe store? He was trying to steal some soles!"):
             img = self._dash(says)
-            bx0, by0, bx1, by1 = self._bubble_box(img)
             px = img.load()
-            ink = [(x, y) for y in range(by0, by1 + 1) for x in range(bx0 - 14, 320)
+            pts = [(x, y) for y in range(90, 200) for x in range(320) if px[x, y] == fx.VIKINGC_BUBBLE_BG]
+            self.assertTrue(pts, says)
+            bx0, by0 = min(x for x, y in pts), min(y for x, y in pts)
+            bx1, by1 = max(x for x, y in pts), max(y for x, y in pts)
+            ink = [(x, y) for y in range(by0, C_BUBBLE[3] + 1) for x in range(320)
                    if px[x, y] == fx.BUBBLE_INK]
             self.assertTrue(ink, f"no bubble text drawn for {says!r}")
             self.assertGreaterEqual(min(x for x, y in ink), bx0 + 4, says)
             self.assertLessEqual(max(x for x, y in ink), bx1 - 4, f"text clips bubble right edge: {says}")
             self.assertGreaterEqual(min(y for x, y in ink), by0 + 3, says)
-            self.assertLessEqual(max(y for x, y in ink), by1 - 3, f"text clips bubble bottom: {says}")
-            # Full width, aligned with the 12 px rail: measure the outline (the cream fill sits 2 px inside it).
-            outline = [x for y in range(by0 - 3, by0 + 20) for x in range(320) if px[x, y] == fx.COLORS["frame"]]
-            self.assertTrue(outline, says)
-            ox0, ox1 = min(outline), max(outline)
-            self.assertGreaterEqual(ox0, fx.PP_AVATAR_INSET, f"bubble crosses the left rail: {says}")
-            self.assertLessEqual(ox1, 320 - fx.PP_AVATAR_INSET, f"bubble crosses the right rail: {says}")
-            self.assertLessEqual(ox0, fx.PP_AVATAR_INSET + 2, says)
-            self.assertGreaterEqual(ox1, 320 - fx.PP_AVATAR_INSET - 3, says)
-            # Includes the ~10 px tail pointing down at Freydis.
-            # Bubble box is (14, 125, W-14, 217) plus the ~10 px tail pointing down at Freydis.
-            self.assertLessEqual(by1 - by0, (217 - 125) + 12, says)
-            self.assertGreaterEqual(by0, 120, "bubble starts below the status row")
-            self.assertLessEqual(by1, 232, "bubble tail ends above Freydis")
-
+            self.assertLessEqual(max(y for x, y in ink), C_BUBBLE[3] - 3, f"text clips bubble bottom: {says}")
+            # Bubble body spans the 14 px rail on both sides.
+            self.assertLessEqual(bx0, C_BUBBLE[0] + 2, says)
+            self.assertGreaterEqual(bx1, C_BUBBLE[2] - 2, says)
+            self.assertGreaterEqual(bx0, 4, f"bubble crosses the left rail: {says}")
+            self.assertLessEqual(bx1, 315, f"bubble crosses the right rail: {says}")
+            self.assertGreaterEqual(by0, C_BAND_ROWS[1], "bubble starts below the knotwork band")
+            self.assertLessEqual(by0, C_BUBBLE[1] + 2, says)
+            # Tail points down and ends above Freydis.
+            self.assertGreater(by1, C_BUBBLE[3], "tail drawn below the bubble body")
+            self.assertLessEqual(by1, C_AVATAR_BOX[1] - 2, "bubble tail ends above Freydis")
     def test_wrap_breaks_only_when_needed(self):
         d = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
         f, lines = fx.fit_wrapped(d, "Scanning for vulnerabilities", 78, 150, 6)
@@ -726,26 +775,28 @@ class PortraitZeroTilesAndChrome(unittest.TestCase):
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         return img
 
+
     def test_zero_tiles_are_muted(self):
-        # 2026-12-23 layout: zero-value muting was dropped with the side labels; a zero still
-        # draws its number in the stat's own colour, and zero stats keep their AI symbol.
+        # Refined C: a zero still draws its number in the stat's own colour, and zero stats
+        # keep their AI symbol.
         img = portrait_without_avatar(**self.STATS)
-        px = img.load()
-        loot_zero = count_colour(img, fx.COLORS["b24"], (0, 355, 68, 378))
-        zomb_zero = count_colour(img, fx.COLORS["b6"], (252, 297, 320, 320))
-        self.assertGreater(loot_zero, 10, "Loot 0 number drawn in the loot colour")
-        self.assertGreater(zomb_zero, 10, "Zombies 0 number drawn in the zombies colour")
+        loot_box = (11, 289, 67, 311)     # loot number, left middle badge
+        zomb_box = (253, 227, 309, 249)   # zombies number, right top badge
+        cred_box = (235, 396, 310, 438)   # creds cell of the recon row
+        loot_col = (255, 190, 70)
+        self.assertGreater(count_colour(img, loot_col, loot_box), 10, "Loot 0 number drawn in the loot colour")
+        self.assertGreater(count_colour(img, fx.COLORS["b6"], zomb_box), 10, "Zombies 0 number drawn in the zombies colour")
         live = portrait_without_avatar(**dict(self.STATS, datanbr=22, zombiesnbr=22))
-        self.assertGreater(count_colour(live, fx.COLORS["b24"], (0, 355, 68, 378)), 10)
-        self.assertGreater(count_colour(live, fx.COLORS["b6"], (252, 297, 320, 320)), 10)
-        # Creds 0 in the top card keeps the creds colour too.
-        self.assertGreater(count_colour(img, fx.COLORS["good"], (270, 42, 314, 77)), 5, "Creds number drawn")
-        # Each side stat still has its symbol above its number.
-        for (x0, x1) in (LEFT_SIDE, RIGHT_SIDE):
-            for (y0, y1) in SIDE_BANDS:
-                icon = ink_bbox(img, (x0, y0, x1, y0 + 34))
-                num = ink_bbox(img, (x0, y0 + 35, x1, y1))
-                self.assertTrue(icon and num, ((x0, x1), (y0, y1), icon, num))
+        self.assertGreater(count_colour(live, loot_col, loot_box), 10)
+        self.assertGreater(count_colour(live, fx.COLORS["b6"], zomb_box), 10)
+        self.assertGreater(count_colour(img, fx.COLORS["good"], cred_box), 5, "Creds number drawn")
+        # Each side badge still has its symbol above its number.
+        for (x0, x1) in (C_LEFT_BADGES, C_RIGHT_BADGES):
+            for cy in C_BADGE_CY:
+                icon = ink_bbox(img, (x0 + 1, cy - 25, x1 - 1, cy + 2))
+                num = ink_bbox(img, (x0 + 1, cy + 3, x1 - 1, cy + 25))
+                self.assertTrue(icon and num, ((x0, x1), cy, icon, num))
+                self.assertLessEqual(icon[3], num[1] + 1, "symbol sits above the number")
     def test_header_footer_match_tile_rail(self):
         img = self._dash()
         px = img.load()
@@ -781,29 +832,30 @@ class PortraitUnifiedFooter(unittest.TestCase):
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT, facts_cache=F())
         return img
 
+
     def test_top_bar_removed_and_footer_has_all_rows(self):
-        # 2026-12-23 layout: still no top bar, and the bottom block (URL, Tailscale badge,
-        # clock, SSID) is gone too; only the page dots remain at the bottom-right.
+        # Refined C: no top bar; the bottom holds the recon row, the centred page dots and
+        # the bottom corner knots.
         img = self._dash()
         px = img.load()
         cyan = [y for y in range(0, 40) for x in range(320) if px[x, y] == fx.COLORS["b5"]]
         self.assertFalse(cyan, "URL should not be at the top")
         noav = portrait_without_avatar(ssid="Wi-Fi, Wi-Not?")
-        npx = noav.load()
-        below = ink_bbox(noav, (0, 436, 250, 480))
-        self.assertIsNone(below, ("nothing but Freydis below the side stats on the left", below))
-        dots = ink_bbox(noav, (250, 450, 320, 480))
-        self.assertIsNotNone(dots, "page dots drawn bottom-right")
-        self.assertGreaterEqual(dots[1], 460)
+        recon = ink_bbox(noav, (0, C_RECON[1] - 2, 320, C_RECON[3] + 2))
+        self.assertIsNotNone(recon, "recon row at the bottom")
+        self.assertGreaterEqual(recon[0], 10)
+        dots = ink_bbox(noav, (130, 450, 190, 476))
+        self.assertIsNotNone(dots, "page dots drawn at the bottom centre")
+        self.assertGreaterEqual(dots[1], 456)
+        self.assertLess(abs((dots[0] + dots[2]) / 2.0 - 160), 3, "page dots centred")
+        self.assertIsNone(ink_bbox(noav, (40, 442, 130, 480)), "nothing left of the dots on the dashboard")
+        self.assertIsNone(ink_bbox(noav, (190, 442, 280, 480)), "nothing right of the dots on the dashboard")
         # Content stays inside the screen edges.
         for y in range(0, 480):
             xs = [x for x in range(320) if px[x, y] != (0, 0, 0)]
             if xs:
                 self.assertGreaterEqual(min(xs), 4, y)
                 self.assertLessEqual(max(xs), 315, y)
-    # ---- 2026-12-22: state + mode chips on one line, brighter footer text,
-    # divider, clearer tile label, digits visible in the bubble.
-
     def _chip_spans(self, img, x_max=276):
         """Column spans (x0, x1, y0, y1) of the chips in the footer chip row."""
         px = img.load()
@@ -830,78 +882,90 @@ class PortraitUnifiedFooter(unittest.TestCase):
             out.append((a, b, min(ys), max(ys)))
         return out
 
+
     def test_state_and_mode_chips_share_one_line_and_size(self):
-        # 2026-12-23 layout: status (house icon + label + SSID) sits left and the mode
-        # (icon + MANUAL/AUTO) sits right, on one row between the top card and the bubble.
-        y0, y1 = STATUS_ROW
+        # Refined C: status icon + label + SSID on the left of the status strip, mode icon +
+        # label on the right, in one gold-outlined strip under the name.
+        y0, y1 = C_STRIP_ROW
         for status in ("IDLE", "Scanning", "NetworkScanner"):
             for manual in (True, False):
                 img = portrait_dash(ragnarorch_status=status, manual_mode=manual)
-                left = ink_bbox(img, (0, y0, 48, y1))
+                left = ink_bbox(img, (0, y0, 46, y1))
                 right = ink_bbox(img, (272, y0, 320, y1))
                 self.assertTrue(left, ("status icon", status, manual))
                 self.assertTrue(right, ("mode label", status, manual))
                 self.assertLess(abs((left[1] + left[3]) - (right[1] + right[3])), 12, "same row")
-                self.assertGreaterEqual(left[0], 8)
-                self.assertLessEqual(right[2], 308, "mode stays on the rail")
-                # Row sits between the top card and the bubble.
-                self.assertGreater(left[1], TOP_CARD[3])
-                self.assertLess(left[3], 125)
+                self.assertGreaterEqual(left[0], C_STRIP[0])
+                self.assertLessEqual(right[2], C_STRIP[2], "mode stays inside the strip")
+                # Strip sits between the name and the knotwork band.
+                self.assertGreater(left[1], 36)
+                self.assertLess(left[3], C_BAND_ROWS[0])
+                self.assertEqual(img.load()[160, C_STRIP[1]], fx.VIKINGC_BORDER, "gold strip outline on top")
         # Idle and Scanning never shift the mode label.
-        a = ink_bbox(portrait_dash(ragnarorch_status="IDLE", manual_mode=True), (180, y0, 320, y1))
-        b = ink_bbox(portrait_dash(ragnarorch_status="Scanning", manual_mode=True), (180, y0, 320, y1))
+        a = ink_bbox(portrait_dash(ragnarorch_status="IDLE", manual_mode=True), (150, y0, 320, y1))
+        b = ink_bbox(portrait_dash(ragnarorch_status="Scanning", manual_mode=True), (150, y0, 320, y1))
         self.assertEqual(a, b)
+
     def test_state_chip_is_filled_and_mode_chip_is_outlined(self):
-        # 2026-12-23 layout: no chips; the mode label itself is coloured:
-        # MANUAL orange, AUTO green (SLEEPING purple when automation is off).
-        y0, y1 = STATUS_ROW
+        # Refined C: no chips; the mode label itself is coloured: MANUAL orange, AUTO green,
+        # SLEEPING purple when automation is off.
+        y0, y1 = C_STRIP_ROW
         manual = portrait_dash(ragnarorch_status="IDLE", manual_mode=True)
         auto = portrait_dash(ragnarorch_status="IDLE", manual_mode=False)
-        self.assertGreater(count_colour(manual, fx.PORTRAIT_MODE_MANUAL, (180, y0, 320, y1)), 40, "MANUAL in orange")
-        self.assertEqual(count_colour(manual, fx.PORTRAIT_MODE_AUTO, (200, y0, 320, y1)), 0)
-        self.assertGreater(count_colour(auto, fx.PORTRAIT_MODE_AUTO, (200, y0, 320, y1)), 40, "AUTO in green")
-        self.assertEqual(count_colour(auto, fx.PORTRAIT_MODE_MANUAL, (180, y0, 320, y1)), 0)
+        sleeping = portrait_dash(ragnarorch_status="IDLE", manual_mode=False, automation_enabled=False)
+        self.assertGreater(count_colour(manual, fx.PORTRAIT_MODE_MANUAL, (150, y0, 320, y1)), 40, "MANUAL in orange")
+        self.assertEqual(count_colour(manual, fx.PORTRAIT_MODE_AUTO, (150, y0, 320, y1)), 0)
+        self.assertGreater(count_colour(auto, fx.PORTRAIT_MODE_AUTO, (150, y0, 320, y1)), 40, "AUTO in green")
+        self.assertEqual(count_colour(auto, fx.PORTRAIT_MODE_MANUAL, (150, y0, 320, y1)), 0)
+        self.assertEqual(fx._dashboard_mode(fx.StubShared(manual_mode=False, automation_enabled=False))[0], "SLEEPING")
+        self.assertGreater(count_colour(sleeping, (205, 135, 255), (150, y0, 320, y1)), 40, "SLEEPING in purple")
         # IDLE label is green, on the left.
-        self.assertGreater(count_colour(manual, fx.COLORS["good"], (48, y0, 120, 97)), 20, "IDLE label")
+        self.assertGreater(count_colour(manual, fx.COLORS["good"], (40, y0, 120, y1)), 20, "IDLE label")
+
     def test_long_status_is_clipped_and_mode_chip_stays_on_the_rail(self):
-        # 2026-12-23 layout: a long status and a long SSID are clipped before the mode icon/label.
+        # Refined C: a long status and a long SSID are clipped before the mode icon/label.
         from PIL import ImageChops
-        y0, y1 = STATUS_ROW
+        y0, y1 = C_STRIP_ROW
         for manual in (True, False):
             img = portrait_dash(ragnarorch_status="SomeExtremelyLongUnknownStatusName", manual_mode=manual,
                                 ssid="Extremely Long WiFi Network Name Here")
-            mode_cols = [x for y in range(y0, y1) for x in range(140, 320)
-                         if img.load()[x, y] in (fx.PORTRAIT_MODE_MANUAL, fx.PORTRAIT_MODE_AUTO)]
+            px = img.load()
+            mode_cols = [x for y in range(y0, y1) for x in range(150, 320)
+                         if px[x, y] in (fx.PORTRAIT_MODE_MANUAL, fx.PORTRAIT_MODE_AUTO)]
             self.assertTrue(mode_cols)
-            mode_left = min(mode_cols)
+            # The mode icon sits left of its label (the MANUAL icon is gold, like the status
+            # text), so the mode starts where this render differs from the other mode.
+            other_mode = portrait_dash(ragnarorch_status="SomeExtremelyLongUnknownStatusName", manual_mode=not manual,
+                                       ssid="Extremely Long WiFi Network Name Here")
+            md = ImageChops.difference(img, other_mode).load()
+            mode_left = min(x for y in range(y0, y1) for x in range(150, 320) if md[x, y] != (0, 0, 0))
             lab, tint = fx.describe_status_chip("SomeExtremelyLongUnknownStatusName")
-            st_cols = [x for y in range(y0, 97) for x in range(48, 320) if img.load()[x, y] == fx.COLORS[tint]]
+            st_cols = [x for y in range(y0, y1) for x in range(46, mode_left) if px[x, y] == fx.COLORS[tint]]
             self.assertTrue(st_cols, "status label drawn")
-            self.assertLess(max(st_cols) + 3, mode_left, ("status clipped before the mode", manual))
-            ssid_cols = [x for y in range(97, y1) for x in range(48, 320) if img.load()[x, y] == fx.CARD_LABEL]
+            self.assertLessEqual(max(st_cols) + 1, mode_left, ("status clipped before the mode", manual))
+            ssid_cols = [x for y in range(y0, y1) for x in range(46, 320) if px[x, y] == fx.VIKINGC_DIM]
             if ssid_cols:
                 self.assertLess(max(ssid_cols) + 3, mode_left, ("SSID clipped before the mode", manual))
-            self.assertLessEqual(max(mode_cols), 308, "mode stays on the rail")
+            self.assertLessEqual(max(mode_cols), C_STRIP[2] - 2, "mode stays inside the strip")
             # The long status really is clipped (ends with an ellipsis), not drawn in full.
             longer = portrait_dash(ragnarorch_status="SomeExtremelyLongUnknownStatusName Extended",
                                    manual_mode=manual, ssid="Extremely Long WiFi Network Name Here")
             self.assertIsNone(ImageChops.difference(img, longer).getbbox(), "clipped status text is identical")
+
     def test_ssid_clock_and_page_dots_match_the_ip_brightness(self):
-        # 2026-12-23 layout: the clock left the portrait dashboard with the bottom block; the
-        # SSID moved under the status label, and the page dots sit bottom-right.
-        luma = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
-        self.assertGreater(luma(fx.PORTRAIT_FOOTER_TEXT), luma(fx.COLORS["dim"]) + 25)
+        # Refined C: no clock on the portrait dashboard; the SSID sits beside the status
+        # label in the strip, and the page dots are centred at the bottom (gold = current).
         img = portrait_without_avatar(ssid="Wi-Fi, Wi-Not?")
-        ssid = count_colour(img, fx.CARD_LABEL, (48, 97, 200, STATUS_ROW[1]))
-        self.assertGreater(ssid, 10, "SSID drawn under the status label")
+        ssid = count_colour(img, fx.VIKINGC_DIM, (46, C_STRIP_ROW[0], 210, C_STRIP_ROW[1]))
+        self.assertGreater(ssid, 10, "SSID drawn beside the status label")
         no_ssid = portrait_without_avatar(ssid="")
-        self.assertEqual(count_colour(no_ssid, fx.CARD_LABEL, (48, 97, 200, STATUS_ROW[1])), 0)
-        dots_on = count_colour(img, fx.COLORS["ink"], (250, 455, 320, 480))
-        dots_off = count_colour(img, fx.PORTRAIT_DOT_OFF, (250, 455, 320, 480))
+        self.assertEqual(count_colour(no_ssid, fx.VIKINGC_DIM, (46, C_STRIP_ROW[0], 210, C_STRIP_ROW[1])), 0)
+        dots_on = count_colour(img, fx.VIKINGC_GOLD, (130, 450, 190, 476))
+        dots_off = count_colour(img, fx.VIKINGC_DOT_OFF, (130, 450, 190, 476))
         self.assertGreater(dots_on, 5, "current page dot filled")
         self.assertGreater(dots_off, 5, "other page dots outlined")
-        # No clock anywhere on the portrait dashboard: nothing in the old clock corner.
-        self.assertIsNone(ink_bbox(portrait_without_avatar(), (0, 436, 250, 480)))
+        # No clock anywhere on the portrait dashboard.
+        self.assertIsNone(ink_bbox(portrait_without_avatar(), (40, 442, 130, 480)))
     def test_page_indicator_is_dots_with_the_current_page_filled(self):
         slot = fx.PAGE_RING + fx.PAGE_DOT_GAP
         self.assertGreater(fx.PAGE_RING, fx.PAGE_DOT, "hollow rings are larger than the filled dot")
@@ -919,34 +983,37 @@ class PortraitUnifiedFooter(unittest.TestCase):
                     self.assertEqual(px[c - fx.PAGE_RING // 2, 7], off)
             self.assertLessEqual(58 - left, 36, "dots are narrower than the old 'Dashboard 1/3'")
 
+
     def test_divider_separates_network_lines_from_chips(self):
-        # 2026-12-23 layout: the footer divider is gone; the condensed top card has three
+        # Refined C: the footer divider is gone; the recon row at the bottom has three
         # vertical dividers separating alive / known / ports / creds.
         img = self._dash()
         px = img.load()
-        for dx in TOP_CARD_DIVIDERS:
-            ys = [y for y in range(TOP_CARD[1], TOP_CARD[3] + 1) if px[dx, y] == fx.PORTRAIT_CARD_DIVIDER]
+        for dx in C_RECON_DIVIDERS:
+            ys = [y for y in range(C_RECON[1], C_RECON[3] + 1) if px[dx, y] == (52, 46, 36)]
             self.assertGreaterEqual(len(ys), 18, f"divider at x={dx}")
         old_rule = 480 - fx.PORTRAIT_UNIFIED_FOOTER_H + 23
         self.assertFalse(all(px[x, old_rule] == fx.PORTRAIT_FOOTER_RULE for x in range(12, 308)),
                          "footer divider removed")
+
     def test_known_tile_label_is_clear_and_clear_of_the_number(self):
+        from PIL import ImageChops
         self.assertEqual(fx.PORTRAIT_TILE_LABELS["networkkbnbr"], "Known hosts")
         self.assertIn(("networkkbnbr", "Known", "known", "teal"), fx.TILES)   # landscape label untouched
+        a, b = C_RECON_CELLS[1]
         for known in (28, 136, 9999):
-            sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
-            sh.networkkbnbr = known
-            img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
-            fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
-            px = img.load()
-            num = [y for y in range(60, 82) for x in range(111, 208) if px[x, y] == fx.COLORS["teal"]]
-            lab = [y for y in range(82, 96) for x in range(111, 208) if sum(px[x, y]) > 200]
-            self.assertTrue(lab and num, known)
-            self.assertLess(max(num) + 2, min(lab), f"label collides with number {known}")
-            xs = [x for y in range(60, 82) for x in range(111, 208) if px[x, y] == fx.COLORS["teal"]]
-            self.assertGreater(min(xs), 110, known)
-            self.assertLess(max(xs), 208, f"Known number stays inside its column {known}")
-
+            base = portrait_without_avatar()
+            cur = getattr(fx.StubShared(), "networkkbnbr")
+            img = portrait_without_avatar(networkkbnbr=known)
+            d = ImageChops.difference(base, img).getbbox() if known != cur else (a + 5, 0, a + 6, 0)
+            self.assertTrue(a < d[0] and d[2] < b, ("Known number stays inside its recon cell", known, d))
+            cell = ink_bbox(img, (a + 2, C_RECON[1] + 2, b - 2, C_RECON[3] - 1))
+            self.assertIsNotNone(cell, known)
+            self.assertGreater(cell[0], a, known)
+            self.assertLess(cell[2], b - 1, ("Known content stays inside its cell", known))
+        # No text label in the recon row: the symbol and number share one centred line.
+        img = portrait_without_avatar(networkkbnbr=28)
+        self.assertEqual(count_colour(img, fx.CARD_LABEL, C_RECON), 0, "no text labels in the recon row")
     def test_bubble_shows_digits_that_creamy_lacks(self):
         disp = fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, "..")))
         self.assertTrue(fx.font_lacks_glyphs(disp, "Creamy.ttf", "1, 0, 1, 0..."))
@@ -983,33 +1050,42 @@ class PortraitUnifiedFooter(unittest.TestCase):
         self.assertLess(abs(f.getlength(lines[0]) - f.getlength(lines[1])), f.getlength(first) - f.getlength(last))
         self.assertEqual(fx._balance_two(f, ["one line"]), ["one line"])
 
+
     def test_portrait_uses_open_sections_with_vertical_divider_and_no_pill_boxes(self):
-        # 2026-12-23 layout: one rounded, filled card holds the four top stats; the six side
-        # stats draw directly on black.
+        # Refined C: the status strip, the six side badges and the recon row are filled,
+        # gold-outlined cards.
         img = portrait_without_avatar(vulnnbr=59, crednbr=0)
         px = img.load()
-        fill = count_colour(img, fx.CARD_FILL, (12, TOP_CARD[1], 308, TOP_CARD[3] + 1))
-        self.assertGreater(fill, 5000, "top stats card is filled")
-        self.assertEqual(px[90, 59], fx.CARD_FILL, "card fill behind the stats")
-        outside = count_colour(img, fx.CARD_FILL, (0, TOP_CARD[3] + 3, 320, 480))
-        self.assertEqual(outside, 0, "no filled cards below the top card")
-        for dx in TOP_CARD_DIVIDERS:
-            ys = [y for y in range(TOP_CARD[1], TOP_CARD[3] + 1) if px[dx, y] == fx.PORTRAIT_CARD_DIVIDER]
+        self.assertGreater(count_colour(img, fx.VIKINGC_CARD, C_STRIP), 3000, "status strip is filled")
+        self.assertEqual(px[160, C_STRIP[1]], fx.VIKINGC_BORDER, "status strip has a gold outline")
+        for (x0, x1) in (C_LEFT_BADGES, C_RIGHT_BADGES):
+            for cy in C_BADGE_CY:
+                self.assertGreater(count_colour(img, fx.VIKINGC_CARD, (x0, cy - 25, x1, cy + 25)), 800,
+                                   ("badge filled", x0, cy))
+                self.assertEqual(px[(x0 + x1) // 2, cy - 25], fx.VIKINGC_BORDER, ("badge gold outline", x0, cy))
+        self.assertGreater(count_colour(img, fx.VIKINGC_CARD, C_RECON), 5000, "recon row is filled")
+        for dx in C_RECON_DIVIDERS:
+            ys = [y for y in range(C_RECON[1], C_RECON[3] + 1) if px[dx, y] == (52, 46, 36)]
             self.assertGreater(len(ys), 15, f"divider at x={dx}")
-        # Four cells, each with a symbol and a number.
-        for (a, b) in TOP_CELLS:
-            self.assertIsNotNone(ink_bbox(img, (a + 2, 43, b - 2, 76), skip=card_skip()), (a, b))
-        # No FINDINGS heading between the name and the card.
-        self.assertIsNone(ink_bbox(img, (0, 36, 320, TOP_CARD[1] - 1)), "no heading above the card")
+        # Four recon cells, each with a symbol and a number.
+        for (a, b) in C_RECON_CELLS:
+            self.assertIsNotNone(ink_bbox(img, (a + 2, C_RECON[1] + 2, b - 2, C_RECON[3] - 1)), (a, b))
+        # No heading between the name and the strip.
+        self.assertIsNone(ink_bbox(img, (40, 36, 280, C_STRIP[1] - 1)), "no heading above the strip")
+
     def test_portrait_bubble_tail_carries_the_outline(self):
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         px = img.load()
-        bottom = max(y for y in range(150, 228) if px[100, y] != fx.COLORS["bg"])
-        edge = [1 for y in range(bottom + 2, bottom + 11) for x in range(145, 176) if px[x, y] == fx.COLORS["frame"]]
-        self.assertGreaterEqual(len(edge), 4, "tail edges are outlined in the frame colour")
-
+        bottom = max(y for y in range(150, 200) if px[160, y] == fx.VIKINGC_BUBBLE_BG)
+        self.assertGreater(bottom, C_BUBBLE[3], "tail points down from the bubble")
+        edge = [1 for y in range(C_BUBBLE[3] - 2, bottom + 1) for x in range(140, 182)
+                if px[x, y] == fx.VIKINGC_BUBBLE_EDGE]
+        self.assertGreaterEqual(len(edge), 4, "tail edges are outlined")
+        # The tail is centred, pointing down at Freydis.
+        tail_xs = [x for x in range(320) if px[x, bottom] == fx.VIKINGC_BUBBLE_BG]
+        self.assertLess(abs((min(tail_xs) + max(tail_xs)) / 2.0 - 160), 3, "tail centred")
     def test_portrait_interface_addresses_share_one_column(self):
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
@@ -1089,6 +1165,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
         finally:
             fx._delta_clock = __import__("time").monotonic
 
+
     def test_delta_lifecycle_and_rendering(self):
         from PIL import ImageChops
         sh = self._shared(targetnbr=26, vulnnbr=59)
@@ -1107,47 +1184,52 @@ class PortraitUnifiedFooter(unittest.TestCase):
             key_with = fx.paint_key(fx.StubDisplay(sh), fx.PAGE_DASHBOARD, 320, 480)
             img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
-            # Same counters with no delta pending: the difference is the "+N" mark.
             plain = fx.StubShared(assets_root=os.path.join(HERE, ".."))
             plain.targetnbr, plain.vulnnbr = sh.targetnbr, sh.vulnnbr
             ref = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(plain), ref, ImageDraw.Draw(ref), *fx.PORTRAIT)
-            mark = ImageChops.difference(img, ref).getbbox()
-            self.assertIsNotNone(mark, "+N drawn for the alive-hosts increase")
-            # 2026-12-23 layout: the mark sits just right of the alive number in the top card.
-            self.assertTrue(TOP_CELLS[0][0] <= mark[0] and mark[2] <= TOP_CELLS[0][1], ("mark inside the alive cell", mark))
-            self.assertTrue(TOP_CARD[1] <= mark[1] and mark[3] <= TOP_CARD[3], mark)
-            num = [x for y in range(50, 68) for x in range(*TOP_CELLS[0]) if ref.load()[x, y] == fx.COLORS["b5"]]
-            self.assertGreater(mark[0], min(num), "mark follows the number")
+            # Refined C (approved preview) draws no "+N" marks on the portrait dashboard.
+            self.assertIsNone(ImageChops.difference(img, ref).getbbox(), "no +N mark in refined C")
+            # The alive number itself is in the first cell of the recon row.
+            a, b = C_RECON_CELLS[0]
+            num = [x for y in range(C_RECON[1], C_RECON[3]) for x in range(a, b) if ref.load()[x, y] == fx.COLORS["b5"]]
+            self.assertTrue(num and a < min(num) and max(num) < b, "alive number inside its recon cell")
             clock[0] = 102.0 + fx.DELTA_HOLD_S + 1
             self.assertEqual(fx._track_deltas(sh), {}, "expires after DELTA_HOLD_S")
             self.assertNotEqual(key_with, fx.paint_key(fx.StubDisplay(sh), fx.PAGE_DASHBOARD, 320, 480),
                                 "the paint key changes when +N expires, so the screen repaints")
         finally:
             fx._delta_clock = __import__("time").monotonic
+
     def test_first_render_has_no_delta_marks(self):
+        from PIL import ImageChops
         sh = self._shared(targetnbr=26)
         img_a = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
         fx.render_dashboard(fx.StubDisplay(sh), img_a, ImageDraw.Draw(img_a), *fx.PORTRAIT)
         sh2 = self._shared(targetnbr=26)
         img_b = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
         fx.render_dashboard(fx.StubDisplay(sh2), img_b, ImageDraw.Draw(img_b), *fx.PORTRAIT)
-        from PIL import ImageChops
         self.assertIsNone(ImageChops.difference(img_a, img_b).getbbox())
+        # Delta tracking still starts with a baseline only.
+        self.assertEqual(fx._track_deltas(sh), {}, "first render: baseline only")
         self.assertFalse(getattr(sh, "_fb_delta_state")["shown"])
 
     def test_bottom_block_is_two_rows_and_gives_height_back(self):
-        # 2026-12-23 layout: the bottom block is gone; Freydis and the side stats use that height,
-        # and only the page dots remain at the bottom-right.
+        # Refined C: the old bottom block is gone; the recon row sits at the bottom with the
+        # centred page dots under it, and Freydis ends above the recon row.
         img = portrait_without_avatar(ssid="Wi-Fi, Wi-Not?")
-        self.assertIsNone(ink_bbox(img, (0, 436, 250, 480)), "no footer rows")
-        full = self._dash()
+        self.assertIsNone(ink_bbox(img, (40, 442, 130, 480)), "no footer rows")
+        recon = ink_bbox(img, (0, 390, 320, 442))
+        self.assertIsNotNone(recon, "recon row drawn at the bottom")
+        self.assertGreaterEqual(recon[1], C_RECON[1] - 1)
+        self.assertLessEqual(recon[3], C_RECON[3] + 1)
         av = avatar_mask().getbbox()
-        self.assertGreaterEqual(av[3], 470, "Freydis extends into the former footer area")
-        sides = ink_bbox(img, (0, 380, 320, 440))
-        self.assertIsNotNone(sides, "third side stats drawn")
-        self.assertGreater(sides[3], 420)
-        px = full.load()
+        self.assertIsNotNone(av, "avatar art drawn")
+        self.assertLess(av[3], recon[1], "Freydis ends above the recon row")
+        sides = ink_bbox(img, (0, 320, 320, 380))
+        self.assertIsNotNone(sides, "third side badges drawn")
+        self.assertGreater(sides[3], 360)
+        px = self._dash().load()
         self.assertFalse(any(px[x, 480 - fx.PORTRAIT_UNIFIED_FOOTER_H] == fx.COLORS["frame"] for x in range(16, 60)))
     # ---- 2026-12-22 (Critiquito, second pass)
 
@@ -1183,6 +1265,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
         # No text labels in the top card: label grey is not used there.
         img = portrait_dash(targetnbr=27, networkkbnbr=28)
         self.assertEqual(count_colour(img, fx.CARD_LABEL, (6, 42, 314, 77)), 0, "no text labels in the top card")
+
     def test_label_and_delta_do_not_collide_on_the_hosts_tiles(self):
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         clock = [0.0]
@@ -1198,16 +1281,17 @@ class PortraitUnifiedFooter(unittest.TestCase):
             img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
             px = img.load()
-            for x0, x1, tint in ((12, 110, fx.COLORS["b5"]), (111, 208, fx.COLORS["teal"])):
-                mark = [x for y in range(60, 80) for x in range(x0, x1) if px[x, y] == tint]
-                self.assertTrue(mark)
-                self.assertLess(max(mark), x1, "+N stays inside its column")
+            # Refined C: alive and known are the first two cells of the recon row.
+            for (x0, x1), tint in zip(C_RECON_CELLS[:2], (fx.COLORS["b5"], fx.COLORS["teal"])):
+                mark = [x for y in range(C_RECON[1], C_RECON[3]) for x in range(x0, x1) if px[x, y] == tint]
+                self.assertTrue(mark, tint)
+                self.assertTrue(x0 < min(mark) and max(mark) < x1, ("number stays inside its cell", tint))
         finally:
             fx._delta_clock = __import__("time").monotonic
 
     def test_level_bar_is_taller_with_a_lighter_track(self):
-        # Arron 2026-12-22: no segmented Level bar in the portrait layout.
-        # 2026-12-23: Level is the third stat on the left of Freydis, under its symbol.
+        from PIL import ImageChops
+        # No segmented Level bar; refined C: Level is the third badge on the left of Freydis.
         sh = fx.StubShared(assets_root=os.path.join(HERE, ".."))
         sh.coinnbr, sh.points_per_level = 27050, 200
         img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
@@ -1217,16 +1301,15 @@ class PortraitUnifiedFooter(unittest.TestCase):
                if px[x, y] in (fx.PORTRAIT_BAR_FILL, fx.PORTRAIT_BAR_TRACK)]
         self.assertEqual(bar, [], "Level progress bar removed")
         noav = portrait_without_avatar(coinnbr=27050, points_per_level=200, levelnbr=sh.levelnbr)
-        y0, y1 = SIDE_BANDS[2]
-        icon = ink_bbox(noav, (LEFT_SIDE[0], y0, LEFT_SIDE[1], y0 + 34))
-        level_ink = count_colour(noav, fx.COLORS["ink"], (LEFT_SIDE[0], y0 + 35, LEFT_SIDE[1], y1))
+        x0, x1 = C_LEFT_BADGES
+        cy = C_BADGE_CY[2]
+        icon = ink_bbox(noav, (x0 + 1, cy - 25, x1 - 1, cy + 2))
+        level_ink = count_colour(noav, fx.VIKINGC_INK, (x0 + 1, cy + 3, x1 - 1, cy + 25))
         self.assertIsNotNone(icon, "Level symbol drawn")
         self.assertGreater(level_ink, 10, "Level number still drawn")
-        # Changing the level changes that number.
         other = portrait_without_avatar(coinnbr=27050, points_per_level=200, levelnbr=sh.levelnbr + 7)
-        from PIL import ImageChops
         d = ImageChops.difference(noav, other).getbbox()
-        self.assertTrue(d and LEFT_SIDE[0] <= d[0] and d[2] < LEFT_SIDE[1] and y0 + 35 <= d[1], d)
+        self.assertTrue(d and x0 <= d[0] and d[2] < x1 and cy + 2 <= d[1] and d[3] < cy + 25, d)
     def test_tailscale_badge_says_tailscale_when_it_fits(self):
         # 2026-12-23 layout: the Tailscale badge and URL left the portrait dashboard with the
         # bottom block (they stay on the Network page). Check they are not drawn here, and
@@ -1269,6 +1352,7 @@ class PortraitThreePerSideLayout(unittest.TestCase):
     SIDE = (("coinnbr", LEFT_SIDE, 0), ("datanbr", LEFT_SIDE, 1), ("levelnbr", LEFT_SIDE, 2),
             ("zombiesnbr", RIGHT_SIDE, 0), ("vulnnbr", RIGHT_SIDE, 1), ("attacksnbr", RIGHT_SIDE, 2))
 
+
     def test_three_stats_on_each_side_of_freydis(self):
         from PIL import ImageChops
         base = portrait_without_avatar()
@@ -1277,20 +1361,23 @@ class PortraitThreePerSideLayout(unittest.TestCase):
             other = portrait_without_avatar(**{key: cur + 7 if cur < 900 else 3})
             d = ImageChops.difference(base, other).getbbox()
             self.assertIsNotNone(d, f"{key} number drawn")
-            y0, y1 = SIDE_BANDS[band]
+            cy = C_BADGE_CY[band]
             self.assertTrue(x0 <= d[0] and d[2] < x1, (key, d))
-            self.assertTrue(y0 + 30 <= d[1] and d[3] < y1, (key, d))
-        # Top card holds the other four stats.
-        for key, (a, b) in zip(("targetnbr", "networkkbnbr", "portnbr", "crednbr"), TOP_CELLS):
+            self.assertTrue(cy + 2 <= d[1] and d[3] < cy + 25, (key, d))
+        # The recon row at the bottom holds the other four stats.
+        for key, (a, b) in zip(("targetnbr", "networkkbnbr", "portnbr", "crednbr"), C_RECON_CELLS):
             cur = getattr(fx.StubShared(), key)
             d = ImageChops.difference(base, portrait_without_avatar(**{key: cur + 7 if cur < 900 else 3})).getbbox()
-            self.assertTrue(d and a <= d[0] and d[2] < b and TOP_CARD[1] <= d[1] and d[3] <= TOP_CARD[3], (key, d))
+            self.assertTrue(d and a < d[0] and d[2] < b and C_RECON[1] < d[1] and d[3] < C_RECON[3], (key, d))
 
     def test_side_stats_have_no_text_labels(self):
+        # Refined C: each badge holds only its symbol and number; the gaps between the
+        # stacked badges stay black, and no label text sits under the badges.
         img = portrait_without_avatar()
-        for (x0, x1) in (LEFT_SIDE, (RIGHT_SIDE[0], 300)):
-            for (y0, y1) in SIDE_LABEL_GAPS:
+        for (x0, x1) in (C_LEFT_BADGES, C_RIGHT_BADGES):
+            for (y0, y1) in C_BADGE_GAPS:
                 self.assertIsNone(ink_bbox(img, (x0, y0, x1, y1)), ("side label came back", x0, y0))
+            self.assertIsNone(ink_bbox(img, (x0, C_BADGE_CY[2] + 26, x1, C_RECON[1] - 1)), ("label under badges", x0))
 
     def test_side_stats_and_top_card_use_the_ai_symbols(self):
         from PIL import ImageChops
@@ -1302,12 +1389,12 @@ class PortraitThreePerSideLayout(unittest.TestCase):
         finally:
             fx._load_ai_icon = real
         d = ImageChops.difference(base, fallback).load()
-        regions = {"top:" + k: (a, 42, b, 77) for k, (a, b) in
-                   zip(("alive", "known", "ports", "creds"), TOP_CELLS)}
-        regions["house"] = (0, 50, 78, 113)
-        for side, (x0, x1) in (("L", LEFT_SIDE), ("R", RIGHT_SIDE)):
-            for i, (y0, y1) in enumerate(SIDE_BANDS):
-                regions[f"{side}{i}"] = (x0, y0, x1, y0 + 34)
+        regions = {"house": (14, 42, 46, 71)}
+        for side, (x0, x1) in (("L", C_LEFT_BADGES), ("R", C_RIGHT_BADGES)):
+            for i, cy in enumerate(C_BADGE_CY):
+                regions[f"{side}{i}"] = (x0, cy - 25, x1, cy + 2)
+        for k, (a, b) in zip(("recon:alive", "recon:known", "recon:ports", "recon:creds"), C_RECON_CELLS):
+            regions[k] = (a, C_RECON[1], b, C_RECON[3])
         for name, (x0, y0, x1, y1) in regions.items():
             n = sum(1 for y in range(y0, y1) for x in range(x0, x1) if d[x, y] != (0, 0, 0))
             self.assertGreater(n, 100, f"AI symbol missing for {name}")
@@ -1315,14 +1402,81 @@ class PortraitThreePerSideLayout(unittest.TestCase):
     def test_side_stats_do_not_overlap_freydis(self):
         for v in ({}, dict(coinnbr=123456, datanbr=123456, levelnbr=999, zombiesnbr=123456,
                            vulnnbr=123456, attacksnbr=123456)):
-            av = avatar_mask(**v).load()
+            mask = avatar_mask(**v)
+            self.assertIsNotNone(mask.getbbox(), "avatar art drawn")
+            av = mask.load()
             sides = portrait_without_avatar(**v).load()
-            hits = [(x, y) for y in range(240, 480) for x in range(320)
+            hits = [(x, y) for y in range(190, 396) for x in range(320)
                     if av[x, y] and sides[x, y] != (0, 0, 0)]
             self.assertEqual(hits, [], ("side stats overlap Freydis", v, hits[:5]))
-            box = avatar_mask(**v).getbbox()
-            self.assertGreater(box[0], 60)
-            self.assertLess(box[2], 256)
+            box = mask.getbbox()
+            self.assertGreater(box[0], C_LEFT_BADGES[1])
+            self.assertLess(box[2], C_RIGHT_BADGES[0])
+            self.assertLessEqual(box[3], C_RECON[1], "Freydis stays above the recon row")
+
+
+class RefinedCOrnamentsAndFooter(unittest.TestCase):
+    """Refined layout C: inset corner knots, knotwork band, and the Network/System footer."""
+
+    def test_corners_are_inset_and_not_cut_by_the_screen_edge(self):
+        for page in fx.PAGES:
+            img = portrait_page(page, fx.SAMPLE_NETWORK if page == fx.PAGE_NETWORK else
+                                (fx.SAMPLE_SYSTEM if page == fx.PAGE_SYSTEM else None),
+                                dict(fx.SAMPLE_HEADER), fx.SAMPLE_NETWORK)
+            px = img.load()
+            for y in list(range(0, 4)) + list(range(476, 480)):
+                self.assertTrue(all(px[x, y] == (0, 0, 0) for x in range(320)), (page, "edge row", y))
+            for x in list(range(0, 4)) + list(range(316, 320)):
+                self.assertTrue(all(px[x, y] == (0, 0, 0) for y in range(480)), (page, "edge column", x))
+            for name, box in (("tl", (4, 4, 40, 40)), ("tr", (280, 4, 316, 40)),
+                              ("bl", (4, 440, 40, 476)), ("br", (280, 440, 316, 476))):
+                self.assertIsNotNone(ink_bbox(img, box), (page, "corner knot missing", name))
+
+    def test_knotwork_band_sits_between_the_strip_and_the_body(self):
+        for page in fx.PAGES:
+            img = portrait_page(page)
+            band = ink_bbox(img, (0, C_BAND_ROWS[0] - 2, 320, C_BAND_ROWS[1] + 2))
+            self.assertIsNotNone(band, (page, "knotwork band missing"))
+            self.assertLessEqual(band[0], 8, page)
+            self.assertGreaterEqual(band[2], 311, page)
+            self.assertGreaterEqual(band[1], C_BAND_ROWS[0] - 1, page)
+            self.assertLessEqual(band[3], C_BAND_ROWS[1] + 1, page)
+
+    def test_network_and_system_footer_shows_short_name_dots_and_status(self):
+        dash = portrait_page(fx.PAGE_DASHBOARD)
+        name = fx._vikingc_short_name(fx.StubDisplay(fx.StubShared(assets_root=os.path.join(HERE, ".."))))
+        self.assertFalse(name.endswith(" I"), "footer uses the short name, not the cut-off FREYDIS I")
+        for page, idx in ((fx.PAGE_NETWORK, 1), (fx.PAGE_SYSTEM, 2)):
+            img = portrait_page(page, fx.SAMPLE_NETWORK if page == fx.PAGE_NETWORK else fx.SAMPLE_SYSTEM,
+                                dict(fx.SAMPLE_HEADER), fx.SAMPLE_NETWORK)
+            left = ink_bbox(img, (40, 444, 150, 476))
+            self.assertIsNotNone(left, (page, "footer name"))
+            self.assertGreaterEqual(left[0], C_FOOTER_NAME_X - 1, page)
+            self.assertGreater(count_colour(img, fx.VIKINGC_GOLD, (40, 444, 150, 476)), 10, (page, "gold name"))
+            dots = ink_bbox(img, (140, 452, 180, 472))
+            self.assertIsNotNone(dots, (page, "footer dots"))
+            # The current page dot is the filled gold one.
+            gold_cols = [x for x in range(140, 180) if img.load()[x, C_DOTS_Y] == fx.VIKINGC_GOLD]
+            self.assertTrue(gold_cols, page)
+            self.assertLess(abs((min(gold_cols) + max(gold_cols)) / 2.0 - (160 + (idx - 1) * 11)), 3, page)
+            self.assertIsNotNone(ink_bbox(img, (196, 444, 280, 476)), (page, "Wi-Fi / battery at the right"))
+        # The dashboard footer has only the centred dots.
+        self.assertIsNone(ink_bbox(dash, (40, 442, 130, 480)))
+
+    def test_dashboard_draws_freydis_with_the_vikingc_avatar_helper(self):
+        calls = []
+        real = fx._vikingc_avatar
+
+        def spy(disp, image, sd):
+            calls.append(1)
+            return real(disp, image, sd)
+        fx._vikingc_avatar = spy
+        try:
+            portrait_dash()
+        finally:
+            fx._vikingc_avatar = real
+        self.assertEqual(len(calls), 1, "portrait dashboard draws Freydis via _vikingc_avatar")
+        self.assertIsNotNone(avatar_mask().getbbox(), "helper leaves Freydis out when patched")
 
 
 if __name__ == "__main__":

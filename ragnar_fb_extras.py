@@ -2035,6 +2035,567 @@ def _dashboard_mode(sd):
     return ("AUTO", "auto", PORTRAIT_MODE_AUTO)
 
 
+# ---------------------------------------------------------------- portrait layout C
+# Arron 2026-12-23: approved "refined C" portrait layout for the 320x480 TFT.
+#   all pages: sharp knot corners inset 4 px, knotwork band (finished rounded
+#     ends) at y=79..90, warm gold card outlines, no short gold accent ticks.
+#   Dashboard: gold name + compact status strip, band ABOVE the speech bubble,
+#     bubble tail pointing down at Freydis, centred Freydis with six gold-outlined
+#     stat badges (three per side), recon row at the bottom, centred page dots.
+#   Network/System: centred gold title + subtitle pill, cards, footer
+#     "FREYDIS" + dots + Wi-Fi bars + battery between the bottom corners.
+VIKINGC_CARD = (18, 17, 22)
+VIKINGC_BORDER = (84, 70, 42)
+VIKINGC_GOLD = (255, 200, 90)
+VIKINGC_GOLD_DIM = (185, 145, 68)
+VIKINGC_INK = (238, 238, 230)
+VIKINGC_DIM = (146, 152, 166)
+VIKINGC_MUTED = (102, 108, 122)
+VIKINGC_DIV = (54, 48, 36)
+VIKINGC_BUBBLE_BG = (214, 214, 204)
+VIKINGC_BUBBLE_EDGE = (135, 138, 132)
+VIKINGC_DOT_OFF = (115, 120, 132)
+_VIKINGC_ART_CACHE = {}
+
+
+def _vikingc_asset(disp, name):
+    key = ("asset", name)
+    if key in _VIKINGC_ART_CACHE:
+        return _VIKINGC_ART_CACHE[key]
+    im = None
+    for root in _resource_roots(disp):
+        for path in (os.path.join(root, "images", "viking", name), os.path.join(root, "viking", name)):
+            if os.path.isfile(path):
+                try:
+                    im = Image.open(path).convert("RGBA")
+                    break
+                except Exception:
+                    im = None
+        if im is not None:
+            break
+    _VIKINGC_ART_CACHE[key] = im
+    return im
+
+
+def _vikingc_corner(disp, size, orient):
+    key = ("corner", size, orient)
+    if key not in _VIKINGC_ART_CACHE:
+        raw = _vikingc_asset(disp, "corner-bl.png")
+        c = None
+        if raw is not None:
+            w = max(1, int(round(raw.width * size / raw.height)))
+            c = raw.resize((w, size), Image.LANCZOS)
+            if orient in ("br", "tr"):
+                c = c.transpose(Image.FLIP_LEFT_RIGHT)
+            if orient in ("tl", "tr"):
+                c = c.transpose(Image.FLIP_TOP_BOTTOM)
+        _VIKINGC_ART_CACHE[key] = c
+    return _VIKINGC_ART_CACHE[key]
+
+
+def _vikingc_band(disp, W, height=11, margin=6, n=6):
+    key = ("band", W, height, margin, n)
+    if key not in _VIKINGC_ART_CACHE:
+        src = _vikingc_asset(disp, "border.png")
+        out = None
+        if src is not None:
+            m = src.crop((6, 14, 426, 105))
+            m = m.crop(m.getbbox())
+            mw = int(round(m.width * height / m.height))
+            ms = m.resize((mw, height), Image.LANCZOS)
+            strip = Image.new("RGBA", (mw * n, height), (0, 0, 0, 0))
+            for i in range(n):
+                strip.alpha_composite(ms, (i * mw, 0))
+            strip = strip.resize((W - 2 * margin, height), Image.LANCZOS)
+            out = Image.new("RGBA", (W, height), (0, 0, 0, 0))
+            out.alpha_composite(strip, (margin, 0))
+        _VIKINGC_ART_CACHE[key] = out
+    return _VIKINGC_ART_CACHE[key]
+
+
+def _vikingc_ornaments(disp, image, W, H):
+    """Composite the four inset corner knots and the knotwork band on top."""
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    inset, size = 4, 30
+    for orient in ("tl", "tr", "bl", "br"):
+        c = _vikingc_corner(disp, size, orient)
+        if c is None:
+            continue
+        x = inset if orient in ("tl", "bl") else W - inset - c.width
+        y = inset if orient in ("tl", "tr") else H - inset - c.height
+        layer.alpha_composite(c, (x, y))
+    band = _vikingc_band(disp, W)
+    if band is not None:
+        layer.alpha_composite(band, (0, 79))
+    base = image.convert("RGBA")
+    base.alpha_composite(layer)
+    image.paste(base.convert(image.mode))
+
+
+def _vikingc_dots(draw, cx, cy, active_idx, total=3):
+    sp = 11
+    start = cx - ((total - 1) * sp) / 2.0
+    for i in range(total):
+        x = start + i * sp
+        if i == active_idx:
+            draw.ellipse((x - 3.5, cy - 3.5, x + 3.5, cy + 3.5), fill=VIKINGC_GOLD)
+        else:
+            draw.ellipse((x - 3, cy - 3, x + 3, cy + 3), outline=VIKINGC_DOT_OFF, width=1)
+
+
+def _vikingc_short_name(disp):
+    sd = disp.shared_data
+    cfg = getattr(sd, "config", None) or {}
+    full = " ".join(str(cfg.get("mesh_viking_name") or "").split()).upper()
+    if cfg.get("mesh_enabled") and full:
+        return full.split()[0]
+    return _title(disp)
+
+
+def _vikingc_footer(disp, draw, W, H, page_idx, hdr, net):
+    """Network/System footer: FREYDIS left, dots centre, Wi-Fi bars + battery right."""
+    hdr = hdr or {}
+    net = net or {}
+    f = _font(disp, "Viking.TTF", 14, fallback="Arial.ttf")
+    draw.text((48, 462), clip_text(f, _vikingc_short_name(disp), 100), font=f, fill=VIKINGC_GOLD, anchor="lm")
+    _vikingc_dots(draw, W // 2, 462, page_idx)
+    ssid = hdr.get("ssid") or net.get("ssid") or ""
+    lvl = wifi_level(hdr.get("dbm"))
+    if lvl is None and ssid:
+        lvl = 2
+    x = 198
+    for i in range(4):
+        bh = 4 + i * 3
+        bx = x + i * 4
+        on = lvl is not None and i < lvl
+        draw.rectangle((bx, 468 - bh, bx + 2, 468), fill=_c(disp, draw, "good") if on else (55, 62, 74))
+    pct = hdr.get("battery_pct")
+    if pct is None:
+        return
+    pct = max(0.0, min(100.0, float(pct)))
+    bx = 220
+    draw.rounded_rectangle((bx, 457, bx + 20, 467), radius=2, outline=VIKINGC_INK, width=1)
+    draw.rectangle((bx + 20, 460, bx + 22, 464), fill=VIKINGC_INK)
+    fw = max(2, int(round(16 * pct / 100.0)))
+    col = _c(disp, draw, "good") if pct >= 30 else (_c(disp, draw, "warn") if pct >= 15 else _c(disp, draw, "bad"))
+    draw.rectangle((bx + 2, 459, bx + 2 + fw, 465), fill=col)
+    draw.text((bx + 26, 462), f"{int(round(pct))}%", font=_font(disp, "ArialB.TTF", 12), fill=VIKINGC_INK, anchor="lm")
+
+
+_VIKINGC_COLORS = {
+    "ink": (238, 238, 230), "dim": (146, 152, 166), "gold": (255, 200, 90),
+    "b24": (255, 176, 60), "b5": (60, 210, 255), "b6": (205, 135, 255),
+    "wifi": (90, 235, 130), "ble": (95, 160, 255), "good": (90, 235, 130),
+    "warn": (255, 190, 70), "bad": (255, 95, 85), "teal": (80, 220, 200),
+    "pink": (255, 125, 175),
+}
+
+
+def _vikingc_color(key):
+    return _VIKINGC_COLORS.get(key, _VIKINGC_COLORS["ink"])
+
+
+def _vikingc_paste_ai(image, icon, cx, cy, box_w, box_h):
+    """Same placement as the approved preview generator (alpha_composite on RGBA)."""
+    s = min(box_w / icon.width, box_h / icon.height)
+    nw, nh = max(1, int(round(icon.width * s))), max(1, int(round(icon.height * s)))
+    ic = icon.resize((nw, nh), Image.LANCZOS)
+    base = image.convert("RGBA")
+    base.alpha_composite(ic, (int(round(cx - nw / 2.0)), int(round(cy - nh / 2.0))))
+    image.paste(base.convert(image.mode))
+
+
+def _vikingc_avatar(disp, image, sd):
+    """Full-body Freydis in box (76, 198, 244, 386), bottom-aligned, cropped to the
+    art bounds exactly as in the approved preview."""
+    key = ("avatar",)
+    raw = _VIKINGC_ART_CACHE.get(key)
+    if raw is None and key not in _VIKINGC_ART_CACHE:
+        for root in _resource_roots(disp):
+            for path in (os.path.join(root, "images", "status", "woman", "full_body.png"),
+                         os.path.join(root, "status", "woman", "full_body.png")):
+                if os.path.isfile(path):
+                    try:
+                        im = Image.open(path).convert("RGBA")
+                        bb = im.getbbox()
+                        raw = im.crop(bb) if bb else im
+                        break
+                    except Exception:
+                        raw = None
+            if raw is not None:
+                break
+        _VIKINGC_ART_CACHE[key] = raw
+    if raw is None:
+        _draw_full_body_avatar(disp, image, sd, (76, 198, 244, 386), True)
+        return
+    x0, y0, x1, y1 = 76, 198, 244, 386
+    sc = min((x1 - x0) / raw.width, (y1 - y0) / raw.height)
+    nw, nh = max(1, int(round(raw.width * sc))), max(1, int(round(raw.height * sc)))
+    sp = raw.resize((nw, nh), Image.LANCZOS)
+    base = image.convert("RGBA")
+    base.alpha_composite(sp, (x0 + (x1 - x0 - nw) // 2, y1 - nh))
+    image.paste(base.convert(image.mode))
+
+
+def _vikingc_symbol(disp, image, draw, name, cx, cy, size, accent):
+    ai = _load_ai_icon(disp, name)
+    if ai is not None:
+        _vikingc_paste_ai(image, ai, cx, cy, size, size)
+        return
+    bmp = _load_static_icon(disp, name)
+    if not _paste_symbol(image, bmp, cx, cy, accent, True, size=(size, size)):
+        draw_icon(image, name, cx, cy, size - 2, accent)
+
+
+def _vikingc_bubble(disp, draw, box, tail_x, tail_h=16):
+    sd = disp.shared_data
+    x0, y0, x1, y1 = box
+    bg = VIKINGC_BUBBLE_BG
+    _rrect(draw, box, 13, fill=bg, outline=VIKINGC_BUBBLE_EDGE, width=1)
+    tx = max(x0 + 22, min(x1 - 22, int(tail_x)))
+    tw = 10
+    draw.polygon([(tx - tw, y1 - 1), (tx + tw, y1 - 1), (tx, y1 + tail_h)], fill=bg)
+    draw.line([(tx - tw, y1), (tx, y1 + tail_h), (tx + tw, y1)], fill=VIKINGC_BUBBLE_EDGE, width=1)
+    draw.line([(tx - tw + 1, y1 - 1), (tx + tw - 1, y1 - 1)], fill=bg, width=2)
+    says = getattr(sd, "ragnarsays", "")
+    max_w, max_h = (x1 - x0) - 28, (y1 - y0) - 12
+    squash = "".join(str(says or "").split())
+    chosen = None
+    for n_lines, sizes in ((2, (22, 21, 20, 19, 18)), (3, (20, 19, 18, 17, 16))):
+        f, lines = fit_wrapped(disp, says, max_w, max_h, n_lines, name=PORTRAIT_BUBBLE_FONT, leading=4,
+                               glyph_fallback=BUBBLE_GLYPH_FALLBACK, sizes=sizes)
+        chosen = (f, lines)
+        if "".join("".join(lines).split()) == squash:
+            break
+    f, lines = chosen
+    lines = _balance_two(f, lines)
+    if len(lines) == 3:
+        lines = _balance_n(f, lines)
+    size = getattr(f, "size", 22)
+    lh = size + 4
+    total_h = len(lines) * lh - 4
+    cy = (y0 + y1) / 2.0 - total_h / 2.0 + size / 2.0
+    for line in lines:
+        if isinstance(f, MixedFont):
+            f.draw(draw, ((x0 + x1) / 2.0, cy), line, BUBBLE_INK, "mm")
+        else:
+            draw.text(((x0 + x1) / 2.0, cy), line, font=f, fill=BUBBLE_INK, anchor="mm")
+        cy += lh
+
+
+def _render_vikingc_dashboard(disp, image, draw, W, H, facts_cache=None):
+    sd = disp.shared_data
+    hdr, net = _hdr(facts_cache), _net(facts_cache)
+    draw.rectangle((0, 0, W, H), fill=(0, 0, 0))
+
+    # 1. Gold name + compact status strip.
+    cfg = getattr(sd, "config", None) or {}
+    full = " ".join(str(cfg.get("mesh_viking_name") or "").split()).upper()
+    hero_name = full if (cfg.get("mesh_enabled") and full) else _title(disp)
+    name_font = _font(disp, "Viking.TTF", 20, fallback="Arial.ttf")
+    for sz in range(19, 11, -1):
+        if name_font.getlength(hero_name) <= W - 2 * 40:
+            break
+        name_font = _font(disp, "Viking.TTF", sz, fallback="Arial.ttf")
+    draw.text((W / 2, 10), hero_name, font=name_font, fill=VIKINGC_GOLD, anchor="mt")
+    _rrect(draw, (14, 42, W - 14, 70), 9, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+    label, tint = describe_status_chip(_status(sd))
+    state_color = _c(disp, draw, tint)
+    mode_label, mode_icon_key, mode_rgb = _dashboard_mode(sd)
+    mode_f = _font(disp, "ArialB.TTF", 12, fallback="Arial.ttf")
+    mode_w = mode_f.getlength(mode_label)
+    # Approved refined-C preview: SLEEPING starts at x=226 (moon centred at 214)
+    # and is drawn in the preview purple (205, 135, 255).
+    mode_right = 226 + int(round(mode_f.getlength("SLEEPING")))
+    if mode_label == "SLEEPING":
+        mode_rgb = (205, 135, 255)
+    draw.text((mode_right, 56), mode_label, font=mode_f, fill=mode_rgb, anchor="rm")
+    mode_icon_cx = mode_right - int(round(mode_w)) - 12  # preview: moon centred 12 px left of the label
+    ai_mode = _load_ai_icon(disp, "sleep") if mode_icon_key == "sleep" else None
+    if ai_mode is not None:
+        _vikingc_paste_ai(image, ai_mode, mode_icon_cx, 56, 16, 16)
+    else:
+        mode_art = _sleep_mode_icon() if mode_icon_key == "sleep" else _load_static_icon(disp, mode_icon_key)
+        _paste_symbol(image, mode_art, mode_icon_cx, 56, mode_rgb, True, size=(16, 16))
+    mode_left = mode_icon_cx - 8 - 10
+    ai_house = _load_ai_icon(disp, "house") if label.upper() == "IDLE" else None
+    if ai_house is not None:
+        _vikingc_paste_ai(image, ai_house, 30, 56, 20, 18)
+    else:
+        _paste_symbol(image, _load_status_icon(disp, sd), 30, 56, state_color, True, size=(20, 20))
+    st_f = _font(disp, "ArialB.TTF", 13, fallback="Arial.ttf")
+    ssid_f = _font(disp, "Arial.ttf", 12, fallback="ArialB.TTF")
+    st_txt = label.upper()
+    draw.text((46, 56), st_txt, font=st_f, fill=state_color, anchor="lm")
+    ssid = (hdr or {}).get("ssid") or (net or {}).get("ssid") or ""
+    sx = int(round(46 + st_f.getlength(st_txt) + 8))
+    if ssid and mode_left - sx > 20:
+        draw.text((sx, 56), clip_text(ssid_f, ssid, mode_left - sx), font=ssid_f, fill=VIKINGC_DIM, anchor="lm")
+
+    # 2. Speech bubble under the band, tail down at Freydis.
+    _vikingc_bubble(disp, draw, (14, 98, W - 14, 178), W // 2)
+
+    # 3. Freydis centred, six gold-outlined stat badges.
+    _vikingc_avatar(disp, image, sd)
+
+    def stat(key):
+        try:
+            return int(getattr(sd, key, 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    tints = {t[0]: t[3] for t in TILES}
+    left_s = (("coinnbr", "gold", 224), ("datanbr", "data", 286), ("levelnbr", "level", 348))
+    right_s = (("zombiesnbr", "zombie", 224), ("vulnnbr", "vuln", 286), ("attacksnbr", "attacks", 348))
+    for items, x0 in ((left_s, 10), (right_s, 252)):
+        cx = x0 + 29
+        for key, icon, cy in items:
+            _rrect(draw, (x0, cy - 25, x0 + 58, cy + 25), 9, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+            accent = _vikingc_color(tints.get(key, "ink"))
+            if key == "datanbr":
+                accent = (255, 190, 70)  # preview amber for the loot count
+            _vikingc_symbol(disp, image, draw, icon, cx, cy - 9, 22, accent)
+            txt = short_stat(stat(key))
+            vf = _font(disp, "ArialB.TTF", 15, fallback="Arial.ttf")
+            for sz in (14, 13, 12, 11):
+                if vf.getlength(txt) <= 52:
+                    break
+                vf = _font(disp, "ArialB.TTF", sz, fallback="Arial.ttf")
+            draw.text((cx, cy + 12), txt, font=vf, fill=accent, anchor="mm")
+
+    # 4. Recon row at the bottom.
+    _rrect(draw, (10, 396, W - 10, 438), 10, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+    recon = (("targetnbr", "target", "b5"), ("networkkbnbr", "networkkb", "teal"),
+             ("portnbr", "port", "ble"), ("crednbr", "cred", "good"))
+    col_w = (W - 20) / 4.0
+    for i, (key, icon, tnt) in enumerate(recon):
+        cx = 10 + col_w * (i + 0.5)
+        if i > 0:
+            dx = int(round(10 + col_w * i))
+            draw.line((dx, 404, dx, 430), fill=(52, 46, 36), width=1)
+        accent = _c(disp, draw, tnt)
+        val = short_stat(stat(key))
+        vf = _font(disp, "ArialB.TTF", 16, fallback="Arial.ttf")
+        icn = _load_ai_icon(disp, icon)
+        iw = 21 if icn is None else max(1, int(round(icn.width * min(21 / icn.width, 21 / icn.height))))
+        vw = vf.getlength(val)
+        gap_iv = 7
+        gx = cx - (iw + gap_iv + vw) / 2.0
+        _vikingc_symbol(disp, image, draw, icon, gx + iw / 2.0, 417, 21, accent)
+        draw.text((gx + iw + gap_iv, 417), val, font=vf, fill=accent, anchor="lm")
+
+    # 5. Centred page dots.
+    _vikingc_dots(draw, W // 2, 462, 0, len(PAGES))
+    _vikingc_ornaments(disp, image, W, H)
+
+
+def _render_vikingc_network(disp, image, draw, W, H, facts=None, hdr=None):
+    facts = facts or {}
+    hdr = hdr or {}
+    draw.rectangle((0, 0, W, H), fill=(0, 0, 0))
+    draw.text((W / 2, 10), "NETWORK", font=_font(disp, "Viking.TTF", 20, fallback="Arial.ttf"),
+              fill=VIKINGC_GOLD, anchor="mt")
+    _rrect(draw, (40, 42, W - 40, 68), 8, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+    host = str(facts.get("hostname") or "ragnar")
+    ssid = facts.get("ssid") or hdr.get("ssid") or ""
+    dbm = hdr.get("dbm")
+    sub = host
+    if ssid:
+        sub += f"  •  {ssid}"
+        if dbm is not None:
+            sub += f" ({int(dbm)} dBm)"
+    else:
+        sub += "  •  not on Wi-Fi"
+    sf = _font(disp, "Arial.ttf", 11, fallback="ArialB.TTF")
+    for sz in (10, 9):
+        if sf.getlength(sub) <= W - 92:
+            break
+        sf = _font(disp, "Arial.ttf", sz, fallback="ArialB.TTF")
+    draw.text((W / 2, 55), clip_text(sf, sub, W - 92), font=sf,
+              fill=_c(disp, draw, "good") if ssid else VIKINGC_DIM, anchor="mm")
+
+    # Primary endpoint card.
+    _rrect(draw, (10, 98, W - 10, 172), 11, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+    lab_f = _font(disp, "ArialB.TTF", 10, fallback="Arial.ttf")
+    draw.text((20, 108), "DASHBOARD URL", font=lab_f, fill=VIKINGC_GOLD_DIM, anchor="lt")
+    stamp = _local_now().strftime("%I:%M %p").lstrip("0")
+    draw.text((W - 20, 108), stamp, font=_font(disp, "Arial.ttf", 11, fallback="ArialB.TTF"),
+              fill=VIKINGC_DIM, anchor="rt")
+    ip = facts.get("lan_ip") or ""
+    url = f"http://{ip}:8000" if ip else "no network"
+    uf = _font(disp, "ArialB.TTF", 17, fallback="Arial.ttf")
+    for sz in (16, 15, 14, 13):
+        if uf.getlength(url) <= W - 40:
+            break
+        uf = _font(disp, "ArialB.TTF", sz, fallback="Arial.ttf")
+    draw.text((20, 125), url, font=uf, fill=_c(disp, draw, "b5"), anchor="lt")
+    ts_ip = facts.get("tailscale_ip") or ""
+    ts_on = bool(ts_ip)
+    pill_f = _font(disp, "ArialB.TTF", 11, fallback="Arial.ttf")
+    pill = "Tailscale UP" if ts_on else "Tailscale DOWN"
+    pw = pill_f.getlength(pill) + 40  # preview pill is (20, 149, 124, 166)
+    _rrect(draw, (20, 149, 20 + pw, 166), 6, fill=_c(disp, draw, "good" if ts_on else "bad"))
+    draw.text((20 + pw / 2, 157.5), pill, font=pill_f, fill=(10, 20, 14), anchor="mm")
+
+    # 2x2 routing grid.
+    bw = (W - 28) // 2
+    dns = facts.get("dns") or []
+    dns_txt = ", ".join(dns[:2]) if dns else "—"
+    grid = (
+        (10, 180, "LAN", facts.get("lan_ip") or "—", "b5"),
+        (18 + bw, 180, "TAILSCALE", ts_ip or "off", "b6" if ts_on else "dim"),
+        (10, 240, "GATEWAY", facts.get("gateway") or "none", "ink"),
+        (18 + bw, 240, "DNS", dns_txt, "teal"),
+    )
+    for x0, y0, lab, val, tnt in grid:
+        _rrect(draw, (x0, y0, x0 + bw, y0 + 52), 9, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+        draw.text((x0 + 10, y0 + 10), lab, font=lab_f, fill=VIKINGC_GOLD_DIM, anchor="lt")
+        val = str(val)
+        vf = _font(disp, "ArialB.TTF", 14 if len(val) > 13 else 15, fallback="Arial.ttf")
+        for sz in (13, 12, 11, 10):
+            if vf.getlength(val) <= bw - 20:
+                break
+            vf = _font(disp, "ArialB.TTF", sz, fallback="Arial.ttf")
+        col = VIKINGC_INK if tnt == "ink" else (VIKINGC_DIM if tnt == "dim" else _c(disp, draw, tnt))
+        draw.text((x0 + 10, y0 + 27), val, font=vf, fill=col, anchor="lt")
+
+    # Interface rows.
+    draw.text((20, 304), "INTERFACES", font=lab_f, fill=VIKINGC_GOLD_DIM, anchor="lt")
+    ifaces = sorted(facts.get("interfaces") or [], key=lambda i: (not i.get("ip"), i.get("name", "")))
+    if_f = _font(disp, "DejaVuSansMono.ttf", 12, fallback="Arial.ttf")
+    n = len(ifaces)
+    row_h, step = 26, 30
+    if n > 4:
+        step = max(18, (438 - 320) // n)
+        row_h = max(14, step - 4)
+    py = 320
+    for i in ifaces[: 4 if n <= 4 else n]:
+        if py + row_h > 440:
+            break
+        up = str(i.get("state", "")).upper() == "UP"
+        _rrect(draw, (10, py, W - 10, py + row_h), 7,
+               fill=VIKINGC_CARD if up else (12, 13, 18),
+               outline=VIKINGC_BORDER if up else (36, 38, 46), width=1)
+        mid = py + row_h / 2.0
+        if up:
+            draw.ellipse((20, mid - 4, 28, mid + 4), fill=_c(disp, draw, "good"))
+        else:
+            draw.ellipse((20, mid - 4, 28, mid + 4), outline=VIKINGC_MUTED, width=1)
+        ink_c = VIKINGC_INK if up else VIKINGC_MUTED
+        draw.text((36, mid), clip_text(if_f, str(i.get("name", "?")), 120), font=if_f, fill=ink_c, anchor="lm")
+        draw.text((W - 20, mid), str(i.get("ip") or "—"), font=if_f, fill=ink_c, anchor="rm")
+        py += step
+
+    _vikingc_footer(disp, draw, W, H, 1, hdr, facts)
+    _vikingc_ornaments(disp, image, W, H)
+
+
+def _render_vikingc_system(disp, image, draw, W, H, facts=None, hdr=None, net=None):
+    facts = facts or {}
+    hdr = hdr or {}
+    net = net or {}
+    draw.rectangle((0, 0, W, H), fill=(0, 0, 0))
+    draw.text((W / 2, 10), "SYSTEM", font=_font(disp, "Viking.TTF", 20, fallback="Arial.ttf"),
+              fill=VIKINGC_GOLD, anchor="mt")
+    _rrect(draw, (40, 42, W - 40, 68), 8, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+    ip = net.get("lan_ip") or facts.get("lan_ip") or ""
+    stamp = _local_now().strftime("%I:%M %p").lstrip("0")
+    sub = f"{ip}:8000  •  {stamp}" if ip else f"no network  •  {stamp}"
+    draw.text((W / 2, 55), sub, font=_font(disp, "Arial.ttf", 11, fallback="ArialB.TTF"),
+              fill=_c(disp, draw, "b5") if ip else VIKINGC_DIM, anchor="mm")
+
+    lab_f = _font(disp, "ArialB.TTF", 10, fallback="Arial.ttf")
+    small_f = _font(disp, "Arial.ttf", 11, fallback="ArialB.TTF")
+    temp = facts.get("cpu_temp_c")
+    load = facts.get("load") or (0.0, 0.0, 0.0)
+    cpus = max(1, int(facts.get("cpus") or 1))
+    mem_used, mem_total = facts.get("mem_used", 0) or 0, facts.get("mem_total", 0) or 0
+    mem_avail = facts.get("mem_avail", max(0, mem_total - mem_used))
+    disk_used, disk_total = facts.get("disk_used", 0) or 0, facts.get("disk_total", 0) or 0
+    disk_free = facts.get("disk_free", max(0, disk_total - disk_used))
+
+    # Hero thermal + status banner.
+    _rrect(draw, (10, 98, W - 10, 164), 11, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+    draw.text((22, 109), "CPU TEMP", font=lab_f, fill=VIKINGC_GOLD_DIM, anchor="lt")
+    draw.text((22, 126), f"{temp:.0f}°C" if temp is not None else "?",
+              font=_font(disp, "ArialB.TTF", 26, fallback="Arial.ttf"), fill=VIKINGC_INK, anchor="lt")
+    t = temp or 0
+    t_word, t_tint = ("HOT", "bad") if t >= 75 else (("WARM", "warn") if t >= 65 else ("OK", "good"))
+    t_col = _c(disp, draw, t_tint)
+    ok_f = _font(disp, "ArialB.TTF", 11, fallback="Arial.ttf")
+    bw_ok = max(34, ok_f.getlength(t_word) + 14)
+    _rrect(draw, (96, 131, 96 + bw_ok, 151), 6, fill=(20, 56, 32) if t_tint == "good" else VIKINGC_CARD,
+           outline=t_col, width=1)
+    draw.text((96 + bw_ok / 2, 141), t_word, font=ok_f, fill=t_col, anchor="mm")
+    draw.line((146, 108, 146, 154), fill=VIKINGC_DIV, width=1)
+    throttled = bool(facts.get("throttled"))
+    throttled_hist = bool(facts.get("throttled_hist"))
+    if throttled:
+        th_label, th_tint = "NOW", "bad"
+    elif throttled_hist:
+        th_label, th_tint = "earlier", "warn"
+    else:
+        th_label, th_tint = "ok", "good"
+    svc = str(facts.get("ragnar_service") or "?")
+    svc_tint = "good" if svc == "active" else ("warn" if svc in ("activating", "reloading") else "bad")
+    row_f = _font(disp, "ArialB.TTF", 12, fallback="Arial.ttf")
+    for yy, txt, tn in ((118, f"Service: {svc}", svc_tint), (138, f"Throttle: {th_label}", th_tint)):
+        col = _c(disp, draw, tn)
+        draw.ellipse((158, yy - 4, 166, yy + 4), fill=col)
+        draw.text((172, yy), clip_text(row_f, txt, W - 20 - 172), font=row_f, fill=col, anchor="lm")
+    draw.text((158, 154), f"Up {fmt_duration(facts.get('uptime_s'))}", font=small_f, fill=VIKINGC_DIM, anchor="lm")
+
+    # Stacked resource meters.
+    _rrect(draw, (10, 172, W - 10, 366), 11, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+    lf = load[0] / cpus if cpus else 0
+    l_tint = "bad" if load[0] >= cpus else ("warn" if load[0] >= cpus * 0.7 else "good")
+    mf = (mem_used / mem_total) if mem_total else 0
+    df = (disk_used / disk_total) if disk_total else 0
+    meters = (
+        ("LOAD 1/5/15m", f"{load[0]:.2f}  {load[1]:.2f}  {load[2]:.2f}", lf, l_tint, f"{cpus}-core nominal"),
+        ("MEMORY", f"{fmt_bytes(mem_used)} / {fmt_bytes(mem_total)}", mf,
+         "warn" if mem_total and mf > 0.85 else "b5", f"{fmt_bytes(mem_avail)} free"),
+        ("DISK", f"{fmt_bytes(disk_used)} / {fmt_bytes(disk_total)}", df,
+         "warn" if disk_total and df > 0.85 else "b5", f"{fmt_bytes(disk_free)} free"),
+    )
+    my = 184
+    for idx, (lab, val, frac, tn, note) in enumerate(meters):
+        if idx > 0:
+            draw.line((20, my - 8, W - 20, my - 8), fill=(44, 40, 34), width=1)
+        col = _c(disp, draw, tn)
+        draw.text((20, my), lab, font=lab_f, fill=VIKINGC_GOLD_DIM, anchor="lt")
+        draw.text((W - 20, my), f"{int(round(min(frac, 9.99) * 100))}%",
+                  font=_font(disp, "ArialB.TTF", 14, fallback="Arial.ttf"), fill=col, anchor="rt")
+        draw.text((20, my + 16), val, font=_font(disp, "ArialB.TTF", 14, fallback="Arial.ttf"),
+                  fill=VIKINGC_INK, anchor="lt")
+        draw.text((W - 20, my + 18), note, font=small_f, fill=VIKINGC_DIM, anchor="rt")
+        box = (20, my + 38, W - 20, my + 48)
+        _rrect(draw, box, 5, fill=(24, 24, 30), outline=(52, 60, 76), width=1)
+        fr = max(0.0, min(1.0, float(frac or 0)))
+        fw = int(round((box[2] - box[0] - 2) * fr))
+        if fw > 2:
+            _rrect(draw, (box[0] + 1, box[1] + 1, box[0] + 1 + fw, box[3] - 1), 4, fill=col)
+        for p in (0.25, 0.5, 0.75):
+            txp = int(round(box[0] + (box[2] - box[0]) * p))
+            draw.line((txp, box[1] + 1, txp, box[3] - 1), fill=(12, 15, 22), width=1)
+        my += 62
+
+    # Build & Wi-Fi strip.
+    _rrect(draw, (10, 374, W - 10, 438), 11, fill=VIKINGC_CARD, outline=VIKINGC_BORDER, width=1)
+    draw.text((22, 386), "RAGNAR BUILD", font=lab_f, fill=VIKINGC_GOLD_DIM, anchor="lt")
+    draw.text((22, 406), str(facts.get("version") or "?"),
+              font=_font(disp, "DejaVuSansMono.ttf", 16, fallback="Arial.ttf"), fill=VIKINGC_GOLD, anchor="lt")
+    draw.line((146, 384, 146, 428), fill=VIKINGC_DIV, width=1)
+    draw.text((160, 386), "WIFI NETWORK", font=lab_f, fill=VIKINGC_GOLD_DIM, anchor="lt")
+    ssid = hdr.get("ssid") or net.get("ssid") or ""
+    wf = _font(disp, "ArialB.TTF", 13, fallback="Arial.ttf")
+    draw.text((160, 407), clip_text(wf, ssid or "not on Wi-Fi", W - 20 - 160), font=wf,
+              fill=_c(disp, draw, "good") if ssid else VIKINGC_DIM, anchor="lt")
+
+    _vikingc_footer(disp, draw, W, H, 2, hdr, net)
+    _vikingc_ornaments(disp, image, W, H)
+
+
 def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     """Dashboard: header, avatar + 2x5 stat cards + short bubble, footer."""
     sd = disp.shared_data
@@ -2043,6 +2604,8 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     draw.rectangle((0, 0, W, H), fill=(0, 0, 0) if rgb else 0)
     hdr, net = _hdr(facts_cache), _net(facts_cache)
     portrait_dash = W < H
+    if portrait_dash and rgb:
+        return _render_vikingc_dashboard(disp, image, draw, W, H, facts_cache)
     if portrait_dash:
         # No top bar: the hero starts at the top edge; chrome moves to the unified footer.
         status_bot = -7
@@ -2276,6 +2839,8 @@ def render_network(disp, image, draw, W, H, facts=None, hdr=None):
     """
     facts = facts or {}
     hdr = hdr or {}
+    if W < H and getattr(image, "mode", "1") == "RGB":
+        return _render_vikingc_network(disp, image, draw, W, H, facts, hdr)
     inset = PP_AVATAR_INSET
     draw.rectangle((0, 0, W, H), fill=COLORS["bg"])
     status_bot = draw_status_bar(disp, draw, W, H, PAGE_NETWORK, facts, hdr, hide_url=True)
@@ -2422,6 +2987,8 @@ def render_system(disp, image, draw, W, H, facts=None, hdr=None, net=None):
     Portrait scales meter spacing to fill the former dead zone.
     """
     facts = facts or {}
+    if W < H and getattr(image, "mode", "1") == "RGB":
+        return _render_vikingc_system(disp, image, draw, W, H, facts, hdr, net)
     inset = PP_AVATAR_INSET
     draw.rectangle((0, 0, W, H), fill=COLORS["bg"])
     status_bot = draw_status_bar(disp, draw, W, H, PAGE_SYSTEM, net, hdr)
