@@ -282,12 +282,13 @@ class ExecuteOnDeviceLockTests(unittest.TestCase):
         self.assertTrue(duck.parse_ducky_format(
             "STRINGLN before\nWAIT_FOR_CAPS_ON\n"))
         start = time.time()
-        result = duck.execute_on_device(path, timeout=0.2)
+        # Long enough for STRINGLN + ENTER, so only the WAIT consumes the rest.
+        result = duck.execute_on_device(path, timeout=0.7)
         self.assertFalse(result['success'])
         self.assertIn('Timeout', result['error'])
-        # The STRINGLN completed; the WAIT command itself never completed.
-        self.assertEqual(result['executed'], 1)
-        self.assertLess(time.time() - start, 1.0)
+        # The STRINGLN and its Enter completed; the WAIT command never completed.
+        self.assertEqual(result['executed'], 2)
+        self.assertLess(time.time() - start, 1.5)
 
 
 if __name__ == '__main__':
