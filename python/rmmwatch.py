@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 
 MODULE = "rmmwatch"
 MODULE_TITLE = "RMM Watch"
-VERSION = "0.2.3-dev"
+VERSION = "0.2.4-dev"
 
 # ---------------------------------------------------------------------------
 # WIRE FACTS
@@ -1567,6 +1567,256 @@ def mk_nezha_client(methods=("ReportSystemState",), authority="nz.example.net:80
     return bytes(out)
 
 
+# -- ManageEngine agent server (RMM-024) --------------------------------------
+# Preflight Dec 23 2026. Attackers install the genuine signed Endpoint Central
+# agent and enroll it to a server they run (Acronis Dec 2026: ~50 self-hosted
+# Endpoint Central 11 servers; Kaspersky June 2026; Unit 42 / XiSe Dec 2026).
+#  - Class A, certificate: a self-hosted server's default leaf certificate has
+#    subject CN "ManageEngine" and issuer CN "ManageEngineCA" (abuse.ch SSLBL,
+#    five certificates on malicious servers Jul-Sep 2026, all TLS 1.2; AttackerKB
+#    2022 capture on 8383). Names are matched, never a fingerprint: every server
+#    has its own certificate. Read from TLS 1.2 only; TLS 1.3 encrypts it.
+#  - Class A, cleartext HTTP: the agent's request path reported by an analyst
+#    (ValleyRAT write-up). Cleartext use not confirmed (gate G10).
+#  - Class B: the vendor's own pattern for agent hosts,
+#    (endpointcentral-agent)(p)?[0-9]{1,2}\.manageengine\.com - the vendor page
+#    read Dec 22 2026 lists no .eu or other regional form, so none is armed.
+# Default agent ports, vendor documents: HTTPS 8383 and HTTP 8020 on-premises,
+# HTTPS 8041 and HTTP 8040 for the MSP edition.
+ME_ISSUER_CN = "ManageEngineCA"
+ME_SUBJECT_CN = "ManageEngine"
+ME_TLS_PORTS = (8383, 8041)
+ME_HTTP_PORTS = (8020, 8040)
+ME_HTTP_PATH_RE = re.compile(r"^/client-data/[0-9]+/server-certificates/SecureCommDetailsV2\.json$")
+ME_CLOUD_RE = re.compile(r"^endpointcentral-agentp?[0-9]{1,2}\.manageengine\.com$")
+TLS_FLOW_CAP = 4096          # ClientHello names and ServerHello flows remembered, LRU
+
+_OID_CN = b"\x55\x04\x03"
+_DER_STRINGS = {0x0c: "utf-8", 0x13: "ascii", 0x16: "ascii", 0x14: "latin-1",
+                0x1e: "utf-16-be", 0x1c: "utf-32-be"}
+
+
+def _der(buf, i, need_whole=True):
+    """One DER TLV at i: (tag, value start, value end). An element whose value
+    runs past the buffer raises ValueError unless need_whole is False, which only
+    the outer Certificate and tbsCertificate SEQUENCEs use: the names sit early,
+    and a packet can end inside the certificate after them."""
+    if i + 2 > len(buf):
+        raise ValueError("der: truncated header")
+    tag, first = buf[i], buf[i + 1]
+    j = i + 2
+    if first & 0x80:
+        n = first & 0x7F
+        if n == 0 or n > 4 or j + n > len(buf):
+            raise ValueError("der: length")
+        length = int.from_bytes(buf[j:j + n], "big")
+        j += n
+    else:
+        length = first
+    end = j + length
+    if need_whole and end > len(buf):
+        raise ValueError("der: element past the buffer")
+    return tag, j, end
+
+
+def der_name_cns(buf, start, end):
+    """Every CN value in an X.501 Name's RDNSequence, in order."""
+    cns = []
+    i = start
+    while i < end:
+        tag, s, e = _der(buf, i)
+        if tag != 0x31 or e > end:
+            raise ValueError("der: RDN")
+        k = s
+        while k < e:
+            tg, s2, e2 = _der(buf, k)
+            if tg != 0x30 or e2 > e:
+                raise ValueError("der: attribute")
+            ot, os_, oe = _der(buf, s2)
+            if ot != 0x06 or oe > e2:
+                raise ValueError("der: attribute type")
+            if buf[os_:oe] == _OID_CN:
+                vt, vs, ve = _der(buf, oe)
+                if ve > e2 or vt not in _DER_STRINGS:
+                    raise ValueError("der: CN value")
+                cns.append(bytes(buf[vs:ve]).decode(_DER_STRINGS[vt], "replace"))
+            k = e2
+        i = e
+    return cns
+
+
+def x509_issuer_subject_cns(der):
+    """(issuer CNs, subject CNs) of one DER certificate, possibly cut short
+    after the subject. Raises ValueError on anything malformed."""
+    tag, s, _e = _der(der, 0, need_whole=False)
+    if tag != 0x30:
+        raise ValueError("der: Certificate")
+    tag, s, _e = _der(der, s, need_whole=False)
+    if tag != 0x30:
+        raise ValueError("der: tbsCertificate")
+    i = s
+    tag, _s, e = _der(der, i)
+    if tag == 0xa0:                      # [0] version
+        i = e
+        tag, _s, e = _der(der, i)
+    if tag != 0x02:                      # serialNumber
+        raise ValueError("der: serial")
+    i = e
+    tag, _s, e = _der(der, i)            # signature AlgorithmIdentifier
+    if tag != 0x30:
+        raise ValueError("der: signature")
+    i = e
+    tag, s, e = _der(der, i)             # issuer
+    if tag != 0x30:
+        raise ValueError("der: issuer")
+    issuer = der_name_cns(der, s, e)
+    i = e
+    tag, _s, e = _der(der, i)            # validity
+    if tag != 0x30:
+        raise ValueError("der: validity")
+    i = e
+    tag, s, e = _der(der, i)             # subject
+    if tag != 0x30:
+        raise ValueError("der: subject")
+    return issuer, der_name_cns(der, s, e)
+
+
+def tls_server_scan(payload: bytes):
+    """Read one TCP payload as server-side TLS handshake records, this packet only.
+
+    Returns (saw_server_hello, is_tls13, leaf_names) where leaf_names is
+    (issuer CNs, subject CNs) of the FIRST certificate of a Certificate message
+    that begins in this packet, or None. Only handshake records are read: the
+    walk stops at the first record of another type, so a TLS 1.3 certificate,
+    which travels in encrypted application_data records, is never read."""
+    hs = bytearray()
+    i = 0
+    while i + 5 <= len(payload):
+        rtype, major = payload[i], payload[i + 1]
+        if rtype != 0x16 or major != 3:
+            break
+        rlen = int.from_bytes(payload[i + 3:i + 5], "big")
+        hs += payload[i + 5:i + 5 + rlen]          # the last record may be cut short
+        i += 5 + rlen
+    saw_hello = tls13 = False
+    names = None
+    j = 0
+    while j + 4 <= len(hs):
+        mtype = hs[j]
+        mlen = int.from_bytes(hs[j + 1:j + 4], "big")
+        body = bytes(hs[j + 4:j + 4 + mlen])
+        if mtype == 2:
+            saw_hello = True
+            tls13 = _server_hello_is_tls13(body)
+        elif mtype == 11 and names is None:
+            try:
+                if len(body) >= 6:
+                    clen = int.from_bytes(body[3:6], "big")
+                    der = body[6:6 + clen]
+                    if der:
+                        names = x509_issuer_subject_cns(der)
+            except ValueError:
+                names = None
+            break                                   # nothing after it is needed
+        elif mtype not in (2, 11, 12, 13, 14, 22):
+            break                                   # not a server flight
+        j += 4 + mlen
+    return saw_hello, tls13, names
+
+
+def _server_hello_is_tls13(body):
+    try:
+        i = 2 + 32
+        i += 1 + body[i]                       # session id
+        i += 2 + 1                             # cipher suite, compression
+        if i + 2 > len(body):
+            return False
+        ext_end = min(len(body), i + 2 + int.from_bytes(body[i:i + 2], "big"))
+        i += 2
+        while i + 4 <= ext_end:
+            et = int.from_bytes(body[i:i + 2], "big")
+            el = int.from_bytes(body[i + 2:i + 4], "big")
+            if et == 0x002b and el == 2:
+                return body[i + 4:i + 6] == b"\x03\x04"
+            i += 4 + el
+    except IndexError:
+        pass
+    return False
+
+
+def is_client_hello(payload: bytes) -> bool:
+    return len(payload) > 5 and payload[0] == 0x16 and payload[1] == 3 and payload[5] == 0x01
+
+
+# fixtures --------------------------------------------------------------------
+
+def _tlv(tag, value):
+    n = len(value)
+    if n < 0x80:
+        head = bytes([tag, n])
+    else:
+        nb = (n.bit_length() + 7) // 8
+        head = bytes([tag, 0x80 | nb]) + n.to_bytes(nb, "big")
+    return head + value
+
+
+def mk_der_name(cn=None, org=None, tag=0x0c):
+    rdns = b""
+    if org:
+        rdns += _tlv(0x31, _tlv(0x30, _tlv(0x06, b"\x55\x04\x0a") + _tlv(0x0c, org.encode())))
+    if cn is not None:
+        val = cn.encode("utf-16-be") if tag == 0x1e else cn.encode("utf-8")
+        rdns += _tlv(0x31, _tlv(0x30, _tlv(0x06, _OID_CN) + _tlv(tag, val)))
+    return _tlv(0x30, rdns)
+
+
+def mk_der_cert(subject_cn, issuer_cn, key_bytes=270, org="Zoho Corporation", tag=0x0c):
+    """A structurally complete certificate (the signature is filler, never checked)."""
+    alg = _tlv(0x30, _tlv(0x06, bytes.fromhex("2a864886f70d01010b")) + b"\x05\x00")
+    tbs = (_tlv(0xa0, _tlv(0x02, b"\x02")) + _tlv(0x02, b"\x01\x23\x45\x67\x89") + alg
+           + mk_der_name(issuer_cn, org, tag)
+           + _tlv(0x30, _tlv(0x17, b"260701000000Z") + _tlv(0x17, b"360701000000Z"))
+           + mk_der_name(subject_cn, org, tag)
+           + _tlv(0x30, alg + _tlv(0x03, b"\x00" + b"\x5a" * key_bytes)))
+    return _tlv(0x30, _tlv(0x30, tbs) + alg + _tlv(0x03, b"\x00" + b"\xa5" * 256))
+
+
+def _hs(mtype, body):
+    return bytes([mtype]) + len(body).to_bytes(3, "big") + body
+
+
+def _rec(rtype, body, ver=b"\x03\x03"):
+    return bytes([rtype]) + ver + len(body).to_bytes(2, "big") + body
+
+
+def mk_server_hello(tls13=False):
+    ext = b"\x00\x2b\x00\x02\x03\x04" if tls13 else b"\xff\x01\x00\x01\x00"
+    body = b"\x03\x03" + b"\x11" * 32 + b"\x00" + (b"\x13\x01" if tls13 else b"\xc0\x2f") + b"\x00" \
+        + len(ext).to_bytes(2, "big") + ext
+    return _hs(2, body)
+
+
+def mk_certificate_msg(*ders):
+    lst = b"".join(len(d).to_bytes(3, "big") + d for d in ders)
+    return _hs(11, len(lst).to_bytes(3, "big") + lst)
+
+
+def mk_me_server_flight(subject=ME_SUBJECT_CN, issuer=ME_ISSUER_CN, tls13=False, split=False,
+                        leaf=None, chain=(), tag=0x0c):
+    """Server-side bytes of a handshake carrying the given leaf: one packet, or
+    two (ServerHello, then Certificate) with split=True. TLS 1.3 puts the very
+    same certificate bytes in an application_data record, as a reader that
+    walked past the handshake records would see them."""
+    leaf = leaf if leaf is not None else mk_der_cert(subject, issuer, tag=tag)
+    cert = mk_certificate_msg(leaf, *chain)
+    if tls13:
+        return [_rec(0x16, mk_server_hello(True)) + _rec(0x14, b"\x01") + _rec(0x17, cert)]
+    done = _hs(14, b"")
+    if split:
+        return [_rec(0x16, mk_server_hello()), _rec(0x16, cert + done)]
+    return [_rec(0x16, mk_server_hello() + cert + done)]
+
+
 # ---------------------------------------------------------------------------
 # Finding registry
 # ---------------------------------------------------------------------------
@@ -1598,6 +1848,9 @@ FINDING_CODES = {
     "RMM-022": ("remotepc_session", "RemotePC", ("B",)),
     # Not a data-file tool: a structural rule on cleartext gRPC (h2c). Gate G9.
     "RMM-023": ("nezha_session", "Nezha", ("A",)),
+    # Code, not a data-file entry: certificate names, an HTTP path and a
+    # numbered-name pattern. Gate G10.
+    "RMM-024": ("manageengine_session", "ManageEngine agent", ("A", "B")),
 }
 
 # RMM-099 (listed_rmm_session) carried every data-file tool on one shared code.
@@ -1610,7 +1863,7 @@ RETIRED_CODES = {
     "RMM-099": "listed_rmm_session - one shared code for every data-file tool; "
                "retired when each tool got its own code. Reserved, never reused.",
 }
-NEXT_FREE_CODE = "RMM-024"
+NEXT_FREE_CODE = "RMM-025"
 
 DATA_CODES = frozenset("RMM-%03d" % n for n in range(10, 23))
 
@@ -1639,6 +1892,7 @@ CODE_META = {
     "RMM-021": {"key": "itarian", "vendor": "ITarian"},
     "RMM-022": {"key": "remotepc", "vendor": "IDrive"},
     "RMM-023": {"key": "nezha", "vendor": "nezhahq (open source)"},
+    "RMM-024": {"key": "manageengine", "vendor": "Zoho (ManageEngine)"},
 }
 
 # RMM-004 ships disabled. Gate G3 could not be established in this sandbox and
@@ -1719,6 +1973,14 @@ GATE_NOTES = {
           "each tested, and is checked against python-hyper's hpack and h2 and tshark's "
           "HTTP/2 dissector. Reopener: one capture of a real agent's first connection "
           "and an IOStream session.",
+    "G10": "RMM-024 ManageEngine agent traffic: FROM PUBLISHED REPORTS, NOT CAPTURED. "
+           "The certificate names come from abuse.ch's SSL blacklist (five certificates "
+           "on malicious servers, Jul-Sep 2026, all TLS 1.2) and a 2022 capture on 8383; "
+           "the HTTP path from one analyst write-up whose cleartext use is unconfirmed; "
+           "the cloud names from the vendor's agent domain page. No genuine Endpoint "
+           "Central server or agent was run. Closes with one capture of a real agent's "
+           "first connection: the TLS version a current build negotiates, the packet "
+           "layout, and whether port 8020 carries agent requests in cleartext.",
 }
 
 
@@ -1801,6 +2063,8 @@ class RmmWatch:
         self._flow_seen = OrderedDict()   # addr -> last ts, LRU-capped
         self._flow_first = OrderedDict()  # flow 5-tuple -> True, LRU-capped
         self._h2 = OrderedDict()          # h2c client flow -> H2ClientStream, LRU-capped
+        self._tls_sni = OrderedDict()     # client flow -> ClientHello SNI ("" if none)
+        self._tls_srv = OrderedDict()     # server flow -> TLS 1.3?, once a ServerHello is seen
 
     # -- emission ----------------------------------------------------------
 
@@ -1936,6 +2200,12 @@ class RmmWatch:
                 anns.add("nonstandard_port")
             self.emit(code, "B", host, "vendor name %s (%s)" % (name, source), now,
                       server_name=name, server_addr=addr, port=port, annotations=anns)
+
+        # ManageEngine's numbered agent hosts: the vendor's own anchored pattern,
+        # which neither an exact name nor a suffix can express
+        if ME_CLOUD_RE.match(name):
+            self.emit("RMM-024", "B", host, "vendor name %s (%s)" % (name, source), now,
+                      server_name=name, server_addr=addr, port=port, annotations={tag})
 
         # NetSupport's geo beacon is a vendor lookup, not a session relay, so it
         # annotates an existing NetSupport finding and never opens one.
@@ -2161,6 +2431,48 @@ class RmmWatch:
                   server_name=host_hdr if host_hdr and not is_ip_literal(host_hdr) else "",
                   server_addr=dst, port=dport, annotations=anns)
 
+    def rule_manageengine_cert(self, ts, src, dst, sport, dport, payload):
+        """The SERVER sends this packet: the finding's host is the destination and
+        the server is the source - the reverse of every client-side rule."""
+        hello, tls13, names = tls_server_scan(payload)
+        skey = (src, sport, dst, dport)
+        if hello:
+            lru_put(self._tls_srv, skey, tls13, TLS_FLOW_CAP)
+        elif skey in self._tls_srv:
+            # a Certificate starting its own packet, after the ServerHello: the
+            # earlier ServerHello is what proves this direction is the server's
+            tls13 = self._tls_srv[skey]
+            self._tls_srv.move_to_end(skey)
+        else:
+            return
+        if names is None or tls13:
+            return
+        issuer, subject = names
+        if issuer != [ME_ISSUER_CN] or subject != [ME_SUBJECT_CN]:
+            return
+        sni = self._tls_sni.get((dst, dport, src, sport), "")
+        anns = set()
+        if sport not in ME_TLS_PORTS:
+            anns.add("nonstandard_port")
+        self.emit("RMM-024", "A", dst,
+                  "TLS certificate CN=%s issuer CN=%s" % (ME_SUBJECT_CN, ME_ISSUER_CN), ts,
+                  server_name=sni if sni and not is_ip_literal(sni) else "",
+                  server_addr=src, port=sport, annotations=anns)
+
+    def rule_manageengine_http(self, ts, src, dst, dport, msg):
+        if not msg.is_request:
+            return
+        path, _q = split_query(msg.target)
+        if not ME_HTTP_PATH_RE.match(path):
+            return
+        anns = {"cleartext_http"}
+        if dport not in ME_HTTP_PORTS:
+            anns.add("nonstandard_port")
+        host_hdr = norm_name(msg.headers.get("host", "").split(":")[0])
+        self.emit("RMM-024", "A", src, "agent request SecureCommDetailsV2.json", ts,
+                  server_name=host_hdr if host_hdr and not is_ip_literal(host_hdr) else "",
+                  server_addr=dst, port=dport, annotations=anns)
+
     def rule_nezha(self, ts, src, dst, dport, headers):
         h = {}
         for name, value in headers:
@@ -2264,11 +2576,17 @@ class RmmWatch:
                 self._h2.pop(h2key, None)
             return
 
+        if len(payload) > 5 and payload[0] == 0x16 and payload[1] == 3 and \
+                not is_client_hello(payload):
+            self.rule_manageengine_cert(ts, src, dst, sport, dport, payload)
+
         if first_payload:
             self.rule_screenconnect_preamble(ts, src, dst, dport, payload)
             self.rule_teamviewer_magic(ts, src, dst, sport, dport, payload)
             self.rule_rustdesk_binary(ts, src, dst, sport, dport, payload, "tcp")
             sni = parse_tls_sni(payload)
+            if is_client_hello(payload):
+                lru_put(self._tls_sni, (src, sport, dst, dport), sni or "", TLS_FLOW_CAP)
             if sni:
                 self.on_name(sni, src, ts, "tls_sni", addr=dst, port=dport)
         else:
@@ -2280,6 +2598,7 @@ class RmmWatch:
             self.rule_netsupport(ts, src, dst, dport, msg)
             self.rule_rustdesk_ws(ts, src, dst, dport, msg)
             self.rule_meshcentral(ts, src, dst, dport, msg)
+            self.rule_manageengine_http(ts, src, dst, dport, msg)
 
     # -- report ------------------------------------------------------------
 
@@ -3214,6 +3533,80 @@ def _nezha_selftests(t):
     t.eq("h2: followed connections stop at H2_FLOW_CAP", len(det._h2), H2_FLOW_CAP)
 
 
+def _manageengine_selftests(t):
+    t.eq("x509: issuer and subject CNs read", x509_issuer_subject_cns(
+        mk_der_cert(ME_SUBJECT_CN, ME_ISSUER_CN)), ([ME_ISSUER_CN], [ME_SUBJECT_CN]))
+    t.eq("x509: BMPString CNs read", x509_issuer_subject_cns(
+        mk_der_cert(ME_SUBJECT_CN, ME_ISSUER_CN, tag=0x1e)), ([ME_ISSUER_CN], [ME_SUBJECT_CN]))
+    t.eq("x509: a Name without a CN reads as no CN",
+         x509_issuer_subject_cns(mk_der_cert(None, ME_ISSUER_CN))[1], [])
+    leaf = mk_der_cert(ME_SUBJECT_CN, ME_ISSUER_CN)
+    sub_end = leaf.find(b"ManageEngine", leaf.find(b"ManageEngineCA") + 14) + 12
+    t.eq("x509: a certificate cut right after its subject still reads",
+         x509_issuer_subject_cns(leaf[:sub_end])[1], [ME_SUBJECT_CN])
+    flight = mk_me_server_flight()[0]
+    raised = []
+    for cut in range(len(flight) + 1):
+        try:
+            tls_server_scan(flight[:cut])
+        except Exception as exc:          # anything at all is a failure here
+            raised.append((cut, type(exc).__name__))
+    t.check("tls: every truncation of a server flight is read without an exception%s"
+            % ("" if not raised else " - %s" % raised[:3]), not raised)
+    for f2 in mk_me_server_flight(split=True):
+        bad = [c for c in range(len(f2) + 1) if not _scan_quiet(f2[:c])]
+        t.check("tls: every truncation of a split flight is read without an exception", not bad)
+    t.eq("tls: ServerHello only", tls_server_scan(mk_me_server_flight(split=True)[0])[:2],
+         (True, False))
+    t.eq("tls: a TLS 1.3 ServerHello is recognised", tls_server_scan(
+        mk_me_server_flight(tls13=True)[0])[:3], (True, True, None))
+    t.check("tls: a ClientHello is not a server flight", is_client_hello(mk_client_hello("a.example"))
+            and not is_client_hello(flight))
+    for name, want in (("endpointcentral-agent1.manageengine.com", True),
+                       ("endpointcentral-agentp99.manageengine.com", True),
+                       ("endpointcentral-agent.manageengine.com", False),
+                       ("endpointcentral-agent100.manageengine.com", False),
+                       ("endpointcentral-agentq1.manageengine.com", False),
+                       ("xendpointcentral-agent1.manageengine.com", False),
+                       ("endpointcentral-agent1.manageengine.com.example.net", False),
+                       ("endpointcentral-agent1.manageengine.eu", False)):
+        t.eq("cloud pattern on %s" % name, bool(ME_CLOUD_RE.match(name)), want)
+
+    det = _det()
+    _feed(det, [mk_frame(V4["client"], V4["server"], 47700, 8383, mk_client_hello("ec.example.net"))]
+          + [mk_frame(V4["server"], V4["client"], 8383, 47700, p) for p in mk_me_server_flight()])
+    f = list(det.findings.values())
+    t.eq("manageengine: the host is the client that received the certificate, the server its sender",
+         [(x.host, x.server_addr, x.server_name) for x in f],
+         [(V4["client"], V4["server"], "ec.example.net")])
+    t.eq("manageengine: the finding never says Endpoint Central",
+         ("Endpoint Central" in f[0].to_dict()["reads"], f[0].to_dict()["reads"]),
+         (False, "ManageEngine agent session to ec.example.net (%s) on %s"
+          % (V4["server"], V4["client"])))
+    det = RmmWatch(allowlist=Allowlist({"manageengine": {"servers": [V4["server"]]}}),
+                   vendor_entries=shipped_vendors(), start_time=None)
+    _feed(det, [mk_frame(V4["client"], V4["server"], 47701, 8383, mk_client_hello("ec.example.net"))]
+          + [mk_frame(V4["server"], V4["client"], 8383, 47701, p) for p in mk_me_server_flight()])
+    t.check("manageengine: an allowlisted server is suppressed, not reported",
+            not det.findings.values() and len(det.suppressed) == 1)
+    det = _det()
+    for i in range(TLS_FLOW_CAP + 40):
+        feed_frame(det, mk_frame(V4["client"], V4["server"], 1024 + i, 443,
+                                 mk_client_hello("x%d.example.net" % i)), 1.7e9)
+        feed_frame(det, mk_frame(V4["server"], V4["client"], 443, 1024 + i,
+                                 _rec(0x16, mk_server_hello())), 1.7e9)
+    t.eq("tls: remembered ClientHellos and ServerHellos stop at TLS_FLOW_CAP",
+         (len(det._tls_sni), len(det._tls_srv)), (TLS_FLOW_CAP, TLS_FLOW_CAP))
+
+
+def _scan_quiet(data):
+    try:
+        tls_server_scan(data)
+        return True
+    except Exception:
+        return False
+
+
 def tier_self_test(quiet=False):
     t = Tier("self-test")
 
@@ -3499,6 +3892,7 @@ def tier_self_test(quiet=False):
          list(iter_packets(eth, 0))[0][5])
     _pcapng_selftests(t)
     _nezha_selftests(t)
+    _manageengine_selftests(t)
 
     return t.done(quiet)
 
@@ -3565,6 +3959,18 @@ DATA_NEGATIVE_NAMES = [
 # Scenario table - shared by the conformance tier and the v6 parity tier so
 # that every fixture is replayed over both families from one definition.
 # ---------------------------------------------------------------------------
+
+
+def mk_client_hello_nosni():
+    """A ClientHello with no server_name extension: what a client dialling an IP sends."""
+    body = b"\x03\x03" + b"\x22" * 32 + b"\x00" + b"\x00\x02\xc0\x2f" + b"\x01\x00" + b"\x00\x00"
+    return _rec(0x16, _hs(1, body), ver=b"\x03\x01")
+
+
+def _me_neg(A, flight, port=8383):
+    sp = 41100
+    return [mk_frame(A["client"], A["server"], sp, port, mk_client_hello("ec.example.net"))] + \
+        [mk_frame(A["server"], A["client"], port, sp, p) for p in flight]
 
 
 def scenarios(fam):
@@ -3787,6 +4193,45 @@ def scenarios(fam):
                 nz(NZ_DEFAULT_PORT, mk_nezha_client(
                     authority=("[%s]:8008" % s) if ":" in s else ("%s:8008" % s))),
                 {"RMM-023": ("A", {"cleartext_grpc"})}))
+    # --- RMM-024 ManageEngine agent server
+    def me(flight, port=8383, client_sni="ec.example.net"):
+        sp = _port()
+        fr = []
+        if client_sni is not False:
+            fr.append(mk_frame(c, s, sp, port, mk_client_hello(client_sni) if client_sni
+                               else mk_client_hello_nosni()))
+        return fr + [mk_frame(s, c, port, sp, p) for p in flight]
+    out.append(("me_cert_one_packet", me(mk_me_server_flight()), {"RMM-024": ("A", set())}))
+    out.append(("me_cert_after_server_hello_in_earlier_packet",
+                me(mk_me_server_flight(split=True)), {"RMM-024": ("A", set())}))
+    out.append(("me_cert_same_server_8383_and_off_port",
+                me(mk_me_server_flight()) + me(mk_me_server_flight(), port=9443),
+                {"RMM-024": ("A", {"nonstandard_port"})}))
+    out.append(("me_cert_msp_edition_port", me(mk_me_server_flight(), port=8041),
+                {"RMM-024": ("A", set())}))
+    out.append(("me_cert_no_client_name_is_bare_ip", me(mk_me_server_flight(), client_sni=""),
+                {"RMM-024": ("A", {"bare_ip_server"})}))
+    out.append(("me_cert_names_as_bmpstring", me(mk_me_server_flight(tag=0x1e)),
+                {"RMM-024": ("A", set())}))
+    out.append(("me_cert_leaf_before_its_ca", me(mk_me_server_flight(
+                chain=(mk_der_cert(ME_ISSUER_CN, ME_ISSUER_CN),))), {"RMM-024": ("A", set())}))
+    for name in ("endpointcentral-agent7.manageengine.com",
+                 "endpointcentral-agentp12.manageengine.com"):
+        out.append(("me_cloud_dns_%s" % name.split(".")[0], [dnsq(name)],
+                    {"RMM-024": ("B", {"dns_only"})}))
+        out.append(("me_cloud_sni_%s" % name.split(".")[0], [sni(name)],
+                    {"RMM-024": ("B", {"connection_seen"})}))
+    out.append(("me_cloud_mixed_case_trailing_dot", [sni("EndpointCentral-Agent3.ManageEngine.com.")],
+                {"RMM-024": ("B", {"connection_seen"})}))
+    out.append(("me_http_secure_comm_details",
+                [http("/client-data/1001/server-certificates/SecureCommDetailsV2.json",
+                      {"Host": "ec.example.net:8020"}, port=8020)],
+                {"RMM-024": ("A", {"cleartext_http"})}))
+    out.append(("me_http_off_port",
+                [http("/client-data/7/server-certificates/SecureCommDetailsV2.json?x=1",
+                      {"Host": "198.51.100.9"}, port=8080)],
+                {"RMM-024": ("A", {"cleartext_http", "nonstandard_port", "bare_ip_server"})}))
+
     out.append(("nz_unlisted_method_still_the_service",
                 nz(NZ_DEFAULT_PORT, mk_nezha_client(("ReportSomethingNew",), secret="")),
                 {"RMM-023": ("A", {"method_unlisted"})}))
@@ -3856,6 +4301,41 @@ NEGATIVES = [
                                              mk_dns_query(name), proto="udp")])(_n, 46000 + 2 * _i))
     for _i, _n in enumerate(DATA_NEGATIVE_NAMES)
 ] + [
+    # RMM-024: names must be exact, both of them, in the leaf, over TLS 1.2
+    ("me_subject_without_issuer",
+     lambda A: _me_neg(A, mk_me_server_flight(issuer="Some Other CA"))),
+    ("me_issuer_without_subject",
+     lambda A: _me_neg(A, mk_me_server_flight(subject="intranet.example.net"))),
+    ("me_name_only_contains_the_string",
+     lambda A: _me_neg(A, mk_me_server_flight(subject="ManageEngine Labs"))),
+    ("me_issuer_only_contains_the_string",
+     lambda A: _me_neg(A, mk_me_server_flight(issuer="ManageEngineCA Test"))),
+    ("me_names_only_in_the_ca_certificate",
+     lambda A: _me_neg(A, mk_me_server_flight(leaf=mk_der_cert("www.example.net", "Example CA"),
+                                              chain=(mk_der_cert(ME_SUBJECT_CN, ME_ISSUER_CN),)))),
+    ("me_tls13_same_certificate", lambda A: _me_neg(A, mk_me_server_flight(tls13=True))),
+    ("me_8383_other_certificate",
+     lambda A: _me_neg(A, mk_me_server_flight(subject="ec.example.net", issuer="R11"))),
+    ("me_certificate_cut_before_the_subject",
+     lambda A: _me_neg(A, [p[:p.find(b"ManageEngineCA") + 20] for p in mk_me_server_flight()])),
+    ("me_oversized_der_length",
+     lambda A: _me_neg(A, [p.replace(b"\x31\x15\x30\x13\x06\x03\x55\x04\x03\x0c\x0cManageEngine",
+                                     b"\x31\x7f\x30\x13\x06\x03\x55\x04\x03\x0c\x0cManageEngine")
+                           for p in mk_me_server_flight()])),
+    ("me_client_sends_the_certificate",
+     lambda A: [mk_frame(A["client"], A["server"], 41110, 8383,
+                         _rec(0x16, mk_certificate_msg(mk_der_cert(ME_SUBJECT_CN, ME_ISSUER_CN))))]),
+    ("me_cloud_apex_and_neighbours",
+     lambda A: [mk_frame(A["client"], A["server"], 41120 + i, 443, mk_client_hello(n))
+                for i, n in enumerate(("www.manageengine.com",
+                                       "endpointcentral-agent.manageengine.com",
+                                       "endpointcentral-agent123.manageengine.com",
+                                       "endpointcentral-agent7.manageengine.com.example.net",
+                                       "desktopcentral.manageengine.com"))]),
+    ("me_http_path_not_numbered",
+     lambda A: [mk_frame(A["client"], A["server"], 41130, 8020,
+                         mk_http("GET", "/client-data/abc/server-certificates/SecureCommDetailsV2.json",
+                                 {"Host": "ec.example.net"}))]),
     ("nz_other_grpc_service_on_8008",
      lambda A: [mk_frame(A["client"], A["server"], 41020, NZ_DEFAULT_PORT,
                          mk_nezha_client(("/helloworld.Greeter/SayHello",)))]),
@@ -4009,7 +4489,7 @@ def tier_data_codes(quiet=False):
     t.eq("the shipped file arms all thirteen", sorted(e.code for e in ents), sorted(DATA_CODES))
     t.check("RMM-099 is not a live code", "RMM-099" not in FINDING_CODES)
     t.check("RMM-099 is recorded as retired", "RMM-099" in RETIRED_CODES)
-    t.eq("next free code", NEXT_FREE_CODE, "RMM-024")
+    t.eq("next free code", NEXT_FREE_CODE, "RMM-025")
     t.check("every code has an allowlist key and a vendor",
             all(CODE_META.get(c, {}).get("key") and CODE_META[c].get("vendor")
                 for c in FINDING_CODES))
@@ -4313,6 +4793,14 @@ FUZZ_VECTORS = [
     ("h2 CONTINUATION flood", lambda A: mk_frame(A["client"], A["server"], 46617, 8008,
                                                  H2_PREFACE + h2_frame(1, 0, 1, b"\x82")
                                                  + h2_frame(9, 0, 1, b"\x82" * 1000) * 20)),
+    # server-side TLS: a DER length past the frame, a Certificate message
+    # claiming 16 MB, a run of empty handshake records
+    ("x509 DER length past the frame", lambda A: mk_frame(A["server"], A["client"], 8383, 46620,
+        _rec(0x16, mk_server_hello() + _hs(11, b"\x00\x10\x00\x00\x0f\xf0\x30\x84\x7f\xff\xff\xff\x30\x84")))),
+    ("tls Certificate of 16 MB", lambda A: mk_frame(A["server"], A["client"], 8383, 46621,
+        _rec(0x16, mk_server_hello()) + b"\x16\x03\x03\xff\xff\x0b\xff\xff\xff\xff\xff\xff")),
+    ("tls empty records", lambda A: mk_frame(A["server"], A["client"], 8383, 46622,
+        _rec(0x16, mk_server_hello()) + b"\x16\x03\x03\x00\x00" * 2000)),
     ("hpack Huffman padding byte", lambda A: mk_frame(A["client"], A["server"], 46618, 8008,
                                                       H2_PREFACE + h2_frame(1, 0x04, 1,
                                                                             b"\x00\x81\xff\x81\xff"))),
@@ -4724,6 +5212,72 @@ def tier_bite(quiet=False):
     t.check("bite Huffman table: a swapped code stops the match", bitten is None)
     t.check("bite Huffman table: restored", nz_anns(nz_frames()) is not None)
 
+    # ========================================== RMM-024 ManageEngine bites
+    def me_frames(**kw):
+        return _me_neg(A, mk_me_server_flight(**kw))
+
+    def me_found(frames):
+        det = _feed(_det(), frames)
+        return [(f.host, f.server_addr) for f in det.findings.values() if f.code == "RMM-024"]
+
+    def bitten_rule(edit):
+        src_ = textwrap.dedent(inspect.getsource(RmmWatch.rule_manageengine_cert))
+        new = edit(src_)
+        if new == src_:
+            return None
+        ns_ = {}
+        exec(compile(new, "<bite>", "exec"), g, ns_)
+        return ns_["rule_manageengine_cert"]
+
+    def with_rule(fn, frames):
+        saved_ = RmmWatch.rule_manageengine_cert
+        RmmWatch.rule_manageengine_cert = fn
+        try:
+            return me_found(frames)
+        finally:
+            RmmWatch.rule_manageengine_cert = saved_
+
+    wrong_issuer = me_frames(issuer="Some Other CA")
+    labs = me_frames(subject="ManageEngine Labs")
+    good = me_frames()
+
+    # (o) drop the issuer check
+    fn = bitten_rule(lambda x: x.replace("issuer != [ME_ISSUER_CN] or ", ""))
+    t.check("bite manageengine issuer check: the edit applies", fn is not None)
+    t.check("bite manageengine issuer check: the mismatched issuer fires without it",
+            bool(fn and with_rule(fn, wrong_issuer)))
+    t.check("bite manageengine issuer check: restored, silent", not me_found(wrong_issuer))
+
+    # (p) swap host and server
+    fn = bitten_rule(lambda x: x.replace('self.emit("RMM-024", "A", dst,', 'self.emit("RMM-024", "A", src,')
+                     .replace("server_addr=src, port=sport", "server_addr=dst, port=sport"))
+    t.check("bite manageengine direction: the edit applies", fn is not None)
+    t.check("bite manageengine direction: swapped, the host is no longer the client",
+            bool(fn) and with_rule(fn, good) != [(A["client"], A["server"])])
+    t.eq("bite manageengine direction: restored", me_found(good), [(A["client"], A["server"])])
+
+    # (q) exact names loosened to substrings
+    fn = bitten_rule(lambda x: x.replace(
+        "issuer != [ME_ISSUER_CN] or subject != [ME_SUBJECT_CN]",
+        "not any(ME_ISSUER_CN in v for v in issuer) or not any(ME_SUBJECT_CN in v for v in subject)"))
+    t.check("bite manageengine exact match: the edit applies", fn is not None)
+    t.check("bite manageengine exact match: ManageEngine Labs fires as a substring",
+            bool(fn and with_rule(fn, labs)))
+    t.check("bite manageengine exact match: restored, silent", not me_found(labs))
+
+    # (r) the cloud pattern unanchored
+    tail_name = [mk_frame(A["client"], A["server"], 47801, 443,
+                          mk_client_hello("endpointcentral-agent7.manageengine.com.example.net"))]
+    saved_re = g["ME_CLOUD_RE"]
+    g["ME_CLOUD_RE"] = re.compile(saved_re.pattern.rstrip("$"))
+    try:
+        loose = [f for f in _feed(_det(), tail_name).findings.values() if f.code == "RMM-024"]
+    finally:
+        g["ME_CLOUD_RE"] = saved_re
+    t.check("bite manageengine cloud anchor: unanchored, the example.net name fires", bool(loose))
+    t.check("bite manageengine cloud anchor: restored, silent",
+            not [f for f in _feed(_det(), tail_name).findings.values() if f.code == "RMM-024"])
+
     # ================================================= RMM-010..022 bites
     g = globals()
     ents = shipped_vendors()
@@ -4941,11 +5495,22 @@ def tier_readme(path="README.md", quiet=False):
     t.check("README names RMM-023's service path", "`%s<method>`" % NZ_SERVICE_PREFIX in text)
     t.check("README names RMM-023's default port", "default %d" % NZ_DEFAULT_PORT in text)
     t.check("README has a gate row for G9", any(ln.startswith("| **G9** |") for ln in rows))
+    t.check("README has a gate row for G10", any(ln.startswith("| **G10** |") for ln in rows))
+    hit = [ln for ln in rows if "remembered TLS connections" in ln]
+    t.check("README's state table gives the TLS memory cap as %s" % "{:,}".format(TLS_FLOW_CAP),
+            len(hit) == 1 and "{:,}".format(TLS_FLOW_CAP) in hit[0].split("|")[2])
+    t.check("README names RMM-024's certificate names",
+            "`%s`" % ME_SUBJECT_CN in text and "`%s`" % ME_ISSUER_CN in text)
+    t.check("README gives RMM-024's default ports",
+            all("%s %d" % (k, p) in text for k, p in (("HTTPS", ME_TLS_PORTS[0]),
+                                                      ("HTTP", ME_HTTP_PORTS[0]),
+                                                      ("HTTPS", ME_TLS_PORTS[1]),
+                                                      ("HTTP", ME_HTTP_PORTS[1]))))
     t.check("README carries RMM-023's annotations",
             all("`%s`" % a in text for a in ("cleartext_grpc", "interactive_session",
                                               "agent_secret_in_clear", "method_unlisted")))
     for tier in ("self-test", "conformance", "v6-parity", "data-codes", "soak", "fuzz",
-                 "bite", "xcheck", "rd-oracle", "lab", "nezha-oracle", "corpus",
+                 "bite", "xcheck", "rd-oracle", "lab", "me-oracle", "nezha-oracle", "corpus",
                  "readme-verifier"):
         t.check("README's tier table has a row for %s" % tier,
                 any(ln.startswith("| %s |" % tier) for ln in rows))
