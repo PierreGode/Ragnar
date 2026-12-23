@@ -4,6 +4,83 @@
 
 ### 2026-12-23
 
+#### feat(net): HTTP Watch v25 — HTTP-135 PentestCode: the AI pentest agent's injection-tester payloads in a query or cookie value
+*branch `feature/http-watch-v25`*
+
+- **HTTP Watch v25:** `python/httpwatch.py` and `python/httpwatch_selftest.py` are refreshed; the harness tiers, lab and oracles stay in the drop. **88 → 89 codes.**
+- **HTTP-135 PentestCode injection probe** (tier T, high, exact, no CVE). PentestCode is an open-source AI pentest agent. Censys reported on 22 December 2026 that an attacker used it to swap the downloads on five public sites for Windows malware. The rule catches its injection tester probing a cleartext web app with the tool's default payloads:
+  - **fifteen values rebuilt from the tool's two constants**, the nonce prefix `pctst` and the multiplication `7919*6841`:
+    - the tag `<pctsttag>`;
+    - five `echo pctstcmd` command forms, one per shell separator;
+    - nine template probes, one per template-engine syntax.
+  - **A query value** is percent- and `+`-decoded and split on `&` only. Wireshark's dissector also splits on `+ * ; ,`, which would break the command payloads into pieces.
+  - **A cookie value** is compared raw, and every `Cookie` field is read (h2c may split the list). A Cookie header cuts `; echo pctstcmd` in two at its own semicolon. The rule matches the second half as the nameless pair it becomes and reports the payload it came from.
+  - Whole values only, and bodies are not read.
+  - A template probe carries only the multiplication, not the nonce. It is reported as a *PentestCode default template probe* rather than as the tool.
+  - The tester sends a stock Chrome User-Agent, so HTTP-135 is the only rule that sees it. The tool's own User-Agent joins HTTP-109: `pentestcode` or `pentestcode/<channel>/<version>/cli`, sent by its installer and when a fetch is retried after a 403 challenge.
+  - It shares the tier T latch: one finding per code, source, destination and port per hour, with the rest counted in `tool_markers_suppressed`.
+- **Ragnar side:**
+  - **No capture, port or fold-key change.** The latch emits at most one HTTP-135 per client, server and port in a capture, and the row key already holds all of those.
+  - **Row notes**, in the server's reasons and on the card:
+    - for HTTP-135: the carrier, the split cookie and the weaker template attribution;
+    - for HTTP-109 when the User-Agent is PentestCode's. The engine's HTTP-109 summary still names only ARTEX, norma and HexStrike.
+  - **Card:** the `param` evidence (an attacker-chosen query or cookie name) now goes through the same bidi-safe text helper as the request target. That covers the older codes that send `param` too. JS cache-bust `20261223-http-watch-v25`.
+  - **HTTP self-test: 232 → 240 scenarios.** The new legs:
+    - all fifteen markers as query values, each named;
+    - the cookie carrier: the split payload, a marker in a second `Cookie` field, and a percent-encoded cookie (silent);
+    - the template attribution against the nonce attribution;
+    - whole values only: a marker inside a longer value, at the start of one, in a form body and quoted in a cookie, all silent;
+    - `&`-only splitting;
+    - the latch, with IPv6 parity;
+    - the tool's User-Agent in its bare and versioned forms, with a stock Chrome User-Agent silent;
+    - a pcap leg with a template probe over IPv4 and the split cookie over IPv6 behind a Hop-by-Hop header.
+
+    `catalog_shape` pins 89 codes, with HTTP-135 in tier T and no CVE.
+  - The header docstrings, card text (a v25 sentence, 89 codes), [nettools.md › HTTP Watch](nettools.md#http-watch) and CREDITS name PentestCode.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 4810/4810;
+    - conformance 1446/1446. The README says 1352; this box has more oracles, the same +94 as v24;
+    - dual-stack parity 1112/1112;
+    - cross-check 1788/1788 with 21 skipped, run as root. The README says 793 with 37 skipped; the skip set matches v24's;
+    - README verifier 1301/1303. The two misses are the conformance and cross-check counts, which differ here for the reasons above.
+  - **Source contract.** The conformance tier's T05 leg compared the register against PentestCode's own `inject-probe.ts` and `installation/index.ts` at the pinned commit `6565a0c`. Only the two raw source files were fetched; nothing was installed, built or run. The lines that leg evaluates were checked first: string literals and `+` only. All 18 checks pass, and 15 of 15 markers match byte for byte.
+  - **Lab** (sealed namespace, veth, kernel BPF): 53/53 with 1 skipped as shipped. With the sink's IPv6 bind fixed (see upstream notes) it passes **87/87 with nothing skipped**: 84/84 codes over IPv4 and over IPv6 on the real veth, with the same code set on both.
+  - **Bite:** still running when this PR opened (bite-after-PR). The result goes in the next HTTP Watch release entry, or in a patch PR if anything escapes.
+  - **Ragnar adapter:** 240/240, and **12/12 Ragnar-side mutations caught**:
+    - template hit attributed as the tool;
+    - split-cookie branch removed;
+    - substring match;
+    - query value not decoded;
+    - query split on `+`;
+    - HTTP-135 outside the latch;
+    - the User-Agent dropped from the register;
+    - only the first `Cookie` field read;
+    - cookie value percent-decoded;
+    - one template probe missing;
+    - the rule not wired in;
+    - HTTP-135 moved out of tier T.
+  - **Live, through Ragnar's own capture** (lo; curl with a stock Chrome User-Agent against a loopback stand-in; guard output pointed at a scratch directory):
+    - four HTTP-135 rows: the nonce tag in a query (IPv4), a template probe with the weaker attribution (IPv4), the split cookie payload (IPv6), and `| echo` over h2c;
+    - the repeat latched and counted;
+    - the tool's User-Agent → HTTP-109 with its note;
+    - silent: a marker inside a longer value, in a form body, percent-encoded in a cookie, and the bare multiplication.
+  - **Card render** (headless Chromium, 390 and 1000 px): no horizontal overflow, and every row note and evidence line wraps.
+  - **Suites:** Detector Self-Test 64 suites, 179/179; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1163 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+- **Upstream notes:**
+  - **The lab never runs IPv6 on a real NIC on a dual-stack Linux host.** The sink binds `[::]:8080` without `IPV6_V6ONLY` after binding `0.0.0.0:8080`. With `net.ipv6.bindv6only=0`, the Linux default, that fails with `EADDRINUSE`. The lab then reports "no IPv6 stack" and falls back to synthesised IPv6, so the real-NIC IPv6 leg and the on-NIC dual-stack parity check never run. Setting `IPV6_V6ONLY` on the IPv6 server fixes it (the 87/87 above).
+  - HTTP-109's registry summary still names only ARTEX, norma and HexStrike, though it now fires on PentestCode's User-Agent. Ragnar adds a row note.
+  - The cross-check's T05 tests write fixed paths (`/tmp/t05-cookies.pcap`, `t05-query.pcap`, `t05-delims.pcap`) instead of temp files, so runs by two users collide: `fs.protected_regular` stops root from reopening a file another user left.
+  - **Still open:**
+    - from v23: a TNS connect descriptor over 230 bytes, which arrives in its own DATA packet, is not read (`tns_connect_data` is unchanged);
+    - from v23: the cross-check's Z2 oracledb check still crashes the unguarded tier when CONNECT and DATA arrive separately;
+    - from v23: non-XDB TNS DATA is still buffered;
+    - from v20: the ConnectWise h2c calls still pass `now=0.0`.
+- **Not changed:**
+  - CVE counts: 570 / 463, KEV detected 75 (catalog 2026.12.23, unchanged).
+  - Default ports, the fold key, the visibility matrix, the Ragnarmobile catalog (it already lists HTTP Watch), and the language packs.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CREDITS.md](CREDITS.md)
+
 #### feat(net): RMM Watch v6 — RMM-024 ManageEngine agent: a genuine Endpoint Central agent enrolled to a self-hosted server, named by the server's default certificate
 *branch `feature/rmm-watch-v6`*
 

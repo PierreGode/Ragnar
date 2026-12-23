@@ -274,6 +274,10 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
         _f("HTTP-112", "cyberstrike_implant_header", "T", CRITICAL, EXACT,
            "CyberStrikeAI C2 implant check-in header X-Implant-Token; a "
            "host is already compromised and checking in"),
+        _f("HTTP-135", "pentestcode_inject_probe", "T", HIGH, EXACT,
+           "PentestCode's injection-probe default as a whole query or "
+           "cookie value - its nonce tag, one of its five echo payloads, "
+           "or one of its nine template probes"),
         _f("HTTP-113", "geodjango_raster_disk_write", "F", HIGH, EXACT,
            "GeoDjango raster definition whose driver resolves to an "
            "on-disk GDAL driver (Django4Shell); critical when the target "
@@ -2667,7 +2671,7 @@ ADCS_PRIVILEGED_TEMPLATES: Tuple[bytes, ...] = (
 # way. An operator who edits a string evades it in one line, which is why
 # the finding says so and the tool-agnostic rules stay the backstop.
 TOOL_MARKER_CODES = frozenset({"HTTP-109", "HTTP-110", "HTTP-111",
-                               "HTTP-112"})
+                               "HTTP-112", "HTTP-135"})
 TOOL_MARKER_WINDOW = 3600.0          # one finding per (code, src, dst) / hour
 
 # HTTP-113: Django's global_settings.py DATA_UPLOAD_MAX_MEMORY_SIZE, i.e.
@@ -11286,10 +11290,70 @@ TOOL_MARKER_AGENT_UAS: Dict[bytes, Tuple[str, str, str]] = {
     b"hexstrike-browseragent": (
         "HexStrike", "hexstrike_server.py (0x4m4/hexstrike-ai)",
         "HexStrike-BrowserAgent/<ver>"),
+    # T01 + PentestCode. Both forms reduce to this one product name because
+    # parse_user_agent takes the token up to the FIRST slash: the bare
+    # 'pentestcode' (sent when a page fetch meets a 403 challenge and the
+    # tool retries) and the versioned 'pentestcode/<channel>/<version>/cli'.
+    # That versioned form has three slashes, so a strict RFC 9110 product
+    # parser would reject it outright - splitting on the first slash is what
+    # keeps it visible, and a bite mutation holds that behaviour down.
+    b"pentestcode": (
+        "PentestCode",
+        "installation/index.ts, tool/webfetch.ts (s0ld13rr/pentestcode)",
+        "pentestcode or pentestcode/<channel>/<version>/cli"),
 }
 TOOL_MARKER_XSS = b"<hexstrikeXSSTest123>"
 TOOL_MARKER_WEBSHELL_UA_PREFIX = b"cyberstrikeai-webshell/"
 TOOL_MARKER_IMPLANT_HEADER = b"x-implant-token"
+
+# T05 (HTTP-135): PentestCode's injection-probe defaults, from the preflight's
+# marker register (s0ld13rr/pentestcode at commit 6565a0c, Dec 1 2026, MIT;
+# packages/opencode/src/tool/inject-probe.ts). The tool assembles these from
+# two constants - a nonce prefix and a math marker - so they are rebuilt from
+# those constants here rather than pasted as finished strings: that is what
+# the source cross-check compares, and a release that changes a constant
+# changes this register in one place.
+#
+# PentestCode itself was NOT cloned, downloaded or run for this build. Censys
+# tied it to a live malware campaign on 2026-12-22, and every value the rule
+# needs was already fixed by the preflight, so retaining the agent would buy
+# the detector nothing. The register is therefore source-read via the
+# preflight, not wire-confirmed by this module - stated in the README.
+TOOL_MARKER_PCTST_NONCE = b"pctst"
+TOOL_MARKER_PCTST_MATH_MARKER = b"7919*6841"
+# Six command/tag payloads. The tag is the nonce in angle brackets; the five
+# command forms each echo the nonce with a different shell separator.
+TOOL_MARKER_PCTST_TAG: FrozenSet[bytes] = frozenset({
+    b"<" + TOOL_MARKER_PCTST_NONCE + b"tag>",
+    b"; echo " + TOOL_MARKER_PCTST_NONCE + b"cmd",
+    b"| echo " + TOOL_MARKER_PCTST_NONCE + b"cmd",
+    b"$(echo " + TOOL_MARKER_PCTST_NONCE + b"cmd)",
+    b"& echo " + TOOL_MARKER_PCTST_NONCE + b"cmd &",
+    b"|| echo " + TOOL_MARKER_PCTST_NONCE + b"cmd",
+})
+# Nine template-injection probes, one per engine syntax, all wrapping the
+# same multiplication so a reflected product proves evaluation.
+TOOL_MARKER_PCTST_MATH: FrozenSet[bytes] = frozenset({
+    b"{{" + TOOL_MARKER_PCTST_MATH_MARKER + b"}}",
+    b"${" + TOOL_MARKER_PCTST_MATH_MARKER + b"}",
+    b"<%= " + TOOL_MARKER_PCTST_MATH_MARKER + b" %>",
+    b"#{" + TOOL_MARKER_PCTST_MATH_MARKER + b"}",
+    b"{{= " + TOOL_MARKER_PCTST_MATH_MARKER + b"}}",
+    b"${{" + TOOL_MARKER_PCTST_MATH_MARKER + b"}}",
+    b"{" + TOOL_MARKER_PCTST_MATH_MARKER + b"}",
+    b"<#assign x=" + TOOL_MARKER_PCTST_MATH_MARKER + b">${x}",
+    b"{%set x=" + TOOL_MARKER_PCTST_MATH_MARKER + b"%}{{x}}",
+})
+TOOL_MARKER_PCTST_ALL = TOOL_MARKER_PCTST_TAG | TOOL_MARKER_PCTST_MATH
+# '; echo pctstcmd' in a Cookie breaks at its OWN semicolon, so the second
+# half arrives as a nameless pair with no '='. Matched as a whole pair.
+TOOL_MARKER_PCTST_SPLIT = b"echo " + TOOL_MARKER_PCTST_NONCE + b"cmd"
+# Two numbers are weaker evidence than a nonce: another tool could pick the
+# same multiplication, so a template hit does not get named as this tool.
+TOOL_MARKER_PCTST_TEMPLATE_NOTE = (
+    "A template probe carries only the multiplication, not the tool's "
+    "nonce, so this names a PentestCode DEFAULT template probe rather than "
+    "the tool itself - another scanner could choose the same two numbers.")
 TOOL_MARKER_EDITABLE_NOTE = (
     "This marker is the tool's default and an operator edits it in one "
     "line; a quiet sensor is never proof of absence. Tool-agnostic rules "
@@ -11382,6 +11446,78 @@ def tool_marker_query_hit(target: bytes) -> Optional[Dict[str, Any]]:
     return None
 
 
+def tool_marker_pentestcode_hit(
+        target: bytes,
+        header_pairs: Sequence[Tuple[bytes, bytes]],
+) -> Optional[Dict[str, Any]]:
+    """A PentestCode probe default as a WHOLE query or cookie value.
+
+    Two carriers, decoded differently because the wire differs:
+
+      - QUERY: the tool replaces an entire parameter value, and the HTTP
+        client percent-encodes it (and writes spaces as '+'), so the match is
+        on the decoded value. Separator '&' only, as in the HexStrike rule.
+      - COOKIE: a cookie value is sent RAW, so no decoding happens here.
+        Every Cookie header field is read, not just the first: h2c may split
+        the cookie list across several fields, which RFC 9113 8.2.3 allows.
+
+    Whole-value only. The tool overwrites the entire parameter, so a
+    substring test would buy no coverage and would fire on any page that
+    merely quotes one of these strings. Bodies are never read - Tier T does
+    not search them, so a marked form or JSON body is silent by design.
+    """
+    # --- query -----------------------------------------------------------
+    q = (target or b"").split(b"?", 1)
+    if len(q) > 1:
+        for pair in q[1].split(b"&"):
+            if not pair:
+                continue
+            eq = pair.find(b"=")
+            if eq < 0:
+                continue
+            value = urldecode(pair[eq + 1:])
+            if value in TOOL_MARKER_PCTST_ALL:
+                return {
+                    "carrier": "query",
+                    "param": urldecode(pair[:eq]).decode(
+                        "latin-1", "replace")[:64],
+                    "marker": value.decode("latin-1", "replace")[:80],
+                    "template_only": value in TOOL_MARKER_PCTST_MATH,
+                }
+    # --- cookie ----------------------------------------------------------
+    for n, v in header_pairs:
+        if n.lower() != b"cookie":
+            continue
+        for pair in v.split(b";"):
+            pair = pair.strip()
+            if not pair:
+                continue
+            name, eq, value = pair.partition(b"=")
+            if eq and value.strip() in TOOL_MARKER_PCTST_ALL:
+                hit = value.strip()
+                return {
+                    "carrier": "cookie",
+                    "param": name.strip().decode(
+                        "latin-1", "replace")[:64],
+                    "marker": hit.decode("latin-1", "replace")[:80],
+                    "template_only": hit in TOOL_MARKER_PCTST_MATH,
+                }
+            if pair == TOOL_MARKER_PCTST_SPLIT:
+                # The '; echo pctstcmd' payload, cut in half by the cookie
+                # separator it contains. Reported as the payload it came
+                # from, not as the fragment on the wire.
+                return {
+                    "carrier": "cookie",
+                    "param": "",
+                    "marker": "; echo "
+                              + TOOL_MARKER_PCTST_NONCE.decode("ascii")
+                              + "cmd",
+                    "split_at_cookie_separator": True,
+                    "template_only": False,
+                }
+    return None
+
+
 def tool_marker_implant_hit(
         header_pairs: Sequence[Tuple[bytes, bytes]]) -> Optional[int]:
     """Length of the X-Implant-Token value if the header is present.
@@ -11440,6 +11576,24 @@ def check_tool_markers(header_pairs: Sequence[Tuple[bytes, bytes]],
             "source_repo":
                 "hexstrike_server.py run_active_tests (0x4m4/hexstrike-ai)",
             "note": TOOL_MARKER_EDITABLE_NOTE}, flow=flow_id))
+    ph = tool_marker_pentestcode_hit(target, header_pairs)
+    if ph:
+        ev: Dict[str, Any] = {
+            "tool": "PentestCode",
+            "marker": ph["marker"],
+            "carrier": ph["carrier"],
+            "param": ph["param"],
+            "source_repo":
+                "tool/inject-probe.ts (s0ld13rr/pentestcode)",
+            "note": TOOL_MARKER_EDITABLE_NOTE,
+        }
+        if ph.get("split_at_cookie_separator"):
+            ev["split_at_cookie_separator"] = True
+        if ph["template_only"]:
+            ev["attribution"] = "PentestCode default template probe"
+            ev["note"] = (TOOL_MARKER_PCTST_TEMPLATE_NOTE + " "
+                          + TOOL_MARKER_EDITABLE_NOTE)
+        out.append(make_finding("HTTP-135", ev, flow=flow_id))
     tok = tool_marker_implant_hit(header_pairs)
     if tok is not None:
         out.append(make_finding("HTTP-112", {
