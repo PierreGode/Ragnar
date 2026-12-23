@@ -468,6 +468,92 @@ def _ble_apply_toggle(enable, needs_restart):
     return jsonify({'enabled': False, 'running': False})
 
 
+# ---------------------------------------------------------------------------
+# BLE HID (experimental, opt-in) — separate from the mobile link peripheral.
+# ---------------------------------------------------------------------------
+_ble_hid_server = None
+_ble_hid_lock = threading.Lock()
+_ble_hid_op_lock = threading.RLock()
+
+
+def _ble_hid_status():
+    with _ble_hid_lock:
+        srv = _ble_hid_server
+        st = srv.status() if srv is not None else {'running': False, 'starting': False, 'error': None}
+    st['enabled'] = bool(shared_data.config.get('ble_hid_enabled', False))
+    st['adapter'] = shared_data.config.get('ble_adapter', '') or st.get('adapter')
+    return st
+
+
+def _start_ble_hid_locked():
+    global _ble_hid_server
+    try:
+        import ble_hid
+        ok, reason = ble_hid.start_gate(shared_data.config, mobile_link_running=bool(_ble_link_status(True).get('connected') is not None and shared_data.config.get('ble_enabled', False) and (_ble_server is not None and _ble_server.status().get('running'))))
+        # Simpler gate: don't run alongside active mobile-link peripheral.
+        with _ble_lock:
+            mobile_running = _ble_server is not None and bool(_ble_server.status().get('running'))
+        ok, reason = ble_hid.start_gate(shared_data.config, mobile_link_running=mobile_running)
+        if not ok:
+            return False, reason
+        adapter = (shared_data.config.get('ble_adapter') or '').strip() or 'hci0'
+        with _ble_hid_lock:
+            if _ble_hid_server is not None:
+                cur = _ble_hid_server.status()
+                if cur.get('running'):
+                    return True, None
+                if cur.get('starting'):
+                    return False, None
+            _ble_hid_server = ble_hid.BleHidPeripheral(hci=adapter, logger=logger,
+                                                       name=f"Ragnar-HID-{adapter}")
+            srv = _ble_hid_server
+        started = srv.start()
+        if started:
+            return True, None
+        st = srv.status()
+        return False, st.get('error') or 'BLE HID failed to start'
+    except Exception as e:
+        logger.error(f"BLE HID failed to start: {e}")
+        return False, str(e)
+
+
+def _stop_ble_hid():
+    global _ble_hid_server
+    with _ble_hid_op_lock:
+        with _ble_hid_lock:
+            old, _ble_hid_server = _ble_hid_server, None
+        if old is not None:
+            try:
+                old.stop()
+            except Exception as e:
+                logger.warning(f"BLE HID stop: {e}")
+
+
+@app.route('/api/ble/hid/status', methods=['GET'])
+def ble_hid_status():
+    return jsonify(_ble_hid_status())
+
+
+@app.route('/api/ble/hid/toggle', methods=['POST'])
+def ble_hid_toggle():
+    payload = request.get_json(silent=True) or {}
+    enable = bool(payload.get('enabled', not shared_data.config.get('ble_hid_enabled', False)))
+    shared_data.config['ble_hid_enabled'] = enable
+    shared_data.save_config()
+    with _ble_hid_op_lock:
+        if enable:
+            ok, err = _start_ble_hid_locked()
+            if not ok:
+                # keep config enabled? no - fail loud and revert so state is clear
+                shared_data.config['ble_hid_enabled'] = False
+                shared_data.save_config()
+                _stop_ble_hid()
+                return jsonify({'enabled': False, 'running': False, 'error': err}), 400
+            return jsonify({'enabled': True, 'running': True, 'error': None})
+        _stop_ble_hid()
+        return jsonify({'enabled': False, 'running': False, 'error': None})
+
+
 @app.route('/api/ble/link/sim', methods=['POST'])
 def ble_link_sim():
     """Development only (config ``ble_link_sim``): one Bluetooth-link message

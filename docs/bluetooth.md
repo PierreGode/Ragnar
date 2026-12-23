@@ -340,6 +340,19 @@ busctl get-property org.bluez /org/bluez/hci0 \
 
 New Bluetooth dongles come up soft-blocked — `rfkill unblock all` first.
 
+## Experimental BLE HID (wireless keyboard/mouse)
+
+**Opt-in and experimental.** Disabled by default. This mode advertises a BLE HID
+over GATT (HOGP) keyboard + mouse peripheral so a paired host can receive input
+wirelessly. It is separate from the Ragnar mobile link.
+
+- **Config:** `ble_hid_enabled` (default `false`). API: `GET/POST /api/ble/hid/status`, `POST /api/ble/hid/toggle`.
+- **Do not run with Mobile over Bluetooth at the same time on the same adapter.** The mobile link and BLE HID use different GATT/advertising roles; the API refuses to start BLE HID while the mobile link peripheral is running.
+- **Pairing:** HID hosts usually require pairing/bonding. BLE HID mode does not force `Pairable=False` like the mobile link does. Only enable it when you intentionally want a pairable wireless HID device.
+- **Hardware gates:** requires a working BlueZ LE adapter with peripheral/GATT support (`python3-dbus`, `python3-gi`, BlueZ). Failures are reported by the API/status.
+- **Scope:** experimental keyboard/mouse reports (HOGP). It does not replace USB HID gadget (`/dev/hidg0`) and does not change USB gadget behavior.
+
+
 ## Dependencies
 
 `bluez`, `python3-dbus`, and `python3-gi` (the GLib main loop). All three are

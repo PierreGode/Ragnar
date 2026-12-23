@@ -48,6 +48,7 @@ class SystemCapabilities:
     kiosk_block_reason: str = ""
     traffic_capable: bool = False
     traffic_block_reason: str = ""
+    zap_block_reason: str = ""
     hostname: str = ""
     os_name: str = ""
     os_version: str = ""
@@ -58,8 +59,11 @@ class SystemCapabilities:
     traffic_sidecars_enabled: bool = False
     advanced_vuln_enabled: bool = False
     zap_enabled: bool = False
+    zap_limited: bool = False
     nuclei_enabled: bool = False
     parallel_scanning_enabled: bool = False
+    parallel_scanning_limited: bool = False
+    parallel_scan_workers: int = 0
     local_ai_enabled: bool = False
     large_dictionaries_enabled: bool = False
     
@@ -85,11 +89,19 @@ class ServerCapabilities:
     MIN_RAM_GB = 7.5
     MIN_CORES = 2
     # OWASP ZAP is a Java daemon that holds ~1GB+ resident on its own and
-    # spikes well past that during an active scan. It is the one Advanced Vuln
-    # scanner that genuinely needs a server-class box, so it keeps the 7.5GB
-    # RAM floor even though the lighter CLI scanners no longer do. (8GB devices
-    # report ~7.87GB after firmware/GPU reservations, hence 7.5 not 8.)
-    ZAP_MIN_RAM_GB = 7.5
+    # spikes well past that during an active scan. It gets a limited tier on
+    # 4GB boards (tuned heap + reduced scan concurrency) and a full tier on
+    # server-class boards. 3.5GB lets a 4GB Pi 4 (~3.7GB after reservations)
+    # qualify without unlocking 2GB boards (~1.8GB).
+    ZAP_MIN_RAM_GB = 3.5
+    ZAP_FULL_RAM_GB = 7.5
+    # Minimum free memory required right before spawning the Java daemon.
+    ZAP_MIN_AVAILABLE_RAM_MB = 512
+    # Limited parallel scanning on 4GB boards: two workers max. Server-class
+    # boards keep the old multi-core behaviour (capped at 8 workers).
+    PARALLEL_MIN_RAM_GB = 3.5
+    PARALLEL_MIN_CORES = 2
+    PARALLEL_LIMITED_WORKERS = 2
     # Nuclei loads its whole template corpus into memory (~500MB-1GB RSS in
     # practice) and OOMs a 512MB Pi Zero 2 W no matter how it's tuned. It runs
     # fine from ~1GB up (a 1GB Pi 3 handles it), so it greys out below this
@@ -333,16 +345,45 @@ class ServerCapabilities:
         caps.advanced_vuln_enabled = caps.available_tools.get('nmap', False)
         # A configured remote ZAP endpoint offloads the RAM cost to another host,
         # so the local ZAP RAM floor no longer applies. Opt in via
-        # RAGNAR_ZAP_REMOTE_URL (see advanced_vuln_scanner.py).
-        caps.zap_enabled = bool(os.environ.get('RAGNAR_ZAP_REMOTE_URL', '').strip()) or caps.total_ram_gb >= self.ZAP_MIN_RAM_GB
+        # RAGNAR_ZAP_REMOTE_URL (see advanced_vuln_scanner.py). Local ZAP runs
+        # in a tuned limited mode on 4GB boards and full mode at 7.5GB+.
+        remote_zap = bool(os.environ.get('RAGNAR_ZAP_REMOTE_URL', '').strip())
+        caps.zap_enabled = remote_zap or caps.total_ram_gb >= self.ZAP_MIN_RAM_GB
+        caps.zap_limited = (not remote_zap and caps.zap_enabled
+                            and caps.total_ram_gb < self.ZAP_FULL_RAM_GB)
+        if caps.zap_enabled:
+            caps.zap_block_reason = ""
+        elif caps.total_ram_gb <= 0:
+            caps.zap_block_reason = "OWASP ZAP could not read this system's RAM size."
+        else:
+            caps.zap_block_reason = (
+                f"OWASP ZAP needs at least {self.ZAP_MIN_RAM_GB:.1f}GB RAM "
+                f"(this board reports {caps.total_ram_gb:.2f}GB)."
+            )
         # Nuclei is the other memory-hungry scanner: greys out below ~900MB so
         # a Pi Zero 2 W can't crash on it (see NUCLEI_MIN_RAM_MB).
         caps.nuclei_enabled = (caps.total_ram_gb * 1024) >= self.NUCLEI_MIN_RAM_MB
 
-        if caps.is_server_capable:
-            # Parallel scanning: enabled on multi-core systems
-            caps.parallel_scanning_enabled = caps.cpu_cores >= 4
+        # Parallel scanning: 2 workers on 4GB boards, all 4+ cores on
+        # server-class boards. Never on a Pi Zero or a low-RAM single-core box.
+        caps.parallel_scanning_enabled = (
+            not caps.is_pi_zero
+            and caps.total_ram_gb >= self.PARALLEL_MIN_RAM_GB
+            and caps.cpu_cores >= self.PARALLEL_MIN_CORES
+        )
+        caps.parallel_scanning_limited = (
+            caps.parallel_scanning_enabled
+            and caps.total_ram_gb < self.ZAP_FULL_RAM_GB
+        )
+        if caps.parallel_scanning_enabled:
+            workers = caps.cpu_cores
+            if caps.parallel_scanning_limited:
+                workers = min(workers, self.PARALLEL_LIMITED_WORKERS)
+            caps.parallel_scan_workers = max(1, min(workers, 8))
+        else:
+            caps.parallel_scan_workers = 0
 
+        if caps.is_server_capable:
             # Local AI: check for Ollama
             caps.local_ai_enabled = shutil.which('ollama') is not None
 
@@ -350,9 +391,8 @@ class ServerCapabilities:
             caps.large_dictionaries_enabled = caps.total_ram_gb >= 7.5
         else:
             # Server-class-only features stay off on Pi Zero / low-spec systems.
-            # Advanced Vuln (minus ZAP) and Traffic Analysis are deliberately
-            # not in this list - see above.
-            caps.parallel_scanning_enabled = False
+            # Advanced Vuln (minus ZAP), Traffic Analysis and limited parallel
+            # scanning are deliberately not in this list - see above.
             caps.local_ai_enabled = False
             caps.large_dictionaries_enabled = False
     
@@ -458,8 +498,12 @@ class ServerCapabilities:
             'traffic_sidecars': caps.traffic_sidecars_enabled,
             'advanced_vuln_assessment': caps.advanced_vuln_enabled,
             'zap': caps.zap_enabled,
+            'zap_limited': caps.zap_limited,
+            'zap_block_reason': caps.zap_block_reason,
             'nuclei': caps.nuclei_enabled,
             'parallel_scanning': caps.parallel_scanning_enabled,
+            'parallel_scanning_limited': caps.parallel_scanning_limited,
+            'parallel_scan_workers': caps.parallel_scan_workers,
             'local_ai': caps.local_ai_enabled,
             'large_dictionaries': caps.large_dictionaries_enabled,
             'kiosk': caps.kiosk_capable,

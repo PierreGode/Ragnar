@@ -70,6 +70,12 @@ from the data **USB** port.
 The HID gadget is **opt-in** — it is off by default so the plain ECM gadget, and
 boards such as the Cardputer (Pi CM0), are left untouched.
 
+**Experimental wireless option:** Ragnar also has an opt-in **BLE HID (HOGP)**
+peripheral mode (`ble_hid_enabled`, `/api/ble/hid/*`) for wireless
+keyboard/mouse input to a paired host. It is experimental, separate from the USB
+gadget, and must not be run alongside the Mobile over Bluetooth link on the same
+adapter. See [Bluetooth](bluetooth.md#experimental-ble-hid-wireless-keyboardmouse).
+
 **Permanent (installer/updater):** run either with `RAGNAR_HID_GADGET=1`, e.g.
 `sudo RAGNAR_HID_GADGET=1 bash update_ragnar.sh`. That writes the marker
 `/etc/ragnar/hid_gadget.enabled` (so later updates keep it) and applies three

@@ -7924,6 +7924,7 @@
                 </div>
 
                 <!-- Scanner Status Cards -->
+                <p id="adv-vuln-mode-note" class="text-xs text-gray-500 mb-3 hidden"></p>
                 <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-7 gap-2 sm:gap-3 mb-6">
                     <div class="glass-card p-2 sm:p-3 text-center" id="scanner-nuclei">
                         <div class="text-lg sm:text-2xl mb-1">🔬</div>
@@ -8560,7 +8561,8 @@
                             <p class="text-gray-300 text-sm mt-1">
                                 Advanced vulnerability scanning needs nmap, which isn't detected on this system.
                                 Nuclei, Nikto, SQLMap, WhatWeb and Nmap run on any board once installed. OWASP ZAP
-                                is the exception — it needs a server-class Ragnar (8GB+ RAM) and stays greyed out below.
+                                gets a tuned 4GB-limited mode from 3.5GB RAM (a 4GB Pi 4 qualifies); below that it
+                                greys out while the rest of the tab keeps working.
                             </p>
                         </div>
                     </div>

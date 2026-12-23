@@ -64,11 +64,13 @@ auth layer that most hobby tools lack.
 
 1. **Breadth over depth** — every module trails its specialist (Zeek / Wazuh /
    Nessus / Burp) on depth, QA, and false-positive discipline.
-2. **8GB-gating** — OWASP ZAP (a ~1GB+ Java daemon), parallel scanning, and the
-   heavy intel features do not run on the Pi Zero tier. (Two things used to be
-   in this list and no longer are: the rest of the Adv Scan tab — Nuclei /
-   Nikto / SQLMap / WhatWeb / Nmap — now runs on any board with `nmap`, and
-   Traffic Analysis, a tcpdump pipe, runs on any board — see
+2. **Resource tiers** — OWASP ZAP and parallel scanning now have a tuned
+   4GB-limited tier (3.5GB+ RAM, capped JVM/threads/workers, no always-on ZAP
+   watchdog) and a full 8GB+ tier; below 3.5GB ZAP stays off. The heavy intel
+   features remain gated to capable hardware. (Two things used to be in this
+   list and no longer are: the rest of the Adv Scan tab — Nuclei / Nikto /
+   SQLMap / WhatWeb / Nmap — now runs on any board with `nmap`, and Traffic
+   Analysis, a tcpdump pipe, runs on any board — see
    [Traffic Analysis](traffic-analysis.md).)
 3. **Unverified claims** — e.g. the "predictive ML / threat attribution" in
    `threat_intelligence.py` is credited from docstrings, not confirmed behavior.

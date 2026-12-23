@@ -2,7 +2,8 @@
 
 The **Adv Scan** tab runs deeper web-application and vulnerability scanners on top
 of the [core scan loop](scanning-and-attacks.md). Most of it runs on **any board
-that has `nmap`** — only OWASP ZAP and parallel scanning need a server-class box.
+that has `nmap`**; OWASP ZAP and parallel scanning scale from a tuned 4GB tier
+up to full server-class mode.
 
 ---
 
@@ -12,10 +13,15 @@ The tab is **no longer 8GB-only.** The CLI scanners — **Nuclei, Nikto, SQLMap,
 WhatWeb** and **Nmap vuln scripts** — are light enough to run anywhere `nmap` is
 installed, so the tab shows up on every board.
 
-- **OWASP ZAP** is the sole exception: its Java daemon holds ~1GB+ resident, so it
-  stays gated at **8GB+ RAM** and greys out below that while the rest of the tab
-  keeps working. **Parallel scanning** is likewise an 8GB+ feature. A small board can still
-  run ZAP by pointing at a daemon on another host — see [Remote ZAP](#remote-zap-offload-to-another-host).
+- **OWASP ZAP** is the Java daemon and has two RAM tiers. **OWASP ZAP runs in
+  limited mode from **3.5GB RAM** (a 4GB Pi 4 qualifies): 768MB JVM heap cap,
+  one request thread, reduced spider/fuzzer volume, no always-on watchdog (it
+  starts on demand), and it refuses to spawn when free RAM is below 512MB.
+  Boards with **8GB+ RAM** (7.5GB reported) get the full mode: up to 2GB heap,
+  more concurrency, full fuzzing and the watchdog. Below 3.5GB it greys out
+  while the rest of the tab keeps working. A smaller board can still run ZAP by
+  pointing at a daemon on another host — see
+  [Remote ZAP](#remote-zap-offload-to-another-host).
 - **Nuclei is gated at 900MB RAM** — it loads a heavy template engine that would
   OOM a 512MB Pi Zero 2 W, so it greys out below its floor (a 1GB Pi 3 runs it
   fine). From 900MB up it **auto-tunes to the board's RAM**: lower concurrency, a
@@ -47,8 +53,9 @@ of launching its own:
 | `RAGNAR_ZAP_REMOTE_KEY` | That daemon's API key |
 
 - With the variables unset nothing changes.
-- In remote mode Ragnar **never starts a local ZAP**, so the 8GB gate no longer
-  applies and ZAP is available in the tab even without a local `zaproxy` binary.
+- In remote mode Ragnar **never starts a local ZAP**, so the local RAM gate no
+  longer applies and ZAP is available in the tab even without a local `zaproxy`
+  binary.
 - Put them in a systemd drop-in so `update_ragnar.sh` can't wipe them:
 
 ```ini
@@ -96,11 +103,11 @@ Notes:
   discovery. In the handoff gate the operator ticks exactly which discovered
   `scheme://host:port` URLs, subdomains and paths get fed to ZAP — so a bare IP is
   scanned on the ports *actually* listening instead of defaulting to :80/:443.
-- **OWASP ZAP** *(8GB+ RAM)* — spider + AJAX spider + active scan with automatic
-  browser detection. Given a bare host with no port, ZAP probes common web ports
-  and scans whichever is listening (HTTPS-only / alt-port included); the same
-  auto-resolution applies to delegated mesh scans (the probe runs from the
-  delegate's vantage).
+- **OWASP ZAP** *(3.5GB+ RAM — tuned limited mode; 8GB+ full)* — spider + AJAX
+  spider + active scan with automatic browser detection. Given a bare host with
+  no port, ZAP probes common web ports and scans whichever is listening
+  (HTTPS-only / alt-port included); the same auto-resolution applies to delegated
+  mesh scans (the probe runs from the delegate's vantage).
 - **Authenticated scanning** — 8 auth types: form-based, HTTP Basic, OAuth2,
   Bearer Token, API Key, Cookie, Script-based.
 - **Nuclei** — 5000+ templates from ProjectDiscovery; if the binary isn't present
@@ -109,7 +116,10 @@ Notes:
 - **Nikto** — comprehensive web-server assessment.
 - **SQLMap** — automated SQL-injection detection.
 - **WhatWeb** — web technology fingerprinting.
-- **Parallel scanning** *(8GB+ RAM)* — multi-threaded for faster results.
+- **Parallel scanning** — **Parallel scanning** runs with up to two workers from
+  **3.5GB RAM** on 2+ cores (a 4GB Pi 4); server-class boards (7.5GB+) run up to
+  eight, and below 3.5GB or on a Pi Zero it stays off. A full scan never runs
+  more sub-scanners at once than the board's worker count.
 - **CVE correlation** — automatic correlation with NVD, CISA KEV, and threat feeds.
 - **Live progress** — real-time log panel and animated progress bar.
 - **Web and API modes** — scan web apps or API endpoints with OpenAPI spec import.

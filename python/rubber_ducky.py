@@ -93,6 +93,34 @@ def _canonical_modifier(token: str) -> str:
     upper = token.upper()
     return MODIFIER_ALIASES.get(upper, upper)
 
+
+# Mouse button bitmask (USB HID boot mouse, first report byte).
+MOUSE_BUTTONS = {
+    'LEFT': 0x01,
+    'RIGHT': 0x02,
+    'MIDDLE': 0x04,
+}
+
+# HOLD / RELEASE accept these explicit names for mouse buttons. Bare LEFT and
+# RIGHT stay keyboard arrow keys there: those are DuckyScript 3.0 key names and
+# must not change meaning just because a mouse gadget exists. MOUSE_CLICK and
+# MOUSE_PRESS still accept bare button names (LEFT/RIGHT/MIDDLE) because the
+# command itself says it is mouse input.
+MOUSE_BUTTON_ALIASES = {
+    'MOUSE_LEFT': 'LEFT', 'LMB': 'LEFT', 'LEFT_BUTTON': 'LEFT',
+    'MOUSE_RIGHT': 'RIGHT', 'RMB': 'RIGHT', 'RIGHT_BUTTON': 'RIGHT',
+    'MOUSE_MIDDLE': 'MIDDLE', 'MMB': 'MIDDLE', 'MIDDLE_BUTTON': 'MIDDLE',
+}
+
+
+def _canonical_mouse_button(token: str) -> str:
+    upper = (token or '').strip().upper()
+    return MOUSE_BUTTON_ALIASES.get(upper, upper)
+
+# A single mouse command may not emit unbounded streams of reports; larger
+# moves/scrolls belong in a loop where the payload can track progress.
+MOUSE_MAX_DELTA = 100_000
+
 # Characters produced by holding Shift. Each maps to the UNSHIFTED key whose
 # keycode is sent together with the Shift modifier (US layout).
 SHIFT_CHARS = {
@@ -446,11 +474,70 @@ def _split_args(text: str) -> List[str]:
     return [a for a in args if a]
 
 
+def _preview_value(value) -> str:
+    """Render a literal expression node for the preview pane."""
+    if isinstance(value, tuple) and len(value) == 2:
+        if value[0] == 'num':
+            return str(value[1])
+        if value[0] == 'str':
+            return repr(value[1])
+    if isinstance(value, tuple):
+        return '<expression>'
+    return str(value)
+
+
+def _split_mouse_args(text: Optional[str]) -> List[str]:
+    """Split mouse-command arguments: comma-separated or whitespace-separated.
+
+    Whitespace splitting only happens at the top level, so parenthesised
+    expressions such as ``($X + 1) -2`` stay a single argument.
+    """
+    text = (text or '').strip()
+    if not text:
+        return []
+    if ',' in text:
+        return _split_args(text)
+    args: List[str] = []
+    buf: List[str] = []
+    quote = None
+    depth = 0
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if quote:
+            buf.append(char)
+            if char == '\\' and i + 1 < len(text):
+                i += 1
+                buf.append(text[i])
+            elif char == quote:
+                quote = None
+        elif char in ('"', "'"):
+            quote = char
+            buf.append(char)
+        elif char == '(':
+            depth += 1
+            buf.append(char)
+        elif char == ')':
+            depth = max(0, depth - 1)
+            buf.append(char)
+        elif char.isspace() and depth == 0:
+            if buf:
+                args.append(''.join(buf))
+                buf = []
+        else:
+            buf.append(char)
+        i += 1
+    if buf:
+        args.append(''.join(buf))
+    return args
+
+
 _CALL_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*$')
 
 _OP_TYPES = frozenset({
     'string', 'key', 'key_with_modifier', 'delay', 'hold', 'release',
-    'random_char', 'wait_lock', 'save_lock', 'restore_lock',
+    'random_char', 'mouse_move', 'mouse_click', 'mouse_scroll', 'mouse_button',
+    'wait_lock', 'save_lock', 'restore_lock',
 })
 
 # Names that appear bare (no ``$`` or ``#``) inside DuckyScript expressions.
@@ -500,7 +587,8 @@ _IF_DEFINED_HEADS = {
 # rather than silently dropping a payload that would otherwise half-run.
 _UNSUPPORTED_HARDWARE = frozenset({
     'WAIT_FOR_BUTTON_PRESS',
-    'EXFIL',
+    'EXFIL', 'SAVE_ATTACKMODE', 'RESTORE_ATTACKMODE',
+    'HIDE_PAYLOAD', 'RESTORE_PAYLOAD', 'RESET',
 })
 
 # Host lock-key feedback waits. The boot-keyboard report descriptor exposes a
@@ -538,6 +626,9 @@ class RubberDuckyScript:
         self._rand_max = 9
         self._held_mods = 0
         self._held_keys: List[str] = []
+        self._held_mouse = 0
+        self._mouse_fh = None
+        self._keyboard_path = ''
         self._fh = None
         self._lock_state: Optional[int] = None
         self._saved_lock_state: Optional[int] = None
@@ -659,8 +750,8 @@ class RubberDuckyScript:
                     if bline.strip():
                         nodes.append({'type': 'string',
                                       'text': bline[indent:].rstrip()})
-                        if tail:
-                            nodes.append({'type': 'key', 'key': 'ENTER'})
+                    if tail:
+                        nodes.append({'type': 'key', 'key': 'ENTER'})
                 continue
             if head in _IF_DEFINED_HEADS:
                 flag = (rest or '').strip()
@@ -708,8 +799,7 @@ class RubberDuckyScript:
                     nodes.extend(dict(node) for node in repeated)
                 continue
 
-            if head in ('ATTACKMODE', 'SAVE_ATTACKMODE', 'RESTORE_ATTACKMODE',
-                        'HIDE_PAYLOAD', 'RESTORE_PAYLOAD', 'RESET'):
+            if head == 'ATTACKMODE':
                 self.warnings.append(
                     f"Line {line_num}: {head} has no effect on Ragnar's fixed USB gadget")
                 continue
@@ -893,6 +983,60 @@ class RubberDuckyScript:
 
             if head in ('ENTER', 'SPACE', 'TAB'):
                 nodes.append({'type': 'key', 'key': head})
+                continue
+
+            if head in ('MOUSE_MOVE', 'MOUSEMOVE', 'MOVE'):
+                args = _split_mouse_args(rest)
+                if len(args) != 2:
+                    self.errors.append(
+                        f"Line {line_num}: {head} requires x and y")
+                    continue
+                nodes.append({'type': 'mouse_move',
+                              'x': self._parse_expr(args[0], line_num),
+                              'y': self._parse_expr(args[1], line_num),
+                              'line': line_num})
+                continue
+
+            if head in ('MOUSE_SCROLL', 'MOUSEWHEEL', 'MOUSE_WHEEL',
+                        'SCROLL', 'WHEEL'):
+                args = _split_mouse_args(rest)
+                if len(args) != 1:
+                    self.errors.append(
+                        f"Line {line_num}: {head} requires an amount")
+                    continue
+                nodes.append({'type': 'mouse_scroll',
+                              'amount': self._parse_expr(args[0], line_num),
+                              'line': line_num})
+                continue
+
+            if head in ('MOUSE_CLICK', 'CLICK', 'LEFTCLICK', 'RIGHTCLICK',
+                        'MIDDLECLICK', 'LEFT_CLICK', 'RIGHT_CLICK',
+                        'MIDDLE_CLICK'):
+                default = {'LEFTCLICK': 'LEFT', 'RIGHTCLICK': 'RIGHT',
+                           'MIDDLECLICK': 'MIDDLE',
+                           'LEFT_CLICK': 'LEFT', 'RIGHT_CLICK': 'RIGHT',
+                           'MIDDLE_CLICK': 'MIDDLE'}.get(head, 'LEFT')
+                button = _canonical_mouse_button((rest or default) or default)
+                if button.endswith('CLICK'):
+                    button = button[:-5] or 'LEFT'
+                if button not in MOUSE_BUTTONS:
+                    self.errors.append(
+                        f"Line {line_num}: unknown mouse button '{button}'")
+                    continue
+                nodes.append({'type': 'mouse_click', 'button': button,
+                              'line': line_num})
+                continue
+
+            if head in ('MOUSE_PRESS', 'MOUSEPRESS', 'MOUSE_RELEASE',
+                        'MOUSERELEASE'):
+                button = _canonical_mouse_button((rest or 'LEFT').strip() or 'LEFT')
+                if button not in MOUSE_BUTTONS:
+                    self.errors.append(
+                        f"Line {line_num}: unknown mouse button '{button}'")
+                    continue
+                nodes.append({'type': 'mouse_button', 'button': button,
+                              'down': head in ('MOUSE_PRESS', 'MOUSEPRESS'),
+                              'line': line_num})
                 continue
 
             call = _CALL_RE.match(line)
@@ -1111,6 +1255,22 @@ class RubberDuckyScript:
             elif kind == 'random_char':
                 preview.append(f"{i}. Type random: {cmd.get('label', 'CHAR')}")
 
+            elif kind == 'mouse_move':
+                preview.append(
+                    f"{i}. Mouse move: {_preview_value(cmd.get('x'))}, "
+                    f"{_preview_value(cmd.get('y'))}")
+
+            elif kind == 'mouse_click':
+                preview.append(f"{i}. Mouse click: {cmd.get('button')}")
+
+            elif kind == 'mouse_scroll':
+                preview.append(
+                    f"{i}. Mouse scroll: {_preview_value(cmd.get('amount'))}")
+
+            elif kind == 'mouse_button':
+                action = 'press' if cmd.get('down') else 'release'
+                preview.append(f"{i}. Mouse {action}: {cmd.get('button')}")
+
             elif kind == 'wait_lock':
                 mode = {'on': 'on', 'off': 'off'}.get(cmd.get('mode'),
                                                       'to change')
@@ -1164,6 +1324,9 @@ class RubberDuckyScript:
         self._rand_max = 9
         self._held_mods = 0
         self._held_keys = []
+        self._held_mouse = 0
+        self._keyboard_path = device_path
+        self._mouse_fh = None
         self._lock_state = None
         self._saved_lock_state = None
         self._received_led_reply = False
@@ -1197,8 +1360,11 @@ class RubberDuckyScript:
                             self._vars = {}
                             self._held_mods = 0
                             self._held_keys = []
+                            self._held_mouse = 0
                 finally:
                     self._fh = None
+                    self._close_mouse()
+                self._keyboard_path = ''
         except _StopSignal:
             pass
         except _TimeoutSignal:
@@ -1326,6 +1492,15 @@ class RubberDuckyScript:
             self._release_key(fh, node['key'])
         elif kind == 'random_char':
             self._send_char(fh, random.choice(node['charset']))
+        elif kind == 'mouse_move':
+            self._mouse_move(fh, self._eval(node['x'], state),
+                             self._eval(node['y'], state))
+        elif kind == 'mouse_click':
+            self._mouse_click(fh, node['button'])
+        elif kind == 'mouse_scroll':
+            self._mouse_scroll(fh, self._eval(node['amount'], state))
+        elif kind == 'mouse_button':
+            self._mouse_button(fh, node['button'], node['down'])
         elif kind == 'wait_lock':
             if self._dry_run:
                 self._sim_record({'type': 'wait_lock',
@@ -1675,6 +1850,7 @@ class RubberDuckyScript:
         self._rand_max = 9
         self._held_mods = 0
         self._held_keys = []
+        self._held_mouse = 0
         self._dry_run = True
         self._sim_seconds = 0.0
         self._sim_events = []
@@ -1705,13 +1881,35 @@ class RubberDuckyScript:
                               'modifiers': modifiers})
             self._sim_seconds += 0.01
 
+        def record_mouse_move(_fh, dx, dy):
+            self._sim_record({'type': 'mouse_move',
+                              'x': _as_int(dx), 'y': _as_int(dy)})
+            self._sim_seconds += 0.01
+
+        def record_mouse_click(_fh, button):
+            self._sim_record({'type': 'mouse_click', 'button': button})
+            self._sim_seconds += 0.01
+
+        def record_mouse_scroll(_fh, amount):
+            self._sim_record({'type': 'mouse_scroll', 'amount': _as_int(amount)})
+            self._sim_seconds += 0.01
+
+        def record_mouse_button(_fh, button, down):
+            self._sim_record({'type': 'mouse_button', 'button': button,
+                              'down': bool(down)})
+            self._sim_seconds += 0.01
+
         originals = {}
         error = ''
         try:
             for name, fn in (('_send_string', record_string),
                              ('_send_char', record_char),
                              ('_send_key', record_key),
-                             ('_send_key_with_modifier', record_key_mod)):
+                             ('_send_key_with_modifier', record_key_mod),
+                             ('_mouse_move', record_mouse_move),
+                             ('_mouse_click', record_mouse_click),
+                             ('_mouse_scroll', record_mouse_scroll),
+                             ('_mouse_button', record_mouse_button)):
                 originals[name] = self.__dict__.get(name, _MISSING)
                 setattr(self, name, fn)
             original_hold = self._hold_key
@@ -1745,6 +1943,7 @@ class RubberDuckyScript:
                         self._vars = {}
                         self._held_mods = 0
                         self._held_keys = []
+                        self._held_mouse = 0
             except _StopSignal:
                 pass
             except _TimeoutSignal:
@@ -1827,9 +2026,136 @@ class RubberDuckyScript:
         time.sleep(0.01)
         fh.write(self._report(None, 0))              # release (held keys stay down)
 
+    # -- mouse HID (companion boot-mouse gadget) ----------------------------
+
+    def _resolve_mouse_device(self, keyboard_device: str) -> Optional[str]:
+        """Find the companion HID mouse gadget node.
+
+        ``RAGNAR_HID_MOUSE_DEVICE`` or ``mouse_device`` in
+        ``data/rubber_ducky.json`` wins. Otherwise the first ``/dev/hidg*`` node
+        that is not the keyboard gadget is used. The USB gadget must expose a
+        second HID function (mouse) for such a node to exist.
+        """
+        env = os.environ.get('RAGNAR_HID_MOUSE_DEVICE')
+        if env:
+            return env
+        try:
+            cfg = _load_config()
+            if cfg.get('mouse_device'):
+                return str(cfg['mouse_device'])
+        except Exception:
+            pass
+        try:
+            kbd = os.path.realpath(keyboard_device)
+        except Exception:
+            kbd = keyboard_device
+        for node in sorted(Path('/dev').glob('hidg*')):
+            try:
+                if os.path.realpath(str(node)) == kbd:
+                    continue
+            except Exception:
+                continue
+            return str(node)
+        return None
+
+    def _mouse_handle(self, keyboard_fh):
+        """Return the handle to write boot-mouse reports to."""
+        if self._dry_run:
+            return keyboard_fh
+        if self._mouse_fh is not None:
+            return self._mouse_fh
+        path = self._resolve_mouse_device(self._keyboard_path)
+        if not path or not os.path.exists(path):
+            raise DuckyError(
+                "Mouse command requires a mouse HID gadget node; add a mouse "
+                "function to the USB gadget or set RAGNAR_HID_MOUSE_DEVICE")
+        self._mouse_fh = open(path, 'wb', buffering=0)
+        return self._mouse_fh
+
+    def _close_mouse(self):
+        fh = self._mouse_fh
+        held = self._held_mouse
+        self._mouse_fh = None
+        self._held_mouse = 0
+        if fh is not None:
+            if held:
+                try:
+                    fh.write(bytes([0, 0, 0, 0]))   # release held buttons
+                except Exception:
+                    pass
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+    def _write_mouse_report(self, fh, buttons: int, dx, dy, wheel):
+        """Write one boot-mouse report: [buttons, x, y, wheel]."""
+        target = self._mouse_handle(fh)
+
+        def s8(value):
+            value = max(-127, min(127, _as_int(value)))
+            return value & 0xFF
+
+        target.write(bytes([buttons & 0x07, s8(dx), s8(dy), s8(wheel)]))
+
+    def _mouse_move(self, fh, dx, dy):
+        dx, dy = _as_int(dx), _as_int(dy)
+        if abs(dx) > MOUSE_MAX_DELTA or abs(dy) > MOUSE_MAX_DELTA:
+            raise DuckyError(
+                f"MOUSE_MOVE exceeds {MOUSE_MAX_DELTA} pixels per axis")
+        if dx == 0 and dy == 0:
+            self._write_mouse_report(fh, self._held_mouse, 0, 0, 0)
+            return
+        while dx or dy:
+            step_x = max(-127, min(127, dx))
+            step_y = max(-127, min(127, dy))
+            self._write_mouse_report(fh, self._held_mouse, step_x, step_y, 0)
+            dx -= step_x
+            dy -= step_y
+
+    def _mouse_click(self, fh, button: str):
+        button = _canonical_mouse_button(button)
+        bit = MOUSE_BUTTONS.get(button)
+        if not bit:
+            raise DuckyError(f"Unknown mouse button '{button}'")
+        self._write_mouse_report(fh, self._held_mouse | bit, 0, 0, 0)
+        time.sleep(0.01)
+        self._write_mouse_report(fh, self._held_mouse, 0, 0, 0)
+
+    def _mouse_button(self, fh, button: str, down: bool):
+        button = _canonical_mouse_button(button)
+        bit = MOUSE_BUTTONS.get(button)
+        if not bit:
+            raise DuckyError(f"Unknown mouse button '{button}'")
+        if down:
+            self._held_mouse |= bit
+        else:
+            self._held_mouse &= ~bit
+        self._write_mouse_report(fh, self._held_mouse, 0, 0, 0)
+
+    def _mouse_scroll(self, fh, amount):
+        amount = _as_int(amount)
+        if abs(amount) > MOUSE_MAX_DELTA:
+            raise DuckyError(
+                f"MOUSE_SCROLL exceeds {MOUSE_MAX_DELTA} units per command")
+        if amount == 0:
+            self._write_mouse_report(fh, self._held_mouse, 0, 0, 0)
+            return
+        while amount:
+            step = max(-127, min(127, amount))
+            self._write_mouse_report(fh, self._held_mouse, 0, 0, step)
+            amount -= step
+
     def _hold_key(self, fh, token: str):
-        """Start holding a key or modifier until the matching RELEASE."""
+        """Start holding a key, modifier, or explicit mouse button until RELEASE.
+
+        Bare LEFT/RIGHT remain keyboard arrow keys. Use MOUSE_LEFT /
+        MOUSE_RIGHT / MOUSE_MIDDLE (or LMB / RMB / MMB) for mouse buttons.
+        """
         key = _canonical_modifier(token)
+        if key in MOUSE_BUTTON_ALIASES:
+            self._mouse_button(fh, MOUSE_BUTTON_ALIASES[key], True)
+            return
         key = KEY_ALIASES.get(key, key)
         if key in MODIFIERS:
             self._held_mods |= MODIFIERS[key]
@@ -1841,8 +2167,11 @@ class RubberDuckyScript:
         fh.write(self._report(None, 0))
 
     def _release_key(self, fh, token: str):
-        """Stop holding a key or modifier started with HOLD."""
+        """Stop holding a key, modifier, or explicit mouse button started with HOLD."""
         key = _canonical_modifier(token)
+        if key in MOUSE_BUTTON_ALIASES:
+            self._mouse_button(fh, MOUSE_BUTTON_ALIASES[key], False)
+            return
         key = KEY_ALIASES.get(key, key)
         if key in MODIFIERS:
             self._held_mods &= ~MODIFIERS[key]

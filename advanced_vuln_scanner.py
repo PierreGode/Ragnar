@@ -1,9 +1,11 @@
 # advanced_vuln_scanner.py
 """
-Advanced Vulnerability Assessment Module for Ragnar Server Mode
+Advanced Vulnerability Assessment Module for Ragnar
 
-This module provides enhanced vulnerability scanning capabilities
-only available when running on a capable server (8GB+ RAM).
+This module provides enhanced vulnerability scanning capabilities. The light
+CLI scanners (nuclei, nikto, sqlmap, nmap, whatweb) run on any board with nmap.
+OWASP ZAP and parallel scanning have two RAM tiers: a 4GB-limited mode tuned to
+fit beside the rest of Ragnar, and full mode on server-class boards (8GB+).
 
 Features:
 - Nuclei template-based scanning
@@ -262,6 +264,9 @@ class AdvancedVulnScanner:
     ZAP_API_KEY_LENGTH = 32
     ZAP_STARTUP_TIMEOUT = 90  # seconds to wait for ZAP to start (ARM override: 180s)
     ZAP_SCAN_POLICIES = ['Default Policy', 'Light', 'Medium', 'High']
+    # Minimum free RAM before spawning the JVM; matches
+    # ServerCapabilities.ZAP_MIN_AVAILABLE_RAM_MB.
+    ZAP_MIN_AVAILABLE_RAM_MB = 512
 
     # Scan strength profiles for deep scanning
     SCAN_STRENGTH_PROFILES = {
@@ -506,7 +511,10 @@ class AdvancedVulnScanner:
         # Scan threading (direct threads instead of ThreadPoolExecutor
         # to avoid "cannot schedule new futures after interpreter shutdown"
         # on Python 3.12+/3.13 where atexit shuts down executors early)
-        self._max_workers = 4  # Configurable based on system
+        # Bounded from the hardware tier: 1-2 workers on a 4GB board, up to 8
+        # on a server-class box.
+        self._max_workers = 1
+        self._parallel_limited = False
 
         # Tool paths
         self._tool_paths = {}
@@ -535,11 +543,11 @@ class AdvancedVulnScanner:
         # exactly one ZAP scan may run at a time — the rest fail fast.
         self._zap_scan_lock = threading.Lock()
         self._zap_start_lock = threading.Lock()  # Prevents concurrent start_zap_daemon calls
+        self._zap_watchdog_started = False
 
         # Check capabilities
         caps = get_server_capabilities(shared_data)
-        if caps.capabilities.parallel_scanning_enabled:
-            self._max_workers = min(caps.capabilities.cpu_cores, 8)
+        self._apply_capabilities(caps)
 
         # Database manager reference
         self._db = None
@@ -548,21 +556,40 @@ class AdvancedVulnScanner:
         # Recover any interrupted scans on startup
         self._recover_interrupted_scans()
 
-        # Watchdog thread: auto-starts ZAP and keeps it alive.
-        # ZAP is the memory-hungry exception among the scanners, so it only
-        # runs on server-class boards (see SystemCapabilities.zap_enabled) -
-        # don't spin up its ~1GB Java daemon on a 4GB Pi where the rest of the
-        # Advanced Vuln tab still works fine.
-        self._zap_enabled = bool(caps.capabilities.zap_enabled)
-        # Nuclei greys out below ~900MB (see NUCLEI_MIN_RAM_MB) so a tiny board
-        # can't crash on it; those boards are steered to a larger mesh unit.
-        self._nuclei_enabled = bool(caps.capabilities.nuclei_enabled)
-        if self._tool_paths.get('zap') and self._zap_enabled:
-            threading.Thread(target=self._zap_watchdog, daemon=True).start()
+        # Watchdog thread: auto-starts ZAP and keeps it alive on full-mode
+        # (server-class) boards only. In the 4GB limited tier ZAP starts on
+        # demand — via /api/zap/start or when a ZAP scan actually runs — so
+        # its tuned Java daemon is not left resident on a 4GB Pi.
+        if (self._tool_paths.get('zap') and self._zap_enabled
+                and not self._zap_limited):
+            self._start_zap_watchdog()
 
         # Maintainer thread: auto-download nuclei templates if missing, refresh weekly
         if self._tool_paths.get('nuclei'):
             threading.Thread(target=self._nuclei_template_maintainer, daemon=True).start()
+
+    def _apply_capabilities(self, caps):
+        """Apply the detected hardware tier to scan/ZAP settings."""
+        c = caps.capabilities
+        self._zap_enabled = bool(c.zap_enabled)
+        self._zap_limited = bool(getattr(c, 'zap_limited', False))
+        self._zap_block_reason = str(getattr(c, 'zap_block_reason', '') or '')
+        # Nuclei greys out below ~900MB (see NUCLEI_MIN_RAM_MB) so a tiny board
+        # can't crash on it; those boards are steered to a larger mesh unit.
+        self._nuclei_enabled = bool(c.nuclei_enabled)
+        if getattr(c, 'parallel_scanning_enabled', False):
+            workers = getattr(c, 'parallel_scan_workers', 0) or min(c.cpu_cores, 8)
+            self._max_workers = max(1, min(int(workers), 8))
+        else:
+            self._max_workers = 1
+        self._parallel_limited = bool(getattr(c, 'parallel_scanning_limited', False))
+
+    def _start_zap_watchdog(self):
+        """Start the ZAP watchdog at most once."""
+        if getattr(self, '_zap_watchdog_started', False):
+            return
+        self._zap_watchdog_started = True
+        threading.Thread(target=self._zap_watchdog, daemon=True).start()
 
     def _init_database(self):
         """Initialize database connection for scan persistence"""
@@ -846,9 +873,23 @@ class AdvancedVulnScanner:
         return bool(progress and progress.status == 'cancelled')
 
     def _get_strength_profile(self, options: Dict) -> Dict:
-        """Get scan strength profile configuration from options."""
+        """Get scan strength profile configuration from options.
+
+        In the 4GB-limited ZAP tier return a private copy with concurrency and
+        fuzzer volume capped so the tuned JVM stays inside its heap and leaves
+        room for the rest of Ragnar. Full mode keeps the stock profile.
+        """
         strength = options.get('scan_strength', 'standard')
-        return self.SCAN_STRENGTH_PROFILES.get(strength, self.SCAN_STRENGTH_PROFILES['standard'])
+        base = self.SCAN_STRENGTH_PROFILES.get(
+            strength, self.SCAN_STRENGTH_PROFILES['standard'])
+        profile = dict(base)
+        if getattr(self, '_zap_limited', False):
+            profile['threads_per_host'] = min(profile.get('threads_per_host', 1), 1)
+            profile['spider_max_children'] = min(profile.get('spider_max_children', 10), 10)
+            profile['spider_depth'] = min(profile.get('spider_depth', 3), 3)
+            payloads = profile.get('payloads_per_param', 0)
+            profile['payloads_per_param'] = min(payloads, 10) if payloads else 0
+        return profile
 
     def _build_fuzz_auth_headers(self, options: Dict) -> Dict[str, str]:
         """Build HTTP headers dict from scan auth options for direct requests."""
@@ -1075,8 +1116,13 @@ class AdvancedVulnScanner:
             self._detect_tools()
             caps = get_server_capabilities(self.shared_data)
             caps.recheck_tools()
-            self._nuclei_enabled = bool(caps.capabilities.nuclei_enabled)
-            self._zap_enabled = bool(caps.capabilities.zap_enabled)
+            self._apply_capabilities(caps)
+            # A full-mode board that installed ZAP after startup should get
+            # the watchdog it would have had at boot. Limited mode stays
+            # on-demand.
+            if (self._tool_paths.get('zap') and self._zap_enabled
+                    and not self._zap_limited):
+                self._start_zap_watchdog()
         except Exception as e:
             logger.debug(f"refresh_tools failed: {e}")
 
@@ -1085,7 +1131,7 @@ class AdvancedVulnScanner:
         # ZAP counts as "available" only when it is both installed and this
         # board has enough RAM to run it (zap_enabled). The frontend uses
         # zap_installed / zap_ram_ok to tell "not installed" apart from
-        # "needs 8GB" so it can grey the panel with the right reason.
+        # "needs more RAM" so it can grey the panel with the right reason.
         zap_installed = self._tool_paths.get('zap') is not None or bool(getattr(self, '_zap_remote_url', ''))
         zap_ram_ok = bool(getattr(self, '_zap_enabled', False))
         zap_available = zap_installed and zap_ram_ok
@@ -1105,12 +1151,16 @@ class AdvancedVulnScanner:
             'zap': zap_available,
             'zap_installed': zap_installed,
             'zap_ram_ok': zap_ram_ok,
+            'zap_limited': bool(getattr(self, '_zap_limited', False)),
+            'zap_block_reason': str(getattr(self, '_zap_block_reason', '') or ''),
             'zap_running': zap_running,
             'nuclei_installed': nuclei_installed,
             'nuclei_ram_ok': nuclei_ram_ok,
             'nuclei_installing': bool(getattr(self, '_nuclei_installing', False)),
             'nuclei_templates_updating': (self._nuclei_update_lock.locked()
                                           or bool(getattr(self, '_nuclei_autofetch_active', False))),
+            'parallel_scanning_limited': bool(getattr(self, '_parallel_limited', False)),
+            'parallel_scan_workers': int(getattr(self, '_max_workers', 1)),
             'ajax_spider_browser': getattr(self, '_detected_browser', None),
         }
     
@@ -3041,12 +3091,13 @@ class AdvancedVulnScanner:
         freeing locked ports before attempting to start a fresh instance.
         Thread-safe: uses _zap_start_lock to prevent concurrent starts.
         """
-        # Hard gate: ZAP needs a server-class box (see zap_enabled). Refuse to
-        # launch its ~1GB Java daemon on smaller boards. This is the single
-        # chokepoint for /api/zap/start, the watchdog and every ZAP scan run.
+        # Hard gate: ZAP has its own RAM floor (see zap_enabled). Refuse to
+        # launch its Java daemon below it. This is the single chokepoint for
+        # /api/zap/start, the watchdog and every ZAP scan run.
         if not getattr(self, '_zap_enabled', False):
-            logger.info("[ZAP-START] Skipped: ZAP needs a server-class board (8GB RAM); "
-                        "not enough memory on this system.")
+            reason = (getattr(self, '_zap_block_reason', '')
+                      or 'not enough RAM on this system')
+            logger.info(f"[ZAP-START] Skipped: {reason}")
             return False
 
         # Serialize all startup attempts so the watchdog and scan flow
@@ -3140,32 +3191,6 @@ class AdvancedVulnScanner:
         except Exception as e:
             logger.warning(f"[ZAP-START] Could not determine Java version: {e}")
 
-        # Log system memory
-        try:
-            import psutil
-            mem = psutil.virtual_memory()
-            logger.info(f"[ZAP-START] System memory: {mem.total // (1024*1024)}MB total, "
-                        f"{mem.available // (1024*1024)}MB available ({mem.percent}% used)")
-        except ImportError:
-            # psutil not available — try OS-specific fallback
-            try:
-                import sys as _sys
-                if _sys.platform == 'win32':
-                    result = subprocess.run(
-                        ['wmic', 'OS', 'get', 'FreePhysicalMemory,TotalVisibleMemorySize', '/format:csv'],
-                        capture_output=True, text=True, timeout=10
-                    )
-                    logger.info(f"[ZAP-START] Memory (wmic): {result.stdout.strip()}")
-                else:
-                    result = subprocess.run(['free', '-m'], capture_output=True, text=True, timeout=5)
-                    if result.stdout:
-                        for line in result.stdout.strip().split('\n'):
-                            if 'Mem' in line:
-                                logger.info(f"[ZAP-START] {line.strip()}")
-            except Exception:
-                logger.debug("[ZAP-START] Could not determine system memory")
-
-        port = port or self._zap_port
         # In remote mode we never spawn a local ZAP daemon: the scanner talks to
         # the configured remote endpoint directly. Reaching this spawn path in
         # remote mode means the remote is unreachable — fail cleanly rather than
@@ -3174,6 +3199,24 @@ class AdvancedVulnScanner:
             logger.error("[ZAP-START] remote ZAP %s not responding; refusing to "
                          "launch a local daemon in remote mode" % self._zap_base_url)
             return False
+
+        # Memory: the preflight gates spawning on free RAM, and the heap cap
+        # keeps the JVM inside the board's tier (768MB limited / 2GB full).
+        total_mb, available_mb = self._read_memory_mb()
+        if total_mb:
+            logger.info(f"[ZAP-START] System memory: {total_mb}MB total, "
+                        f"{available_mb if available_mb is not None else '?'}MB available")
+        else:
+            logger.warning("[ZAP-START] Could not read system memory; using safe heap fallback")
+        min_avail_mb = self.ZAP_MIN_AVAILABLE_RAM_MB
+        if available_mb is not None and available_mb < min_avail_mb:
+            logger.error(
+                f"[ZAP-START] FAILED: only {available_mb}MB RAM available "
+                f"(need at least {min_avail_mb}MB free before starting ZAP). "
+                "Stop other scans/services and retry.")
+            return False
+
+        port = port or self._zap_port
         self._zap_port = port
         self._zap_base_url = f"http://127.0.0.1:{port}"
 
@@ -3183,30 +3226,14 @@ class AdvancedVulnScanner:
                          f"Cannot start ZAP daemon. Another process may be holding it.")
             return False
 
-        # Determine JVM heap cap so ZAP cannot consume all RAM and get
-        # OOM-killed.  Cap at ~25% of total RAM, with a floor of 512M
-        # and a ceiling of 2G (plenty for ZAP daemon mode).
-        jvm_xmx = '512m'  # safe fallback
-        try:
-            try:
-                import psutil
-                total_mb = psutil.virtual_memory().total // (1024 * 1024)
-            except ImportError:
-                # Fallback: read /proc/meminfo on Linux
-                with open('/proc/meminfo') as f:
-                    for line in f:
-                        if line.startswith('MemTotal'):
-                            total_mb = int(line.split()[1]) // 1024
-                            break
-                    else:
-                        total_mb = 0
-            if total_mb:
-                cap_mb = max(512, min(total_mb // 4, 2048))
-                jvm_xmx = f'{cap_mb}m'
-                logger.info(f"[ZAP-START] JVM heap cap: -Xmx{jvm_xmx} "
-                            f"(system RAM: {total_mb}MB)")
-        except Exception as e:
-            logger.debug(f"[ZAP-START] Could not determine RAM for heap cap: {e}")
+        # Size the JVM heap for this board's tier: ~25% of total RAM, floor
+        # 512MB, ceiling 768MB in limited mode (4GB boards) or 2GB in full
+        # mode. A 4GB Pi then never lets ZAP grow into the OOM killer.
+        heap_mb = self._zap_heap_mb(total_mb)
+        jvm_xmx = f'{heap_mb}m'
+        logger.info(f"[ZAP-START] JVM heap cap: -Xmx{jvm_xmx} "
+                    f"({'limited' if getattr(self, '_zap_limited', False) else 'full'} "
+                    f"mode, system RAM: {total_mb or '?'}MB)")
 
         # Build command based on platform
         import sys
@@ -3214,6 +3241,7 @@ class AdvancedVulnScanner:
 
         cmd = [
             zap_path,
+            f'-Xmx{jvm_xmx}',
             '-daemon',
             '-port', str(port),
             '-config', f'api.key={self._zap_api_key}',
@@ -3222,8 +3250,11 @@ class AdvancedVulnScanner:
             '-config', 'connection.timeoutInSecs=120',
         ]
 
-        # Note: zap.sh already sets -Xmx to 25% of system RAM automatically.
-        # Passing -J-Xmx to ZAP 2.17.0 causes 'Unsupported option' error.
+        # zap.sh reads a leading -Xmx<n><unit> argument itself (overriding its
+        # own 25%-of-RAM default) and strips it before invoking Java. It must
+        # not be passed as -J-Xmx: ZAP 2.17.0 rejects that as an unsupported
+        # option. The explicit cap is what keeps the 4GB limited tier inside
+        # its budget.
         logger.info(f"[ZAP-START] Command: {' '.join(cmd)}")
 
         # Detect ARM/Raspberry Pi - ZAP needs much longer startup on ARM
@@ -3372,6 +3403,39 @@ class AdvancedVulnScanner:
             self._remove_zap_lock_files()
             return False
 
+    def _read_memory_mb(self) -> Tuple[Optional[int], Optional[int]]:
+        """Return (total_mb, available_mb) from psutil or /proc/meminfo.
+
+        Either value is None when it cannot be read; callers fail safe.
+        """
+        try:
+            import psutil
+            mem = psutil.virtual_memory()
+            return (int(mem.total // (1024 * 1024)),
+                    int(mem.available // (1024 * 1024)))
+        except Exception:
+            pass
+        try:
+            total_mb = available_mb = None
+            with open('/proc/meminfo') as f:
+                for line in f:
+                    if line.startswith('MemTotal:'):
+                        total_mb = int(line.split()[1]) // 1024
+                    elif line.startswith('MemAvailable:'):
+                        available_mb = int(line.split()[1]) // 1024
+                    if total_mb is not None and available_mb is not None:
+                        break
+            return total_mb, available_mb
+        except Exception:
+            return None, None
+
+    def _zap_heap_mb(self, total_mb: Optional[int]) -> int:
+        """JVM heap cap in MB for the current ZAP tier."""
+        cap = 768 if getattr(self, '_zap_limited', False) else 2048
+        if not total_mb:
+            return 512
+        return max(512, min(int(total_mb) // 4, cap))
+
     def get_zap_status(self) -> Dict[str, Any]:
         """Get ZAP daemon status and info"""
         status = {
@@ -3382,7 +3446,10 @@ class AdvancedVulnScanner:
             'hosts_accessed': 0,
             'alerts_count': 0,
             'messages_count': 0,
-            'watchdog_active': not self._zap_watchdog_stop.is_set(),
+            'limited': bool(getattr(self, '_zap_limited', False)),
+            'block_reason': str(getattr(self, '_zap_block_reason', '') or ''),
+            'watchdog_active': (bool(getattr(self, '_zap_watchdog_started', False))
+                                and not self._zap_watchdog_stop.is_set()),
             'watchdog_paused': self._zap_user_stopped,
         }
 
@@ -6609,19 +6676,28 @@ class AdvancedVulnScanner:
     # =========================================================================
 
     def _run_full_scan(self, scan_id: str, target: str, options: Dict):
-        """Run all available scanners in parallel"""
+        """Run all available scanners with concurrency bounded by the tier.
+
+        The sub-scans are spawned as direct threads (avoids executor shutdown
+        issues on Python 3.13) but a semaphore caps how many run at once:
+        ``_max_workers`` is 2 on a 4GB board and up to 8 on a server-class one,
+        so a full scan cannot fan out every scanner at once on limited RAM.
+        """
         progress = self.active_scans[scan_id]
         scanners = self.get_available_scanners()
         is_web_target = target.startswith('http') or options.get('port', 80) in [80, 443, 8080, 8443]
+        max_workers = max(1, int(getattr(self, '_max_workers', 1)))
+        slots = threading.BoundedSemaphore(max_workers)
 
         # Run sub-scans in direct threads (avoids executor shutdown issues on Python 3.13)
         sub_threads = []
 
         def _safe_run(fn, *args):
-            try:
-                fn(*args)
-            except Exception as e:
-                logger.error(f"Sub-scan error: {e}")
+            with slots:
+                try:
+                    fn(*args)
+                except Exception as e:
+                    logger.error(f"Sub-scan error: {e}")
 
         if scanners.get('nuclei'):
             t = threading.Thread(target=_safe_run, args=(self._run_nuclei_scan, scan_id, target, options), daemon=True)

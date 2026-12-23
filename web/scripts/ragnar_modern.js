@@ -42748,19 +42748,22 @@ function updateScannerStatus(scanners, nucleiTemplates) {
                 // installed", which would send the user hunting for a package.
                 statusEl.classList.remove('text-gray-400', 'text-green-400', 'text-cyan-400', 'text-yellow-400');
                 if (scanners.zap_running) {
-                    statusEl.textContent = 'Running';
+                    statusEl.textContent = scanners.zap_limited ? 'Running (limited)' : 'Running';
                     statusEl.classList.add('text-cyan-400');
+                    if (scanners.zap_limited) statusEl.title = '4GB-limited ZAP mode: 768MB JVM heap, one request thread, reduced fuzzing. Full mode needs 7.5GB+ RAM.';
                 } else if (available) {
-                    statusEl.textContent = 'Installed';
+                    statusEl.textContent = scanners.zap_limited ? 'Installed (limited)' : 'Installed';
                     statusEl.classList.add('text-green-400');
+                    if (scanners.zap_limited) statusEl.title = '4GB-limited ZAP mode: 768MB JVM heap, one request thread, reduced fuzzing. Full mode needs 7.5GB+ RAM.';
                 } else if (meshZap) {
                     // Can't run locally, but a mesh peer can — scans delegate there.
                     statusEl.textContent = `via ${meshZapViking}`;
                     statusEl.classList.add('text-cyan-400');
                     statusEl.title = `ZAP runs on ${meshZapViking} in the mesh; results come back here`;
                 } else if (scanners.zap_ram_ok === false) {
-                    statusEl.textContent = 'Needs 8GB RAM';
+                    statusEl.textContent = 'Needs 3.5GB RAM';
                     statusEl.classList.add('text-yellow-400');
+                    statusEl.title = scanners.zap_block_reason || '';
                 } else {
                     statusEl.textContent = 'Not installed';
                     statusEl.classList.add('text-gray-400');
@@ -42804,6 +42807,22 @@ function updateScannerStatus(scanners, nucleiTemplates) {
 
     // Update ZAP control panel visibility and status
     updateZapControlPanel(scanners, meshZap, meshZapViking);
+
+    // Reflect the hardware tier this board is running: a 4GB Pi gets the
+    // tuned limited ZAP profile and at most two concurrent sub-scanners.
+    const modeNote = document.getElementById('adv-vuln-mode-note');
+    if (modeNote) {
+        const workers = scanners.parallel_scan_workers || 1;
+        if (scanners.zap_limited || scanners.parallel_scanning_limited) {
+            modeNote.textContent = `4GB-limited mode — ZAP capped at 768MB JVM heap / 1 request thread; full scans run at most ${workers} concurrently.`;
+            modeNote.classList.remove('hidden');
+        } else if (scanners.zap || workers > 1) {
+            modeNote.textContent = `Full mode — ZAP can use up to 2GB JVM heap; full scans run up to ${workers} concurrently.`;
+            modeNote.classList.remove('hidden');
+        } else {
+            modeNote.classList.add('hidden');
+        }
+    }
 
     // Show AJAX spider browser warning if no real browser detected
     const browserWarning = document.getElementById('ajax-spider-browser-warning');
@@ -43763,7 +43782,7 @@ function updateZapControlPanel(scanners, meshZap, meshZapViking) {
             daemonControls.title = meshZap
                 ? `ZAP runs on ${meshZapViking} in the mesh; there's no local ZAP daemon here.`
                 : needsRam
-                    ? 'OWASP ZAP needs a server-class Ragnar (8GB RAM). The other scanners on this tab still work.'
+                    ? 'OWASP ZAP needs at least 3.5GB RAM. The other scanners on this tab still work.'
                     : 'OWASP ZAP is not installed on this system.';
         }
         if (startBtn) startBtn.disabled = true;
@@ -43773,7 +43792,7 @@ function updateZapControlPanel(scanners, meshZap, meshZapViking) {
                 daemonStatus.textContent = `via ${meshZapViking}`;
                 daemonStatus.className = 'text-xs px-2 py-1 rounded-full bg-cyan-900 text-cyan-300';
             } else {
-                daemonStatus.textContent = needsRam ? 'Needs 8GB RAM' : 'Not Installed';
+                daemonStatus.textContent = needsRam ? 'Needs 3.5GB RAM' : 'Not Installed';
                 daemonStatus.className = needsRam
                     ? 'text-xs px-2 py-1 rounded-full bg-yellow-900 text-yellow-400'
                     : 'text-xs px-2 py-1 rounded-full bg-gray-700 text-gray-400';
@@ -43790,14 +43809,14 @@ function updateZapControlPanel(scanners, meshZap, meshZapViking) {
 
     if (scanners.zap_running) {
         if (daemonStatus) {
-            daemonStatus.textContent = 'Running';
+            daemonStatus.textContent = scanners.zap_limited ? 'Running (limited)' : 'Running';
             daemonStatus.className = 'text-xs px-2 py-1 rounded-full bg-green-900 text-green-400';
         }
         if (startBtn) startBtn.disabled = true;
         if (stopBtn) stopBtn.disabled = false;
     } else {
         if (daemonStatus) {
-            daemonStatus.textContent = 'Stopped';
+            daemonStatus.textContent = scanners.zap_limited ? 'Stopped (limited)' : 'Stopped';
             daemonStatus.className = 'text-xs px-2 py-1 rounded-full bg-slate-700 text-gray-400';
         }
         if (startBtn) startBtn.disabled = false;
