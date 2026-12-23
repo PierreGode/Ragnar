@@ -290,3 +290,60 @@ def test_refresh_tools_updates_tier_and_does_not_start_watchdog_in_limited(monke
     assert s._max_workers == 4
     assert s._zap_limited is False
     assert started == [1]
+
+
+def test_zap_preflight_reports_mode_heap_and_ram_reason():
+    import advanced_vuln_scanner as avs
+
+    s = avs.AdvancedVulnScanner.__new__(avs.AdvancedVulnScanner)
+    s._tool_paths = {'zap': '/usr/share/zaproxy/zap.sh'}
+    s._zap_enabled = True
+    s._zap_limited = True
+    s._zap_block_reason = ''
+    s._remote_zap_url = ''
+    s._parallel_scan_workers = 2
+    s._parallel_scanning_limited = True
+    s._zap_watchdog_started = False
+    s._zap_watchdog_stop = threading.Event()
+    s._read_memory_mb = lambda: (3792, 1200)
+
+    pre = s.get_zap_preflight()
+    assert pre['ok'] is True
+    assert pre['limited'] is True
+    assert pre['mode'] == 'limited'
+    assert pre['heap_mb'] == 768
+    assert pre['available_ram_mb'] == 1200
+    assert pre['parallel_scan_workers'] == 2
+    assert pre['watchdog_will_start'] is False
+    assert pre['profile']['threads_per_host'] == 1
+
+    s._read_memory_mb = lambda: (3792, 200)
+    blocked = s.get_zap_preflight()
+    assert blocked['ok'] is False
+    assert 'Not enough free RAM' in blocked['preflight_block_reason']
+
+
+def test_zap_status_includes_runtime_mode_fields():
+    import advanced_vuln_scanner as avs
+
+    s = avs.AdvancedVulnScanner.__new__(avs.AdvancedVulnScanner)
+    s._tool_paths = {'zap': '/usr/share/zaproxy/zap.sh'}
+    s._zap_running = False
+    s._zap_port = 8090
+    s._zap_user_stopped = False
+    s._zap_enabled = True
+    s._zap_limited = True
+    s._zap_block_reason = ''
+    s._remote_zap_url = ''
+    s._parallel_scan_workers = 2
+    s._parallel_scanning_limited = True
+    s._zap_watchdog_started = False
+    s._zap_watchdog_stop = threading.Event()
+    s._read_memory_mb = lambda: (3792, 900)
+    s._is_zap_running = lambda: False
+
+    status = s.get_zap_status()
+    assert status['mode'] == 'limited'
+    assert status['heap_mb'] == 768
+    assert status['available_ram_mb'] == 900
+    assert status['preflight_block_reason'] == ''

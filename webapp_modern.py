@@ -31334,6 +31334,25 @@ def get_zap_status():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/zap/preflight')
+def get_zap_preflight():
+    """Dry-run ZAP readiness/mode check (no daemon spawn)."""
+    try:
+        scanner = get_advanced_vuln_scanner()
+        if not scanner:
+            return jsonify({
+                'success': False,
+                'error': 'Advanced scanner not available'
+            }), 503
+        return jsonify({
+            'success': True,
+            'preflight': scanner.get_zap_preflight()
+        })
+    except Exception as e:
+        logger.error(f"Error getting ZAP preflight: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 @app.route('/api/zap/logs')
 def get_zap_logs():
     """Get ZAP-related log entries from the advanced_vuln_scanner log file.

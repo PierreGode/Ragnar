@@ -1018,12 +1018,12 @@ Source: KILL_SWITCH.md
 ### How do I reboot Ragnar?
 Not from chat. Click **Reboot System** in **Config → System**.
 Source: web/index_modern.html
-<!-- proof: web/index_modern.html | rebootSystem() -->
+<!-- proof: web/index_modern.html | confirmDangerClick(this, 'rebootSystem') -->
 
 ### How do I shut down Ragnar?
 Not from chat. Click **Shutdown System** in **Config → System**.
 Source: web/index_modern.html
-<!-- proof: web/index_modern.html | shutdownSystem() -->
+<!-- proof: web/index_modern.html | confirmDangerClick(this, 'shutdownSystem') -->
 
 ### How do I restart the Ragnar service?
 Not from chat. Click **Restart Service** in **Config → System**.

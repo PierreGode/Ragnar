@@ -3436,8 +3436,61 @@ class AdvancedVulnScanner:
             return 512
         return max(512, min(int(total_mb) // 4, cap))
 
+    def _zap_preflight_reason(self, available_mb: Optional[int]) -> str:
+        """Why ZAP should not be started now ('' means OK)."""
+        if not self._tool_paths.get('zap'):
+            return 'OWASP ZAP is not installed.'
+        if getattr(self, '_remote_zap_url', ''):
+            return ''  # remote mode: local spawn not used
+        if not getattr(self, '_zap_enabled', True):
+            return str(getattr(self, '_zap_block_reason', '') or 'ZAP is not available on this board.')
+        if available_mb is not None and available_mb < self.ZAP_MIN_AVAILABLE_RAM_MB:
+            return (f'Not enough free RAM for ZAP ({available_mb}MB available, '
+                    f'need at least {self.ZAP_MIN_AVAILABLE_RAM_MB}MB free). '
+                    'Close other tasks or try later.')
+        return ''
+
+    def get_zap_preflight(self) -> Dict[str, Any]:
+        """Dry-run ZAP readiness check (no daemon spawn)."""
+        total_mb, available_mb = self._read_memory_mb()
+        limited = bool(getattr(self, '_zap_limited', False))
+        heap_mb = self._zap_heap_mb(total_mb)
+        reason = self._zap_preflight_reason(available_mb)
+        profile = self._get_strength_profile({'scan_strength': 'standard' if limited else 'deep'})
+        return {
+            'ok': reason == '',
+            'installed': self._tool_paths.get('zap') is not None,
+            'remote_mode': bool(getattr(self, '_remote_zap_url', '')),
+            'enabled': bool(self._zap_enabled),
+            'limited': limited,
+            'mode': 'remote' if getattr(self, '_remote_zap_url', '') else ('limited' if limited else 'full'),
+            'heap_mb': heap_mb,
+            'heap_cap_mb': 768 if limited else 2048,
+            'total_ram_mb': total_mb,
+            'available_ram_mb': available_mb,
+            'min_available_ram_mb': self.ZAP_MIN_AVAILABLE_RAM_MB,
+            'watchdog_active': (bool(getattr(self, '_zap_watchdog_started', False))
+                                and not self._zap_watchdog_stop.is_set()),
+            'watchdog_will_start': bool((not limited) and (not getattr(self, '_remote_zap_url', '')) and self._zap_enabled),
+            'parallel_scan_workers': int(getattr(self, '_parallel_scan_workers', 1) or 1),
+            'parallel_scanning_limited': bool(getattr(self, '_parallel_scanning_limited', False)),
+            'profile': {
+                'name': profile.get('name'),
+                'threads_per_host': profile.get('threads_per_host'),
+                'spider_max_children': profile.get('spider_max_children'),
+                'spider_depth': profile.get('spider_depth'),
+                'payloads_per_param': profile.get('payloads_per_param'),
+                'fuzz_max_payloads': profile.get('fuzz_max_payloads'),
+                'max_scan_minutes': profile.get('max_scan_minutes'),
+            },
+            'block_reason': str(getattr(self, '_zap_block_reason', '') or ''),
+            'preflight_block_reason': reason,
+        }
+
     def get_zap_status(self) -> Dict[str, Any]:
         """Get ZAP daemon status and info"""
+        total_mb, available_mb = self._read_memory_mb()
+        limited = bool(getattr(self, '_zap_limited', False))
         status = {
             'installed': self._tool_paths.get('zap') is not None,
             'running': False,
@@ -3446,12 +3499,22 @@ class AdvancedVulnScanner:
             'hosts_accessed': 0,
             'alerts_count': 0,
             'messages_count': 0,
-            'limited': bool(getattr(self, '_zap_limited', False)),
+            'limited': limited,
+            'mode': 'remote' if getattr(self, '_remote_zap_url', '') else ('limited' if limited else 'full'),
+            'heap_mb': self._zap_heap_mb(total_mb),
+            'heap_cap_mb': 768 if limited else 2048,
+            'total_ram_mb': total_mb,
+            'available_ram_mb': available_mb,
+            'min_available_ram_mb': self.ZAP_MIN_AVAILABLE_RAM_MB,
+            'parallel_scan_workers': int(getattr(self, '_parallel_scan_workers', 1) or 1),
+            'parallel_scanning_limited': bool(getattr(self, '_parallel_scanning_limited', False)),
             'block_reason': str(getattr(self, '_zap_block_reason', '') or ''),
             'watchdog_active': (bool(getattr(self, '_zap_watchdog_started', False))
                                 and not self._zap_watchdog_stop.is_set()),
             'watchdog_paused': self._zap_user_stopped,
         }
+        # Preflight reason is useful even when running (explains mode/constraints).
+        status['preflight_block_reason'] = self._zap_preflight_reason(available_mb)
 
         if not self._is_zap_running():
             return status
