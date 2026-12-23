@@ -975,7 +975,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
             img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(sd), img, ImageDraw.Draw(img), *fx.PORTRAIT)
             px = img.load()
-            return sum(1 for y in range(415, 432) for x in range(166, 310) if px[x, y] == fx.PORTRAIT_BAR_FILL)
+            return sum(1 for y in range(385, 430) for x in range(166, 310) if px[x, y] == fx.PORTRAIT_BAR_FILL)
 
         half = level_bar_pixels(self._shared(coinnbr=27100, points_per_level=200))
         none = level_bar_pixels(self._shared(coinnbr=27000, points_per_level=200))
@@ -1078,7 +1078,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
             img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
             px = img.load()
-            for x0, x1, tint in ((36, 150, fx.COLORS["b5"]), (190, 312, fx.COLORS["teal"])):
+            for x0, x1, tint in ((44, 154, fx.COLORS["b5"]), (188, 300, fx.COLORS["teal"])):
                 ys = range(239, 270)
                 lab = [x for y in ys for x in range(x0, x1) if px[x, y] == fx.CARD_LABEL]
                 num = [x for y in ys for x in range(x0, x1) if px[x, y] == tint]
@@ -1100,7 +1100,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
             img = Image.new("RGB", fx.PORTRAIT, fx.COLORS["bg"])
             fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
             px = img.load()
-            for x0, x1, tint in ((36, 150, fx.COLORS["b5"]), (190, 312, fx.COLORS["teal"])):
+            for x0, x1, tint in ((44, 154, fx.COLORS["b5"]), (188, 300, fx.COLORS["teal"])):
                 ys = range(239, 270)
                 lab = [x for y in ys for x in range(x0, x1) if px[x, y] == fx.CARD_LABEL]
                 mark = [x for y in ys for x in range(x0, x1) if px[x, y] == tint]
@@ -1121,7 +1121,7 @@ class PortraitUnifiedFooter(unittest.TestCase):
         fx.render_dashboard(fx.StubDisplay(sh), img, ImageDraw.Draw(img), *fx.PORTRAIT)
         px = img.load()
         # Find the row containing the segmented blocks and count distinct blocks (filled + empty).
-        bar_ys = [y for y in range(410, 434) if any(px[x, y] == fx.PORTRAIT_BAR_FILL for x in range(166, 310))]
+        bar_ys = [y for y in range(385, 430) if any(px[x, y] == fx.PORTRAIT_BAR_FILL for x in range(166, 310))]
         self.assertGreaterEqual(len(bar_ys), fx.PORTRAIT_LEVEL_BLOCK_H)
         mid_y = bar_ys[len(bar_ys) // 2]
         blocks, on = 0, False

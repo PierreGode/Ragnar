@@ -1280,7 +1280,7 @@ def _draw_tile_wide(disp, image, draw, box, key, label, icon_name, tint, rgb, sh
     label_f, num_f = shared
     cy0 = y0 + h / 2 - ((4 if not card else 3) if (progress is not None and rgb) else 0)   # lift the row to leave room for the bar
     draw_icon(image, icon_name, x0 + pad + isz / 2, cy0, isz, accent)
-    label_x = x0 + pad + isz + pad * 0.7
+    label_x = x0 + pad + isz + (5 if not card else pad * 0.7)
     delta_w = 0
     delta_f = None
     if delta > 0 and rgb:
@@ -1648,13 +1648,16 @@ PORTRAIT_SECTIONS = (
 PORTRAIT_TILE_GROUPS = tuple(keys for _, keys in PORTRAIT_SECTIONS)
 PORTRAIT_SECTION_TITLE = (138, 144, 154)   # muted centred section headings (FINDINGS, ACTIVITY, PROGRESS)
 PORTRAIT_COL_DIVIDER = (46, 52, 62)        # faint vertical divider between the two stat columns
-PORTRAIT_SECTION_H = 14                    # section title band height
-PORTRAIT_SECTION_GAP = 6                   # vertical space between sections
-PORTRAIT_OPEN_ROW_H = 28                   # standard open stat row height
-PORTRAIT_PROGRESS_ROW_H = 34               # taller row for Coins | Level + segmented block bar
-PORTRAIT_LEVEL_BLOCKS = 16                 # segmented Level bar block count
-PORTRAIT_LEVEL_BLOCK_GAP = 3               # gap between Level blocks
-PORTRAIT_LEVEL_BLOCK_H = 5                 # height of each Level block
+PORTRAIT_STATS_BAND_H = 208                # keeps Freydis / band rule fixed when stats tighten
+PORTRAIT_STATS_INSET_X = 24                # pull the two stat columns slightly inward so labels sit closer to values
+PORTRAIT_STATS_COL_GAP = 8                 # half-gap around centre vertical divider
+PORTRAIT_SECTION_H = 12                    # tight section title band height
+PORTRAIT_SECTION_GAP = 5                   # tight vertical space between sections
+PORTRAIT_OPEN_ROW_H = 23                   # tight open stat row height
+PORTRAIT_PROGRESS_ROW_H = 29               # tight row for Coins | Level + segmented block bar
+PORTRAIT_LEVEL_BLOCKS = 18                 # segmented Level bar block count
+PORTRAIT_LEVEL_BLOCK_GAP = 2               # gap between Level blocks
+PORTRAIT_LEVEL_BLOCK_H = 4                 # height of each Level block
 PORTRAIT_BAR_FILL = (220, 224, 232)        # filled Level blocks (light silver/white)
 PORTRAIT_BAR_TRACK = (66, 72, 84)          # empty Level blocks (dark grey, visible as slots on black)
 PORTRAIT_GROUP_GAP = 11                    # kept for compatibility
@@ -1853,14 +1856,15 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     # full-width speech bubble strip on top (same rail as the stat tiles),
     # Freydis below it standing on the band rule, and the status + mode pills
     # locked in one fixed stacked column beside her. Then 5 rows x 2 wide cards.
-    gap = 2
+    gap = 1
     section_rows = [(len(keys) + 1) // 2 for _, keys in PORTRAIT_SECTIONS]
     section_row_hs = [PORTRAIT_PROGRESS_ROW_H if title == "PROGRESS" else PORTRAIT_OPEN_ROW_H
                       for title, _ in PORTRAIT_SECTIONS]
     grid_h = (sum(PORTRAIT_SECTION_H + n * rh + max(0, n - 1) * gap
                   for n, rh in zip(section_rows, section_row_hs))
               + (len(PORTRAIT_SECTIONS) - 1) * PORTRAIT_SECTION_GAP)
-    band_bot = body_bot - grid_h - 5
+    # Keep band_bot fixed so name, bubble, and Freydis stay at their exact size/position.
+    band_bot = body_bot - max(PORTRAIT_STATS_BAND_H, grid_h + 5)
     draw.line((inset, band_bot, W - inset, band_bot), fill=_c(disp, draw, "frame"))
 
     # 1. Centred gold name right under the top header divider.
@@ -1894,15 +1898,17 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     draw_portrait_unified_footer(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, rgb, label, mode_label,
                                  state_tint=tint, mode_tint="warn" if mode_manual else "b5")
 
-    top = band_bot + 5
+    # Centre the tightened stats block cleanly between the band rule and footer.
+    top = band_bot + max(4, (body_bot - band_bot - grid_h) // 2)
     mid_x = W // 2
-    col_gap = 6
-    col_boxes = ((inset, mid_x - col_gap), (mid_x + col_gap, W - inset))
+    col_gap = PORTRAIT_STATS_COL_GAP
+    sx = PORTRAIT_STATS_INSET_X
+    col_boxes = ((sx, mid_x - col_gap), (mid_x + col_gap, W - sx))
     cw = col_boxes[0][1] - col_boxes[0][0]
     sec_f = _font(disp, "Arial.ttf", 10, fallback="ArialB.TTF")
-    label_f = _fit_font(disp, "Arial.ttf", 13, 10, lambda f: all(f.getlength(PORTRAIT_TILE_SHORT.get(t[0], t[1])) <= cw - 72
+    label_f = _fit_font(disp, "Arial.ttf", 13, 10, lambda f: all(f.getlength(PORTRAIT_TILE_SHORT.get(t[0], t[1])) <= cw - 66
                                                                  for t in TILES))
-    num_f = _fit_font(disp, "ArialB.TTF", 21, 12, lambda f: all(f.getlength(v) <= 56 for v in values))
+    num_f = _fit_font(disp, "ArialB.TTF", 20, 12, lambda f: all(f.getlength(v) <= 52 for v in values))
     deltas = _track_deltas(sd)
     progress = level_progress(sd)
     by_key = {t[0]: t for t in TILES}
@@ -1915,7 +1921,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
         rows_top = y + PORTRAIT_SECTION_H
         rows_bot = rows_top + n_rows * rh + max(0, n_rows - 1) * gap
         if rgb:
-            draw.line((mid_x, rows_top + 2, mid_x, rows_bot - 2), fill=PORTRAIT_COL_DIVIDER, width=1)
+            draw.line((mid_x, rows_top + 1, mid_x, rows_bot - 1), fill=PORTRAIT_COL_DIVIDER, width=1)
         for i, key in enumerate(keys):
             _, lab, icon, tnt = by_key[key]
             r, c = divmod(i, 2)
@@ -1923,7 +1929,7 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
             by = rows_top + r * (rh + gap)
             short_lab = PORTRAIT_TILE_SHORT.get(key, lab)
             _draw_tile_wide(disp, image, draw, (x0, by, x1, by + rh), key, short_lab,
-                            icon, tnt, rgb, (label_f, num_f), isz=16, pad=4, mute_zero=True, fit_label=True,
+                            icon, tnt, rgb, (label_f, num_f), isz=15, pad=2, mute_zero=True, fit_label=True,
                             delta=deltas.get(key, 0), progress=progress if key == "levelnbr" else None,
                             short_label=short_lab, card=False)
         y = rows_bot + PORTRAIT_SECTION_GAP
