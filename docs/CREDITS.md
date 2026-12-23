@@ -552,8 +552,9 @@ and add nothing to the detected count above:
   configurations, and a DOCTYPE in a SOAP request (the XXE shape, never dereferenced).
 - **RMM Watch** finds remote-access tools nobody sanctioned. A signed ScreenConnect,
   NetSupport or RustDesk client pointed at an attacker's relay exploits no CVE, so it names
-  the tool, the internal host and the server it calls instead, for 22 tools (ScreenConnect,
-  NetSupport Manager, RustDesk, MeshCentral, TeamViewer, Nezha, AnyDesk, LogMeIn / GoTo, Atera,
+  the tool, the internal host and the server it calls instead, for 23 tools (ScreenConnect,
+  NetSupport Manager, RustDesk, MeshCentral, TeamViewer, Nezha, a ManageEngine agent enrolled to a
+  self-hosted server, AnyDesk, LogMeIn / GoTo, Atera,
   Quick Assist, NinjaOne, Datto RMM, Kaseya VSA, Splashtop and eight more). A session to a server the
   tool's vendor does not run is a rogue destination; a vendor-cloud session is reported for
   the operator to allowlist. Its one CVE mention, SimpleHelp's, is context.

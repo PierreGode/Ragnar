@@ -4,6 +4,60 @@
 
 ### 2026-12-23
 
+#### feat(net): RMM Watch v6 — RMM-024 ManageEngine agent: a genuine Endpoint Central agent enrolled to a self-hosted server, named by the server's default certificate
+*branch `feature/rmm-watch-v6`*
+
+- **RMM Watch v6 (engine 0.2.4-dev):** `python/rmmwatch.py` and `python/rmm_vendors.yaml` (one comment line: the next free code is RMM-025) are refreshed; the tools, lab and oracles stay in the drop harness. RMM Watch now names **23 tools**.
+- **RMM-024 ManageEngine agent.** Attackers install the genuine, signed Endpoint Central agent and enroll it to a server they run. Published cases: a WhatsApp account-theft operation on about 50 self-hosted servers, a WhatsApp script campaign, and XiSe RAT installing the unmodified MSI against an attacker's server on 8383. Three legs on one code:
+  - **class A, the certificate.** A self-hosted server presents a default leaf with subject CN `ManageEngine` and issuer CN `ManageEngineCA`. The engine reads it from the **server's** TLS 1.2 handshake packet: it walks the handshake records to the Certificate message and reads the leaf's names, bounds-checked, exact match only.
+    - Because the server sends that packet, the finding's host is the packet's destination (the client), and the server name is the SNI from the client's own ClientHello.
+    - A Certificate in its own packet counts only after that connection's ServerHello, so a client presenting a certificate (mutual TLS) never fires.
+    - TLS 1.3 encrypts the certificate and is never read.
+  - **class A, cleartext HTTP:** the agent's `/client-data/<n>/server-certificates/SecureCommDetailsV2.json` request.
+  - **class B, the vendor cloud:** `endpointcentral-agent[p]<1–2 digits>.manageengine.com`, by DNS and SNI, anchored at both ends.
+  - `nonstandard_port` marks a server off the agent defaults (8383 / 8020; MSP edition 8041 / 8040).
+  - A legitimate Endpoint Central server fires too, until it is allowed under `manageengine`.
+- **Ragnar side:**
+  - No capture change. The BPF already takes TCP on every port, and the names come within the first ~300 server bytes, well inside the 4096-byte snapshot.
+  - No new annotation, so no card JS or cache-bust change.
+  - The RMM self-test goes from 41 to **47** scenarios. The new legs:
+    - a ManageEngine server's certificate flight inside the mixed-tool replay over IPv4 and over IPv6 behind extension headers, where it must still credit the **client** as host;
+    - a split flight on a non-default port;
+    - TLS 1.3, a wrong subject, a wrong issuer and look-alike cloud names, all silent;
+    - the vendor cloud as class B;
+    - the `manageengine` allowlist key.
+
+    `tools_watched` is now 23 (10 built-in when the data file is missing).
+  - Header, docstring, card text, [nettools.md › RMM Watch](nettools.md#rmm-watch) and CREDITS name the ManageEngine agent.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, IPv6 enabled):
+  - **Drop tiers:** self-test 188/188, conformance 547/547, v6-parity 794/794, data-codes 47/47, fuzz 46/46, soak 17/17, bite 135/135, README verifier 241/241, tshark cross-check 9/9.
+  - **Drop oracles:**
+    - the new **me-oracle 25/25** in a sealed namespace (openssl lab certificates at RSA 2048 and 4096; every TLS 1.2 handshake fires with the client as host, every TLS 1.3 one stays silent; tshark reads the same names);
+    - Nezha oracle 15/15;
+    - the real-server lab 12/12 and RustDesk oracle 31/31 against real hbbs/hbbr and MeshCentral;
+    - the corpus pass over Wireshark's test captures: 191,898 frames, 0 crash sites, 0 findings.
+  - **Certificate reader against an independent parser:** tshark extracted 250 distinct certificates from 49 of Wireshark's capture files. On all 238 that Python `cryptography` parses, the engine's `x509_issuer_subject_cns` gives the same issuer and subject CNs, including 5 names with more than one CN. Of the 12 tokens `cryptography` rejects, 2 are tshark error text and 10 are malformed certificates: the engine reads names from 6 (out-of-spec encodings it tolerates by design; matching is still exact) and raises on 3, so nothing fires.
+  - **Ragnar adapter:**
+    - **10/11 Ragnar-side mutations caught**: rule not dispatched, host and server swapped, issuer check dropped, names loosened to substrings, cloud pattern unanchored, SNI looked up the wrong way round, port check on the client's port, allowlist key renamed, class B lost, and a split flight's direction forgotten.
+    - The 11th, dropping the TLS 1.3 gate, changes no result anywhere, including the drop's own tiers. A TLS 1.3 certificate only travels in encrypted application-data records, which the reader never opens, so the gate is a redundant guard, not a detection gap.
+  - **Live, through Ragnar's own capture** (`do_rmm_watch` on a veth between two sealed namespaces, Python's TLS stack serving the lab certificate, Watchtower output in a scratch directory):
+    - TLS 1.2 over IPv4 and IPv6 → RMM-024 class A, with the client as host, the SNI as server name and port 8383;
+    - no SNI → `bare_ip_server`;
+    - TLS 1.3 → silent;
+    - an agent-host lookup → class B `dns_only`;
+    - 57 packets, 0 frames skipped.
+  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1162 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+- **Upstream notes:**
+  - The v2 notes are still open in 0.2.4: TeamViewer TCP-only, the installer's relay paired with the download server's address, and `dns_only` + `connection_seen` together.
+  - The engine's dedup key still has no port.
+  - The TLS 1.3 gate in `rule_manageengine_cert` is unexercised by any tier (see above).
+  - me-oracle leaves its `meoracle-*` temp directory, with the lab private keys, in `/tmp`.
+  - The README's "complete within the first 291 bytes" read 296 here, with this host's lab certificates.
+- **Not changed:**
+  - CVE counts: 570 / 463. The KEV catalog date moved to 2026.12.23, counts unchanged.
+  - The visibility matrix, the JS, the Ragnarmobile catalog (it already lists RMM Watch, and renders every annotation RMM-024 uses), and the language packs.
+- **Docs:** [nettools.md › RMM Watch](nettools.md#rmm-watch), [CREDITS.md](CREDITS.md)
+
 #### feat(net): DNS Poison Checker v14 — RRSIG labels below the signer (DNSD-045): the BIND / PowerDNS / Unbound cross-zone wildcard poisoning CVEs are detected
 *branch `feature/dns-poison-v14`*
 

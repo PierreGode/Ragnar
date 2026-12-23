@@ -20242,7 +20242,7 @@ def _http_selftest():
 # CVE, so no CVE rule sees it. The vendored engine (python/rmmwatch.py, with its tool
 # list python/rmm_vendors.yaml loaded from beside it) names the tool, the internal host
 # running it and, where the wire shows it, the server it calls. One rule per tool,
-# RMM-001..RMM-023 (RMM-004 SimpleHelp ships dropped, RMM-099 is retired), and each
+# RMM-001..RMM-024 (RMM-004 SimpleHelp ships dropped, RMM-099 is retired), and each
 # finding is classed by WHERE the session goes:
 #   * class A - rogue destination: the server is not run by the tool's vendor
 #     (self-hosted relay, on-prem edition, attacker infrastructure) -> 'rogue-rmm';
@@ -20254,7 +20254,11 @@ def _http_selftest():
 # and its /ws/id | /ws/relay WebSocket on any port, MeshCentral's agent.ashx upgrade
 # and agent download, the TeamViewer frame on TCP 5938, Nezha's cleartext gRPC over
 # h2c (v5: the engine follows an HTTP/2 connection from its preface and decodes HPACK,
-# so it sees an agent that CONNECTS during a capture window), and vendor names in DNS
+# so it sees an agent that CONNECTS during a capture window), the ManageEngine agent (v6:
+# the default ManageEngine / ManageEngineCA certificate a self-hosted Endpoint Central
+# server presents in a TLS 1.2 handshake - read from the SERVER's packet, so the host
+# is that packet's destination - plus the agent's SecureCommDetailsV2.json request in
+# cleartext HTTP and its endpointcentral-agent<N>.manageengine.com cloud hosts), and vendor names in DNS
 # queries / answers and TLS SNI for the cloud tools. Zero-config by design: with no
 # allowlist every session is reported at High. Ragnar keeps the allowlist in
 # data/rmm_watch.json in the engine's own shape (tool key -> servers / instances /
@@ -20565,7 +20569,8 @@ def _rmm_normalize(f):
 def do_rmm_watch(interface=None, seconds=20, pcap=None, quick=False, allowlist=None):
     """Passive remote-access / RMM tool detector (detection-only, never transmits).
     Names ScreenConnect, NetSupport Manager, RustDesk, MeshCentral, TeamViewer, AnyDesk,
-    LogMeIn / GoTo Resolve, Atera, Nezha (cleartext gRPC agent) and thirteen data-file tools (Quick Assist, NinjaOne,
+    LogMeIn / GoTo Resolve, Atera, Nezha (cleartext gRPC agent), the ManageEngine agent (a self-hosted
+    Endpoint Central server's default TLS 1.2 certificate, or the vendor cloud) and thirteen data-file tools (Quick Assist, NinjaOne,
     Datto RMM, Kaseya VSA, Pulseway, Action1, N-able N-sight, PDQ Connect, Syncro,
     Splashtop, Level, ITarian, RemotePC), the internal host running each and, where the
     wire shows it, the server it calls. Verdict rogue-rmm when a tool calls a server its
@@ -20724,8 +20729,35 @@ def _rmm_selftest():
         ck('class_a_sorts_first',
            [f['session_class'] for f in r['findings']] == ['A', 'B']
            and r['verdict'] == 'rogue-rmm')
-        ck('tools_watched_counts_data_file', r['tools_watched'] == 22
+        ck('tools_watched_counts_data_file', r['tools_watched'] == 23
            and r['vendor_data']['loaded'] and r['vendor_data']['codes'] == 13)
+
+        # v6 RMM-024 ManageEngine agent: the server's default certificate (class A,
+        # TLS 1.2 only), the vendor-cloud agent hosts (class B), and its allowlist key
+        def me_conn(sport, port=8383, sni='ec.example.net', **kw):
+            return [rw.mk_frame(V4['client'], V4['server'], sport, port, rw.mk_client_hello(sni))] + \
+                   [rw.mk_frame(V4['server'], V4['client'], port, sport, p)
+                    for p in rw.mk_me_server_flight(**kw)]
+        r = run(me_conn(42030, port=9443, split=True))
+        f0 = (r['findings'] or [{}])[0]
+        ck('manageengine_cert_class_a_rogue',
+           r['verdict'] == 'rogue-rmm' and codes(r) == ['RMM-024'] and f0.get('host') == V4['client']
+           and f0.get('server_addr') == V4['server'] and f0.get('server_name') == 'ec.example.net'
+           and 'nonstandard_port' in f0.get('annotations', []), got=f0)
+        r = run(me_conn(42031, tls13=True) + me_conn(42032, subject='ManageEngine Lab')
+                + me_conn(42037, issuer='Corp Issuing CA')
+                + [dnsq(V4, 'endpointcentral-agent1.manageengine.com.example.net', 42033),
+                   dnsq(V4, 'desktopcentral.manageengine.com', 42034)])
+        ck('manageengine_tls13_lookalikes_silent', r['findings'] == [] and r['verdict'] == 'clean')
+        r = run([dnsq(V4, 'endpointcentral-agentp7.manageengine.com', 42035)])
+        ck('manageengine_vendor_cloud_class_b',
+           r['verdict'] == 'rmm-in-use' and codes(r) == ['RMM-024']
+           and r['findings'][0]['session_class'] == 'B')
+        me_tool = _rmm_tools(rw).get('manageengine') or {}
+        r = run(me_conn(42036), allow={'manageengine': {'servers': ['ec.example.net']}})
+        ck('manageengine_allowlist_server_suppresses',
+           me_tool.get('code') == 'RMM-024' and me_tool.get('classes') == ['A', 'B']
+           and r['findings'] == [] and r['suppressed_count'] == 1 and r['verdict'] == 'clean')
 
         # allowlist: suppression
         r = run([preamble(V4, 42010)], allow={'screenconnect': {'servers': ['relay.example.net']}})
@@ -20859,7 +20891,7 @@ def _rmm_selftest():
         rv = _rmm_result(rw, fake, 5, {})
         ck('vendor_data_missing_reported',
            rv['vendor_data'] == {'loaded': False, 'codes': 0, 'error': 'pyyaml is not installed'}
-           and rv['tools_watched'] == 9
+           and rv['tools_watched'] == 10
            and any('pyyaml is not installed' in x for x in rv['reasons']))
 
         # Watchtower shape
@@ -20904,14 +20936,18 @@ def _rmm_selftest():
                 fr(43008, 8008, rw.mk_nezha_client(
                     methods=('ReportSystemInfo2', 'RequestTask', 'IOStream'),
                     authority='nz.evil.example:8008', secret='NZCANARY99')),
-            ]
+                # ManageEngine agent (v6): the client's ClientHello, then the
+                # self-hosted server's default certificate in its TLS 1.2 flight. The
+                # SERVER sends it, so the host must still come out as the client.
+                fr(43009, 8383, rw.mk_client_hello('ec.evil.example')),
+            ] + [fr(8383, 43009, p, src=s, dst=c) for p in rw.mk_me_server_flight()]
             rr = do_rmm_watch(pcap=pcap(frames), allowlist={})
             blob = json.dumps(rr)
             sc = [f for f in rr.get('findings', []) if f['code'] == 'RMM-001']
             ck('pcap_mixed_tools_%s' % fam,
                rr.get('success') and rr.get('verdict') == 'rogue-rmm'
                and codes(rr) == ['RMM-001', 'RMM-002', 'RMM-003', 'RMM-005', 'RMM-006',
-                                 'RMM-007', 'RMM-010', 'RMM-023']
+                                 'RMM-007', 'RMM-010', 'RMM-023', 'RMM-024']
                and sc and sc[0]['server_name'] == 'relay.evil.example'
                and 'unattended_access' in sc[0]['annotations']
                and all(f['host'] == c for f in rr['findings']),
@@ -20922,6 +20958,12 @@ def _rmm_selftest():
                and {'interactive_session', 'agent_secret_in_clear', 'cleartext_grpc',
                     'method:IOStream'} <= set(nz[0]['annotations'])
                and rr['frames_skipped'] == 0)
+            me = [f for f in rr.get('findings', []) if f['code'] == 'RMM-024']
+            ck('pcap_manageengine_server_cert_%s' % fam,
+               len(me) == 1 and me[0]['session_class'] == 'A' and me[0]['host'] == c
+               and me[0]['server_name'] == 'ec.evil.example' and me[0]['server_addr'] == s
+               and me[0]['port'] == 8383 and 'nonstandard_port' not in me[0]['annotations']
+               and rr['frames_skipped'] == 0, got=me)
             ck('pcap_secrets_never_logged_%s' % fam,
                'KEYCANARY77' not in blob and 'DATACANARY88' not in blob
                and 'NZCANARY99' not in blob)

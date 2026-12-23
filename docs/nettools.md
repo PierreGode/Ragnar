@@ -1557,7 +1557,7 @@ legitimate remote-access client pointed at an attacker's server exploits no CVE,
 see it. That is how a lot of intrusions keep their foothold, from vishing a user into Quick Assist to a
 ScreenConnect or NetSupport install calling the attacker's own relay. RMM Watch names **which tool**
 is in use, **on which internal host**, and, where the wire shows it, **which server it is calling**.
-The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.3), with the names of its data-file
+The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.4), with the names of its data-file
 tools in `python/rmm_vendors.yaml` beside it.
 
 **Where the session goes decides the class**, not which tool it is, because the same tool can reach
@@ -1609,6 +1609,19 @@ because attackers move these tools onto 443 and 80:
   `:authority`, identify the server. `IOStream` is the web terminal and file sessions
   (`interactive_session`), and the agent sends its secret on every call (`agent_secret_in_clear`;
   the value is never kept). A dashboard with TLS turned on is not covered.
+- **RMM-024 ManageEngine agent** — attackers install the genuine, signed Endpoint Central agent and
+  enroll it to a server they run (one WhatsApp account-theft operation used about 50 self-hosted
+  servers). A self-hosted server presents a **default certificate**: subject CN `ManageEngine`,
+  issuer CN `ManageEngineCA`. The rule reads that certificate from the **server's** TLS 1.2
+  handshake, matching both names exactly. The client that received it is the host, and its
+  ClientHello's SNI is the server name. A certificate a client presents (mutual TLS) never fires,
+  because the engine only reads the packet after it has seen that connection's ServerHello. Also the
+  agent's `/client-data/<n>/server-certificates/SecureCommDetailsV2.json` request in cleartext HTTP
+  (class A). The vendor cloud is the `endpointcentral-agent<N>.manageengine.com` agent hosts, by DNS
+  and SNI (class B). `nonstandard_port` marks a server off the agent defaults (8383 / 8020, 8041 /
+  8040 for the MSP edition). The finding says "ManageEngine agent" because sibling products may ship
+  the same default certificate. A legitimate Endpoint Central server fires too, until you allow it
+  (an administrator's browser opening the console is still a true sighting of that server).
 
 RMM-004 SimpleHelp ships **dropped**: no session marker for it is published anywhere the module's
 author could find (every public SimpleHelp signature is an exploit, not a session).
@@ -1634,8 +1647,8 @@ are counted on the card, not hidden silently.
 **What it reads.** One short passive capture (promiscuous, so a SPAN / mirror port shows every host;
 a normal switch port shows this box and broadcast traffic): TCP on any port, DNS, RustDesk's UDP
 rendezvous ports, and all IPv6, so IPv6 behind extension headers is captured too. It parses the first
-payload of each flow, DNS, the ClientHello, cleartext HTTP message heads and the TeamViewer frame; the engine reads the
-capture itself, so Scapy is not needed. **Dual-stack** with full parity: addresses are compared in
+payload of each flow, DNS, the ClientHello, the server's TLS 1.2 certificate, cleartext HTTP message
+heads and the TeamViewer frame; the engine reads the capture itself, so Scapy is not needed. **Dual-stack** with full parity: addresses are compared in
 RFC 5952 form, and IPv6 extension-header chains and first fragments are walked.
 
 **Counting and windows.** One finding per tool, host (and, for a rogue destination, server) per
@@ -1653,7 +1666,10 @@ them.
 and the person on site settle that. A host using encrypted DNS with Encrypted ClientHello hides the
 vendor names (TeamViewer's 5938 frame still shows). Traffic inside a VPN or a Cloudflare tunnel is
 invisible. On-premises AnyDesk, Kaseya VSA, N-able N-central and Splashtop servers have no pinned wire
-marker for a rogue agent. The TeamViewer frame is read on TCP only.
+marker for a rogue agent. The TeamViewer frame is read on TCP only. ManageEngine's certificate is
+read in TLS 1.2 only (TLS 1.3 encrypts it), on the first full handshake (a resumed session does not
+resend it), from one packet; a server with a custom certificate does not match. On Ragnar's 4096-byte
+snapshot this costs nothing: the names come within the first ~300 bytes the server sends.
 
 **Nezha and Ragnar's capture windows.** HPACK state cannot be picked up mid-connection, so Nezha is
 seen only on connections that **start** inside a capture window. A Nezha agent keeps one long-lived
@@ -1672,14 +1688,14 @@ matters on boards whose `/tmp` is RAM: the RMM capture takes TCP on every port.
 `allowlist_key`, and `window` open / closed), `suppressed` (one entry per tool, host, server and
 reason, each with a `count`), `suppressed_count` (allowlisted sightings) and `suppressed_entries`,
 `errors` (frames skipped, by engine code site) and `frames_skipped`, `state` (open findings, closed
-windows, flows tracked), `packets`, `tools_watched` (22 when the data file loads), `vendor_data`
+windows, flows tracked), `packets`, `tools_watched` (23 when the data file loads), `vendor_data`
 (`loaded`, `codes`, `error`) and `allowlist`. **API:** `GET /api/net/rmm-watch` (query: `interface`, `seconds`);
 `GET /api/net/rmm-watch/allowlist`; `POST /api/net/rmm-watch/allowlist` with `{action: add|remove,
 key, field: servers|hosts|instances|all, value}`.
 
 **Needs PyYAML** for the data-file tools. The installer and both updaters install it (apt
 `python3-yaml` first, pip as the fallback), and the Docker image ships it. Without it the card says
-that the 13 data-file tools are not watched; the other nine still are.
+that the 13 data-file tools are not watched; the other ten still are.
 
 > **Watchtower feed.** RMM findings are appended as JSON-lines to `/var/log/ragnar/rmm_watch.jsonl`
 > (time-window deduplicated per code + host), so [Watchtower](#watchtower) folds them into the unified

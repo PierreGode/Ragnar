@@ -18,7 +18,7 @@
 #    not running the agent. Always per name, never blanket.
 #    annotate: context attached when that exact name matches. Never gates.
 #  - unpinned: true loads the entry but never arms it.
-#  - RMM-099 is retired and never reused. The next free code is RMM-023.
+#  - RMM-099 is retired and never reused. The next free code is RMM-025.
 
 tools:
   # -------------------------------------------------------------- RMM-010
