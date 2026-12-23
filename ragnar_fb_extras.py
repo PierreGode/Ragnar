@@ -1796,6 +1796,245 @@ def draw_portrait_unified_footer(disp, draw, W, H, page, net, hdr, rgb, state_la
     return top
 
 
+
+PORTRAIT_MODE_SLEEPING = (216, 180, 254)   # purple-300 (#D8B4FE)
+PORTRAIT_MODE_MANUAL = (255, 176, 60)      # orange (b24 / orange-400)
+PORTRAIT_MODE_AUTO = (90, 235, 130)        # green (good / green-400)
+PORTRAIT_STAT_LABEL = (212, 216, 224)      # crisp light label in top stats card
+PORTRAIT_CARD_DIVIDER = (52, 55, 61)       # subtle column divider inside stats card
+
+_STATIC_ICON_CACHE = {}
+_SLEEP_ICON_CACHE = None
+
+_SLEEP_ICON_GRID = (
+    ".......####.......",
+    "....##########....",
+    "...###......###...",
+    "..##..........##..",
+    ".##.....###....##.",
+    ".##....###.....##.",
+    ".#....###.......#.",
+    "##...###........##",
+    "##...###........##",
+    "##...###........##",
+    "##....###.......##",
+    ".#....####..#...#.",
+    ".##....######..##.",
+    ".##.....####...##.",
+    "..##..........##..",
+    "...###......###...",
+    "....##########....",
+    ".......####.......",
+)
+
+
+def _sleep_mode_icon():
+    """18x18 circled crescent moon matching auto.bmp / manual.bmp."""
+    global _SLEEP_ICON_CACHE
+    if _SLEEP_ICON_CACHE is None:
+        img = Image.new("L", (18, 18), 255)
+        px = img.load()
+        for y, row in enumerate(_SLEEP_ICON_GRID):
+            for x, ch in enumerate(row):
+                if ch == "#":
+                    px[x, y] = 0
+        _SLEEP_ICON_CACHE = img
+    return _SLEEP_ICON_CACHE
+
+
+def _resource_roots(disp):
+    roots = []
+    sd = getattr(disp, "shared_data", None)
+    for cand in (
+        getattr(sd, "static_dir", None),
+        getattr(sd, "resources_dir", None),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources"),
+        "/home/ragnar/Ragnar/resources",
+    ):
+        if cand and os.path.isdir(cand):
+            roots.append(cand)
+    return roots
+
+
+def _load_static_icon(disp, name):
+    """Load a Ragnar pixel BMP from resources/images/static/<name>.bmp (cached)."""
+    if name in _STATIC_ICON_CACHE:
+        return _STATIC_ICON_CACHE[name]
+    fn = f"{name}.bmp"
+    for root in _resource_roots(disp):
+        for path in (os.path.join(root, fn), os.path.join(root, "images", "static", fn)):
+            if os.path.isfile(path):
+                try:
+                    im = Image.open(path).convert("L")
+                    _STATIC_ICON_CACHE[name] = im
+                    return im
+                except Exception:
+                    pass
+    _STATIC_ICON_CACHE[name] = None
+    return None
+
+
+_FULL_BODY_AVATAR_CACHE = {}
+
+
+def _load_full_body_avatar(disp, box):
+    """Load and LANCZOS-scale the full-body portrait avatar for box (cached)."""
+    x0, y0, x1, y1 = box
+    max_w, max_h = (x1 - x0) - 4, (y1 - y0)
+    key = (max_w, max_h)
+    if key in _FULL_BODY_AVATAR_CACHE:
+        return _FULL_BODY_AVATAR_CACHE[key]
+    raw = None
+    for root in _resource_roots(disp):
+        for path in (
+            os.path.join(root, "images", "status", "woman", "full_body.png"),
+            os.path.join(root, "status", "woman", "full_body.png"),
+            os.path.join(root, "full_body.png"),
+        ):
+            if os.path.isfile(path):
+                try:
+                    raw = _trim_sprite(Image.open(path).convert("RGBA"))
+                    break
+                except Exception:
+                    raw = None
+        if raw is not None:
+            break
+    if raw is None:
+        return None
+    ratio = min(max_w / float(max(raw.width, 1)), max_h / float(max(raw.height, 1)))
+    nw = max(1, int(round(raw.width * ratio)))
+    nh = max(1, int(round(raw.height * ratio)))
+    scaled = raw.resize((nw, nh), Image.LANCZOS)
+    _FULL_BODY_AVATAR_CACHE[key] = scaled
+    return scaled
+
+
+def _draw_full_body_avatar(disp, image, sd, box, rgb):
+    """Paste full-body Freydis into the portrait hero box; fall back to _draw_avatar."""
+    if rgb:
+        sprite = _load_full_body_avatar(disp, box)
+        if sprite is not None:
+            x0, y0, x1, y1 = box
+            sx = x0 + ((x1 - x0) - sprite.width) // 2
+            sy = y1 - sprite.height
+            image.paste(sprite, (sx, sy), sprite)
+            return sy
+    return _draw_avatar(image, sd, box, rgb, align="bottom")
+
+
+def _load_status_icon(disp, sd):
+    """Return the active Ragnar status BMP (e.g. IDLE.bmp house icon)."""
+    img = getattr(sd, "ragnarstatusimage", None)
+    if img is not None and hasattr(img, "convert"):
+        return img
+    cache_key = "__status_IDLE__"
+    if cache_key in _STATIC_ICON_CACHE:
+        return _STATIC_ICON_CACHE[cache_key]
+    for root in _resource_roots(disp):
+        for path in (
+            os.path.join(root, "images", "status", "IDLE", "IDLE.bmp"),
+            os.path.join(root, "status", "IDLE", "IDLE.bmp"),
+        ):
+            if os.path.isfile(path):
+                try:
+                    im = Image.open(path).convert("L")
+                    _STATIC_ICON_CACHE[cache_key] = im
+                    return im
+                except Exception:
+                    pass
+    _STATIC_ICON_CACHE[cache_key] = None
+    return None
+
+
+
+# --- AI high-fidelity symbols (approved 2026-12-23) ---
+_AI_ICON_CACHE = {}
+_AI_ICON_FILES = {
+    "target": "target.png", "networkkb": "networkkb.png", "port": "port.png",
+    "vuln": "vuln.png", "data": "data.png", "cred": "cred.png",
+    "gold": "gold.png", "level": "level.png", "zombie": "zombie.png",
+    "attacks": "attacks.png", "sleep": "sleep.png", "house": "house.png",
+}
+
+def _load_ai_icon(disp, name):
+    if name in _AI_ICON_CACHE:
+        return _AI_ICON_CACHE[name]
+    fn = _AI_ICON_FILES.get(name)
+    im = None
+    if fn:
+        for root in _resource_roots(disp):
+            for path in (os.path.join(root, "images", "ai_symbols", fn),
+                         os.path.join(root, "ai_symbols", fn)):
+                if os.path.isfile(path):
+                    try:
+                        im = Image.open(path).convert("RGBA")
+                        break
+                    except Exception:
+                        pass
+            if im is not None:
+                break
+    _AI_ICON_CACHE[name] = im
+    return im
+
+
+def _paste_ai_icon(image, icon, cx, cy, box_w, box_h):
+    """Paste a full-color AI symbol fitted inside box_w x box_h, centered on (cx, cy)."""
+    if icon is None:
+        return False
+    s = min(box_w / icon.width, box_h / icon.height)
+    nw, nh = max(1, int(round(icon.width * s))), max(1, int(round(icon.height * s)))
+    ic = icon.resize((nw, nh), Image.LANCZOS)
+    pos = (int(round(cx - nw / 2.0)), int(round(cy - nh / 2.0)))
+    base = image.convert("RGBA")
+    base.alpha_composite(ic, pos)
+    if image.mode == "RGBA":
+        image.paste(base)
+    else:
+        image.paste(base.convert(image.mode))
+    return True
+
+
+def _paste_symbol(image, art, cx, cy, color, rgb, size=None):
+    """Paste a dark-ink-on-white BMP symbol tinted to color with transparent bg."""
+    if art is None:
+        return False
+    gray = art.convert("L")
+    if size is not None and gray.size != size:
+        gray = gray.resize(size, Image.NEAREST)
+    # Threshold off-white corners (240..255 in some BMPs) to 0 alpha so no box appears.
+    mask = gray.point(lambda v: 0 if v >= 220 else min(255, int((255 - v) * 1.25)))
+    w, h = gray.size
+    pos = (int(round(cx - w / 2.0)), int(round(cy - h / 2.0)))
+    if rgb and color != 0:
+        image.paste(color, pos, mask=mask)
+    else:
+        image.paste(0, pos, mask=mask)
+    return True
+
+
+def _automation_enabled(sd) -> bool:
+    """Match webapp_modern.is_orchestrator_running()."""
+    ragnar_inst = getattr(sd, "ragnar_instance", None)
+    if ragnar_inst is not None:
+        orch = getattr(ragnar_inst, "orchestrator_thread", None)
+        if orch is not None and getattr(orch, "is_alive", lambda: False)():
+            return not bool(getattr(sd, "orchestrator_should_exit", False))
+        return False
+    if hasattr(sd, "automation_enabled"):
+        return bool(getattr(sd, "automation_enabled"))
+    return not bool(getattr(sd, "orchestrator_should_exit", False))
+
+
+def _dashboard_mode(sd):
+    """Return (label, icon_key, color_rgb) matching the web dashboard:
+    Sleeping when automation is disabled, Manual when manual_mode, else Auto."""
+    if not _automation_enabled(sd):
+        return ("SLEEPING", "sleep", PORTRAIT_MODE_SLEEPING)
+    if bool(getattr(sd, "manual_mode", False)):
+        return ("MANUAL", "manual", PORTRAIT_MODE_MANUAL)
+    return ("AUTO", "auto", PORTRAIT_MODE_AUTO)
+
+
 def render_dashboard(disp, image, draw, W, H, facts_cache=None):
     """Dashboard: header, avatar + 2x5 stat cards + short bubble, footer."""
     sd = disp.shared_data
@@ -1852,28 +2091,17 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
                             (label_f, num_f), isz=16, pad=8)
         return
 
-    # Portrait 320x480, combined layout (Arron 2026-12-22: "yes this is much better",
-    # then "implement this" on the version without the Level progress bar):
-    #   name, thin rule,
-    #   FINDINGS 2x3 (Alive Known Ports / Vulns Loot Creds): icon beside number, label under,
-    #   thin rule, speech bubble with a downward tail,
-    #   large Freydis near the bottom, Coins/Level stacked on her left,
-    #   Zombies/Attacks stacked on her right, unified two-row footer.
-    frame = _c(disp, draw, "frame")
-    draw.line((inset, 37, W - inset, 37), fill=frame)
-    draw.line((inset, 149, W - inset, 149), fill=frame)
-
-    # 1. Centred gold name at the top.
-    name_font = _font(disp, "Viking.TTF", 20, fallback="Arial.ttf")
+    # Portrait 320x480, Ragnar symbols layout (Arron 2026-12-23):
+    #   gold name, rounded 2x3 stats card with Ragnar BMP symbols,
+    #   third row with Ragnar house status icon + SSID (left) and
+    #   Sleeping/Manual/Auto circled symbol + mode (right),
+    #   speech bubble with downward tail, large Freydis with BMP side stats,
+    #   page dots only (clock/signal/Tailscale/IP live on other screens).
+    name_font = _font(disp, "Viking.TTF", 23, fallback="Arial.ttf")
     cfg = getattr(sd, "config", None) or {}
     full = " ".join(str(cfg.get("mesh_viking_name") or "").split()).upper()
     hero_name = full if (cfg.get("mesh_enabled") and full) else _title(disp)
     draw.text((W / 2, 7), hero_name, font=name_font, fill=_c(disp, draw, "gold"), anchor="mt")
-
-    mode_manual = bool(getattr(sd, "manual_mode", False))
-    mode_label = "MANUAL" if mode_manual else "AUTO"
-    draw_portrait_unified_footer(disp, draw, W, H, PAGE_DASHBOARD, net, hdr, rgb, label, mode_label,
-                                 state_tint=tint, mode_tint="warn" if mode_manual else "b5")
 
     by_key = {t[0]: t for t in TILES}
     deltas = _track_deltas(sd)
@@ -1884,76 +2112,141 @@ def render_dashboard(disp, image, draw, W, H, facts_cache=None):
         except (TypeError, ValueError):
             return 0
 
-    def colours(key, tnt):
-        val = stat(key)
-        accent = _c(disp, draw, tnt) if rgb else 0
-        lab_ink = CARD_LABEL
-        if val == 0 and rgb:
-            accent = tuple(int(round(v * PORTRAIT_ZERO_DIM)) for v in accent)
-            lab_ink = tuple(int(round(v * PORTRAIT_ZERO_LABEL_DIM)) for v in CARD_LABEL)
-        return val, accent, lab_ink
-
-    def delta_mark(key, x, cy, accent, font_size=9):
-        d = deltas.get(key, 0)
-        if d > 0 and rgb:
-            df = _font(disp, "ArialB.TTF", font_size)
-            draw.text((x + 3, cy), "+" + short_stat(d), font=df, fill=accent, anchor="lm")
-
-    # 2. FINDINGS: compact 2 rows x 3 columns, faint vertical dividers, no boxes.
-    sec_f = _font(disp, "Arial.ttf", 10, fallback="ArialB.TTF")
-    draw.text((W / 2, 49), "FINDINGS", font=sec_f, fill=PORTRAIT_SECTION_TITLE if rgb else 0, anchor="mm")
+    # 2. Rounded 2x3 stats card with Ragnar BMP symbols (no FINDINGS header).
+    card_box = (5, 41, W - 5, 77)
     if rgb:
-        for dx in (110, 208):
-            draw.line((dx, 61, dx, 139), fill=PORTRAIT_COL_DIVIDER, width=1)
-    f_num = _font(disp, "ArialB.TTF", 20, fallback="Arial.ttf")
-    f_lab = _font(disp, "Arial.ttf", 11, fallback="ArialB.TTF")
-    f_rows = ((("targetnbr", "networkkbnbr", "portnbr"), 70, 89),
-              (("vulnnbr", "datanbr", "crednbr"), 114, 133))
-    col_cx = (60, 159, 256)
-    icon_s, icon_gap = 16, 7
-    for keys, row_cy, lab_cy in f_rows:
-        for key, cx in zip(keys, col_cx):
-            _, lab, icon, tnt = by_key[key]
-            val, accent, lab_ink = colours(key, tnt)
-            text = short_stat(val)
-            gw = icon_s + icon_gap + f_num.getlength(text)
-            gx = cx - gw / 2
-            draw_icon(image, icon, gx + icon_s / 2, row_cy, icon_s, accent)
-            nx = gx + icon_s + icon_gap
-            draw.text((nx, row_cy), text, font=f_num, fill=accent if rgb else 0, anchor="lm")
-            delta_mark(key, nx + f_num.getlength(text), row_cy, accent)
-            draw.text((cx, lab_cy), PORTRAIT_TILE_SHORT.get(key, lab), font=f_lab,
-                      fill=lab_ink if rgb else 0, anchor="mm")
+        _rrect(draw, card_box, 10, fill=CARD_FILL, outline=CARD_BORDER, width=1)
+        for dx in (83, 160, 237):
+            draw.line((dx, 47, dx, 71), fill=PORTRAIT_CARD_DIVIDER, width=1)
+    else:
+        _rrect(draw, card_box, 10, outline=0, width=1)
 
-    # 3. Speech bubble under the findings rule, tail pointing down at Freydis.
-    _draw_bubble(disp, draw, (inset, 159, W - inset, 227), rgb, tail="down", max_lines=2,
+    stat_rows = (
+        (("targetnbr", "target"), ("networkkbnbr", "networkkb"), ("portnbr", "port"), ("crednbr", "cred")),
+    )
+    ICON = 24
+    cells = []
+    for row_items, cy in zip(stat_rows, (59,)):
+        for key, bmp_name in row_items:
+            _, lab, fallback_icon, tnt = by_key[key]
+            lab_txt = ""
+            val_txt = short_stat(stat(key))
+            for lsz, vsz in ((16, 17), (15, 16), (14, 15), (13, 14), (12, 13), (11, 12), (10, 11)):
+                lf = _font(disp, "Arial.ttf", lsz, fallback="ArialB.TTF")
+                vf = _font(disp, "ArialB.TTF", vsz, fallback="Arial.ttf")
+                if ICON + 4 + lf.getlength(lab_txt) + 3 + vf.getlength(val_txt) <= 98:
+                    break
+            tw = vf.getlength(val_txt)
+            cells.append(dict(key=key, bmp=bmp_name, fb=fallback_icon, tnt=tnt, cy=cy, lab=lab_txt,
+                              val=val_txt, lf=lf, vf=vf, w=ICON + 4 + tw))
+    # Column slots between card edge / dividers (dividers at 108 and 217), 4 px clear of each.
+    slots = ((9, 79), (87, 156), (164, 233), (241, 311))
+    for c in range(4):
+        a, b = slots[c]
+        group = [cells[c]]
+        gw = max(g["w"] for g in group)
+        start = a + max(0, ((b - a) - gw) / 2.0)
+        if c == 2:
+            start = min(start, b - gw)
+        for g in group:
+            g["x"] = start
+    for g in cells:
+        accent = _c(disp, draw, g["tnt"]) if rgb else 0
+        x = g["x"]
+        cy = g["cy"]
+        ai = _load_ai_icon(disp, g["bmp"]) if rgb else None
+        if ai is not None:
+            _paste_ai_icon(image, ai, x + ICON / 2.0, cy, ICON, ICON)
+        else:
+          bmp = _load_static_icon(disp, g["bmp"])
+          if not _paste_symbol(image, bmp, x + ICON / 2.0, cy, accent, rgb, size=(ICON, ICON)):
+              draw_icon(image, g["fb"], x + ICON / 2.0, cy, ICON - 2, accent)
+        vx = x + ICON + 6
+        draw.text((vx, cy), g["val"], font=g["vf"], fill=accent if rgb else 0, anchor="lm")
+        d = deltas.get(g["key"], 0)
+        if d > 0 and rgb:
+            df = _font(disp, "ArialB.TTF", 10)
+            dx_pos = vx + g["vf"].getlength(g["val"]) + 2
+            if dx_pos + df.getlength("+" + short_stat(d)) <= x + 100:
+                draw.text((dx_pos, cy), "+" + short_stat(d), font=df, fill=accent, anchor="lm")
+
+    # 3. Third row directly below stats card:
+    #    Left: Ragnar status house icon + status label + Wi-Fi SSID underneath.
+    #    Right: circled mode symbol (moon / A / M) + SLEEPING / AUTO / MANUAL.
+    mode_label, mode_icon_key, mode_rgb = _dashboard_mode(sd)
+    mode_color = mode_rgb if rgb else 0
+    mode_f = _font(disp, "ArialB.TTF", 16, fallback="Arial.ttf")
+    mode_right = W - 14
+    mode_cy = 92
+    mode_w = mode_f.getlength(mode_label)
+    draw.text((mode_right, mode_cy), mode_label, font=mode_f, fill=mode_color, anchor="rm")
+    mode_icon_cx = int(round(mode_right - mode_w - 6 - 12))
+    mode_art = _sleep_mode_icon() if mode_icon_key == "sleep" else _load_static_icon(disp, mode_icon_key)
+    ai_mode = _load_ai_icon(disp, "sleep") if (rgb and mode_icon_key == "sleep") else None
+    if ai_mode is not None:
+        _paste_ai_icon(image, ai_mode, mode_icon_cx, mode_cy, 24, 24)
+    else:
+        _paste_symbol(image, mode_art, mode_icon_cx, mode_cy, mode_color, rgb, size=(24, 24))
+    mode_left = mode_icon_cx - 13
+
+    state_color = _c(disp, draw, tint) if rgb else 0
+    status_art = _load_status_icon(disp, sd)
+    ai_house = _load_ai_icon(disp, "house") if (rgb and label.upper() == "IDLE") else None
+    if ai_house is not None:
+        _paste_ai_icon(image, ai_house, 27, 94, 36, 30)
+    else:
+        _paste_symbol(image, status_art, 27, 94, state_color, rgb, size=(36, 36))
+    st_f = _font(disp, "ArialB.TTF", 16, fallback="Arial.ttf")
+    ssid_f = _font(disp, "Arial.ttf", 14, fallback="ArialB.TTF")
+    avail_left = max(40, mode_left - 54)
+    draw.text((51, 88), clip_text(st_f, label.upper(), avail_left), font=st_f, fill=state_color, anchor="lm")
+    ssid = (hdr or {}).get("ssid") or (net or {}).get("ssid") or ""
+    if ssid:
+        draw.text((51, 104), clip_text(ssid_f, ssid, avail_left), font=ssid_f,
+                  fill=CARD_LABEL if rgb else 0, anchor="lm")
+
+    # 4. Speech bubble under row 3, tail pointing down at Freydis.
+    _draw_bubble(disp, draw, (14, 125, W - 14, 217), rgb, tail="down", max_lines=2,
                  font_name=PORTRAIT_BUBBLE_FONT, sizes=PORTRAIT_BUBBLE_SIZES, align="center",
                  tail_x=W // 2, pad_x=PORTRAIT_BUBBLE_PAD_X, pad_y=PORTRAIT_BUBBLE_PAD_Y, leading=3,
-                 attempts=PORTRAIT_BUBBLE_ATTEMPTS, glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True,
+                 attempts=((2, (26, 25, 24, 23, 22, 21, 20, 19, 18)), (3, (20, 19, 18, 17, 16))), glyph_fallback=BUBBLE_GLYPH_FALLBACK, balance=True,
                  tail_outline=True)
 
-    # 4. Larger Freydis standing just above the footer rule.
-    _draw_avatar(image, sd, (66, 263, 254, 430), rgb, align="bottom")
+    # 5. Full-body Freydis centered in the open lower hero area (no 2-row footer).
+    _draw_full_body_avatar(disp, image, sd, (68, 266, 252, 476), rgb)
 
-    # 5. Side stats stacked icon / number / label. No Level progress bar (Arron 2026-12-22).
-    s_num = _font(disp, "ArialB.TTF", 18, fallback="Arial.ttf")
-    s_lab = _font(disp, "Arial.ttf", 10, fallback="ArialB.TTF")
-    side = ((("coinnbr", 42), ("zombiesnbr", 277)), (("levelnbr", 42), ("attacksnbr", 277)))
-    side_y = ((294, 314, 329), (368, 388, 403))
+    # 6. Side stats with Ragnar BMP symbols (gold, level, zombie, attacks).
+    s_num = _font(disp, "ArialB.TTF", 21, fallback="Arial.ttf")
+    s_lab = _font(disp, "Arial.ttf", 14, fallback="ArialB.TTF")
+    side = (
+        (("coinnbr", "gold", 41), ("zombiesnbr", "zombie", 278)),
+        (("datanbr", "data", 41), ("vulnnbr", "vuln", 278)),
+        (("levelnbr", "level", 41), ("attacksnbr", "attacks", 278)),
+    )
+    side_y = ((284, 308, 326), (342, 366, 384), (400, 424, 442))
     for pair, (icon_cy, num_cy, lab_cy) in zip(side, side_y):
-        for key, cx in pair:
-            _, lab, icon, tnt = by_key[key]
-            val, accent, lab_ink = colours(key, tnt)
-            draw_icon(image, icon, cx, icon_cy, 17, accent)
+        for key, bmp_name, cx in pair:
+            _, lab, fallback_icon, tnt = by_key[key]
+            val = stat(key)
+            accent = _c(disp, draw, tnt) if rgb else 0
+            bmp = _load_static_icon(disp, bmp_name)
+            ssz = 28 if bmp_name == "gold" else 26
+            ai = _load_ai_icon(disp, bmp_name) if rgb else None
+            if ai is not None:
+                _paste_ai_icon(image, ai, cx, icon_cy, ssz, ssz)
+            elif not _paste_symbol(image, bmp, cx, icon_cy, accent, rgb, size=(ssz, ssz)):
+                draw_icon(image, fallback_icon, cx, icon_cy, ssz - 2, accent)
             text = short_stat(val)
             draw.text((cx, num_cy), text, font=s_num, fill=accent if rgb else 0, anchor="mm")
             d = deltas.get(key, 0)
             if d > 0 and rgb:
                 df = _font(disp, "ArialB.TTF", 9)
-                draw.text((cx, icon_cy - 13), "+" + short_stat(d), font=df, fill=accent, anchor="mm")
-            draw.text((cx, lab_cy), PORTRAIT_TILE_SHORT.get(key, lab), font=s_lab,
-                      fill=lab_ink if rgb else 0, anchor="mm")
+                draw.text((cx, icon_cy - 15), "+" + short_stat(d), font=df, fill=accent, anchor="mm")
+            pass  # side stat labels removed (Arron 2026-12-23)
 
+    # 7. Page dots only (bottom-right).
+    draw_page_dots(draw, 287, 468, 1, len(PAGES),
+                   _c(disp, draw, "ink"), PORTRAIT_DOT_OFF if rgb else 0)
 
 def _draw_rows(disp, draw, rows, x0, x1, y, row_h, label_w, label_f, value_f, label_fill=None, dots=()):
     for label, value, tint in rows:
@@ -2221,7 +2514,7 @@ def paint_key(disp, page, W, H, facts_cache=None):
     prog = level_progress(sd)
     prog_r = None if prog is None else int(prog * 100)
     status = str(_status(sd) or "")
-    manual = bool(getattr(sd, "manual_mode", False))
+    manual = _dashboard_mode(sd)[0]
     says = str(getattr(sd, "ragnarsays", "") or "")[:80]
     now = _local_now()
     minute = now.strftime("%Y%m%d%H%M")
