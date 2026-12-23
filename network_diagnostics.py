@@ -32564,8 +32564,14 @@ def _ipsec_selftest():
 # response's own CNAME/DNAME chain (bounded at 16 hops), is reported as the new notice-level
 # DNSD-170 (no CVE) instead of a critical DNSD-006; a foreign NS cannot anchor its own glue, so
 # real injection stays critical. DNSD-006's cve field is relabelled "attack class: ..." because
-# the detector is structural and has no version awareness. Dual-stack; the engine never
-# transmits (AST-enforced in its conformance). Complements the ACTIVE do_dns_doctor.
+# the detector is structural and has no version awareness. v14 (engine v1.12) adds DNSD-045, an
+# RRSIG whose labels field is below its SIGNER's label count: the signed name then rebuilds as a
+# wildcard outside the signer's own zone (www.attacker.test. by attacker.test. with labels=1 ->
+# *.test.), the cross-zone wildcard cache poisoning of CVE-2026-11721 (BIND), CVE-2026-52688
+# (PowerDNS Recursor) and CVE-2026-44690 (Unbound). Those CVEs move off DNSD-040, which compares
+# against the OWNER and only fires when labels is HIGHER (now no CVE, and its owner count skips a
+# leading '*' as BIND and Unbound do). Dual-stack; the engine never transmits (AST-enforced in its
+# conformance). Complements the ACTIVE do_dns_doctor.
 _DNS_PASSIVE_PKG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                     'python', 'dns_doctor_passive')
 
@@ -32701,6 +32707,11 @@ def do_dns_watch(interface=None, seconds=20, learn=True, quick=False):
     sent it; DNSD-182 (notice) a bare OAST service name; DNSD-180 (warning) PentAGI's default
     update / support hosts. No CVEs; one finding per (source, suffix) per hour, with the rest
     counted. result['name_watch'] says whether the register loaded.
+    v14 (engine v1.12) adds DNSD-045 (critical): an RRSIG labelled below its signer, so the
+    signed name rebuilds as a wildcard outside the signer's zone - the cross-zone wildcard
+    cache poisoning of CVE-2026-11721 / CVE-2026-52688 / CVE-2026-44690 (BIND / PowerDNS
+    Recursor / Unbound). It reports the attempt and the rebuilt wildcard; ordinary wildcard
+    answers never drop below the signer and stay silent.
     Dual-stack; adapts the vendored dns_doctor_passive engine over a bounded capture."""
     iface = interface if _valid_iface(interface or '') else _capture_iface()
     if not iface:
@@ -32847,6 +32858,52 @@ def _dns_passive_selftest():
             _nwmod.REGISTER_PATH = _saved
         ck('name_watch_broken_register_reported',
            _bad.get('armed') is False and 'no_such_register' in str(_bad.get('reason')))
+
+        # v14 DNSD-045 (RRSIG labels below the signer), through Ragnar's engine and the
+        # Watchtower normaliser: the cross-zone wildcard shape pages with its three CVEs,
+        # legitimate wildcard signalling stays silent, and DNSD-040 (the over-count half)
+        # now carries no CVE.
+        from scapy.all import DNSRRRSIG
+
+        def sig(owner, labels, signer, src='192.168.1.1', dst='192.168.1.20'):
+            l3 = IPv6(src=src, dst=dst) if ':' in src else IP(src=src, dst=dst)
+            return raw(Ether() / l3 / UDP(sport=53, dport=40000) / DNS(
+                qr=1, qd=DNSQR(qname=owner), ancount=1,
+                an=DNSRRRSIG(rrname=owner, typecovered='A', algorithm=8, labels=labels,
+                             originalttl=3600, expiration=1800000000, inception=1700000000,
+                             keytag=1, signersname=signer, signature=b'\x11' * 32)))
+
+        def rs(*frames):
+            e = _dns_passive_engine(local_prefixes=['192.168.1.0/24'])
+            out = []
+            for fr in frames:
+                out += e.handle_frame(fr) or []
+            return out
+
+        def of(out, code):
+            return [f for f in out if f['code'] == code]
+        _o = rs(sig('www.attacker.test.', 1, 'attacker.test.'))
+        _f = of(_o, 'DNSD-045')
+        ck('dnsd045_cross_zone_wildcard_critical',
+           len(_f) == 1 and _f[0]['severity'] == 'critical' and not of(_o, 'DNSD-040')
+           and _f[0]['evidence'].get('rebuilt_wildcard') == '*.test.'
+           and _dns_passive_verdict(_o) == 'attack'
+           and _dns_passive_normalize(_f[0])['cves']
+           == ['CVE-2026-11721', 'CVE-2026-52688', 'CVE-2026-44690'])
+        ck('dnsd045_ipv6_parity',
+           [f['code'] for f in rs(sig('www.attacker.test.', 1, 'attacker.test.',
+                                      src='fd00::1', dst='fd00::20'))] == ['DNSD-045'])
+        ck('dnsd045_one_finding_per_repeat',
+           len(of(rs(sig('www.attacker.test.', 1, 'attacker.test.'),
+                     sig('www.attacker.test.', 1, 'attacker.test.')), 'DNSD-045')) == 1)
+        ck('dnsd045_legit_wildcards_silent',
+           not rs(sig('www.attacker.test.', 2, 'attacker.test.'),
+                  sig('a.b.c.example.com.', 2, 'example.com.'),
+                  sig('www.example.com.', 3, 'example.com.')))
+        _o = rs(sig('*.example.com.', 3, 'example.com.'))
+        ck('dnsd040_wildcard_owner_over_count_no_cve',
+           [f['code'] for f in _o] == ['DNSD-040']
+           and _dns_passive_normalize(_o[0])['cves'] == [])
     except ImportError as e:
         scenarios.append({'name': 'name_watch_adapter', 'pass': True, 'expect': 'skip',
                           'got': 'skip', 'skipped': str(e)})

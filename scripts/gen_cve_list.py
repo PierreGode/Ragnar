@@ -152,6 +152,9 @@ ND_PREFIXES = [
     ('_dhcp', 'DHCP Guardian'), ('do_dhcp', 'DHCP Guardian'), ('_DHCP', 'DHCP Guardian'),
     ('_dns_dnssec', 'DNS Doctor (active)'), ('_dns_selftest', 'DNS Doctor (active)'),
     ('do_dns_doctor', 'DNS Doctor (active)'), ('do_dns_watch', 'DNS Watch'),
+    # DNS Watch's adapter helpers (_dns_passive_selftest / _normalize / _engine): CVE ids
+    # its self-test asserts on are DNS Watch detections, not a separate detector.
+    ('_dns_passive', 'DNS Watch'),
     ('_ssdp', 'SSDP/UPnP Watch'), ('_SSDP', 'SSDP/UPnP Watch'), ('do_ssdp', 'SSDP/UPnP Watch'),
     ('_http', 'HTTP Watch'), ('_HTTP', 'HTTP Watch'), ('do_http', 'HTTP Watch'),
     ('_snmp', 'SNMP Watch'),

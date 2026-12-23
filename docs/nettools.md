@@ -604,10 +604,16 @@ its no-transmit invariant is AST-enforced in its own conformance. Findings (code
   loops, points forward or into RDATA (`CVE-2026-81642` Unbound, `CVE-2026-2291` /
   `CVE-2026-5172` dnsmasq); `DNSD-009` structurally invalid DNSKEY rdata (`CVE-2025-8677`
   BIND, `CVE-2026-4890` / `CVE-2026-4891` dnsmasq).
-- **DNSSEC structural integrity** — `DNSD-040` an RRSIG claiming more labels than its owner
-  (`CVE-2026-11721` BIND, `CVE-2026-52688` PowerDNS Recursor); `DNSD-041` an NSEC next-name
-  outside its zone (`CVE-2026-13321`); `DNSD-042` an NSEC3 owner outside the queried zone —
-  parent apex-hash impersonation (`CVE-2026-10723`); `DNSD-043` NSEC and NSEC3 for one zone in
+- **DNSSEC structural integrity** — `DNSD-045` an **RRSIG whose labels field is below its
+  signer's label count**, so the signed name rebuilds as a wildcard outside the signer's own
+  zone (`www.attacker.test.` signed by `attacker.test.` with labels=1 → `*.test.`) — the
+  cross-zone wildcard cache-poisoning shape (`CVE-2026-11721` BIND, `CVE-2026-52688` PowerDNS
+  Recursor, `CVE-2026-44690` Unbound); it reports the attempt, names the rebuilt wildcard, and
+  stays silent on ordinary wildcard answers, whose labels never drop below the signer;
+  `DNSD-040` the over-count half, an RRSIG claiming more labels than its owner (a malformed
+  record, no CVE; the owner count skips a leading `*`, as BIND and Unbound count it);
+  `DNSD-041` an NSEC next-name outside its zone (`CVE-2026-13321`); `DNSD-042` an NSEC3
+  owner outside the queried zone — parent apex-hash impersonation (`CVE-2026-10723`); `DNSD-043` NSEC and NSEC3 for one zone in
   one response with only one half signed (`CVE-2026-13204`); `DNSD-044` a **SIG/KEY record whose
   rdata length overflows the 16-bit size Windows DNS allocates** — **SIGRed** (`CVE-2020-1350`,
   CVSS 10.0, CISA KEV).
