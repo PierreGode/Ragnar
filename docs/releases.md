@@ -2,6 +2,53 @@
 
 ## Releases
 
+### 2026-12-23
+
+#### feat(net): DNS Poison Checker v14 — RRSIG labels below the signer (DNSD-045): the BIND / PowerDNS / Unbound cross-zone wildcard poisoning CVEs are detected
+*branch `feature/dns-poison-v14`*
+
+- **DNS Poison Checker v14 (engine v1.12):** four vendored files change (`detect.py`, `engine.py`, `findings.py`, `selftest.py`); the other 14 are byte-identical. No new file, no capture filter or configuration change.
+- **The gap it closes.** DNS Watch credited CVE-2026-11721 (BIND) and CVE-2026-52688 (PowerDNS Recursor) to `DNSD-040`, but `DNSD-040` compares an RRSIG's labels field with its **owner** and fires only when it is higher. The attack sets it **lower**, so neither CVE was detected.
+  - The new **`DNSD-045`** (critical) compares with the **signer** instead. A signer can only sign names inside its own zone, so a labels value below the signer's count rebuilds the signed name as a wildcard outside that zone: `www.attacker.test.` signed by `attacker.test.` with labels=1 becomes `*.test.`.
+  - That is the cross-zone wildcard cache poisoning in all four vendor advisories. It also adds **CVE-2026-44690** (Unbound).
+  - The finding names the rebuilt wildcard. It reports an attempt, not a poisoned resolver; the signature is not verified.
+  - It checks type 46 only (never SIG(0), which carries labels=0 legitimately), in every section and every covered type, once per responder, owner and signer.
+  - Ordinary wildcard answers never drop below the signer, so they stay silent.
+- `DNSD-040` keeps the over-count half, now with no CVE. Its owner count skips a leading `*`, as BIND and Unbound count it, which closes a missed over-count on wildcard-owned RRSIGs.
+- **Ragnar side:**
+  - No capture change. Findings flow through the existing normaliser; `DNSD-040`'s empty CVE field becomes an empty list.
+  - `scripts/gen_cve_list.py` now maps the `_dns_passive*` adapter helpers to DNS Watch. Without that, the CVE ids the new self-test legs assert on would count under a separate "network_diagnostics" detector.
+  - The card text, [nettools.md › DNS Watch](nettools.md#dns-watch) and CREDITS describe `DNSD-045`.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, dnspython 2.8.0, scapy 2.6.1, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 184/184;
+    - conformance 1962/1962 with 71/71 codes (run from the package directory: it reads `namewatch.py` by relative path);
+    - cross-check 1429/1431. The two misses are the XFR-divergence checks reported for v13: they assume dnspython accepts out-of-zone AXFR records, and 2.8.0 rejects them. The README verifier's 3 failures follow from those two;
+    - source cross-check 13/13;
+    - bite tests: RRSIG 7/7, MaginotDNS 3/3, name watch 8/8;
+    - sealed netns lab **278/278** live phases (all 139 over both IPv4 and IPv6, including the six new DNSD-045 phases each; the three baseline-gated codes are deferred to conformance by design).
+  - **Ragnar adapter:**
+    - the DNS Watch self-test goes from 192 to **197** scenarios (184 vendored, 8 name-watch, and 5 new DNSD-045/040 legs run through Ragnar's own engine configuration and the Watchtower normaliser), all passing;
+    - **10/10 Ragnar-side mutations caught**: the detector call removed, `<` widened to `<=`, the floor taken from the owner, the repeat latch dropped, the DNSD-040 count reverted to plain `len()`, the root label counted, the CVEs moved back to DNSD-040, the Unbound CVE dropped, the normaliser reverted to a comma split, and the severity downgraded.
+  - **Live, loopback:** an injected cross-zone RRSIG raised `DNSD-045` critical over IPv4 and IPv6, with the rebuilt `*.test.`. Its Watchtower record (written to a scratch directory) carried the three CVEs. A legitimate wildcard stayed silent, and a wildcard-owned over-count raised `DNSD-040` with no CVE.
+  - **Live, real traffic** on wlan0 via 1.1.1.1 and 9.9.9.9: 48 DNSSEC queries, including six real wildcard answers from offline-signed zones (forpsi.cz, aktuality.sk, nazwa.pl; one- and two-label expansions), DS, DNSKEY over UDP and TCP, and NXDOMAIN proofs. **No `DNSD-045` or `DNSD-040`.** The same pcap gives identical findings through main's engine and v14's.
+  - **Suites:** Detector Self-Test 64 suites, 179/179 checks, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed — the same three as #1157–#1161 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Rendered** in Chromium at 390 px and 1000 px: no page overflow.
+- **Upstream gaps, reported:**
+  1. **New: DNSSEC denial proofs read as out of zone.** Every wildcard answer, NXDOMAIN or NODATA that carries its NSEC/NSEC3 proof fires critical findings:
+     - `DNSD-006` (MaginotDNS, critical) on all of them;
+     - plus `DNSD-042` for NSEC3 proofs;
+     - plus `DNSD-041` (critical) for an NSEC NXDOMAIN.
+
+     The detectors take the question name as the zone, and the proof records sit beside it under the zone apex. This is unchanged code, identical on main. It shows only where DNSSEC records are on the wire: a validating resolver's upstream leg, or a client that sets the DO bit. The pcap and a per-query breakdown are kept for the report.
+  2. `DNSD-008` treats ordinary RFC 1035 compression into an earlier record's RDATA as an anomaly (open since v5; seen again on the CNAME chains of www.microsoft.com and icloud.com).
+  3. The cross-check's dnspython XFR assumption (since v13).
+  4. The lab's seal check rejects the kernel's fallback tunnel devices. `gre0`, `sit0`, `tunl0` and the rest appear in every new namespace while the tunnel modules are loaded, so the lab ran with `net.core.fb_tunnels_only_for_init_net=2`, restored afterwards.
+  5. Conformance only runs from the package directory.
+- **Not changed:** the visibility matrix, the JS (no cache-bust), the Ragnarmobile catalog (DNS Watch is already listed), the language packs.
+- **CVE index:** 570 named / 463 detected (+1, CVE-2026-44690); DNS Watch 45 named / 42 detected; KEV unchanged at 75 (catalog 2026.12.22).
+- **Docs:** [nettools.md › DNS Watch](nettools.md#dns-watch), [CREDITS.md](CREDITS.md), [CVE.md](CVE.md)
+
 ### 2026-12-22
 
 #### fix(net): Cert Watch v7 — legacy TLS 1.0/1.1 and DSA (DHE-DSS) servers are graded instead of reported unreachable; the v7 lab skips nothing

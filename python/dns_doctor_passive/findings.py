@@ -150,8 +150,14 @@ FINDINGS = {
     # --- DNSSEC structural integrity (040-049) --------------------
     "DNSD-040": {
         "name": "RRSIG_LABEL_COUNT_MISMATCH", "severity": "critical", "confidence": "high",
-        "cve": "CVE-2026-11721, CVE-2026-52688", "klass": "dnssec-integrity", "stateful": False,
-        "desc": "An RRSIG's labels field claims MORE labels than its owner name actually has, which RFC 4034 forbids -- a validator computing the signed name from it reads past the name",
+        "cve": None, "klass": "dnssec-integrity", "stateful": False,
+        "desc": "An RRSIG's labels field claims MORE labels than its owner name actually has, which RFC 4034 forbids -- a validator computing the signed name from it reads past the name. The owner count is wildcard-aware (a leading '*' is not counted), matching BIND's dns_name_countlabels and Unbound's dname_signame_label_count. CVE-2026-11721 and CVE-2026-52688 moved to DNSD-045 in v1.12: this code is the OVER-count half, which is a malformed record, while those CVEs are the UNDER-count attack",
+    },
+    "DNSD-045": {
+        "name": "RRSIG_LABELS_BELOW_SIGNER", "severity": "critical", "confidence": "high",
+        "cve": "CVE-2026-11721, CVE-2026-52688, CVE-2026-44690",
+        "klass": "dnssec-integrity", "stateful": False,
+        "desc": "An RRSIG's labels field is LOWER than its signer name's label count, which no legitimate signer can produce: the signed name reconstructed from it lies outside the signer's own zone. This is the cross-zone wildcard cache-poisoning shape -- a party controlling one delegated zone forges a wildcard above it (www.attacker.test. signed by attacker.test. with labels=1 rebuilds as *.test.) and a vulnerable resolver caches it as secure. The rule is the same comparison all four vendor fixes added; it reports an attack ATTEMPT, not a vulnerable or poisoned resolver, and it does not verify the signature, so a forged record with a junk signature fires too",
     },
     "DNSD-041": {
         "name": "NSEC_NEXT_OUT_OF_ZONE", "severity": "critical", "confidence": "high",

@@ -10,8 +10,8 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **569** distinct CVE IDs
-- **462** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **570** distinct CVE IDs
+- **463** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **98** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
@@ -43,7 +43,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 57 |
 | 2024 | 73 |
 | 2025 | 60 |
-| 2026 | 109 |
+| 2026 | 110 |
 
 ## By detector
 
@@ -66,7 +66,7 @@ detector works is in [nettools.md](nettools.md).
 | Dell Guard | 2 | 2 | 0 |
 | DHCP Guardian | 8 | 8 | 3 |
 | DNS Doctor (active) | 2 | 2 | 0 |
-| DNS Watch | 44 | 41 | 1 |
+| DNS Watch | 45 | 42 | 1 |
 | EIGRP Watch | 3 | 3 | 0 |
 | FTP Watch | 3 | 3 | 1 |
 | HTTP Watch | 114 | 71 | 37 |
@@ -723,6 +723,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-42585](https://nvd.nist.gov/vuln/detail/CVE-2026-42585) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-42944](https://nvd.nist.gov/vuln/detail/CVE-2026-42944) |  | detected |  | DNS Watch | — |
 | [CVE-2026-43037](https://nvd.nist.gov/vuln/detail/CVE-2026-43037) | Linux ip4ip6_err options-echo stack overflow | detected |  | Linux Guard | — |
+| [CVE-2026-44690](https://nvd.nist.gov/vuln/detail/CVE-2026-44690) |  | detected |  | DNS Watch | — |
 | [CVE-2026-47291](https://nvd.nist.gov/vuln/detail/CVE-2026-47291) |  | detected |  | TLS Watch | HTTP Watch |
 | [CVE-2026-50502](https://nvd.nist.gov/vuln/detail/CVE-2026-50502) |  | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2026-52346](https://nvd.nist.gov/vuln/detail/CVE-2026-52346) |  | detected |  | TLS Watch | — |

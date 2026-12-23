@@ -793,20 +793,57 @@ def detect_dnskey_malformed(msg, cfg, zone):
 # DNSSEC STRUCTURAL INTEGRITY (040-049)
 # ======================================================================
 
+def signame_label_count(name):
+    """RFC 4034 s3.1.3 label counting, as every validator does it.
+
+    The root label is not counted, and a LEADING WILDCARD LABEL IS NOT
+    COUNTED EITHER. That second part is the whole subtlety, and it is
+    not something to take on faith: it was read out of the reference
+    implementations rather than the RFC.
+
+      Unbound  util/data/dname.c, dname_signame_label_count():
+                 if(dname[0] == 1 && dname[1] == '*') dname += 2;
+      BIND     lib/dns/rdata/generic/rrsig_46.c (8a46533cbe), which
+               normalises with (labels + 1) against a countlabels that
+               INCLUDES the root.
+
+    NOTE the label comparison is against b"*", not "*". The labels this
+    module carries are BYTES. A `== "*"` here compares bytes to str,
+    never matches, and silently disables the wildcard exception --
+    which is exactly bite mutation M3, shipped by accident. The
+    preflight's own pseudocode had it that way.
+    """
+    labs = list(normalize(name))
+    if labs and labs[0] == b"*":
+        labs = labs[1:]
+    return len(labs)
+
+
 def detect_rrsig_label_mismatch(msg, cfg, zone):
     """
-    CVE-2026-11721 (BIND), CVE-2026-52688 (PowerDNS Recursor).
+    DNSD-040 -- the OVER-count half. No CVE: an impossible owner count
+    is a malformed record. The CVEs that used to sit here describe the
+    UNDER-count attack and moved to DNSD-045 in v1.12.
 
     RFC 4034 s3.1.3: the labels field holds the number of labels in the
-    original owner name, NOT counting the root and NOT counting a
+    original owner name, not counting the root and not counting a
     leading wildcard.
 
     THE FALSE-POSITIVE CONTROL THAT MATTERS: labels LESS than the owner
-    name's label count is entirely legal and completely routine -- it is
-    how wildcard expansion is signalled, and firing on it would alert on
-    every wildcard-served zone on the internet. Only labels GREATER than
-    the owner's count is impossible, and that is the direction a
-    validator reconstructing the signed name reads off the end.
+    name's count is entirely legal and completely routine -- it is how
+    wildcard expansion is signalled, and firing on it would alert on
+    every wildcard-served zone on the internet. Only labels GREATER
+    than the owner's count is impossible, and that is the direction a
+    validator reconstructing the signed name reads off the end. The
+    under-count direction is caught against the SIGNER instead, which
+    is what DNSD-045 does.
+
+    v1.12 FIX: the owner count is now signame_label_count rather than a
+    plain len(). Both reference implementations apply the SAME
+    wildcard-aware count to this bound, and a plain count is one too
+    high on a wildcard owner -- so an RRSIG owned by *.example.com.
+    with labels=3 was bogus upstream (3 > 2) and SILENT here. Found by
+    reading the references, not by a test.
     """
     out = []
     for rr in msg.all_rrs():
@@ -815,7 +852,7 @@ def detect_rrsig_label_mismatch(msg, cfg, zone):
         claimed = rr.parsed.get("labels")
         if claimed is None:
             continue
-        actual = len(normalize(rr.name))
+        actual = signame_label_count(rr.name)
         if claimed > actual:
             out.append(finding(
                 "DNSD-040", zone,
@@ -824,8 +861,110 @@ def detect_rrsig_label_mismatch(msg, cfg, zone):
                 {"owner": rr.name.text(), "claimed_labels": claimed,
                  "actual_labels": actual,
                  "type_covered": rr.parsed.get("type_covered"),
-                 "note": "labels < actual is legal wildcard signalling and is not reported"},
+                 "note": "labels < actual is legal wildcard signalling and is not reported "
+                         "here; labels below the SIGNER's count is DNSD-045"},
             ))
+    return out
+
+
+def detect_rrsig_labels_below_signer(msg, cfg, zone, table=None, src_raw=None,
+                                     now=0.0):
+    """
+    DNSD-045. CVE-2026-11721 (BIND), CVE-2026-52688 (PowerDNS
+    Recursor), CVE-2026-44690 (Unbound); Knot Resolver fixed the same
+    thing without a CVE.
+
+    THE RULE, and why it is safe. A signer can only sign names inside
+    its own zone, so the signed name reconstructed from the labels
+    field can never be SHORTER than the signer. Set it shorter and the
+    reconstructed name climbs out of the signer's zone:
+
+        www.attacker.test.  signed by  attacker.test.  with labels=1
+        -> the signed name is *.test., which attacker.test. may not sign
+
+    A resolver that rebuilds the name without this check caches a
+    wildcard for a zone the attacker does not control. That is the
+    cross-zone wildcard poisoning in all four advisories.
+
+    WHY THIS IS A SEPARATE CODE FROM DNSD-040. DNSD-040 compares
+    against the OWNER and fires only when labels is HIGHER. The attack
+    sets labels LOWER, so DNSD-040 stays silent on it -- the module
+    was credited with these CVEs and did not detect them. Comparing
+    lower-than-owner would be unusable, because every normal wildcard
+    answer looks like that. Only the SIGNER gives a floor.
+
+    CONFIRMED AGAINST TWO INDEPENDENT IMPLEMENTATIONS rather than one
+    (LESSON A -- two copies of a predicate go wrong together):
+      Unbound validator/val_sigcrypt.c, commit f7637a4f:
+        if((int)sig[2+3] < dname_signame_label_count(signer))
+      BIND lib/dns/rdata/generic/rrsig_46.c, commit 8a46533cbe:
+        if ((unsigned int)(labels + 1) < dns_name_countlabels(&signer))
+    The two differ on one pathological case: Unbound skips a leading
+    '*' in the SIGNER, BIND does not, so a signer literally named
+    *.weird.test. is read differently. This follows Unbound, the
+    false-positive-safe direction -- ldns will sign such a zone even
+    though BIND refuses to load it.
+
+    SCOPE. Every section and every covered type: Unbound's advisory
+    describes a DS variant, so narrowing to A/AAAA or to the answer
+    section would miss it.
+
+    TYPE 46 ONLY, never SIG(24). SIG(0) transaction signatures
+    legitimately carry labels=0 with a key name as signer, and would
+    fire on every one of them.
+
+    PASSIVE, STATELESS. One record decides it; the table is only an
+    emission latch.
+    """
+    out = []
+    for rr in msg.all_rrs():
+        if rr.rtype != parse.T_RRSIG:
+            continue
+        claimed = rr.parsed.get("labels")
+        signer = rr.parsed.get("signer")
+        # An unparseable signer is recorded as None by the parser. No
+        # finding and no crash: the floor is unknown, and guessing it
+        # would be inventing evidence.
+        if claimed is None or signer is None:
+            continue
+        floor = signame_label_count(signer)
+        if claimed >= floor:
+            continue
+
+        # The name the victim resolver would reconstruct and cache.
+        # This is the sentence an operator acts on, so it is computed
+        # rather than described: strip the owner down to `claimed`
+        # labels and put the wildcard back on top.
+        owner_labs = list(normalize(rr.name))
+        kept = owner_labs[len(owner_labs) - claimed:] if claimed else []
+        rebuilt = ".".join(["*"] + [l.decode("ascii", "replace") for l in kept]) + "."
+
+        key = ("DNSD-045", bytes(src_raw or b""), rr.name.text().lower(),
+               signer.text().lower())
+        if table is not None and not table.first_sighting(key, now):
+            continue
+
+        out.append(finding(
+            "DNSD-045", zone,
+            f"RRSIG over {rr.name.text()} signed by {signer.text()} claims {claimed} "
+            f"labels, below the signer's {floor} -- the signed name rebuilds as "
+            f"{rebuilt}, outside the signer's zone",
+            {
+                "owner": rr.name.text(),
+                "signer": signer.text(),
+                "claimed_labels": claimed,
+                "signer_labels": floor,
+                "type_covered": rr.parsed.get("type_covered"),
+                "rebuilt_wildcard": rebuilt,
+                "src": _fmt_addr(src_raw) if src_raw is not None else None,
+                "family": ("ipv6" if src_raw is not None and len(src_raw) == 16
+                           else "ipv4" if src_raw is not None else None),
+                "note": "reports an attack ATTEMPT, not a vulnerable or poisoned "
+                        "resolver; the signature is not verified, so a forged record "
+                        "with a junk signature fires too -- no valid signer produces "
+                        "this value",
+            },
+        ))
     return out
 
 
