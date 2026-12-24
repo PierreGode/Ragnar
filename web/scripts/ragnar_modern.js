@@ -1608,6 +1608,10 @@ function showConfigSubtab(name) {
         _setSubtabActive(document.getElementById('cfg-subtab-' + key), key === name);
     });
     try { localStorage.setItem('cfg-subtab', name); } catch (e) { /* ignore */ }
+    if (name === 'bluetooth') {
+        try { loadBle(); } catch (e) { /* ignore */ }
+        try { loadBleHid(); } catch (e) { /* ignore */ }
+    }
     if (name === 'security') {
         try { loadWordlists(); } catch (e) { /* ignore */ }
         try { loadCredentialProgress(); } catch (e) { /* ignore */ }
@@ -17871,6 +17875,8 @@ async function loadConfigData() {
 
         // Load Bluetooth card state (mobile app over Bluetooth)
         loadBle();
+        // Experimental BLE HID keyboard + mouse card
+        loadBleHid();
 
         // Load GPS-backfill opt-in state (gates the map Backfill GPS button)
         loadWardrivingBackfillState();
@@ -27258,6 +27264,8 @@ async function rubberDuckyDetailCheck() {
             lines.push(`Commands: ${data.command_count} · Simulated executions: ${sim.executed}`
                 + ` · Estimated duration: ${sim.estimated_seconds}s`);
             if (sim.typed_text) lines.push('Would type: ' + JSON.stringify(sim.typed_text.slice(0, 500)));
+            const summary = data.summary || _rdSummarizeCheckEvents(sim.events);
+            _rdFormatCheckSummary(summary).forEach(line => lines.push(line));
             const vars = Object.entries(sim.variables || {});
             if (vars.length) lines.push('Final variables: ' + vars.map(([k, v]) => `${k}=${v}`).join(', '));
         }
@@ -27412,6 +27420,60 @@ async function rubberDuckyEditSave() {
     }
 }
 
+function _rdSummarizeCheckEvents(events) {
+    /**Fallback keyboard/mouse summary when an older server omits `summary`.*/
+    const counts = {};
+    (events || []).forEach(e => {
+        const t = e && e.type;
+        if (t) counts[t] = (counts[t] || 0) + 1;
+    });
+    const sum = list => list.reduce((a, t) => a + (counts[t] || 0), 0);
+    const kb = sum(['string', 'key', 'key_with_modifier', 'hold', 'release']);
+    const mouse = sum(['mouse_move', 'mouse_click', 'mouse_scroll', 'mouse_button']);
+    return {
+        keyboard_events: kb,
+        keyboard_keys: sum(['key', 'key_with_modifier', 'hold', 'release']),
+        mouse_events: mouse,
+        mouse_moves: counts.mouse_move || 0,
+        mouse_clicks: counts.mouse_click || 0,
+        mouse_scrolls: counts.mouse_scroll || 0,
+        mouse_buttons: counts.mouse_button || 0,
+        unmapped_chars: counts.unmapped || 0,
+        uses_keyboard: kb > 0,
+        uses_mouse: mouse > 0,
+    };
+}
+
+function _rdFormatCheckSummary(summary) {
+    /**Human readable keyboard vs mouse mix + mouse gadget readiness warning*/
+    const lines = [];
+    if (!summary) return lines;
+    const mouseBits = [];
+    if (summary.mouse_moves) mouseBits.push(`${summary.mouse_moves} move(s)`);
+    if (summary.mouse_clicks) mouseBits.push(`${summary.mouse_clicks} click(s)`);
+    if (summary.mouse_scrolls) mouseBits.push(`${summary.mouse_scrolls} scroll(s)`);
+    if (summary.mouse_buttons) mouseBits.push(`${summary.mouse_buttons} press/release`);
+    const kb = summary.keyboard_events || 0;
+    const mouse = summary.mouse_events || 0;
+    let kbLine = `Keyboard: ${kb} event(s)`;
+    if (summary.typed_chars != null) kbLine += ` · ${summary.typed_chars} char(s) typed`;
+    if (summary.keyboard_keys) kbLine += ` · ${summary.keyboard_keys} key press(es)`;
+    lines.push(kbLine);
+    lines.push(`Mouse: ${mouse} event(s)` + (mouseBits.length ? ` — ${mouseBits.join(', ')}` : ''));
+    if (summary.unmapped_chars) {
+        lines.push(`⚠ ${summary.unmapped_chars} character(s) have no US-layout key mapping and will be skipped.`);
+    }
+    if (summary.uses_mouse) {
+        const info = _rdDevicesInfo || {};
+        if (info.mouse_ready) {
+            lines.push(`Mouse gadget: ready${info.mouse_device ? ' (' + info.mouse_device + ')' : ''} — MOUSE_* commands can run.`);
+        } else {
+            lines.push('⚠ Mouse commands detected but no companion mouse HID gadget was found — MOUSE_* commands will fail on execute. Enable the HID gadget (keyboard + mouse) first.');
+        }
+    }
+    return lines;
+}
+
 async function rubberDuckyEditCheck() {
     /**Dry-run the editor source: parse + simulate, no HID hardware touched.*/
     const content = document.getElementById('rubber-ducky-edit-content').value;
@@ -27436,6 +27498,8 @@ async function rubberDuckyEditCheck() {
             lines.push(`Commands: ${data.command_count} · Simulated executions: ${sim.executed}`
                 + ` · Estimated duration: ${sim.estimated_seconds}s`);
             if (sim.typed_text) lines.push('Would type: ' + JSON.stringify(sim.typed_text.slice(0, 500)));
+            const summary = data.summary || _rdSummarizeCheckEvents(sim.events);
+            _rdFormatCheckSummary(summary).forEach(line => lines.push(line));
             const vars = Object.entries(sim.variables || {});
             if (vars.length) lines.push('Final variables: ' + vars.map(([k, v]) => `${k}=${v}`).join(', '));
         }
@@ -27547,10 +27611,35 @@ async function rubberDuckyLoadHistory() {
     }
 }
 
+function rubberDuckyRenderGadgetMouse(data) {
+    /**Render the companion boot-mouse gadget line from gadget/device probes*/
+    const el = document.getElementById('rubber-ducky-gadget-mouse-status');
+    if (!el) return;
+    if (!data || data.ok === false) {
+        el.textContent = '';
+        return;
+    }
+    if (data.mouse_linked || data.hidg1) {
+        el.textContent = `Mouse gadget ready${data.hidg1 ? ' — /dev/hidg1' : ''} (MOUSE_* commands supported).`;
+        el.className = 'text-xs text-green-400 mt-1';
+    } else if (data.mouse_ready) {
+        el.textContent = `Mouse gadget ready${data.mouse_device ? ' — ' + data.mouse_device : ''} (MOUSE_* commands supported).`;
+        el.className = 'text-xs text-green-400 mt-1';
+    } else if (data.udc === false) {
+        el.textContent = 'Mouse gadget unavailable — no USB device controller (see keyboard status).';
+        el.className = 'text-xs text-yellow-300 mt-1';
+    } else {
+        el.textContent = data.mouse_hint
+            || 'Mouse gadget not enabled — MOUSE_* commands need /dev/hidg1 (use Enable above or the installer HID option).';
+        el.className = 'text-xs text-yellow-300 mt-1';
+    }
+}
+
 function rubberDuckyRenderGadget(data) {
     /**Render the USB HID gadget status line from a status/enable/disable payload*/
     const el = document.getElementById('rubber-ducky-gadget-status');
     if (!el) return;
+    rubberDuckyRenderGadgetMouse(data);
     if (!data || data.ok === false) {
         el.textContent = '⚠ ' + ((data && data.error) || 'gadget status unavailable');
         el.className = 'text-xs text-yellow-300 mt-1';
@@ -27669,8 +27758,10 @@ async function rubberDuckyUploadScript(input) {
     }
 }
 
+let _rdDevicesInfo = { devices: [], mouse_device: '', mouse_ready: false, mouse_hint: '' };
+
 async function rubberDuckyRefreshDevices() {
-    /**Fetch and populate HID device list*/
+    /**Fetch and populate HID device list (keyboard targets + mouse gadget status)*/
     try {
         const response = await rdFetch('/api/rubber-ducky/devices');
         const data = await response.json();
@@ -27680,11 +27771,23 @@ async function rubberDuckyRefreshDevices() {
             return;
         }
 
+        _rdDevicesInfo = {
+            devices: data.devices || [],
+            mouse_device: data.mouse_device || '',
+            mouse_ready: !!data.mouse_ready,
+            mouse_hint: data.mouse_hint || '',
+        };
+        rubberDuckyRenderGadgetMouse(data);
+
         const select = document.getElementById('rubber-ducky-device-select');
+        if (!select) return;
+        const keepSelected = select.value;
+        const allDevices = _rdDevicesInfo.devices;
+        const keyboardDevices = allDevices.filter(d => d.role !== 'mouse');
         select.innerHTML = '<option value="">Select a device...</option>';
 
         const hintEl = document.getElementById('rubber-ducky-device-hint');
-        if (data.devices.length === 0) {
+        if (!keyboardDevices.length) {
             select.innerHTML += '<option disabled>No HID keyboard gadget detected</option>';
             if (hintEl) {
                 hintEl.textContent = data.hint || 'No USB HID keyboard gadget found.';
@@ -27694,12 +27797,15 @@ async function rubberDuckyRefreshDevices() {
         }
         if (hintEl) hintEl.classList.add('hidden');
 
-        data.devices.forEach(device => {
+        keyboardDevices.forEach(device => {
             const option = document.createElement('option');
             option.value = device.path;
-            option.textContent = device.name;
+            option.textContent = device.name || `USB HID keyboard gadget (${device.path})`;
             select.appendChild(option);
         });
+        if (keepSelected && keyboardDevices.some(d => d.path === keepSelected)) {
+            select.value = keepSelected;
+        }
     } catch (error) {
         console.error('Error loading devices:', error);
     }
@@ -40152,6 +40258,7 @@ async function loadBle() {
         }
         const st = document.getElementById('ble-status');
         if (st) st.textContent = _bleStatusText(d);
+        if (d.ble_hid) _renderBleHid(d.ble_hid);
     } catch (e) { /* silent */ }
 }
 
@@ -40207,6 +40314,254 @@ async function _bleFailureText(err) {
     }
     const why = err && err.message ? String(err.message) : '';
     return why ? 'Bluetooth did not change: ' + why : 'Bluetooth did not change. Try again.';
+}
+
+// ---- Experimental BLE HID (HOGP) keyboard + mouse ----
+// Opt-in, separate from the mobile link; both share the same radio and the
+// backend refuses to run them together. Every action fails loud (HTTP 400/409/500)
+// and the panel surfaces the backend reason instead of pretending it worked.
+let _bleHidPollTimer = null;
+
+function _bleHidStatusText(st) {
+    if (!st.enabled) return 'Off. Enable to advertise an experimental BLE keyboard + mouse.';
+    if (st.running) {
+        return '● On — advertising as ' + (st.name || 'Ragnar-HID')
+            + (st.adapter ? ' on ' + st.adapter : '') + '.';
+    }
+    if (st.error) return 'On, but not advertising: ' + st.error;
+    if (st.starting) return 'Starting — registering with BlueZ…';
+    return 'Enabling…';
+}
+
+function _bleHidSetActionsEnabled(enabled) {
+    ['ble-hid-send-text-btn', 'ble-hid-send-mouse-btn', 'ble-hid-ducky-run-btn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.disabled = !enabled;
+        el.title = enabled ? '' : 'Enable BLE HID first (advertise keyboard + mouse).';
+    });
+}
+
+function _renderBleHid(st) {
+    if (!st) return;
+    const cb = document.getElementById('ble-hid-enabled');
+    if (cb) cb.checked = !!st.enabled;
+    const stEl = document.getElementById('ble-hid-status');
+    if (stEl) {
+        stEl.textContent = _bleHidStatusText(st);
+        stEl.className = 'text-sm mt-3 ' + (st.running ? 'text-green-400'
+            : (st.error ? 'text-amber-300' : 'text-gray-400'));
+    }
+    const detail = document.getElementById('ble-hid-detail');
+    if (detail) {
+        const bits = [];
+        if (st.profile) bits.push(st.profile);
+        if (st.adapter) bits.push('adapter ' + st.adapter);
+        if (st.enabled) {
+            bits.push('keyboard ' + (st.keyboard_subscribed ? 'subscribed' : 'waiting for host'));
+            bits.push('mouse ' + (st.mouse_subscribed ? 'subscribed' : 'waiting for host'));
+        }
+        detail.textContent = bits.join(' · ');
+    }
+    const hint = document.getElementById('ble-hid-hint');
+    if (hint) {
+        if (st.hint) {
+            hint.textContent = '⚠ ' + st.hint;
+            hint.classList.remove('hidden');
+        } else {
+            hint.textContent = '';
+            hint.classList.add('hidden');
+        }
+    }
+    _bleHidSetActionsEnabled(!!st.running);
+}
+
+async function loadBleHid() {
+    try {
+        const res = await fetch('/api/ble/hid/status');
+        const d = await res.json();
+        _renderBleHid(d);
+    } catch (e) { /* transient; next poll/refresh fills it in */ }
+}
+
+function _bleHidPollUntilSettled(tries) {
+    tries = (typeof tries === 'number') ? tries : 8;
+    if (tries <= 0) return;
+    if (_bleHidPollTimer) clearTimeout(_bleHidPollTimer);
+    _bleHidPollTimer = setTimeout(async () => {
+        _bleHidPollTimer = null;
+        let d = null;
+        try {
+            const res = await fetch('/api/ble/hid/status');
+            d = await res.json();
+            if (d) _renderBleHid(d);
+        } catch (e) { /* transient; keep trying */ }
+        if (d && d.enabled && !d.running && !d.error) _bleHidPollUntilSettled(tries - 1);
+    }, 1500);
+}
+
+async function toggleBleHid(checkbox) {
+    const enabled = !!checkbox.checked;
+    const stEl = document.getElementById('ble-hid-status');
+    const hint = document.getElementById('ble-hid-hint');
+    if (stEl) {
+        stEl.textContent = enabled ? 'Enabling…' : 'Disabling…';
+        stEl.className = 'text-sm mt-3 text-gray-400';
+    }
+    try {
+        const res = await postAPI('/api/ble/hid/toggle', { enabled });
+        _renderBleHid(Object.assign({ enabled: enabled, running: !!res.running, error: res.error || null }, res));
+        addConsoleMessage('BLE HID ' + (enabled ? 'on' : 'off'), 'success');
+        // Refresh the mobile-link card too: the backend refuses both at once.
+        setTimeout(loadBle, 600);
+        if (enabled && res && !res.running) _bleHidPollUntilSettled();
+    } catch (e) {
+        checkbox.checked = !enabled;
+        const why = (e && e.message) ? e.message : 'unknown error';
+        addConsoleMessage('BLE HID toggle failed: ' + why, 'error');
+        if (stEl) {
+            stEl.textContent = 'BLE HID did not change: ' + why;
+            stEl.className = 'text-sm mt-3 text-amber-300';
+        }
+        if (hint) {
+            hint.textContent = '⚠ ' + why;
+            hint.classList.remove('hidden');
+        }
+        loadBleHid();
+    }
+}
+
+function _bleHidResult(id, message, kind) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = message;
+    el.className = 'mt-2 text-xs ' + (kind === 'ok' ? 'text-green-400'
+        : (kind === 'error' ? 'text-red-300' : 'text-gray-400'));
+    if (id === 'ble-hid-ducky-result') {
+        el.className = 'mt-3 bg-slate-900/60 border border-slate-700 rounded p-3 text-[11px] font-mono whitespace-pre-wrap max-h-64 overflow-y-auto '
+            + (kind === 'ok' ? 'text-green-300' : (kind === 'error' ? 'text-red-300' : 'text-gray-300'));
+    }
+    el.classList.remove('hidden');
+}
+
+async function bleHidSendText() {
+    const input = document.getElementById('ble-hid-keyboard-text');
+    const btn = document.getElementById('ble-hid-send-text-btn');
+    const text = input ? input.value : '';
+    if (!text) {
+        _bleHidResult('ble-hid-keyboard-result', 'Enter a test string first.', 'error');
+        return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        const res = await postAPI('/api/ble/hid/keyboard', { text: text });
+        _bleHidResult('ble-hid-keyboard-result', `✓ Sent ${res.sent != null ? res.sent : text.length} key(s) to the BLE host.`, 'ok');
+    } catch (e) {
+        _bleHidResult('ble-hid-keyboard-result', '✗ Keyboard report failed: ' + (e.message || 'unknown error'), 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function bleHidSendMouse() {
+    const btn = document.getElementById('ble-hid-send-mouse-btn');
+    const val = id => {
+        const el = document.getElementById(id);
+        const n = el ? parseInt(el.value, 10) : 0;
+        return Number.isFinite(n) ? n : 0;
+    };
+    const x = Math.max(-127, Math.min(127, val('ble-hid-mouse-x')));
+    const y = Math.max(-127, Math.min(127, val('ble-hid-mouse-y')));
+    const wheel = Math.max(-127, Math.min(127, val('ble-hid-mouse-wheel')));
+    const buttons = Math.max(0, Math.min(7, val('ble-hid-mouse-buttons')));
+    if (btn) btn.disabled = true;
+    try {
+        await postAPI('/api/ble/hid/mouse', { buttons, x, y, wheel });
+        _bleHidResult('ble-hid-mouse-result', `✓ Mouse report sent (buttons=${buttons}, x=${x}, y=${y}, wheel=${wheel}).`, 'ok');
+    } catch (e) {
+        _bleHidResult('ble-hid-mouse-result', '✗ Mouse report failed: ' + (e.message || 'unknown error'), 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function bleHidDuckyDryRun() {
+    const area = document.getElementById('ble-hid-ducky-content');
+    const btn = document.getElementById('ble-hid-ducky-dryrun-btn');
+    const content = area ? area.value : '';
+    if (!content.trim()) {
+        _bleHidResult('ble-hid-ducky-result', 'Enter DuckyScript source to dry-run.', 'error');
+        return;
+    }
+    if (btn) btn.disabled = true;
+    _bleHidResult('ble-hid-ducky-result', 'Parsing (dry-run, no radio input)…', 'info');
+    try {
+        const res = await postAPI('/api/ble/hid/execute', { content, parse_only: true });
+        const lines = [`✓ Parsed ${res.commands != null ? res.commands : '?'} command(s) — no radio input sent.`];
+        if (res.preview) lines.push('', res.preview);
+        _bleHidResult('ble-hid-ducky-result', lines.join('\n'), 'ok');
+    } catch (e) {
+        _bleHidResult('ble-hid-ducky-result', '✗ Dry-run failed: ' + (e.message || 'unknown error'), 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function bleHidDuckyExecute() {
+    const parseOnly = !!(document.getElementById('ble-hid-ducky-parse-only') || {}).checked;
+    if (parseOnly) {
+        await bleHidDuckyDryRun();
+        return;
+    }
+    const area = document.getElementById('ble-hid-ducky-content');
+    const btn = document.getElementById('ble-hid-ducky-run-btn');
+    const content = area ? area.value : '';
+    if (!content.trim()) {
+        _bleHidResult('ble-hid-ducky-result', 'Enter DuckyScript source to execute.', 'error');
+        return;
+    }
+    const timeoutEl = document.getElementById('ble-hid-ducky-timeout');
+    const timeout = Math.max(1, Math.min(120, parseInt(timeoutEl ? timeoutEl.value : '30', 10) || 30));
+    if (btn) btn.disabled = true;
+    _bleHidResult('ble-hid-ducky-result', 'Starting BLE HID background job…', 'info');
+    try {
+        const res = await postAPI('/api/ble/hid/execute', { content, timeout });
+        if (!res.job_id) throw new Error(res.error || 'No job_id returned');
+        const jobId = res.job_id;
+        const deadline = Date.now() + (timeout + 10) * 1000;
+        const poll = async () => {
+            if (Date.now() > deadline) {
+                _bleHidResult('ble-hid-ducky-result', `✗ BLE HID job ${jobId} is still running past the wait window. It may still be executing on the host.`, 'error');
+                if (btn) btn.disabled = false;
+                return;
+            }
+            try {
+                const r = await fetch(`/api/ble/hid/execute/${encodeURIComponent(jobId)}`);
+                const data = await r.json();
+                const job = data.job || {};
+                if (job.status === 'running') {
+                    _bleHidResult('ble-hid-ducky-result', `⏳ BLE HID job ${jobId} running (executed ${(job.result && job.result.executed) || 0})…`, 'info');
+                    setTimeout(poll, 500);
+                    return;
+                }
+                if (job.status === 'done') {
+                    const ex = job.result || {};
+                    _bleHidResult('ble-hid-ducky-result', `✓ BLE HID job ${jobId} finished: executed ${ex.executed != null ? ex.executed : '?'} command(s)${ex.stopped ? ' (stopped)' : ''}.`, 'ok');
+                } else {
+                    const ex = job.result || {};
+                    _bleHidResult('ble-hid-ducky-result', `✗ BLE HID job ${jobId} failed: ${job.error || ex.error || 'unknown error'} (executed ${ex.executed != null ? ex.executed : 0}).`, 'error');
+                }
+            } catch (e) {
+                _bleHidResult('ble-hid-ducky-result', `✗ Could not read BLE HID job ${jobId}: ${e.message || 'unknown error'}`, 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        };
+        poll();
+    } catch (e) {
+        _bleHidResult('ble-hid-ducky-result', '✗ Execute failed: ' + (e.message || 'unknown error'), 'error');
+        if (btn) btn.disabled = false;
+    }
 }
 
 async function setBleAdapter(sel) {
@@ -43740,11 +44095,102 @@ function renderMeshScanFlag(mesh) {
 // OWASP ZAP CONTROL FUNCTIONS
 // ============================================================================
 
+let _zapPreflightCache = null;
+let _zapPreflightFetchedAt = 0;
+let _zapPreflightInFlight = false;
+
+function _zapPreflightRender(pre, error) {
+    /**Render the ZAP preflight/mode strip (4GB-limited vs full, heap, RAM,
+       workers, watchdog, block reason) without injecting server text as HTML.*/
+    const note = document.getElementById('zap-preflight-note');
+    if (!note) return;
+    if (error && !pre) {
+        note.textContent = '⚠ ZAP preflight failed: ' + error;
+        note.className = 'mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed bg-amber-900/30 border-amber-700/60 text-amber-200';
+        note.classList.remove('hidden');
+        return;
+    }
+    if (!pre) {
+        note.classList.add('hidden');
+        return;
+    }
+    const lines = [];
+    const limited = !!pre.limited && !pre.remote_mode;
+    const mode = pre.mode || (pre.remote_mode ? 'remote' : (limited ? 'limited' : 'full'));
+    const heap = pre.heap_mb != null ? `${pre.heap_mb}MB heap` : '';
+    const heapCap = pre.heap_cap_mb != null ? `${pre.heap_cap_mb}MB cap` : '';
+    const workers = pre.parallel_scan_workers || 1;
+    if (mode === 'limited') {
+        lines.push(`ZAP mode: 4GB-limited — ${heap || '768MB heap'} (${heapCap || '768MB cap'}), 1 request thread, reduced fuzzing, no always-on watchdog.`);
+    } else if (mode === 'remote') {
+        lines.push(`ZAP mode: remote daemon — local JVM spawn/RAM gate not used.`);
+    } else {
+        lines.push(`ZAP mode: full — ${heap || 'up to 2GB heap'}${heapCap ? ` (${heapCap})` : ''}, watchdog ${pre.watchdog_active ? 'active' : (pre.watchdog_will_start ? 'will start with daemon' : 'inactive')}.`);
+    }
+    const ramBits = [];
+    if (pre.available_ram_mb != null) ramBits.push(`${pre.available_ram_mb}MB free`);
+    if (pre.total_ram_mb != null) ramBits.push(`${pre.total_ram_mb}MB total`);
+    if (pre.min_available_ram_mb != null) ramBits.push(`needs ≥${pre.min_available_ram_mb}MB free`);
+    ramBits.push(`full scans up to ${workers} concurrent`);
+    lines.push('RAM: ' + ramBits.join(' · ') + '.');
+    if (pre.profile && pre.profile.name) {
+        const p = pre.profile;
+        const profBits = [];
+        if (p.threads_per_host != null) profBits.push(`${p.threads_per_host} thread/host`);
+        if (p.spider_max_children != null) profBits.push(`spider ${p.spider_max_children} children/${p.spider_depth ?? '?'} depth`);
+        if (p.fuzz_max_payloads != null) profBits.push(`fuzz ${p.fuzz_max_payloads}/param`);
+        if (p.max_scan_minutes != null) profBits.push(`max ${p.max_scan_minutes} min`);
+        if (profBits.length) lines.push(`Profile ${p.name}: ` + profBits.join(' · ') + '.');
+    }
+    const blocked = pre.preflight_block_reason || pre.block_reason || '';
+    if (blocked) {
+        lines.push('⚠ ' + blocked);
+    } else if (pre.ok) {
+        lines.push('✓ Ready to start.');
+    }
+    note.textContent = lines.join('\n');
+    note.style.whiteSpace = 'pre-line';
+    note.title = lines.join('\n');
+    note.className = blocked
+        ? 'mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed bg-amber-900/30 border-amber-700/60 text-amber-200'
+        : (mode === 'limited'
+            ? 'mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed bg-cyan-900/25 border-cyan-700/50 text-cyan-100'
+            : 'mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed bg-slate-800/60 border-slate-700 text-gray-300');
+    note.classList.remove('hidden');
+}
+
+async function zapRefreshPreflight(manual) {
+    /**Dry-run GET /api/zap/preflight: no daemon spawn; throttled unless manual.*/
+    const note = document.getElementById('zap-preflight-note');
+    if (!note) return;
+    if (!manual && Date.now() - _zapPreflightFetchedAt < 8000) return;
+    if (_zapPreflightInFlight) return;
+    _zapPreflightInFlight = true;
+    const btn = document.getElementById('zap-preflight-btn');
+    if (btn && manual) btn.disabled = true;
+    try {
+        const response = await fetch('/api/zap/preflight');
+        const data = await response.json();
+        if (!data.success || !data.preflight) {
+            throw new Error(data.error || 'preflight unavailable');
+        }
+        _zapPreflightCache = data.preflight;
+        _zapPreflightFetchedAt = Date.now();
+        _zapPreflightRender(data.preflight);
+    } catch (err) {
+        if (manual) _zapPreflightRender(null, err.message || String(err));
+    } finally {
+        _zapPreflightInFlight = false;
+        if (btn && manual) btn.disabled = false;
+    }
+}
+
 function updateZapControlPanel(scanners, meshZap, meshZapViking) {
     const panel = document.getElementById('zap-control-panel');
     const daemonStatus = document.getElementById('zap-daemon-status');
     const startBtn = document.getElementById('zap-start-btn');
     const stopBtn = document.getElementById('zap-stop-btn');
+    const preflightNote = document.getElementById('zap-preflight-note');
 
     // ZAP scan-type options are usable if THIS board runs ZAP or a mesh peer
     // can (delegation is transparent). The local daemon panel below still only
@@ -43785,8 +44231,9 @@ function updateZapControlPanel(scanners, meshZap, meshZapViking) {
                     ? 'OWASP ZAP needs at least 3.5GB RAM. The other scanners on this tab still work.'
                     : 'OWASP ZAP is not installed on this system.';
         }
-        if (startBtn) startBtn.disabled = true;
+        if (startBtn) { startBtn.disabled = true; startBtn.title = ''; }
         if (stopBtn) stopBtn.disabled = true;
+        if (preflightNote) preflightNote.classList.add('hidden');
         if (daemonStatus) {
             if (meshZap) {
                 daemonStatus.textContent = `via ${meshZapViking}`;
@@ -43807,22 +44254,29 @@ function updateZapControlPanel(scanners, meshZap, meshZapViking) {
         daemonControls.title = '';
     }
 
+    const blockReason = scanners.zap_start_block_reason || scanners.zap_block_reason || '';
     if (scanners.zap_running) {
         if (daemonStatus) {
             daemonStatus.textContent = scanners.zap_limited ? 'Running (limited)' : 'Running';
             daemonStatus.className = 'text-xs px-2 py-1 rounded-full bg-green-900 text-green-400';
         }
-        if (startBtn) startBtn.disabled = true;
+        if (startBtn) { startBtn.disabled = true; startBtn.title = ''; }
         if (stopBtn) stopBtn.disabled = false;
     } else {
         if (daemonStatus) {
             daemonStatus.textContent = scanners.zap_limited ? 'Stopped (limited)' : 'Stopped';
             daemonStatus.className = 'text-xs px-2 py-1 rounded-full bg-slate-700 text-gray-400';
         }
-        if (startBtn) startBtn.disabled = false;
+        const canStart = scanners.zap_can_start !== false;
+        if (startBtn) {
+            startBtn.disabled = !canStart;
+            startBtn.title = canStart ? '' : (blockReason || 'ZAP cannot start right now.');
+        }
         if (stopBtn) stopBtn.disabled = true;
     }
 
+    // Fetch the dry-run preflight strip (mode, heap, free RAM, workers).
+    zapRefreshPreflight(false);
     // Fetch detailed ZAP status if running
     if (scanners.zap_running) {
         fetchZapStatus();
@@ -43860,10 +44314,13 @@ async function startZapDaemon() {
         const data = await response.json();
 
         if (data.success) {
-            showNotification('ZAP daemon started successfully', 'success');
+            showNotification('ZAP daemon started' + (data.status && data.status.limited ? ' (4GB-limited mode)' : '') + ' successfully', 'success');
             await refreshAdvVulnData();
+            zapRefreshPreflight(true);
         } else {
-            showNotification(data.error || 'Failed to start ZAP daemon', 'error');
+            const reason = (data.status && (data.status.start_block_reason || data.status.preflight_block_reason)) || data.error || 'Failed to start ZAP daemon';
+            showNotification(reason, 'error');
+            zapRefreshPreflight(true);
         }
     } catch (error) {
         console.error('Error starting ZAP daemon:', error);
@@ -43885,6 +44342,7 @@ async function stopZapDaemon() {
         if (data.success) {
             showNotification('ZAP daemon stopped', 'success');
             await refreshAdvVulnData();
+            zapRefreshPreflight(true);
         } else {
             showNotification(data.error || 'Failed to stop ZAP daemon', 'error');
         }

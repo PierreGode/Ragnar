@@ -87,7 +87,12 @@ config to take effect; the gadget then binds — and `/dev/hidg0` appears — on
 the gadget port is connected to a host.
 
 **On-demand (web UI):** the card has an **Enable / Disable** control that brings
-`/dev/hidg0` up or down live (via `scripts/hid_gadget.sh`), without a reboot —
+`/dev/hidg0` (keyboard) and `/dev/hidg1` (companion mouse) up or down live
+(via `scripts/hid_gadget.sh`), without a reboot, and shows readiness for both
+nodes. `MOUSE_*` commands need the companion mouse node; the devices API
+(`GET /api/rubber-ducky/devices`) reports `mouse_device`, `mouse_ready` and
+`mouse_hint`, and the web UI warns when a script uses mouse commands without
+that gadget. —
 provided the USB device controller already exists (i.e. the overlay above is in
 place). Use this to toggle the keyboard off when you are not testing. If no
 controller is present, the control says so and points you at the installer
@@ -293,7 +298,8 @@ behind a tab, so every payload lives in one place.
   companions or high risk/pin drift, and metadata for the installed copy.
   **Check (dry-run)** parses and simulates the payload with no HID hardware
   touched, showing runtime errors/warnings, command count, estimated duration,
-  typed text and final variables. Parameterised payloads show a **Parameters**
+  typed text, a keyboard-vs-mouse event breakdown (with a warning when mouse
+  commands need the companion `/dev/hidg1` gadget that is not ready) and final variables. Parameterised payloads show a **Parameters**
   form with a **Preview rendered** button (validates and renders without
   touching hardware); when companion files are referenced a **Stage companion
   files** checkbox stages them into `<script-stem>_files/`. When the installed

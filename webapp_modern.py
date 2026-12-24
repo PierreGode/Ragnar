@@ -23766,18 +23766,45 @@ def rubber_ducky_list_scripts():
 
 @app.route('/api/rubber-ducky/devices', methods=['GET'])
 def rubber_ducky_list_devices():
-    """List available HID keyboard gadget devices"""
+    """List available HID keyboard gadget devices (+ companion mouse status)."""
     try:
-        from python.rubber_ducky import list_hid_devices, hid_gadget_ready
+        from python.rubber_ducky import (list_hid_devices, hid_gadget_ready,
+                                         RubberDuckyScript)
         devices = list_hid_devices()
+        # The companion boot-mouse gadget node (if any) is not a keyboard
+        # injection target, but the UI needs to report whether MOUSE_*
+        # commands have hardware. Never opens or writes the node here.
+        mouse_path = ''
+        try:
+            mouse_path = RubberDuckyScript()._resolve_mouse_device(
+                devices[0]['path'] if devices else '/dev/hidg0') or ''
+        except Exception:
+            mouse_path = ''
+        mouse_ready = bool(mouse_path and os.path.exists(mouse_path))
+        resolved_mouse = os.path.realpath(mouse_path) if mouse_path else ''
+        for dev in devices:
+            try:
+                is_mouse = bool(resolved_mouse
+                                and os.path.realpath(dev['path']) == resolved_mouse)
+            except Exception:
+                is_mouse = False
+            dev['role'] = 'mouse' if is_mouse else 'keyboard'
+        hint = ('No USB HID keyboard gadget found. Configure the HID gadget '
+                '(reinstall or update Ragnar) and plug the device into the '
+                'target host via USB.') if not devices else ''
+        mouse_hint = '' if mouse_ready else (
+            'No mouse HID gadget found — MOUSE_* script commands need a '
+            'companion boot-mouse gadget (enable the HID gadget / hid.usb1, '
+            'or set RAGNAR_HID_MOUSE_DEVICE).')
         return jsonify({
             'success': True,
             'devices': devices,
             'count': len(devices),
             'gadget_ready': hid_gadget_ready(),
-            'hint': ('No USB HID keyboard gadget found. Configure the HID gadget '
-                     '(reinstall or update Ragnar) and plug the device into the '
-                     'target host via USB.') if not devices else ''
+            'hint': hint,
+            'mouse_device': mouse_path,
+            'mouse_ready': mouse_ready,
+            'mouse_hint': mouse_hint,
         })
     except Exception as e:
         logger.error(f"Error listing HID devices: {e}")

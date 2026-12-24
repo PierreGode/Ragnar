@@ -347,6 +347,11 @@ over GATT (HOGP) keyboard + mouse peripheral so a paired host can receive input
 wirelessly. It is separate from the Ragnar mobile link.
 
 - **Config:** `ble_hid_enabled` (default `false`). API: `GET/POST /api/ble/hid/status`, `POST /api/ble/hid/toggle`.
+- **Web UI:** **Config → Bluetooth → BLE HID Keyboard + Mouse** has the opt-in
+  toggle, status (adapter, keyboard/mouse subscription, hint), a keyboard text
+  check (`POST /api/ble/hid/keyboard`), a mouse report check
+  (`POST /api/ble/hid/mouse`), and a DuckyScript box with dry-run parse and
+  async execution (`POST /api/ble/hid/execute`, `GET /api/ble/hid/execute/<job_id>`).
 - **Do not run with Mobile over Bluetooth at the same time on the same adapter.** The mobile link and BLE HID use different GATT/advertising roles; the API refuses to start BLE HID while the mobile link peripheral is running.
 - **Pairing:** HID hosts usually require pairing/bonding. BLE HID mode does not force `Pairable=False` like the mobile link does. Only enable it when you intentionally want a pairable wireless HID device.
 - **Hardware gates:** requires a working BlueZ LE adapter with peripheral/GATT support (`python3-dbus`, `python3-gi`, BlueZ). Failures are reported by the API/status.

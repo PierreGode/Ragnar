@@ -5321,7 +5321,7 @@
                             </svg>
                             Rubber Ducky Script Executor
                         </h3>
-                        <p class="text-sm text-gray-400">Emulate a USB keyboard to a host the Pi is plugged into, driving it from a script. Requires the HID gadget (<code class="bg-slate-800 px-2 py-1 rounded text-xs">/dev/hidg0</code>) configured by the installer. Upload .ducky or .txt scripts to <code class="bg-slate-800 px-2 py-1 rounded text-xs">files/rubber-ducky/</code>.</p>
+                        <p class="text-sm text-gray-400">Emulate a USB keyboard (and companion boot mouse for <code class="bg-slate-800 px-2 py-1 rounded text-xs">MOUSE_*</code> commands) to a host the Pi is plugged into, driving it from a script. Requires the HID gadget (<code class="bg-slate-800 px-2 py-1 rounded text-xs">/dev/hidg0</code>) configured by the installer. Upload .ducky or .txt scripts to <code class="bg-slate-800 px-2 py-1 rounded text-xs">files/rubber-ducky/</code>.</p>
                     </div>
                     <span class="text-xs text-yellow-200 bg-yellow-900/50 px-3 py-1 rounded-full">Requires HID Gadget</span>
                 </div>
@@ -5380,8 +5380,9 @@
                 <div class="mt-4 bg-slate-900/40 border border-slate-700 rounded p-3">
                     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                         <div>
-                            <span class="text-xs uppercase tracking-wide text-gray-400">USB HID Keyboard Gadget</span>
+                            <span class="text-xs uppercase tracking-wide text-gray-400">USB HID Keyboard + Mouse Gadget</span>
                             <p id="rubber-ducky-gadget-status" class="text-xs text-gray-300 mt-1">Checking…</p>
+                            <p id="rubber-ducky-gadget-mouse-status" class="text-xs text-gray-400 mt-1" role="status" aria-live="polite"></p>
                         </div>
                         <div class="flex items-center gap-2">
                             <button onclick="rubberDuckyGadget('enable')" class="text-xs bg-green-700 hover:bg-green-600 text-white px-3 py-1.5 rounded">Enable</button>
@@ -5389,7 +5390,7 @@
                             <button onclick="rubberDuckyGadgetStatus()" title="Refresh" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1.5 rounded">↺</button>
                         </div>
                     </div>
-                    <p class="text-[11px] text-gray-500 mt-2">On-demand: brings <code class="bg-slate-800 px-1 rounded">/dev/hidg0</code> up or down now. Making it permanent across reboots is the installer/updater HID-gadget option.</p>
+                    <p class="text-[11px] text-gray-500 mt-2">On-demand: brings <code class="bg-slate-800 px-1 rounded">/dev/hidg0</code> (keyboard) and <code class="bg-slate-800 px-1 rounded">/dev/hidg1</code> (companion mouse) up or down now. Making it permanent across reboots is the installer/updater HID-gadget option.</p>
                 </div>
 
                 <!-- Supported boards & powering -->
@@ -7981,6 +7982,9 @@
                         </div>
                     </div>
 
+                    <!-- ZAP mode / preflight readiness (4GB-limited vs full) -->
+                    <div id="zap-preflight-note" class="hidden mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed" role="status" aria-live="polite"></div>
+
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4" id="zap-daemon-controls">
                         <!-- ZAP Stats -->
                         <div class="bg-slate-700 bg-opacity-50 rounded-lg p-2 sm:p-3">
@@ -8003,6 +8007,9 @@
                             <div class="flex gap-2">
                                 <button onclick="zapClearSession()" class="flex-1 px-2 sm:px-3 py-2 bg-slate-600 hover:bg-slate-500 text-white text-xs sm:text-sm rounded-lg transition-colors">
                                     Clear Session
+                                </button>
+                                <button onclick="zapRefreshPreflight(true)" id="zap-preflight-btn" title="Dry-run ZAP readiness check (mode, heap, free RAM, workers) without starting the daemon" class="px-2 sm:px-3 py-2 bg-cyan-700 hover:bg-cyan-600 text-white text-xs sm:text-sm rounded-lg transition-colors">
+                                    Preflight
                                 </button>
                             </div>
                         </div>
@@ -9322,6 +9329,84 @@
                             </select>
                             <p class="text-xs text-gray-500 mt-2">Advertise on the built-in radio and keep a USB dongle free for scanning.</p>
                         </div>
+                    </div>
+                </div>
+
+                <!-- Experimental BLE HID (HOGP) keyboard + mouse. Opt-in; separate
+                     from the Mobile over Bluetooth link (they share one radio). -->
+                <div id="ble-hid-section" class="mb-8">
+                    <h3 class="inline-flex items-center gap-2 text-xl font-semibold mb-4 text-Ragnar-400">BLE HID Keyboard + Mouse
+                        <span class="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-900/50 text-amber-300 border border-amber-700/60">Experimental</span>
+                    </h3>
+                    <div class="glass rounded-lg p-4 mb-4">
+                        <div class="flex items-center justify-between gap-3">
+                            <div class="min-w-0">
+                                <h4 class="font-medium">Advertise this box as a Bluetooth keyboard + mouse</h4>
+                                <p class="text-xs text-gray-500 mt-1">HOGP over BLE for a paired host. Opt-in and experimental; turn off <strong>Ragnar Mobile over Bluetooth</strong> first — both modes need the same radio.</p>
+                            </div>
+                            <label class="toggle-switch relative inline-flex items-center cursor-pointer shrink-0">
+                                <input type="checkbox" id="ble-hid-enabled" class="sr-only peer" onchange="toggleBleHid(this)">
+                                <div class="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all"></div>
+                            </label>
+                        </div>
+                        <p id="ble-hid-status" class="text-sm mt-3 text-gray-400" role="status" aria-live="polite">—</p>
+                        <p id="ble-hid-detail" class="text-xs mt-1 text-gray-500"></p>
+                        <p id="ble-hid-hint" class="hidden text-xs mt-2 px-3 py-2 rounded-lg bg-amber-900/40 border border-amber-700 text-amber-200"></p>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                        <!-- Keyboard check -->
+                        <div class="glass rounded-lg p-4">
+                            <h4 class="font-medium mb-1">Keyboard check</h4>
+                            <p class="text-xs text-gray-500 mb-3">Types text to the paired host over the experimental BLE HID keyboard (max 256 characters).</p>
+                            <div class="flex gap-2">
+                                <input id="ble-hid-keyboard-text" type="text" maxlength="256" placeholder="Type a test string…" class="flex-1 min-w-0 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm focus:outline-none focus:border-cyan-400">
+                                <button type="button" id="ble-hid-send-text-btn" onclick="bleHidSendText()" class="bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-2 rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed">Send text</button>
+                            </div>
+                            <p id="ble-hid-keyboard-result" class="text-xs mt-2 text-gray-500 hidden" role="status" aria-live="polite"></p>
+                        </div>
+
+                        <!-- Mouse check -->
+                        <div class="glass rounded-lg p-4">
+                            <h4 class="font-medium mb-1">Mouse check</h4>
+                            <p class="text-xs text-gray-500 mb-3">Sends one boot-mouse report (dx, dy, wheel) with the selected button bits.</p>
+                            <div class="grid grid-cols-3 gap-2 mb-2">
+                                <label class="text-[11px] text-gray-400">X (−127…127)<input id="ble-hid-mouse-x" type="number" min="-127" max="127" value="0" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-[11px] text-gray-400">Y (−127…127)<input id="ble-hid-mouse-y" type="number" min="-127" max="127" value="0" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-[11px] text-gray-400">Wheel<input id="ble-hid-mouse-wheel" type="number" min="-127" max="127" value="0" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                            </div>
+                            <label class="block text-[11px] text-gray-400 mb-2">Buttons
+                                <select id="ble-hid-mouse-buttons" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs">
+                                    <option value="0">None (move only)</option>
+                                    <option value="1">Left</option>
+                                    <option value="2">Right</option>
+                                    <option value="4">Middle</option>
+                                    <option value="3">Left + Right</option>
+                                </select>
+                            </label>
+                            <button type="button" id="ble-hid-send-mouse-btn" onclick="bleHidSendMouse()" class="w-full bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-2 rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed">Send mouse report</button>
+                            <p id="ble-hid-mouse-result" class="text-xs mt-2 text-gray-500 hidden" role="status" aria-live="polite"></p>
+                        </div>
+                    </div>
+
+                    <!-- DuckyScript over BLE HID -->
+                    <div class="glass rounded-lg p-4">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <div>
+                                <h4 class="font-medium">DuckyScript over BLE HID</h4>
+                                <p class="text-xs text-gray-500 mt-0.5">Dry-run parses and simulates without touching the radio; Execute runs as a background job on the BLE keyboard + mouse.</p>
+                            </div>
+                            <label class="flex items-center gap-1.5 text-xs text-amber-200"><input type="checkbox" id="ble-hid-ducky-parse-only"> Parse only (dry-run)</label>
+                        </div>
+                        <textarea id="ble-hid-ducky-content" rows="5" spellcheck="false" placeholder="STRING hello&#10;ENTER&#10;MOUSE_MOVE 20 0" class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-xs font-mono focus:outline-none focus:border-cyan-400"></textarea>
+                        <div class="flex flex-wrap items-center gap-2 mt-2">
+                            <label class="text-[11px] text-gray-400">Timeout (s)
+                                <input id="ble-hid-ducky-timeout" type="number" min="1" max="120" value="30" class="ml-1 w-16 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs">
+                            </label>
+                            <button type="button" id="ble-hid-ducky-dryrun-btn" onclick="bleHidDuckyDryRun()" class="bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded text-xs">Dry-run</button>
+                            <button type="button" id="ble-hid-ducky-run-btn" onclick="bleHidDuckyExecute()" class="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded text-xs font-semibold">Execute over BLE HID</button>
+                        </div>
+                        <pre id="ble-hid-ducky-result" class="hidden mt-3 bg-slate-900/60 border border-slate-700 rounded p-3 text-[11px] font-mono text-gray-300 whitespace-pre-wrap max-h-64 overflow-y-auto"></pre>
                     </div>
                 </div>
 

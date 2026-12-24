@@ -2082,6 +2082,8 @@ class RubberDuckyScript:
 
         typed = ''.join(e.get('text', '') for e in self._sim_events
                         if e['type'] == 'string')
+        summary = summarize_simulation_events(self._sim_events)
+        summary['typed_chars'] = self._sim_chars
         return {
             'success': not error,
             'error': error,
@@ -2091,6 +2093,7 @@ class RubberDuckyScript:
             'typed_chars': self._sim_chars,
             'events': self._sim_events[:200],
             'events_truncated': len(self._sim_events) > 200,
+            'summary': summary,
             'variables': {k: v for k, v in self._vars.items()
                           if isinstance(v, (int, str))},
         }
@@ -6358,6 +6361,46 @@ def script_revision(source: str) -> str:
     return hashlib.sha256((source or '').encode('utf-8')).hexdigest()
 
 
+_SIM_KEYBOARD_EVENT_TYPES = frozenset({
+    'string', 'key', 'key_with_modifier', 'hold', 'release',
+})
+_SIM_MOUSE_EVENT_TYPES = frozenset({
+    'mouse_move', 'mouse_click', 'mouse_scroll', 'mouse_button',
+})
+
+
+def summarize_simulation_events(events) -> Dict:
+    """Count keyboard vs mouse activity in a dry-run event stream.
+
+    The dry-run check is hardware-free; this summary lets the UI tell the
+    operator what a payload will drive (keyboard only vs keyboard + mouse) and
+    warn when MOUSE_* commands need a companion mouse HID gadget.
+    """
+    counts: Dict[str, int] = {}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get('type') or '')
+        counts[kind] = counts.get(kind, 0) + 1
+    keyboard_events = sum(counts.get(k, 0) for k in _SIM_KEYBOARD_EVENT_TYPES)
+    mouse_events = sum(counts.get(k, 0) for k in _SIM_MOUSE_EVENT_TYPES)
+    return {
+        'keyboard_events': keyboard_events,
+        'keyboard_keys': (counts.get('key', 0)
+                          + counts.get('key_with_modifier', 0)
+                          + counts.get('hold', 0)
+                          + counts.get('release', 0)),
+        'mouse_events': mouse_events,
+        'mouse_moves': counts.get('mouse_move', 0),
+        'mouse_clicks': counts.get('mouse_click', 0),
+        'mouse_scrolls': counts.get('mouse_scroll', 0),
+        'mouse_buttons': counts.get('mouse_button', 0),
+        'unmapped_chars': counts.get('unmapped', 0),
+        'uses_keyboard': keyboard_events > 0,
+        'uses_mouse': mouse_events > 0,
+    }
+
+
 def check_script_source(source) -> Dict:
     """Parse and dry-run ``source``; never touches a HID device."""
     if not isinstance(source, str) or not source.strip():
@@ -6380,6 +6423,13 @@ def check_script_source(source) -> Dict:
     if ok:
         simulation = duck.simulate()
         result['simulation'] = simulation
+        summary = dict(simulation.get('summary')
+                       or summarize_simulation_events(simulation.get('events')))
+        # typed_chars is the authoritative count for the whole run; the event
+        # stream is capped at 200 entries for the response.
+        summary['typed_chars'] = int(simulation.get('typed_chars', 0) or 0)
+        result['summary'] = summary
+        result['uses_mouse'] = bool(summary.get('uses_mouse'))
         if not simulation['success']:
             result['success'] = False
             result['errors'] = ([simulation['error']] if simulation['error']

@@ -111,6 +111,34 @@ class MouseParseAndPreviewTests(unittest.TestCase):
                                  'mouse_button', 'mouse_button'])
         self.assertEqual(res['simulation']['typed_text'], '')
 
+    def test_check_summary_separates_keyboard_and_mouse(self):
+        res = rd.check_script_source(
+            "STRING hi\nENTER\nMOUSE_MOVE 5 6\nMOUSE_CLICK LEFT\n"
+            "MOUSE_SCROLL -2\n")
+        self.assertTrue(res['success'], res)
+        self.assertTrue(res['uses_mouse'])
+        summary = res['summary']
+        self.assertTrue(summary['uses_mouse'])
+        self.assertTrue(summary['uses_keyboard'])
+        self.assertEqual(summary['typed_chars'], 2)
+        self.assertEqual(summary['mouse_events'], 3)
+        self.assertEqual(summary['mouse_moves'], 1)
+        self.assertEqual(summary['mouse_clicks'], 1)
+        self.assertEqual(summary['mouse_scrolls'], 1)
+        self.assertEqual(summary['mouse_buttons'], 0)
+        # One merged `string` event for "hi" + one `key` event for ENTER.
+        self.assertEqual(summary['keyboard_events'], 2)
+        self.assertEqual(summary['keyboard_keys'], 1)
+
+    def test_check_keyboard_only_summary_does_not_require_mouse(self):
+        res = rd.check_script_source("STRING hello\nENTER\n")
+        self.assertTrue(res['success'], res)
+        self.assertFalse(res['uses_mouse'])
+        self.assertFalse(res['summary']['uses_mouse'])
+        self.assertEqual(res['summary']['mouse_events'], 0)
+        self.assertEqual(res['summary']['typed_chars'], 5)
+        self.assertTrue(res['summary']['uses_keyboard'])
+
     def test_mouse_expressions_parse(self):
         res = rd.check_script_source(
             "VAR $X = 4\nMOUSE_MOVE ($X + 1) (-$X)\n")
