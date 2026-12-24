@@ -35,13 +35,13 @@ window.fetch = async (url, opts) => {
     const wantW = +new URLSearchParams(location.search).get('w');
     if (wantW) root.style.width = wantW + 'px';
     const card = (k) => root.querySelector(`[data-sel="${k}"]`);
-    const A = '02:00:00:00:00:01', P = '02:00:00:00:00:02', X = '02:00:00:00:00:03';
+    const A = '02:00:00:00:00:01', P = '02:00:00:00:00:02', X = '02:00:00:00:00:03', D = '02:00:00:00:00:04';
     const lastCall = (path) => window.__calls.filter((c) => c.url.startsWith(path)).pop();
 
     await ForsetiTab.show();
     await sleep(200);
     const S = ForsetiTab._state;
-    ok(root.querySelectorAll('.fz-card').length === 4, 'four radio cards');
+    ok(root.querySelectorAll('.fz-card').length === 5, 'five radio cards');
     ok(!root.querySelector('img'), 'an SSID is never parsed as HTML');
     ok(root.textContent.includes('<img src=x onerror=alert(1)>'), 'the hostile SSID is shown as text');
     ok(card(A + '|1') && card(A + '|1').textContent.includes('confirmed twin'), 'the copy is the confirmed twin');
@@ -53,7 +53,7 @@ window.fetch = async (url, opts) => {
     ok(det.includes('one BSSID, two radios'), 'one BSSID at two offsets is called out');
     ok(!det.includes('Forseti now'), 'verdicts are dated, never called "now"');
     ok(document.querySelectorAll('#fz-detail .fz-verdict').length === 1 && det.includes('1 confirmed'), 'one verdict, counted');
-    ok((S._tops || []).length === 4, 'four lines in the crystal field');
+    ok((S._tops || []).length === 5, 'five lines in the crystal field');
     const fc = document.getElementById('fz-field');
     ok(fc.width > 100 && fc.height > 50, 'field canvas sized');
 
@@ -68,6 +68,29 @@ window.fetch = async (url, opts) => {
     ok(document.getElementById('fz-detail').textContent.includes('not the radio you registered'), 'the twin is called out against the registration');
     ok(!card(A + '|1').textContent.includes('yours') && card(A + '|1').textContent.includes('home-ap'), 'twin card: its SSID, no yours badge');
     ok(card(A + '|6').textContent.includes('home') && card(A + '|6').textContent.includes('yours'), 'registered card keeps your name');
+
+    // Old verdicts (before the window) are history: they don't make a twin or a "possible"
+    ok(!/twin|possible/.test(card(X + '|11').textContent), 'an old likely verdict does not badge a radio');
+    const dc = card(D + '|8');
+    ok(dc && dc.textContent.includes('yours') && !/possible|twin|copied/.test(dc.textContent), 'drifted router: still yours, old possible ignored');
+    ok(dc.style.getPropertyValue('--c') === card(A + '|6').style.getPropertyValue('--c'), 'drifted router keeps the registered colour, not red');
+    ok(dc.textContent.includes('2 captures') && !dc.textContent.includes('—'), 'a card says how many captures instead of a dash');
+    dc.click();
+    await sleep(60);
+    const dd = document.getElementById('fz-detail');
+    ok(dd.textContent.includes('has moved') && !dd.textContent.includes('not the radio you registered'), 'drift is explained, not called a copy');
+    ok(dd.querySelector('[data-act="enroll"]') && dd.querySelector('[data-act="enroll"]').textContent.includes('Register again') && dd.querySelector('[data-act="forget"]'), 'a drifted router can be registered again');
+    ok(dd.textContent.includes('needs 3 captures, has 2') && dd.textContent.includes('20 beacons in 2 captures'), 'missing stats say why');
+    ok(dd.textContent.includes('not yet corrected for the receiver'), 'uncorrected beacons are flagged');
+    ok(dd.textContent.includes('No alerts on the data shown here') && dd.textContent.includes('1 earlier alert') && !dd.querySelector('.fz-verdict'), 'old alerts summarised, not shown as current');
+    dd.querySelector('[data-act="v-more"]').click();
+    await sleep(40);
+    ok(dd.querySelector('.fz-verdict.old') && dd.textContent.includes('earlier'), 'old alerts can be opened, marked earlier');
+    dd.querySelector('[data-act="enroll"]').click();
+    await sleep(40);
+    ok(document.getElementById('fz-dialog').textContent.includes('Register router again') && document.getElementById('fz-enroll-name').value === 'router', 'register again keeps the name');
+    document.querySelector('#fz-dialog [data-act="modal-close"]').click();
+    await sleep(40);
     card(X + '|11').click();
     await sleep(50);
     root.querySelector('[data-act="enroll"]').click();

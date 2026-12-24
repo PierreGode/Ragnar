@@ -116,13 +116,17 @@
     function thresholds() { return (S.snap && S.snap.thresholds) || { split_ppm: 0.1, history_tol_ppm: 0.1, enrolled_tol_ppm: 0.25 }; }
     function windowEnd() { return epoch(S.snap && S.snap.window && S.snap.window.to_utc) || Date.now() / 1000; }
 
-    // The strongest Forseti verdict on a BSSID: the last analysis, plus Watchtower's last 24 h.
+    // Verdicts and alerts about the data on screen: Forseti's from inside the snapshot window, Watchtower's
+    // from the last 24 h. Older ones are history; they are listed, but don't colour or badge a radio.
+    function windowStart() { return epoch(S.snap && S.snap.window && S.snap.window.from_utc) || 0; }
+    const currentVerdict = (v) => (epoch(v.ts_utc) || 0) >= windowStart();
+    const currentAlert = (a) => (a.ts || 0) >= Date.now() / 1000 - 86400;
+    // The strongest current verdict on a BSSID.
     function levelOf(bssid) {
         let lvl = null;
         const up = (l) => { if (l && (!lvl || LEVEL_RANK[l] > LEVEL_RANK[lvl])) lvl = l; };
-        ((S.snap && S.snap.verdicts) || []).forEach((v) => { if (v.bssid === bssid) up(v.level); });
-        const since = Date.now() / 1000 - 86400;
-        S.alerts.forEach((a) => { if (a.target === bssid && a.ts >= since) up(SEV_LEVEL[a.severity]); });
+        ((S.snap && S.snap.verdicts) || []).forEach((v) => { if (v.bssid === bssid && currentVerdict(v)) up(v.level); });
+        S.alerts.forEach((a) => { if (a.target === bssid && currentAlert(a)) up(SEV_LEVEL[a.severity]); });
         return lvl;
     }
     // twin: a likely/confirmed verdict on its BSSID and not the registered crystal. victim: the
@@ -137,14 +141,15 @@
         if (l === 'possible') return 'possible';
         return r.enrolled ? 'mine' : 'other';
     }
-    // Registered BSSID, but this crystal is further from the registered one than Forseti allows.
+    // Registered BSSID, but its crystal is now further from the registered value than Forseti allows against
+    // a registration (before it has the radio's own history). Crystals drift slowly; that alone is not a twin.
     function mismatch(r) {
         const e = r.enrolled;
         return !!(e && e.delta_ppb != null && Math.abs(e.delta_ppb) > thresholds().enrolled_tol_ppm * 1000);
     }
     function colorOf(r) {
         const ro = roleOf(r);
-        if (ro === 'twin' || mismatch(r)) return C.alert;
+        if (ro === 'twin') return C.alert;
         return (ro === 'victim' || r.enrolled) ? C.mine : C.other;
     }
     // Other BSSIDs on the same channel whose crystal reads the same within 20 ppb: one device sending
@@ -155,6 +160,7 @@
             && Math.abs(o.ppm - r.ppm) <= SIBLING_PPM);
     }
     const hoursLabel = (h) => (h === 1 ? '1 hour' : h + ' hours');
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     function rxLive() {
         const st = S.status, rx = S.snap && S.snap.receiver;
         if (!st || !rx || rx.stale_s == null) return false;
@@ -419,7 +425,7 @@
 
     function badges(r) {
         const out = [];
-        if (r.enrolled && roleOf(r) !== 'twin' && !mismatch(r)) out.push('<span class="fz-badge mine">yours</span>');
+        if (r.enrolled && roleOf(r) !== 'twin') out.push('<span class="fz-badge mine">yours</span>');
         const l = levelOf(r.bssid), ro = roleOf(r);
         if (ro === 'possible') out.push('<span class="fz-badge possible">possible</span>');
         if (ro === 'twin') out.push(`<span class="fz-badge alert">${l} twin</span>`);
@@ -441,12 +447,16 @@
                 ${quartz(col)}
                 <div style="min-width:0"><div class="fz-name"><span>${esc(nameOf(r))}</span>${badges(r)}</div>
                   <div class="fz-sub fz-mono">${esc(r.bssid)} · ch ${esc(r.channel)} · ${esc(r.band)}</div></div>
-                <div><div class="fz-ppm">${esc(fmtPpm(r.ppm, 3))}</div><div class="fz-hz">±${esc(r.jitter_ppb == null ? '—' : r.jitter_ppb.toFixed(1))} ppb</div></div>
+                <div><div class="fz-ppm">${esc(fmtPpm(r.ppm, 3))}</div><div class="fz-hz">${r.jitter_ppb == null ? esc(plural(r.captures, 'capture')) : '±' + esc(r.jitter_ppb.toFixed(1)) + ' ppb'}</div></div>
                 ${spark(r.history, col, 200, 22)}</button>`;
         }).join('');
     }
 
     function selected() { return radios().find((r) => keyOf(r) === S.sel) || null; }
+    // A stat value, or a short "why not yet" in its place.
+    function statV(x, nd, unit, why) {
+        return x == null ? `<div class="v pending">${esc(why)}</div>` : `<div class="v">${esc(x.toFixed(nd))}<small>${esc(unit)}</small></div>`;
+    }
 
     function renderDetail() {
         const el = $('#fz-detail'); if (!el) return;
@@ -457,24 +467,30 @@
         const enr = r.enrolled, role = roleOf(r), off = mismatch(r);
         const dTxt = enr && enr.delta_ppb != null ? (enr.delta_ppb < 0 ? MINUS : '+') + (Math.abs(enr.delta_ppb) >= 1000
             ? (Math.abs(enr.delta_ppb) / 1000).toFixed(3) + ' ppm' : Math.abs(enr.delta_ppb).toFixed(1) + ' ppb') : '—';
+        const enrAt = enr && enr.at ? 'on ' + dateStr(epoch(enr.at)) : '';
         const enrTxt = !enr ? 'Not registered'
-            : (role === 'twin' || off) ? `<span style="color:#fecdd3">⚠ Sends the BSSID of your registered network <b>${esc(enr.name)}</b>, but its crystal is
-                ${esc(dTxt)} from the registered one: not the radio you registered.</span>`
-            : `Registered as <b>${esc(enr.name)}</b> ${esc(enr.at ? 'on ' + dateStr(epoch(enr.at)) : '')} · now ${esc(dTxt)} from that value`;
-        const ownActions = role === 'twin' || off ? ''
-            : enr ? '<button class="fz-btn ghost" data-act="forget">Unregister</button>' : '<button class="fz-btn" data-act="enroll">✓ Register as mine</button>';
+            : role === 'twin' ? `<span style="color:#fecdd3">⚠ Sends the BSSID of your registered network <b>${esc(enr.name)}</b>, but its crystal is
+                ${esc(dTxt)} from the registered one, and Forseti reports a ${esc(levelOf(r.bssid))} twin: not the radio you registered.</span>`
+            : `Registered as <b>${esc(enr.name)}</b> ${esc(enrAt)} · now ${esc(dTxt)} from that value`;
+        const ownActions = role === 'twin' ? ''
+            : enr ? `${off ? '<button class="fz-btn" data-act="enroll">✓ Register again</button>' : ''}<button class="fz-btn ghost" data-act="forget">Unregister</button>`
+            : '<button class="fz-btn" data-act="enroll">✓ Register as mine</button>';
         // Forseti's latest analysis plus Watchtower's history, most severe and newest first, without the
         // Watchtower copies of the same verdicts; a few shown, the rest behind a button.
         const vs = ((S.snap.verdicts) || []).filter((v) => v.bssid === r.bssid).map((v) => ({
-            level: v.level, t: epoch(v.ts_utc), head: `Forseti · ${v.detector}`, text: v.summary || '' }));
+            level: v.level, t: epoch(v.ts_utc), head: `Forseti · ${v.detector}`, text: v.summary || '', cur: currentVerdict(v) }));
         const seen = new Set(vs.map((v) => v.text));
         const ws = S.alerts.filter((a) => a.target === r.bssid && !seen.has(a.title || a.summary || '')).map((a) => ({
-            level: SEV_LEVEL[a.severity] || '', t: epoch(a.ts), head: 'Watchtower', text: a.title || a.summary || '' }));
-        const events = vs.concat(ws).sort((p, q) => (LEVEL_RANK[q.level] || 0) - (LEVEL_RANK[p.level] || 0) || (q.t || 0) - (p.t || 0));
+            level: SEV_LEVEL[a.severity] || '', t: epoch(a.ts), head: 'Watchtower', text: a.title || a.summary || '', cur: currentAlert(a) }));
+        const byRank = (p, q) => (LEVEL_RANK[q.level] || 0) - (LEVEL_RANK[p.level] || 0) || (q.t || 0) - (p.t || 0);
+        const all = vs.concat(ws), now = all.filter((e) => e.cur).sort(byRank), old = all.filter((e) => !e.cur).sort((p, q) => (q.t || 0) - (p.t || 0));
         const counts = {};
-        events.forEach((e) => { counts[e.level] = (counts[e.level] || 0) + 1; });
-        const SHOWN = 3, showAll = S.vOpen === keyOf(r), shown = showAll ? events : events.slice(0, SHOWN);
+        now.forEach((e) => { counts[e.level] = (counts[e.level] || 0) + 1; });
+        const SHOWN = 3, showAll = S.vOpen === keyOf(r);
+        const shown = showAll ? now.concat(old) : now.slice(0, SHOWN), hidden = now.length + old.length - shown.length;
         const countTxt = ['confirmed', 'likely', 'possible'].filter((l) => counts[l]).map((l) => `${counts[l]} ${l}`).join(' · ');
+        const oldTxt = old.length ? `${plural(old.length, 'earlier alert')}, newest ${dateStr(old[0].t)}` : '';
+        const verdictHtml = (e) => `<div class="fz-verdict ${esc(e.level)}${e.cur ? '' : ' old'}"><div class="t">${esc(e.head)}${e.t ? ' · ' + esc(dateStr(e.t)) : ''}${e.cur ? '' : ' · earlier'}</div>${esc(e.text)}</div>`;
         const twins = radios().filter((o) => o.bssid === r.bssid && keyOf(o) !== keyOf(r));
         const measuringHere = focus && focus.channel === r.channel;
         const sibs = siblingsOf(r);
@@ -494,6 +510,10 @@
           ${measuringHere ? `<div class="fz-measuring"><span class="fz-radar"></span><div>Measuring channel ${esc(focus.channel)} · <b id="fz-focus-left">${esc(fmtDur(focus.remaining_s))}</b> left.
              Two of every three captures go here; new beacons appear as they are decoded (about every 40 s).</div>
              <button class="fz-btn ghost" data-act="unfocus" style="margin-left:auto">Stop</button></div>` : ''}
+          ${off && role !== 'twin' ? `<div class="fz-measuring fz-drift">◷ <div>Its crystal has moved <b>${esc(dTxt)}</b> since it was registered ${esc(enrAt)}:
+             more than the ${esc((th.enrolled_tol_ppm * 1000).toFixed(0))} ppb Forseti allows against a registration before it has the radio's own history.
+             Crystals drift slowly with age and temperature. A copy shows up differently: as a second crystal at the same time, or a sudden jump.
+             If this is your own router and nothing else changed, register it again to update the value.</div></div>` : ''}
           ${sibs.length ? `<div class="fz-measuring" style="border-color:rgba(167,139,250,.45);background:rgba(76,29,149,.16)">◈ Shares its crystal with
              ${sibs.map((o) => `<b>${esc(nameOf(o))}</b> (${esc(o.bssid)}, ${esc((Math.abs(o.ppm - r.ppm) * 1000).toFixed(1))} ppb apart)`).join(', ')}:
              one device sending ${sibs.length + 1} networks.</div>` : ''}
@@ -502,17 +522,18 @@
              ${twins.some((o) => Math.abs(o.ppm - r.ppm) > th.split_ppm) ? 'That is a different crystal: one BSSID, two radios.' : 'Same crystal.'}</div>` : ''}
           <div class="fz-stats">
             <div class="fz-stat big"><div class="k">Crystal offset</div><div class="v">${esc(fmtPpm(r.ppm))}</div>
-              <div class="h">${esc(fmtHz(r.offset_hz))} on ${(r.carrier_hz / 1e6).toFixed(0)} MHz, against this receiver</div></div>
-            <div class="fz-stat"><div class="k">Beacon noise</div><div class="v">${esc(r.noise_ppb == null ? '—' : r.noise_ppb.toFixed(2))}<small>ppb</small></div>
+              <div class="h">${esc(fmtHz(r.offset_hz))} on ${(r.carrier_hz / 1e6).toFixed(0)} MHz, against this receiver${r.recent_raw
+                ? `<br><span class="fz-warn-t">${esc(plural(r.recent_raw, 'beacon'))} not yet corrected for the receiver's own drift: Forseti's next analysis does that</span>` : ''}</div></div>
+            <div class="fz-stat"><div class="k">Beacon noise</div>${statV(r.noise_ppb, 2, 'ppb', 'needs 5 beacons in one capture')}
               <div class="h">precision of one beacon</div></div>
-            <div class="fz-stat"><div class="k">Jitter</div><div class="v">${esc(r.jitter_ppb == null ? '—' : r.jitter_ppb.toFixed(1))}<small>ppb</small></div>
+            <div class="fz-stat"><div class="k">Jitter</div>${statV(r.jitter_ppb, 1, 'ppb', `needs 3 captures, has ${r.captures}`)}
               <div class="h">capture to capture</div></div>
-            <div class="fz-stat"><div class="k">Spread, ${esc(hoursLabel(S.snap.window.hours))}</div><div class="v">${esc(r.spread_ppb == null ? '—' : r.spread_ppb.toFixed(0))}<small>ppb</small></div>
+            <div class="fz-stat"><div class="k">Spread, ${esc(hoursLabel(S.snap.window.hours))}</div>${statV(r.spread_ppb, 0, 'ppb', `needs 3 captures, has ${r.captures}`)}
               <div class="h">middle 90% · tolerance ${(th.history_tol_ppm * 1000).toFixed(0)} ppb</div></div>
             <div class="fz-stat"><div class="k">Up for</div><div class="v">${esc(fmtDur(r.uptime_s))}</div>
               <div class="h">from its TSF clock</div></div>
             <div class="fz-stat"><div class="k">Signal</div><div class="v">${esc(r.snr_db == null ? '—' : r.snr_db.toFixed(1))}<small>dB SNR</small></div>
-              <div class="h">${esc(r.frames)} beacons in ${esc(r.captures)} captures</div></div>
+              <div class="h">${esc(plural(r.frames, 'beacon'))} in ${esc(plural(r.captures, 'capture'))}</div></div>
           </div>
           <div class="fz-drow">
             <div class="fz-phasor-box"><canvas id="fz-phasor"></canvas>
@@ -526,9 +547,11 @@
               <canvas id="fz-trace"></canvas></div>
             <div class="fz-chart"><h4>Inside one capture<span id="fz-one-h"></span></h4><canvas id="fz-one"></canvas></div>
           </div>
-          ${events.length ? `<div class="fz-verdicts"><div class="fz-vhead">Alerts for this BSSID<span>${esc(countTxt)}</span></div>
-            ${shown.map((e) => `<div class="fz-verdict ${esc(e.level)}"><div class="t">${esc(e.head)}${e.t ? ' · ' + esc(dateStr(e.t)) : ''}</div>${esc(e.text)}</div>`).join('')}
-            ${events.length > SHOWN ? `<button class="fz-btn ghost fz-vmore" data-act="v-more">${showAll ? 'Show fewer' : `Show all ${events.length}`}</button>` : ''}</div>` : ''}`;
+          ${all.length ? `<div class="fz-verdicts"><div class="fz-vhead">Alerts for this BSSID<span>${esc(countTxt || 'none now')}</span></div>
+            ${now.length ? '' : `<div class="fz-dim fz-vnone">No alerts on the data shown here${old.length ? ` · ${esc(oldTxt)}` : ''}.</div>`}
+            ${shown.map(verdictHtml).join('')}
+            ${hidden > 0 || showAll ? `<button class="fz-btn ghost fz-vmore" data-act="v-more">${showAll ? 'Show fewer'
+              : now.length > SHOWN ? `Show all ${now.length + old.length}` : `Show ${plural(old.length, 'earlier alert')}`}</button>` : ''}</div>` : ''}`;
         drawScatter(); drawTrace(); drawOne(); drawPhasor(performance.now());
     }
 
@@ -1077,14 +1100,18 @@
             [lvl !== 'likely' && lvl !== 'confirmed', lvl === 'likely' || lvl === 'confirmed' ? `Forseti reports a ${lvl} twin on this BSSID` : 'no twin reported on this BSSID'],
         ];
         const ok = checks.every((c) => c[0]);
-        openModal(`<h3>Register ${esc(nameOf(r))} as yours</h3>
-            <p>Forseti learns this crystal (${esc(fmtPpm(r.ppm))}) and its network name. After that, a second radio sending this BSSID
-               or this name is reported to Watchtower. <b>Only register networks you own</b>, while no copy is on the air.</p>
+        const again = !!(r.enrolled && r.enrolled.ppm != null);
+        openModal(`<h3>${again ? `Register ${esc(nameOf(r))} again` : `Register ${esc(nameOf(r))} as yours`}</h3>
+            ${again ? `<p>Forseti replaces the registered value (${esc(fmtPpm(r.enrolled.ppm))}, ${esc(r.enrolled.at ? 'from ' + dateStr(epoch(r.enrolled.at)) : 'earlier')})
+               with what it measures now (${esc(fmtPpm(r.ppm))}). <b>Only do this if it is your own router</b> and no copy is on the air: a value
+               registered from a copy would make the copy look like yours.</p>`
+            : `<p>Forseti learns this crystal (${esc(fmtPpm(r.ppm))}) and its network name. After that, a second radio sending this BSSID
+               or this name is reported to Watchtower. <b>Only register networks you own</b>, while no copy is on the air.</p>`}
             <ul class="fz-checks">${checks.map((c) => `<li class="${c[0] ? '' : 'bad'}">${esc(c[1])}</li>`).join('')}</ul>
-            <label for="fz-enroll-name">Name</label><input type="text" id="fz-enroll-name" maxlength="48" value="${esc(r.ssid || '')}">
+            <label for="fz-enroll-name">Name</label><input type="text" id="fz-enroll-name" maxlength="48" value="${esc((again && r.enrolled.name) || r.ssid || '')}">
             <div class="msg"></div>
             <div class="foot"><button class="fz-btn ghost" data-act="modal-close">Cancel</button>
-              <button class="fz-btn primary" id="fz-enroll-go" ${ok ? '' : 'disabled'}>Register</button></div>`);
+              <button class="fz-btn primary" id="fz-enroll-go" ${ok ? '' : 'disabled'}>${again ? 'Register again' : 'Register'}</button></div>`);
         const go = $('#fz-enroll-go');
         go.addEventListener('click', async () => {
             go.disabled = true; dialogMsg('Registering… (Forseti checks the last 30 minutes again)', true);

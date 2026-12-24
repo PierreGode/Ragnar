@@ -23,12 +23,14 @@ import forseti_tab as ft  # noqa: E402
 
 JS = os.path.join(ROOT, "web", "scripts", "forseti_tab.js")
 CSS = os.path.join(ROOT, "web", "css", "forseti.css")
-A, P, X = "02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03"
+A, P, X, D = "02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03", "02:00:00:00:00:04"
 
 
 def synthetic_snapshot(now=None):
     """A snapshot like `forseti snapshot` prints: an enrolled AP, a twin of it on another channel that
-    shares its crystal with the attack device's own network, and a network with a hostile name."""
+    shares its crystal with the attack device's own network, a network with a hostile name, and a
+    registered router whose crystal has drifted past the registration (two captures so far, the newest
+    beacons not yet drift-corrected). Two verdicts are older than the window: history, not current."""
     now = time.time() if now is None else now
 
     def radio(bssid, ssid, ch, ppm, enrolled=None, snr=18.0):
@@ -39,22 +41,32 @@ def synthetic_snapshot(now=None):
                 "protected": True, "frames": 1000, "captures": 100, "first_utc": None, "last_utc": None,
                 "ppm": ppm, "offset_hz": round(ppm * carrier * 1e-6, 1), "noise_ppb": 1.1, "jitter_ppb": 4.2,
                 "spread_ppb": 12.0, "snr_db": snr, "rssi_dbfs": -30.0, "uptime_s": 86400 * 3.0,
+                "basis": {"corrected": 1000, "carried": 0, "raw": 0}, "recent_raw": 0,
                 "enrolled": enrolled, "history": hist, "beacons": beacons}
 
     iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     enr = lambda ppm: {"name": "home", "ppm": -4.21, "tol_ppm": 0.1, "at": iso, "ssid": "home-ap",  # noqa: E731
                        "delta_ppb": round((ppm + 4.21) * 1000, 1)}
+    old = lambda days: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * 86400))  # noqa: E731
+    drifted = radio(D, "router", 8, 2.0, {"name": "router", "ppm": 2.3, "tol_ppm": 0.1, "at": old(14), "ssid": "router",
+                                          "delta_ppb": -300.0})
+    drifted.update(frames=20, captures=2, jitter_ppb=None, spread_ppb=None, recent_raw=4,
+                   basis={"corrected": 16, "carried": 0, "raw": 4},
+                   history=[[now - 300, 2.0, 10], [now - 60, 2.0, 10]], beacons=drifted["beacons"][-20:])
     radios = [radio(P, "pager-own", 1, -9.8004), radio(A, "home-ap", 1, -9.8, enr(-9.8)),
-              radio(A, "home-ap", 6, -4.2, enr(-4.2)), radio(X, "<img src=x onerror=alert(1)>", 11, 7.5, snr=6.0)]
+              radio(A, "home-ap", 6, -4.2, enr(-4.2)), radio(X, "<img src=x onerror=alert(1)>", 11, 7.5, snr=6.0), drifted]
     return {"schema": "forseti.snapshot/1", "version": "0.1.0a5", "generated_utc": iso, "db": "/tmp/f.db",
-            "window": {"hours": 24, "beacon_minutes": 60, "from_utc": iso, "to_utc": iso},
+            "window": {"hours": 24, "beacon_minutes": 60, "from_utc": old(1), "to_utc": iso},
             "receiver": {"serial": "abc123", "last_capture_utc": iso, "last_channel": 6, "stale_s": 10.0,
                          "period_s": 25.0, "rotation": [1, 6, 11]},
             "focus": None, "thresholds": {"split_ppm": 0.1, "history_tol_ppm": 0.1, "enrolled_tol_ppm": 0.25,
                                           "frame_sigma_ppm": 0.0022},
-            "devices": [{"bssid": A, "name": "home", "ppm": -4.21, "tol_ppm": 0.1, "at": iso, "ssid": "home-ap"}],
+            "devices": [{"bssid": A, "name": "home", "ppm": -4.21, "tol_ppm": 0.1, "at": iso, "ssid": "home-ap"},
+                        {"bssid": D, "name": "router", "ppm": 2.3, "tol_ppm": 0.1, "at": old(14), "ssid": "router"}],
             "radios": radios,
-            "verdicts": [{"ts_utc": iso, "bssid": A, "detector": "D1+TSF-timelines", "level": "confirmed",
+            "verdicts": [{"ts_utc": old(5), "bssid": X, "detector": "D1", "level": "likely", "summary": "likely D1: an old one"},
+                         {"ts_utc": old(3), "bssid": D, "detector": "D3", "level": "possible", "summary": "possible D3: an old one"},
+                         {"ts_utc": iso, "bssid": A, "detector": "D1+TSF-timelines", "level": "confirmed",
                           "summary": "confirmed D1+TSF-timelines: two TSF counters running at once"}]}
 
 
@@ -144,7 +156,7 @@ def test_status_and_snapshot_cache(fake):
     assert set(st["services"]) == {"forseti-monitor", "forseti-events"}
     s1 = ft.snapshot(cfg, 24, 60)
     s2 = ft.snapshot(cfg, 24, 60)
-    assert s1 is s2 and len(s1["radios"]) == 4
+    assert s1 is s2 and len(s1["radios"]) == 5
     assert sum(1 for c in calls() if c[0] == "snapshot") == 1  # cached
     ft.snapshot(cfg, 24, 60, fresh=True)
     snaps = [c for c in calls() if c[0] == "snapshot"]
