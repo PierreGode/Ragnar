@@ -184,6 +184,9 @@
 @media (min-width: 900px) { .fz-drow2 { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); } }
 .fz-chart h4 span { display: inline; }
 .fz-verdicts { margin-top: .8rem; display: flex; flex-direction: column; gap: .4rem; }
+.fz-vhead { font-size: .8rem; font-weight: 600; color: #e2e8f0; display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.fz-vhead span { color: var(--fz-dim); font-weight: 400; }
+.fz-vmore { align-self: flex-start; font-size: .78rem; padding: .3rem .7rem; }
 .fz-verdict { font-size: .8rem; padding: .45rem .6rem; border-radius: .55rem; border-left: 3px solid var(--fz-poss); background: rgba(120, 53, 15, .18); }
 .fz-verdict.likely, .fz-verdict.confirmed { border-left-color: var(--fz-alert); background: rgba(127, 29, 29, .22); }
 .fz-verdict .t { color: var(--fz-dim); font-size: .72rem; }

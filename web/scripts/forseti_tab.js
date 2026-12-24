@@ -50,7 +50,7 @@
         if (s < 172800) return (s / 3600).toFixed(1) + ' h';
         return (s / 86400).toFixed(1) + ' days';
     };
-    const epoch = (iso) => (iso ? Date.parse(iso) / 1000 : null);
+    const epoch = (iso) => (typeof iso === 'number' ? iso : iso ? Date.parse(iso) / 1000 : null);   // ISO text or epoch s
     const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const dateStr = (t) => new Date(t * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     const keyOf = (r) => r.bssid + '|' + r.channel;
@@ -455,8 +455,18 @@
             : `Registered as <b>${esc(enr.name)}</b> ${esc(enr.at ? 'on ' + dateStr(epoch(enr.at)) : '')} · now ${esc(dTxt)} from that value`;
         const ownActions = role === 'twin' || off ? ''
             : enr ? '<button class="fz-btn ghost" data-act="forget">Unregister</button>' : '<button class="fz-btn" data-act="enroll">✓ Register as mine</button>';
-        const verdicts = ((S.snap.verdicts) || []).filter((v) => v.bssid === r.bssid);
-        const hist = S.alerts.filter((a) => a.target === r.bssid).slice(0, 6);
+        // Forseti's latest analysis plus Watchtower's history, most severe and newest first, without the
+        // Watchtower copies of the same verdicts; a few shown, the rest behind a button.
+        const vs = ((S.snap.verdicts) || []).filter((v) => v.bssid === r.bssid).map((v) => ({
+            level: v.level, t: epoch(v.ts_utc), head: `Forseti · ${v.detector}`, text: v.summary || '' }));
+        const seen = new Set(vs.map((v) => v.text));
+        const ws = S.alerts.filter((a) => a.target === r.bssid && !seen.has(a.title || a.summary || '')).map((a) => ({
+            level: SEV_LEVEL[a.severity] || '', t: epoch(a.ts), head: 'Watchtower', text: a.title || a.summary || '' }));
+        const events = vs.concat(ws).sort((p, q) => (LEVEL_RANK[q.level] || 0) - (LEVEL_RANK[p.level] || 0) || (q.t || 0) - (p.t || 0));
+        const counts = {};
+        events.forEach((e) => { counts[e.level] = (counts[e.level] || 0) + 1; });
+        const SHOWN = 3, showAll = S.vOpen === keyOf(r), shown = showAll ? events : events.slice(0, SHOWN);
+        const countTxt = ['confirmed', 'likely', 'possible'].filter((l) => counts[l]).map((l) => `${counts[l]} ${l}`).join(' · ');
         const twins = radios().filter((o) => o.bssid === r.bssid && keyOf(o) !== keyOf(r));
         const measuringHere = focus && focus.channel === r.channel;
         const sibs = siblingsOf(r);
@@ -508,8 +518,9 @@
               <canvas id="fz-trace"></canvas></div>
             <div class="fz-chart"><h4>Inside one capture<span id="fz-one-h"></span></h4><canvas id="fz-one"></canvas></div>
           </div>
-          ${verdicts.length || hist.length ? `<div class="fz-verdicts">${verdicts.map((v) => `<div class="fz-verdict ${esc(v.level)}"><div class="t">Forseti now · ${esc(v.detector)}</div>${esc(v.summary)}</div>`).join('')}
-            ${hist.map((a) => `<div class="fz-verdict ${esc(SEV_LEVEL[a.severity] || '')}"><div class="t">Watchtower · ${esc(dateStr(a.ts))}</div>${esc(a.title || a.summary || '')}</div>`).join('')}</div>` : ''}`;
+          ${events.length ? `<div class="fz-verdicts"><div class="fz-vhead">Alerts for this BSSID<span>${esc(countTxt)}</span></div>
+            ${shown.map((e) => `<div class="fz-verdict ${esc(e.level)}"><div class="t">${esc(e.head)}${e.t ? ' · ' + esc(dateStr(e.t)) : ''}</div>${esc(e.text)}</div>`).join('')}
+            ${events.length > SHOWN ? `<button class="fz-btn ghost fz-vmore" data-act="v-more">${showAll ? 'Show fewer' : `Show all ${events.length}`}</button>` : ''}</div>` : ''}`;
         drawScatter(); drawTrace(); drawOne(); drawPhasor(performance.now());
     }
 
@@ -1025,6 +1036,7 @@
         else if (act === 'cmp-remove') toggleCompare(ab.dataset.key);
         else if (act === 'cmp-clear') { S.compare = []; renderCompare(); renderTray(); renderDetail(); renderLibrary(); }
         else if (act === 'cmp-go') { const el = $('#fz-compare'); if (el && !el.hidden) el.scrollIntoView({ behavior: S.still ? 'auto' : 'smooth', block: 'start' }); }
+        else if (act === 'v-more' && r) { S.vOpen = S.vOpen === keyOf(r) ? null : keyOf(r); renderDetail(); }
         else if (act === 'modal-close') closeModal();
     }
 

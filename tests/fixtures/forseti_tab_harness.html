@@ -48,6 +48,8 @@ window.fetch = async (url, opts) => {
     const det = document.getElementById('fz-detail').textContent;
     ok(det.includes('Shares its crystal with') && det.includes('pager-own'), 'twin and attack device share a crystal');
     ok(det.includes('one BSSID, two radios'), 'one BSSID at two offsets is called out');
+    ok(!det.includes('Forseti now'), 'verdicts are dated, never called "now"');
+    ok(document.querySelectorAll('#fz-detail .fz-verdict').length === 1 && det.includes('1 confirmed'), 'one verdict, counted');
     ok((S._tops || []).length === 4, 'four lines in the crystal field');
     const fc = document.getElementById('fz-field');
     ok(fc.width > 100 && fc.height > 50, 'field canvas sized');
