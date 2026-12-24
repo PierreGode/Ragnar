@@ -106,6 +106,10 @@ remove_service_files() {
     rm -f /etc/systemd/system/ragnar.service
     rm -f /etc/systemd/system/usb-gadget.service
     rm -f /usr/local/bin/usb-gadget.sh
+    # The `ragnar` command, only if Ragnar wrote it (scripts/install_ragnar_command.sh).
+    if grep -qF 'ragnar-command: installed by Ragnar' /usr/local/bin/ragnar 2>/dev/null; then
+        rm -f /usr/local/bin/ragnar
+    fi
     rm -f /etc/NetworkManager/conf.d/99-ragnar-wifi.conf
     rm -f /etc/sudoers.d/ragnar-wifi /etc/sudoers.d/ragnar-nmap
     systemctl daemon-reload

@@ -415,13 +415,13 @@ sudo /home/ragnar/Ragnar/update_ragnar.sh
 ### 🔌 Starting and stopping Ragnar
 
 Ragnar runs as the `ragnar.service` systemd service and starts at boot.
-`ragnar_service.sh`, in the Ragnar folder, starts, stops and checks it:
+The `ragnar` command starts, stops and checks it from any folder:
 
 ```bash
-cd /home/ragnar/Ragnar
-sudo ./ragnar_service.sh            # a menu with every action
-sudo ./ragnar_service.sh stop
-sudo ./ragnar_service.sh start      # waits until the web UI answers, then prints its address
+sudo ragnar              # a menu with every action
+sudo ragnar stop
+sudo ragnar start        # waits until the web UI answers, then prints its address
+ragnar status            # no sudo needed
 ```
 
 | Command | What it does |
@@ -433,10 +433,22 @@ sudo ./ragnar_service.sh start      # waits until the web UI answers, then print
 | `logs` | Follows Ragnar's log live. Ctrl+C leaves. |
 | `enable` / `disable` | Starts Ragnar at every boot / keeps it off at boot. `disable` leaves a running Ragnar running. |
 
-Run as a normal user, the script asks sudo for the commands that change the
+Run as a normal user, `ragnar` asks sudo for the commands that change the
 service. An update (**Update System** or `update_ragnar.sh`) starts Ragnar again
 when it finishes, and leaves start-at-boot as you set it. In Docker, use
 `docker start ragnar` and `docker stop ragnar` instead.
+
+`ragnar` is a small file in `/usr/local/bin` that runs `ragnar_service.sh` from
+the Ragnar folder, so `sudo ./ragnar_service.sh stop` there does the same. The
+installer and every update put it in place with
+`scripts/install_ragnar_command.sh`. That script never replaces a `ragnar` file
+it did not write, and does not install over another program called `ragnar`.
+The uninstaller removes it. If `ragnar` is not found after an update from the
+terminal, run this once in the Ragnar folder:
+
+```bash
+sudo ./scripts/install_ragnar_command.sh
+```
 
 ### 🧰 Manual Install
 

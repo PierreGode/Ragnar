@@ -7,6 +7,9 @@
 #   ./ragnar_service.sh status       is it running, does it start at boot, web UI address
 #   ./ragnar_service.sh --help       every command
 #
+# The installer and updates also put this in PATH as the `ragnar` command
+# (scripts/install_ragnar_command.sh): `sudo ragnar stop` works from any folder.
+#
 # Commands that change the service ask for sudo when run as a normal user.
 # status works without root.
 
@@ -15,7 +18,21 @@ set -u
 UNIT="ragnar.service"
 WAIT_SECS=180
 NO_WAIT=0
-SELF="./$(basename "$0")"
+
+# How hints name this script: `ragnar` when that command (installed by
+# scripts/install_ragnar_command.sh) runs this very copy, else ./ragnar_service.sh.
+self_name() {
+    local cmd here
+    cmd=$(command -v ragnar 2>/dev/null) || cmd=
+    here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/ragnar_service.sh"
+    if [ -n "$cmd" ] && grep -qF "ragnar-command: installed by Ragnar" "$cmd" 2>/dev/null \
+        && grep -qF "S='$here'" "$cmd" 2>/dev/null; then
+        echo "ragnar"
+    else
+        echo "./$(basename "$0")"
+    fi
+}
+SELF=$(self_name)
 
 if [ -t 1 ]; then
     B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'

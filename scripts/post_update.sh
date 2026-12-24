@@ -219,6 +219,14 @@ if [ -f "$REPO/scripts/install_forseti.sh" ]; then
     bash "$REPO/scripts/install_forseti.sh" || fail "Forseti install script reported errors"
 fi
 
+# --- the `ragnar` command -----------------------------------------------------
+# sudo ragnar stop / start / status from any folder; runs ragnar_service.sh from this checkout.
+# Mirrors install_ragnar.sh and the CLI updaters. The script never fails the update.
+if [ -f "$REPO/scripts/install_ragnar_command.sh" ]; then
+    step "ragnar command"
+    bash "$REPO/scripts/install_ragnar_command.sh" || fail "ragnar command install reported errors"
+fi
+
 # --- permissions ------------------------------------------------------------
 step "permissions"
 chmod +x "$REPO"/*.sh "$REPO"/*.py 2>/dev/null || true

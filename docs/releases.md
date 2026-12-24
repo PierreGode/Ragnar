@@ -4,17 +4,25 @@
 
 ### 2026-12-24
 
-#### feat(service): `ragnar_service.sh` starts, stops and checks Ragnar from a terminal
+#### feat(service): the `ragnar` command starts, stops and checks Ragnar from a terminal
 *branch `feature/ragnar-service-script`*
 
-- **New `ragnar_service.sh`** in the Ragnar folder. With no command it opens a menu; the commands are `start`, `stop`, `restart`, `status`, `logs`, `enable` and `disable`.
+- **New `ragnar_service.sh`** in the Ragnar folder, also installed as the **`ragnar` command**, so `sudo ragnar stop` works from any folder. With no command it opens a menu; the commands are `start`, `stop`, `restart`, `status`, `logs`, `enable` and `disable`.
   - **`start` / `restart`** wait until the web UI listens (up to 180 s, `--wait SECS`, `--no-wait`) and print its addresses. Docker and VM bridge addresses are left out. The port comes from the unit's `RAGNAR_WEB_PORT`, else 8000. If Ragnar crashes while starting, the script shows the last 20 log lines.
   - **`stop`** tells you when Ragnar will start again at the next boot. It also clears the `failed`/`timeout` mark that `TimeoutStopSec=5` leaves on a forced stop, so `systemctl status` reads `inactive` afterwards.
   - **`status`** works without sudo and exits 0 when Ragnar runs and 3 when it does not. A forced stop reads as "stopped", not "failed".
   - **`enable` / `disable`** set start at boot. `disable` leaves a running Ragnar running and says so.
   - As a normal user, the script asks sudo only for the commands that change the service. With no `ragnar.service` it says so and points to Docker or the installer.
-- **Docs:** a "Starting and stopping Ragnar" section in `docs/INSTALL.md`, a line in the README and two knowledge-base answers.
-- **Tests:** `tests/test_ragnar_service_script.py` has 19 cases that run the script against a fake `systemctl`. Every command was also run against the real `ragnar.service` on the Pi 5 dev box, which was back up 34 s after `start`.
+  - Hints and help name it `ragnar` once that command runs this copy, else `./ragnar_service.sh`.
+- **The `ragnar` command:** `scripts/install_ragnar_command.sh` writes `/usr/local/bin/ragnar`, a small wrapper that runs `ragnar_service.sh` from the checkout, so script updates reach it without reinstalling. When the Ragnar folder is not readable by the user, it retries through sudo.
+  - `install_ragnar.sh`, both `update_ragnar.sh` copies and `scripts/post_update.sh` (the in-app **Update System**) run it, and it never fails them. It rewrites the wrapper only when the checkout path changed.
+  - It never replaces a `ragnar` file without its marker, and does not install over another `ragnar` in `/usr/sbin`, `/usr/bin`, `/sbin` or `/bin`. `--remove` and both `uninstall_ragnar.sh` copies delete it only when it carries the marker.
+  - A terminal update keeps running the copy of `update_ragnar.sh` it started with, so the first one after this release does not add the command. **Update System** does, and so does the next terminal update or `sudo ./scripts/install_ragnar_command.sh`.
+- **Docs:** a "Starting and stopping Ragnar" section in `docs/INSTALL.md`, a line in the README and three knowledge-base answers.
+- **Tests:**
+  - `tests/test_ragnar_service_script.py` has 19 cases that run the script against a fake `systemctl`.
+  - `tests/test_install_ragnar_command.py` has 18 cases for the installer, the wrapper and every install, update and uninstall path. Mutation checks on the guards and the state handling each fail a test.
+  - On the Pi 5 dev box, every command ran against the real `ragnar.service`; Ragnar was back up 34 s after `start`. The real `/usr/local/bin/ragnar` was installed, used from `/` as pi and through sudo (`sudo ragnar restart`), and removed.
 
 ### 2026-12-23
 
