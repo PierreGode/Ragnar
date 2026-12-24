@@ -353,7 +353,8 @@ wirelessly. It is separate from the Ragnar mobile link.
   (`POST /api/ble/hid/mouse`), and a DuckyScript box with dry-run parse and
   async execution (`POST /api/ble/hid/execute`, `GET /api/ble/hid/execute/<job_id>`).
 - **Do not run with Mobile over Bluetooth at the same time on the same adapter.** The mobile link and BLE HID use different GATT/advertising roles; the API refuses to start BLE HID while the mobile link peripheral is running.
-- **Pairing:** HID hosts usually require pairing/bonding. BLE HID mode does not force `Pairable=False` like the mobile link does. Only enable it when you intentionally want a pairable wireless HID device.
+- **Pairing:** HID hosts usually require pairing/bonding. BLE HID mode does not force `Pairable=False` like the mobile link does. While the mode is active it sets the adapter pairable, registers a `NoInputNoOutput` pairing agent, and restores the previous adapter setting when the mode stops. Only enable it when you intentionally want a pairable wireless HID device.
+- **macOS hosts:** the advertisement must be discoverable and must advertise the HID service UUID only. All HID service characteristics that BlueZ can mark as encrypted now use the `encrypt-read` / `encrypt-write` / `encrypt-notify` characteristic flags, so CoreBluetooth triggers Just Works pairing instead of connecting without a bond.
 - **Hardware gates:** requires a working BlueZ LE adapter with peripheral/GATT support (`python3-dbus`, `python3-gi`, BlueZ). Failures are reported by the API/status.
 - **Scope:** experimental keyboard/mouse reports (HOGP). It does not replace USB HID gadget (`/dev/hidg0`) and does not change USB gadget behavior.
 

@@ -115,6 +115,21 @@ HID_INFO = bytes([0x11, 0x01, 0x00, 0x02])
 # 0x0000/0x0000/0x0001 as generic placeholder for experimental local device.
 PNP_ID = bytes([0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00])
 
+# Advertisement and characteristic flag constants for the HOGP peripheral.
+# Only the HID service is advertised; the Device Information and Battery
+# services are discovered over GATT after the bond/encryption is established.
+HID_ADVERTISED_SERVICE_UUIDS = [UUID_HID_SERVICE]
+CHAR_FLAGS_PROTOCOL_MODE = ['read', 'write', 'encrypt-read', 'encrypt-write']
+CHAR_FLAGS_HID_INFO = ['read', 'encrypt-read']
+CHAR_FLAGS_REPORT_MAP = ['read', 'encrypt-read']
+CHAR_FLAGS_HID_CONTROL = ['write', 'encrypt-write']
+CHAR_FLAGS_REPORT_INPUT = ['read', 'notify', 'encrypt-read', 'encrypt-notify']
+CHAR_FLAGS_REPORT_OUTPUT = ['read', 'write', 'encrypt-read', 'encrypt-write']
+CHAR_FLAGS_PNP_ID = ['read', 'encrypt-read']
+CHAR_FLAGS_MANUFACTURER = ['read', 'encrypt-read']
+CHAR_FLAGS_BATTERY = ['read', 'notify', 'encrypt-read', 'encrypt-notify']
+REPORT_REF_DESC_FLAGS = ['read', 'encrypt-read']
+
 
 def keyboard_report(modifiers: int = 0, keys: list[int] | None = None) -> bytes:
     """8-byte keyboard input report (no report ID, as carried in Report char)."""
@@ -303,6 +318,12 @@ class BleHidPeripheral:
                         'Characteristics': dbus.Array([c.path for c in self.chars], signature='o'),
                     }}
 
+                @dbus.service.method(GATT_SERVICE, in_signature='s', out_signature='a{sv}')
+                def GetAll(self, iface):
+                    if iface != GATT_SERVICE:
+                        raise dbus.exceptions.DBusException('org.freedesktop.DBus.Error.InvalidArgs')
+                    return self.props()[GATT_SERVICE]
+
             class Ch(dbus.service.Object):
                 def __init__(self, bus, svc, idx, uuid, flags, value=b''):
                     self.path = f'{svc.path}/ch{idx}'
@@ -324,7 +345,7 @@ class BleHidPeripheral:
                         p['Descriptors'] = dbus.Array([d.path for d in self.descs], signature='o')
                     return {GATT_CHRC: p}
 
-                @dbus.service.method(PROPS, in_signature='s', out_signature='a{sv}')
+                @dbus.service.method(GATT_CHRC, in_signature='s', out_signature='a{sv}')
                 def GetAll(self, iface):
                     if iface != GATT_CHRC:
                         raise dbus.exceptions.DBusException('org.freedesktop.DBus.Error.InvalidArgs')
@@ -378,7 +399,7 @@ class BleHidPeripheral:
                         'Flags': dbus.Array(self.flags, signature='s'),
                     }}
 
-                @dbus.service.method(PROPS, in_signature='s', out_signature='a{sv}')
+                @dbus.service.method(GATT_DESC, in_signature='s', out_signature='a{sv}')
                 def GetAll(self, iface):
                     if iface != GATT_DESC:
                         raise dbus.exceptions.DBusException('org.freedesktop.DBus.Error.InvalidArgs')
@@ -398,12 +419,12 @@ class BleHidPeripheral:
                     return {LE_ADV: {
                         'Type': 'peripheral',
                         'LocalName': dbus.String(self.name),
-                        'ServiceUUIDs': dbus.Array([UUID_HID_SERVICE, UUID_DEVICE_INFO, UUID_BATTERY], signature='s'),
+                        'ServiceUUIDs': dbus.Array(HID_ADVERTISED_SERVICE_UUIDS, signature='s'),
                         'Appearance': dbus.UInt16(0x03C1),  # Keyboard
-                        'Includes': dbus.Array(['tx-power'], signature='s'),
+                        'Discoverable': dbus.Boolean(True),
                     }}
 
-                @dbus.service.method(PROPS, in_signature='s', out_signature='a{sv}')
+                @dbus.service.method(LE_ADV, in_signature='s', out_signature='a{sv}')
                 def GetAll(self, iface):
                     if iface != LE_ADV:
                         raise dbus.exceptions.DBusException('org.freedesktop.DBus.Error.InvalidArgs')
@@ -419,25 +440,28 @@ class BleHidPeripheral:
             batt = Svc(bus, 2, UUID_BATTERY)
 
             # HID characteristics
-            proto = Ch(bus, hid, 0, UUID_PROTOCOL_MODE, ['read', 'write-without-response'], bytes([1]))
-            hid_info = Ch(bus, hid, 1, UUID_HID_INFO, ['read'], HID_INFO)
-            report_map = Ch(bus, hid, 2, UUID_REPORT_MAP, ['read'], REPORT_MAP)
-            ctrl = Ch(bus, hid, 3, UUID_HID_CONTROL, ['write-without-response'], bytes([0]))
+            proto = Ch(bus, hid, 0, UUID_PROTOCOL_MODE, CHAR_FLAGS_PROTOCOL_MODE, bytes([1]))
+            hid_info = Ch(bus, hid, 1, UUID_HID_INFO, CHAR_FLAGS_HID_INFO, HID_INFO)
+            report_map = Ch(bus, hid, 2, UUID_REPORT_MAP, CHAR_FLAGS_REPORT_MAP, REPORT_MAP)
+            ctrl = Ch(bus, hid, 3, UUID_HID_CONTROL, CHAR_FLAGS_HID_CONTROL, bytes([0]))
 
-            kbd = Ch(bus, hid, 4, UUID_REPORT, ['read', 'notify'], keyboard_report())
-            kbd.descs.append(Desc(bus, kbd, 0, UUID_REPORT_REF, ['read'], bytes([REPORT_ID_KEYBOARD, 0x01])))
-            mouse = Ch(bus, hid, 5, UUID_REPORT, ['read', 'notify'], mouse_report())
-            mouse.descs.append(Desc(bus, mouse, 0, UUID_REPORT_REF, ['read'], bytes([REPORT_ID_MOUSE, 0x01])))
-            # boot keyboard output (LEDs) / input can be added later; keep minimal.
-            hid.chars.extend([proto, hid_info, report_map, ctrl, kbd, mouse])
+            kbd = Ch(bus, hid, 4, UUID_REPORT, CHAR_FLAGS_REPORT_INPUT, keyboard_report())
+            kbd.descs.append(Desc(bus, kbd, 0, UUID_REPORT_REF, REPORT_REF_DESC_FLAGS, bytes([REPORT_ID_KEYBOARD, 0x01])))
+            mouse = Ch(bus, hid, 5, UUID_REPORT, CHAR_FLAGS_REPORT_INPUT, mouse_report())
+            mouse.descs.append(Desc(bus, mouse, 0, UUID_REPORT_REF, REPORT_REF_DESC_FLAGS, bytes([REPORT_ID_MOUSE, 0x01])))
+            # Keyboard LED output report (the Report Map describes an output
+            # report with the same report id as the keyboard input report).
+            out_kb = Ch(bus, hid, 6, UUID_REPORT, CHAR_FLAGS_REPORT_OUTPUT, bytes([0]))
+            out_kb.descs.append(Desc(bus, out_kb, 0, UUID_REPORT_REF, REPORT_REF_DESC_FLAGS, bytes([REPORT_ID_KEYBOARD, 0x02])))
+            hid.chars.extend([proto, hid_info, report_map, ctrl, kbd, mouse, out_kb])
 
             # Device info
-            pnp = Ch(bus, info, 0, UUID_PNP_ID, ['read'], PNP_ID)
-            mfg = Ch(bus, info, 1, UUID_MANUFACTURER, ['read'], b'Ragnar')
+            pnp = Ch(bus, info, 0, UUID_PNP_ID, CHAR_FLAGS_PNP_ID, PNP_ID)
+            mfg = Ch(bus, info, 1, UUID_MANUFACTURER, CHAR_FLAGS_MANUFACTURER, b'Ragnar')
             info.chars.extend([pnp, mfg])
 
             # Battery
-            lvl = Ch(bus, batt, 0, UUID_BATTERY_LEVEL, ['read', 'notify'], bytes([100]))
+            lvl = Ch(bus, batt, 0, UUID_BATTERY_LEVEL, CHAR_FLAGS_BATTERY, bytes([100]))
             batt.chars.append(lvl)
 
             app = App(bus, [hid, info, batt])
@@ -453,19 +477,85 @@ class BleHidPeripheral:
                 props.Set(ADAPTER, 'Powered', dbus.Boolean(True))
             except Exception:
                 pass
-            # HID commonly needs pairing; do not force Pairable=False here.
+
+            # HID over GATT needs a bondable, pairable adapter and a pairing
+            # agent that accepts Just Works. Without them macOS does not
+            # pair the device and never completes the HID setup.
+            try:
+                current = props.GetAll('org.bluez.Adapter1')
+                prev_pairable = current.get('Pairable', dbus.Boolean(True))
+            except Exception:
+                prev_pairable = dbus.Boolean(True)
+            try:
+                props.Set(ADAPTER, 'Pairable', dbus.Boolean(True))
+            except Exception:
+                pass
+
+            AGENT_MANAGER = 'org.bluez.AgentManager1'
+            AGENT = 'org.bluez.Agent1'
+
+            class Agent(dbus.service.Object):
+                def __init__(self, bus, path):
+                    super().__init__(bus, path)
+
+                @dbus.service.method(AGENT)
+                def Release(self):
+                    pass
+
+                @dbus.service.method(AGENT, in_signature='os')
+                def AuthorizeService(self, device, uuid):
+                    pass
+
+                @dbus.service.method(AGENT, in_signature='o', out_signature='s')
+                def RequestPinCode(self, device):
+                    return '0000'
+
+                @dbus.service.method(AGENT, in_signature='o', out_signature='u')
+                def RequestPasskey(self, device):
+                    return dbus.UInt32(0)
+
+                @dbus.service.method(AGENT, in_signature='ouq')
+                def DisplayPasskey(self, device, passkey, entered):
+                    pass
+
+                @dbus.service.method(AGENT, in_signature='ou')
+                def RequestConfirmation(self, device, passkey):
+                    pass
+
+                @dbus.service.method(AGENT, in_signature='o')
+                def RequestAuthorization(self, device):
+                    pass
+
+                @dbus.service.method(AGENT)
+                def Cancel(self):
+                    pass
+
+            agent_path = '/one/gode/ragnar/blehid/agent'
+            agent = Agent(bus, agent_path)
+            agent_manager = dbus.Interface(bus.get_object(BLUEZ, '/org/bluez'), AGENT_MANAGER)
+            agent_manager.RegisterAgent(agent_path, 'NoInputNoOutput')
+            agent_manager.RequestDefaultAgent(agent_path)
 
             self._mainloop = GLib.MainLoop()
+            self._gatt_ready = False
+            self._adv_ready = False
+
+            def set_ready_if_ready():
+                if self._gatt_ready and self._adv_ready:
+                    self._running = True
+                    self._ready.set()
 
             def on_app_ok():
+                self._gatt_ready = True
                 self._log('GATT app registered')
+                set_ready_if_ready()
 
             def on_adv_ok():
-                self._running = True
+                self._adv_ready = True
                 self._kbd_input_ch = kbd
                 self._mouse_input_ch = mouse
-                self._ready.set()
                 self._log(f'BLE HID advertising as {self.name} on {self.hci}')
+                set_ready_if_ready()
 
             def on_err(where, err):
                 self._error = f'{where}: {err}'
@@ -492,6 +582,14 @@ class BleHidPeripheral:
                     fn()
                 except Exception:
                     pass
+            try:
+                agent_manager.UnregisterAgent(agent.path)
+            except Exception:
+                pass
+            try:
+                props.Set(ADAPTER, 'Pairable', prev_pairable)
+            except Exception:
+                pass
             try:
                 for svc in app.services:
                     for ch in svc.chars:

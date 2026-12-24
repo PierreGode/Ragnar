@@ -78,3 +78,23 @@ def test_execute_on_ble_hid_sends_keyboard_and_mouse_reports():
     # click: down then up
     assert (1, 0, 0, 0) in hid.mouse
     assert (0, 0, 0, 0) in hid.mouse
+
+
+def test_advertised_service_uuid_is_hid_only():
+    # macOS/CoreBluetooth discover the HID service from the advertisement;
+    # Device Information and Battery are found over GATT.
+    assert ble_hid.HID_ADVERTISED_SERVICE_UUIDS == [ble_hid.UUID_HID_SERVICE]
+
+
+def test_characteristic_flags_require_encryption_for_hid():
+    # HOGP says every supported HID service characteristic requires an
+    # encrypted link; BlueZ exposes these as encrypt-* flags.
+    assert 'encrypt-read' in ble_hid.CHAR_FLAGS_REPORT_MAP
+    assert 'encrypt-read' in ble_hid.CHAR_FLAGS_HID_INFO
+    assert 'encrypt-read' in ble_hid.CHAR_FLAGS_PNP_ID
+    assert 'encrypt-notify' in ble_hid.CHAR_FLAGS_REPORT_INPUT
+    assert 'encrypt-write' in ble_hid.CHAR_FLAGS_REPORT_OUTPUT
+
+
+def test_report_reference_descriptor_flags():
+    assert ble_hid.REPORT_REF_DESC_FLAGS == ['read', 'encrypt-read']
