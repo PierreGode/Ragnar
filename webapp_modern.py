@@ -71,6 +71,7 @@ from utils import WebUtils
 from logger import Logger
 from threat_intelligence import ThreatIntelligenceFusion
 from lynis_parser import parse_lynis_dat
+from vulnerability_intel import extract_cve_ids
 from actions.lynis_pentest_ssh import LynisPentestSSH
 from actions.connector_utils import CredentialChecker
 from actions import credential_engine
@@ -14225,7 +14226,8 @@ def get_vulnerability_intel():
                                 'port': port,
                                 'service': service_name,
                                 'version': version_info.strip() if version_info else '',
-                                'scripts': []
+                                'scripts': [],
+                                'cves': []
                             }
 
                             # Look for script output after this port
@@ -14236,6 +14238,9 @@ def get_vulnerability_intel():
 
                             if port_section_match:
                                 port_section = port_section_match.group(0)
+                                # CVE findings are surfaced separately from the
+                                # (already filtered) script output.
+                                service_data['cves'] = extract_cve_ids(port_section)
 
                                 # Extract script outputs (lines starting with |)
                                 script_lines = re.findall(r'^\|(.+)$', port_section, re.MULTILINE)
@@ -14304,8 +14309,8 @@ def get_vulnerability_intel():
                                         })
                                         stats['script_outputs'] += 1
 
-                            # Only add service if it has interesting data (version info or script output)
-                            if service_data['version'] or service_data['scripts']:
+                            # Only add service if it has interesting data (version info, script output or CVE findings)
+                            if service_data['version'] or service_data['scripts'] or service_data['cves']:
                                 services.append(service_data)
                                 stats['services_with_intel'] += 1
 
@@ -14405,7 +14410,8 @@ def get_vulnerability_intel():
                         'port': 'system',
                         'service': 'lynis pentest',
                         'version': f"Hardening index: {hardening_index} @ {timestamp_raw}" if hardening_index else timestamp_raw,
-                        'scripts': scripts
+                        'scripts': scripts,
+                        'cves': extract_cve_ids(content)
                     }
 
                     stats['services_with_intel'] += 1

@@ -17705,6 +17705,7 @@ function displayVulnerabilityIntel(scans) {
     scans.forEach(scan => {
         const serviceCount = scan.total_services || 0;
         const scriptCount = scan.services.reduce((sum, svc) => sum + (svc.scripts?.length || 0), 0);
+        const cveCount = scan.services.reduce((sum, svc) => sum + ((svc.cves && svc.cves.length) || 0), 0);
         
         html += `
             <div class="bg-slate-800 bg-opacity-50 rounded-lg border border-slate-700 overflow-hidden">
@@ -17733,6 +17734,7 @@ function displayVulnerabilityIntel(scans) {
                         ` : ''}
                         <span class="text-sm text-cyan-400">${serviceCount} ${serviceCount === 1 ? 'service' : 'services'}</span>
                         ${scriptCount > 0 ? `<span class="text-sm text-purple-400">${scriptCount} ${scriptCount === 1 ? 'script' : 'scripts'}</span>` : ''}
+                        ${cveCount > 0 ? `<span class="text-sm text-red-400">${cveCount} ${cveCount === 1 ? 'CVE' : 'CVEs'}</span>` : ''}
                         ${formatFriendlyScanDate(scan.scan_date)}
                         <svg id="vuln-chevron-${scan.ip.replace(/\./g, '-')}" class="w-5 h-5 text-gray-400 transform transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
@@ -17781,6 +17783,13 @@ function displayVulnerabilityIntel(scans) {
                                             ${service.version ? `
                                                 <div class="text-sm text-cyan-300 font-mono bg-slate-900 bg-opacity-50 px-2 py-1 rounded inline-block">
                                                     ${escapeHtml(service.version)}
+                                                </div>
+                                            ` : ''}
+                                            ${(service.cves && service.cves.length) ? `
+                                                <div class="mt-2 flex flex-wrap gap-1">
+                                                    ${service.cves.map(c => `
+                                                        <span class="text-xs px-2 py-0.5 rounded bg-red-900 bg-opacity-40 text-red-300 border border-red-500/30 font-mono" title="CVE">${escapeHtml(c)}</span>
+                                                    `).join('')}
                                                 </div>
                                             ` : ''}
                                         </div>
