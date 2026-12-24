@@ -68,6 +68,7 @@ window.fetch = async (url, opts) => {
     ok(document.getElementById('fz-detail').textContent.includes('not the radio you registered'), 'the twin is called out against the registration');
     ok(!card(A + '|1').textContent.includes('yours') && card(A + '|1').textContent.includes('home-ap'), 'twin card: its SSID, no yours badge');
     ok(card(A + '|6').textContent.includes('home') && card(A + '|6').textContent.includes('yours'), 'registered card keeps your name');
+    ok(!document.querySelector('[data-act="enroll"]') || !/again/.test(document.getElementById('fz-detail').textContent), 'no register-again on a twin');
 
     // Old verdicts (before the window) are history: they don't make a twin or a "possible"
     ok(!/twin|possible/.test(card(X + '|11').textContent), 'an old likely verdict does not badge a radio');
@@ -79,6 +80,7 @@ window.fetch = async (url, opts) => {
     await sleep(60);
     const dd = document.getElementById('fz-detail');
     ok(dd.textContent.includes('has moved') && !dd.textContent.includes('not the radio you registered'), 'drift is explained, not called a copy');
+    ok(dd.textContent.includes('more than the 250 ppb'), 'past the registration tolerance, the note says so');
     ok(dd.querySelector('[data-act="enroll"]') && dd.querySelector('[data-act="enroll"]').textContent.includes('Register again') && dd.querySelector('[data-act="forget"]'), 'a drifted router can be registered again');
     ok(dd.textContent.includes('needs 3 captures, has 2') && dd.textContent.includes('20 beacons in 2 captures'), 'missing stats say why');
     ok(dd.textContent.includes('not yet corrected for the receiver'), 'uncorrected beacons are flagged');
@@ -91,6 +93,9 @@ window.fetch = async (url, opts) => {
     ok(document.getElementById('fz-dialog').textContent.includes('Register router again') && document.getElementById('fz-enroll-name').value === 'router', 'register again keeps the name');
     document.querySelector('#fz-dialog [data-act="modal-close"]').click();
     await sleep(40);
+    card(A + '|6').click();
+    await sleep(40);
+    ok(!/Register again|has moved/.test(document.getElementById('fz-detail').textContent), 'a radio 10 ppb from its registration gets no drift note');
     card(X + '|11').click();
     await sleep(50);
     root.querySelector('[data-act="enroll"]').click();

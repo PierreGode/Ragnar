@@ -467,6 +467,8 @@
         const col = colorOf(r), th = thresholds(), live = rxLive(), focus = S.snap.focus;
         const inCmp = S.compare.includes(keyOf(r));
         const enr = r.enrolled, role = roleOf(r), off = mismatch(r);
+        // Further from its registration than Forseti's 100 ppb tolerance: worth a note, and a way to update it.
+        const drifted = !!(enr && enr.delta_ppb != null && role !== 'twin' && Math.abs(enr.delta_ppb) > th.history_tol_ppm * 1000);
         const dTxt = enr && enr.delta_ppb != null ? (enr.delta_ppb < 0 ? MINUS : '+') + (Math.abs(enr.delta_ppb) >= 1000
             ? (Math.abs(enr.delta_ppb) / 1000).toFixed(3) + ' ppm' : Math.abs(enr.delta_ppb).toFixed(1) + ' ppb') : '—';
         const enrAt = enr && enr.at ? 'on ' + dateStr(epoch(enr.at)) : '';
@@ -475,7 +477,7 @@
                 ${esc(dTxt)} from the registered one, and Forseti reports a ${esc(levelOf(r.bssid))} twin: not the radio you registered.</span>`
             : `Registered as <b>${esc(enr.name)}</b> ${esc(enrAt)} · now ${esc(dTxt)} from that value`;
         const ownActions = role === 'twin' ? ''
-            : enr ? `${off ? '<button class="fz-btn" data-act="enroll">✓ Register again</button>' : ''}<button class="fz-btn ghost" data-act="forget">Unregister</button>`
+            : enr ? `${drifted ? '<button class="fz-btn" data-act="enroll">✓ Register again</button>' : ''}<button class="fz-btn ghost" data-act="forget">Unregister</button>`
             : '<button class="fz-btn" data-act="enroll">✓ Register as mine</button>';
         // Forseti's latest analysis plus Watchtower's history, most severe and newest first, without the
         // Watchtower copies of the same verdicts; a few shown, the rest behind a button.
@@ -512,8 +514,8 @@
           ${measuringHere ? `<div class="fz-measuring"><span class="fz-radar"></span><div>Measuring channel ${esc(focus.channel)} · <b id="fz-focus-left">${esc(fmtDur(focus.remaining_s))}</b> left.
              Two of every three captures go here; new beacons appear as they are decoded (about every 40 s).</div>
              <button class="fz-btn ghost" data-act="unfocus" style="margin-left:auto">Stop</button></div>` : ''}
-          ${off && role !== 'twin' ? `<div class="fz-measuring fz-drift">◷ <div>Its crystal has moved <b>${esc(dTxt)}</b> since it was registered ${esc(enrAt)}:
-             more than the ${esc((th.enrolled_tol_ppm * 1000).toFixed(0))} ppb Forseti allows against a registration before it has the radio's own history.
+          ${drifted ? `<div class="fz-measuring fz-drift">◷ <div>Its crystal has moved <b>${esc(dTxt)}</b> since it was registered ${esc(enrAt)}${off
+             ? `: more than the ${esc((th.enrolled_tol_ppm * 1000).toFixed(0))} ppb Forseti allows against a registration before it has the radio's own history` : ''}.
              Crystals drift slowly with age and temperature. A copy shows up differently: as a second crystal at the same time, or a sudden jump.
              If this is your own router and nothing else changed, register it again to update the value.</div></div>` : ''}
           ${sibs.length ? `<div class="fz-measuring" style="border-color:rgba(167,139,250,.45);background:rgba(76,29,149,.16)">◈ Shares its crystal with
