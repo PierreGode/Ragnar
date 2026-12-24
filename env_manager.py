@@ -107,15 +107,12 @@ class EnvManager:
 
     def save_token(self, token):
         """
-        Saves the token to the .env file. This will create or overwrite the file.
+        Saves the token to the .env file, keeping the other keys stored there
+        (Pushover, Slack). Also sets it in this process's environment.
         """
         try:
-            with open(self.env_file_path, 'w') as f:
-                f.write(f'RAGNAR_OPENAI_API_KEY={token}\n')
-            
-            # Also set it in the current running process's environment for immediate use
-            os.environ['RAGNAR_OPENAI_API_KEY'] = token
-            
+            self.set_env_key('RAGNAR_OPENAI_API_KEY', token)
+
             logger.info(f"Token saved to {self.env_file_path}")
             return {"success": True, "message": "✓ API token saved. Please restart the Ragnar service to apply the changes."}
         except Exception as e:
