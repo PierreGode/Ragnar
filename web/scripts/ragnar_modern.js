@@ -1573,7 +1573,7 @@ function showNetworkSubtab(name, layer) {
         hosts: 'net-sub-hosts', archive: 'net-sub-archive', assets: 'net-sub-assets',
         map: 'net-sub-map',
         diagnostics: 'net-sub-diagnostics', interfaces: 'net-sub-interfaces',
-        wifi: 'net-sub-wifi'
+        wifi: 'net-sub-wifi', forseti: 'net-sub-forseti'
     };
     Object.keys(views).forEach(key => {
         const el = document.getElementById(views[key]);
@@ -1637,6 +1637,10 @@ function showNetworkSubtab(name, layer) {
         loadCellularUplink();
     } else if (name === 'wifi') {
         wifiInit();
+    }
+    // Forseti's tab animates and polls only while it is on screen.
+    if (window.ForsetiTab) {
+        if (name === 'forseti') window.ForsetiTab.show(); else window.ForsetiTab.hide();
     }
     // Diagnostics tools run on demand; opening the view only prefills interface pickers.
 }
