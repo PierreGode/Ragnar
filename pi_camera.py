@@ -433,9 +433,12 @@ class PiCamera:
     def frames(self, timeout=5.0):
         """Generator of JPEG frames for one viewer. Starts the live view when
         the first viewer arrives; ends when the camera stops."""
+        # Note the newest frame BEFORE joining: acquire() starts the camera, and
+        # a first frame that lands before this line would count as already
+        # seen, leaving the viewer waiting for the next one.
+        last = self._frame_id
         if not self.acquire():
             return
-        last = self._frame_id
         try:
             while True:
                 last, frame = self.wait_frame(last, timeout)

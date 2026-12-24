@@ -4,6 +4,17 @@
 
 ### 2026-12-24
 
+#### fix: saving the OpenAI key no longer erases the Pushover and Slack keys; the test suite passes on main
+*branch `fix/main-tests-and-modes`*
+
+- **Saving the OpenAI key wiped the other keys.** The Pushover keys and the Slack webhook URL live in the same `.env` file. `EnvManager.save_token` rewrote that file with only the OpenAI key, so after the next restart Pushover and Slack alerts lost their keys. It now updates that one key and keeps the others.
+- **Camera live view: the first frame could be lost.** `PiCamera.frames()` noted the newest frame after `acquire()` had already started the camera. A first frame that arrived in between counted as already seen, so the viewer waited for the next one. The note is now taken before joining. This made `tests/test_pi_camera.py` fail now and then on a busy box; it now passes ten runs out of ten.
+- **`forseti_tab.py` is committed executable.** The updater runs `chmod +x` on every top-level `*.py`, so the 644 file showed as locally modified on every box after an update and forced the updater into its stash path. The new `tests/test_file_modes.py` checks that every file the updater makes executable is committed 755: top-level `*.py` and `*.sh`, and `scripts/*.sh`.
+- **Two stale tests fixed:**
+  - `tests/test_env_manager.py` tested an older `.bashrc` version of `EnvManager` (`validate_token`, `bashrc_path`), asserted nothing, and printed part of the box's real OpenAI key. It now tests the `.env` API on a temporary folder: reading, environment precedence, saving, set/get/delete and `load_env`.
+  - `tests/test_zap_target_resolve.py::test_resolves_bare_host_to_live_alt_port` failed on any machine with a web server on port 80, because the resolver rightly prefers an open :80. The test now has port 80 report closed, so it checks what it means to: :80 dead, alternate port live.
+- **Tests:** the full suite passes on this branch (2,269 passed, 2 skipped). Putting back the old `save_token`, the 644 mode or a resolver that ignores the probed ports each fails a test. Widening the camera gap with a 0.3 s delay fails four camera tests on the old order and none with the fix.
+
 #### feat(net): HTTP Watch v26 — HTTP-136 Oktos agent beacon: a host already running the post-exploitation agent, named by its own session cookie
 *branch `feature/http-watch-v26`*
 

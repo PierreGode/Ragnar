@@ -46,6 +46,11 @@ def test_resolves_bare_host_to_live_alt_port():
     s = _make_scanner()
     srv, port, stop = _listener()
     s._WEB_PROBE_PORTS = (80, port)
+    # :80 must read as closed whatever this machine runs there (a dev box with
+    # a web server on :80 made the resolver rightly prefer it).
+    real_probe = s._probe_web_port
+    s._probe_web_port = lambda host, p, *a, **kw: (
+        (False, "") if p == 80 else real_probe(host, p, *a, **kw))
     try:
         out = s._resolve_web_target("http://127.0.0.1")
     finally:
