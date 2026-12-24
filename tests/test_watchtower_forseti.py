@@ -41,7 +41,10 @@ def test_jsonl_is_auto_discovered_with_its_label(tmp_path):
     p = tmp_path / "forseti.jsonl"
     p.write_text("\n".join(json.dumps(_event(lv, sv)) for lv, sv in
                            (("likely", "high"), ("confirmed", "critical"))) + "\n")
-    w = wt.Watchtower(sources=wt.DEFAULT_SOURCES, dirs=[str(tmp_path)], tail_only=False)
+    # The default labels, but none of the default absolute paths: on a box where Ragnar's watchers run,
+    # those point at live logs in /var/log/ragnar and would be read too.
+    sources = {name: dict(meta, paths=[]) for name, meta in wt.DEFAULT_SOURCES.items()}
+    w = wt.Watchtower(sources=sources, dirs=[str(tmp_path)], tail_only=False)
     got = w.poll()
     assert [a["severity"] for a in got] == ["high", "critical"]
     assert all(a["source"] == "forseti" and a["label"].startswith("Forseti") for a in got)
