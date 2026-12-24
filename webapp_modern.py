@@ -264,10 +264,19 @@ def _start_ble():
         return _start_ble_locked()
 
 
+def _ble_hid_is_running():
+    with _ble_hid_lock:
+        srv = _ble_hid_server
+        return srv is not None and bool(srv.status().get('running'))
+
+
 def _start_ble_locked():
     global _ble_server
     try:
         if not shared_data.config.get('ble_enabled', False):
+            return False
+        if _ble_hid_is_running():
+            logger.error("Refusing to start Mobile-over-Bluetooth while BLE HID is running on the same adapter")
             return False
         import ble_peripheral
         # Retire any previous peripheral BEFORE building a new one. Overwriting
@@ -442,6 +451,14 @@ def ble_toggle():
         shared_data.config['ble_link_code'] = ble_link.new_code()
         _ble_link().forget_clients()
 
+    if enable and _ble_hid_is_running():
+        return jsonify({
+            'enabled': False,
+            'running': False,
+            'starting': False,
+            'error': 'Cannot start Mobile over Bluetooth while BLE HID is running on the same adapter. Disable BLE HID first.'
+        }), 400
+
     shared_data.config['ble_enabled'] = enable
     shared_data.save_config()
 
@@ -485,6 +502,8 @@ def _ble_apply_toggle(enable, needs_restart):
 _ble_hid_server = None
 _ble_hid_lock = threading.Lock()
 _ble_hid_op_lock = threading.RLock()
+_ble_hid_jobs = {}
+_ble_hid_jobs_lock = threading.Lock()
 
 
 def _ble_hid_status():
@@ -641,12 +660,21 @@ def ble_hid_mouse():
     return jsonify({'success': True})
 
 
+def _ble_hid_job_cleanup(max_jobs=20):
+    with _ble_hid_jobs_lock:
+        if len(_ble_hid_jobs) <= max_jobs:
+            return
+        items = sorted(_ble_hid_jobs.items(), key=lambda kv: kv[1].get('created_at', 0))
+        for job_id, job in items:
+            if len(_ble_hid_jobs) <= max_jobs:
+                break
+            if job.get('status') in ('done', 'error'):
+                _ble_hid_jobs.pop(job_id, None)
+
+
 @app.route('/api/ble/hid/execute', methods=['POST'])
 def ble_hid_execute():
-    """Experimental: execute DuckyScript content over BLE HID."""
-    srv, err = _ble_hid_require_running()
-    if err:
-        return err
+    """Experimental: parse/execute DuckyScript content over BLE HID (async)."""
     payload = request.get_json(silent=True) or {}
     content = payload.get('content')
     if not isinstance(content, str) or not content.strip():
@@ -669,11 +697,60 @@ def ble_hid_execute():
         return jsonify({'error': f'parse failed: {e}'}), 400
     if not ok:
         return jsonify({'error': 'script parse failed', 'errors': duck.errors[:20]}), 400
+
+    parse_only = bool(payload.get('parse_only') or payload.get('dry_run'))
+    preview = duck.get_preview() if hasattr(duck, 'get_preview') else None
+    if parse_only:
+        return jsonify({'success': True, 'parse_only': True, 'commands': len(getattr(duck, 'commands', []) or []), 'preview': preview})
+
+    srv, err = _ble_hid_require_running()
+    if err:
+        return err
     timeout = int(payload.get('timeout', 30) or 30)
     timeout = max(1, min(timeout, 120))
-    result = duck.execute_on_ble_hid(srv, timeout=timeout)
-    status = 200 if result.get('success') else 500
-    return jsonify(result), status
+    job_id = secrets.token_hex(8)
+    job = {
+        'id': job_id,
+        'status': 'running',
+        'created_at': time.time(),
+        'started_at': time.time(),
+        'finished_at': None,
+        'result': None,
+        'error': None,
+    }
+    with _ble_hid_jobs_lock:
+        _ble_hid_jobs[job_id] = job
+    _ble_hid_job_cleanup()
+
+    def _run():
+        try:
+            result = duck.execute_on_ble_hid(srv, timeout=timeout)
+            with _ble_hid_jobs_lock:
+                j = _ble_hid_jobs.get(job_id)
+                if j is not None:
+                    j['result'] = result
+                    j['status'] = 'done' if result.get('success') else 'error'
+                    j['error'] = result.get('error')
+                    j['finished_at'] = time.time()
+        except Exception as e:
+            with _ble_hid_jobs_lock:
+                j = _ble_hid_jobs.get(job_id)
+                if j is not None:
+                    j['status'] = 'error'
+                    j['error'] = str(e)
+                    j['finished_at'] = time.time()
+
+    threading.Thread(target=_run, name=f'ble-hid-exec-{job_id}', daemon=True).start()
+    return jsonify({'success': True, 'job_id': job_id, 'status': 'running'}), 202
+
+
+@app.route('/api/ble/hid/execute/<job_id>', methods=['GET'])
+def ble_hid_execute_status(job_id):
+    with _ble_hid_jobs_lock:
+        job = dict(_ble_hid_jobs.get(job_id) or {})
+    if not job:
+        return jsonify({'error': 'job not found'}), 404
+    return jsonify({'success': True, 'job': job})
 
 
 @app.route('/api/ble/link/sim', methods=['POST'])

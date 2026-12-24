@@ -1136,6 +1136,8 @@ class AdvancedVulnScanner:
         zap_ram_ok = bool(getattr(self, '_zap_enabled', False))
         zap_available = zap_installed and zap_ram_ok
         zap_running = self._is_zap_running() if zap_available else False
+        total_mb, available_mb = self._read_memory_mb()
+        zap_preflight_reason = self._zap_preflight_reason(available_mb)
         # Nuclei, like ZAP, is gated on RAM: installed AND enough memory. The
         # frontend uses nuclei_installed / nuclei_ram_ok to grey it with the
         # right reason ("needs 900MB") and steer to a mesh unit.
@@ -1152,6 +1154,11 @@ class AdvancedVulnScanner:
             'zap_installed': zap_installed,
             'zap_ram_ok': zap_ram_ok,
             'zap_limited': bool(getattr(self, '_zap_limited', False)),
+            'zap_mode': 'remote' if getattr(self, '_remote_zap_url', '') else ('limited' if getattr(self, '_zap_limited', False) else 'full'),
+            'zap_heap_mb': self._zap_heap_mb(total_mb),
+            'zap_available_ram_mb': available_mb,
+            'zap_can_start': zap_preflight_reason == '' and not zap_running,
+            'zap_start_block_reason': zap_preflight_reason,
             'zap_block_reason': str(getattr(self, '_zap_block_reason', '') or ''),
             'zap_running': zap_running,
             'nuclei_installed': nuclei_installed,
