@@ -443,6 +443,12 @@ class Engine:
             out += detect.detect_algo_downgrade(msg, cfg, zone)
             out += detect.detect_dnskey_malformed(msg, cfg, zone)
             out += detect.detect_rrsig_label_mismatch(msg, cfg, zone)
+            # The under-count half. Dedupe per (responder, owner,
+            # signer) through the existing posture LRU: a client with
+            # the DO bit set can be handed the same RRSIG again by its
+            # resolver, and one attack attempt is one finding.
+            out += detect.detect_rrsig_labels_below_signer(
+                msg, cfg, zone, self.posture, src, now)
             out += detect.detect_nsec_next_out_of_zone(msg, cfg, zone)
             out += detect.detect_nsec3_apex_impersonation(msg, cfg, zone)
             out += detect.detect_nsec_nsec3_coexistence(msg, cfg, zone)

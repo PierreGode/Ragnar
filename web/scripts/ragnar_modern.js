@@ -13022,6 +13022,7 @@ const _HTTP_EV_SKIP = new Set(['note', 'client', 'server', 'server_port']);
 // A request target the engine kept as raw bytes (one character per byte): read it back as
 // UTF-8 and show anything outside printable ASCII as [U+XXXX], so an invisible line
 // separator or a direction override in attacker-chosen text can't hide or reorder it.
+// Query and cookie parameter names (the 'param' field) go through it too.
 function _httpTargetText(s) {
     if (typeof s !== 'string' || /[^\x00-\xff]/.test(s)) return s;
     let t = s;
@@ -13032,7 +13033,7 @@ function _httpEvidence(ev) {
     // Evidence is already redacted server-side (8-hex SHA-256 tags for secrets).
     if (!ev || typeof ev !== 'object') return '';
     return Object.entries(ev).filter(([k]) => !_HTTP_EV_SKIP.has(k)).slice(0, 6).map(([k, v]) => {
-        const val = (v && typeof v === 'object') ? JSON.stringify(v) : ((k === 'decoded_target' || k === 'raw_target' || k === 'path' || k === 'continues_with') ? _httpTargetText(v) : String(v));
+        const val = (v && typeof v === 'object') ? JSON.stringify(v) : ((k === 'decoded_target' || k === 'raw_target' || k === 'path' || k === 'continues_with' || k === 'param') ? _httpTargetText(v) : String(v));
         return `<span class="text-gray-500">${escapeHtml(k)}:</span> ${escapeHtml(val.length > 80 ? val.slice(0, 80) + '…' : val)}`;
     }).join(' · ');
 }
@@ -13172,6 +13173,8 @@ async function runHttpWatch() {
                 if (f.code === 'HTTP-132') rowNote += '<div class="text-[11px] text-sky-300 mt-0.5 break-words">This listener hands HTTP to Oracle XML DB (XDB)' + (fe.presentation === 'HTTP' ? ': the CONNECT asks for PRESENTATION=HTTP' : '') + '. Posture only, no CVE claim: check the database has the December 2026 patch.</div>';
                 if (f.code === 'HTTP-133') rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">Drupal JSON:API: a ' + escapeHtml(fe.carrier || 'filter') + ' path goes on past the ' + escapeHtml(fe.column || 'target_id') + ' column' + (fe.sensitive_leaf ? ' to the user\'s ' + escapeHtml(fe.sensitive_leaf) + ' field' : '') + (fe.transport === 'h2c' ? ', over h2c' : '') + '. A patched site answers it with a 400. The filter value is never kept.</div>';
                 if (f.code === 'HTTP-134') rowNote += '<div class="text-[11px] text-amber-300 mt-0.5 break-words">This Drupal site listed the resources it withheld (meta.omitted): JSON:API from before the December 2026 fix, or jsonapi.debug on. Posture only, no CVE claim.</div>';
+                if (f.code === 'HTTP-135') rowNote += '<div class="text-[11px] text-red-300 mt-0.5 break-words">PentestCode\'s injection tester: its default ' + (fe.attribution ? 'template probe' : 'payload') + ' as a whole ' + escapeHtml(fe.carrier || 'query') + ' value' + (fe.split_at_cookie_separator ? ', cut in two by the cookie separator it contains' : '') + (fe.attribution ? '. A template probe carries only two numbers, so another scanner could send it too' : '') + '. The tester sends a browser User-Agent, so this payload is what shows it.</div>';
+                if (f.code === 'HTTP-109' && fe.tool === 'PentestCode') rowNote += '<div class="text-[11px] text-amber-300 mt-0.5 break-words">PentestCode\'s own User-Agent, sent from its installer and when a page fetch is retried after a 403 challenge.</div>';
                 if (f.code === 'HTTP-024') rowNote += (f.cves || []).length
                     ? '<div class="text-[11px] text-red-300 mt-0.5 break-words">The server sent memory from past the file over HTTP/2' + (fe.part_past_eof ? '; the range runs past the end of the file' : '') + (fe.shortname_probe_recent ? '; this client asked for an 8.3 short name in the 10 minutes before' : '') + '</div>'
                     : '<div class="text-[11px] text-gray-400 mt-0.5 break-words">Over HTTP/1.1, which is not IIS2Bleed\'s path: a broken range, no CVE named</div>';

@@ -233,6 +233,130 @@ class TestNewCveCodes(unittest.TestCase, DualStackMixin):
         eng = Engine(Config())
         self.assertNotIn("DNSD-040", codes(eng.handle_frame(frame(dns))))
 
+    # ---- DNSD-045: labels below the signer -------------------------
+    @staticmethod
+    def _sig(owner, labels, signer, tc="A"):
+        return DNSRRRSIG(rrname=owner, typecovered=tc, algorithm=8, labels=labels,
+                         originalttl=3600, expiration=1800000000,
+                         inception=1700000000, keytag=1, signersname=signer,
+                         signature=b"\x11" * 32)
+
+    def _rrsig_msg(self, owner, labels, signer, tc="A"):
+        return DNS(qr=1, qd=DNSQR(qname=owner, qtype="A"),
+                   an=self._sig(owner, labels, signer, tc), ancount=1)
+
+    def test_rrsig_labels_below_signer_dnsd045(self):
+        """The published attack: www.attacker.test. signed by
+        attacker.test. with labels=1 rebuilds as *.test., which
+        attacker.test. may not sign."""
+        dns = self._rrsig_msg("www.attacker.test.", 1, "attacker.test.")
+        self.assert_both_stacks(dns, "DNSD-045")
+
+    def test_rrsig_labels_below_signer_rebuilds_the_wildcard(self):
+        eng = Engine(Config())
+        out = eng.handle_frame(frame(
+            self._rrsig_msg("www.attacker.test.", 1, "attacker.test.")))
+        f = [x for x in out if x["code"] == "DNSD-045"][0]
+        self.assertEqual(f["evidence"]["rebuilt_wildcard"], "*.test.")
+        self.assertEqual(f["evidence"]["signer"], "attacker.test.")
+        self.assertEqual(f["evidence"]["claimed_labels"], 1)
+        self.assertEqual(f["evidence"]["signer_labels"], 2)
+
+    def test_rrsig_labels_below_signer_boundary_is_silent(self):
+        """labels == signer count is the boundary and is how a
+        legitimate wildcard at the signer's apex is signalled."""
+        eng = Engine(Config())
+        self.assertNotIn("DNSD-045", codes(eng.handle_frame(frame(
+            self._rrsig_msg("www.attacker.test.", 2, "attacker.test.")))))
+
+    def test_rrsig_labels_below_signer_normal_wildcards_silent(self):
+        """Every one of these is ordinary wildcard signalling. Firing
+        on any would alert on wildcard-served zones everywhere."""
+        for owner, labels, signer, why in (
+                ("www.attacker.test.", 3, "attacker.test.", "exact match"),
+                ("a.b.c.attacker.test.", 2, "attacker.test.", "deep expansion"),
+                ("www.foo.test.", 1, "test.", "TLD's own wildcard"),
+                ("foo.", 0, ".", "root signer"),
+        ):
+            with self.subTest(why=why):
+                eng = Engine(Config())
+                self.assertNotIn("DNSD-045", codes(eng.handle_frame(frame(
+                    self._rrsig_msg(owner, labels, signer)))))
+
+    def test_rrsig_wildcard_named_signer_is_exempt(self):
+        """A signer literally named *.weird.test. counts as 2, not 3.
+
+        Unbound skips a leading '*' in the signer; BIND does not. This
+        follows Unbound, the false-positive-safe direction -- ldns will
+        sign such a zone even though BIND refuses to load it, and the
+        preflight measured 10 false positives from exactly this shape
+        when the exception was absent.
+        """
+        eng = Engine(Config())
+        self.assertNotIn("DNSD-045", codes(eng.handle_frame(frame(
+            self._rrsig_msg("x.*.weird.test.", 2, "*.weird.test.")))))
+
+    def test_rrsig_labels_below_signer_fires_on_every_covered_type(self):
+        """Unbound's advisory describes a DS variant, so narrowing the
+        rule to A/AAAA would miss the shape it was reported for."""
+        for tc in ("A", "AAAA", "DS", "TXT", "NS", "SOA"):
+            with self.subTest(covered=tc):
+                eng = Engine(Config())
+                self.assertIn("DNSD-045", codes(eng.handle_frame(frame(
+                    self._rrsig_msg("www.attacker.test.", 1, "attacker.test.",
+                                    tc=tc)))))
+
+    def test_rrsig_labels_zero_against_nonroot_signer_fires(self):
+        eng = Engine(Config())
+        out = eng.handle_frame(frame(
+            self._rrsig_msg("www.attacker.test.", 0, "attacker.test.")))
+        f = [x for x in out if x["code"] == "DNSD-045"][0]
+        self.assertEqual(f["evidence"]["rebuilt_wildcard"], "*.")
+
+    def test_rrsig_apex_owner_one_short_fires(self):
+        eng = Engine(Config())
+        self.assertIn("DNSD-045", codes(eng.handle_frame(frame(
+            self._rrsig_msg("attacker.test.", 1, "attacker.test.")))))
+
+    def test_rrsig_deep_signer_fires(self):
+        eng = Engine(Config())
+        self.assertIn("DNSD-045", codes(eng.handle_frame(frame(
+            self._rrsig_msg("x.a.b.c.test.", 3, "a.b.c.test.")))))
+
+    def test_sig24_is_never_reported(self):
+        """SIG(0) legitimately carries labels=0 with a key name as
+        signer. Widening the type gate would fire on every one."""
+        from scapy.all import DNSRR
+        sig0 = DNSRR(rrname="key.example.com.", type=24, rclass=1, ttl=0,
+                     rdata=b"\x00\x01\x08\x00" + b"\x00" * 14
+                           + b"\x07example\x03com\x00" + b"\x11" * 16)
+        dns = DNS(qr=1, qd=DNSQR(qname="key.example.com.", qtype="A"),
+                  an=sig0, ancount=1)
+        eng = Engine(Config())
+        got = codes(eng.handle_frame(frame(dns)))
+        self.assertNotIn("DNSD-045", got)
+        self.assertNotIn("DNSD-040", got)
+
+    def test_dnsd040_wildcard_owner_count_is_wildcard_aware(self):
+        """v1.12 fix. Both references apply the SAME wildcard-aware
+        count to the over-count bound, so a plain len() was one too
+        high on a wildcard owner and this case was SILENT."""
+        eng = Engine(Config())
+        self.assertIn("DNSD-040", codes(eng.handle_frame(frame(
+            self._rrsig_msg("*.example.com.", 3, "example.com.")))))
+        # And the legitimate value for that owner stays silent.
+        eng2 = Engine(Config())
+        self.assertNotIn("DNSD-040", codes(eng2.handle_frame(frame(
+            self._rrsig_msg("*.example.com.", 2, "example.com.")))))
+
+    def test_rrsig_labels_latched_per_owner_and_signer(self):
+        eng = Engine(Config())
+        n = [len([f for f in eng.handle_frame(frame(
+                 self._rrsig_msg("www.attacker.test.", 1, "attacker.test.")),
+                 now=1.0 + i) if f["code"] == "DNSD-045"])
+             for i in range(3)]
+        self.assertEqual(n, [1, 0, 0])
+
     def test_nsec_out_of_zone_dnsd041(self):
         n = DNSRRNSEC(rrname="a.example.com.", nextname="evil.attacker.net.")
         dns = DNS(qr=1, rcode=3, qd=DNSQR(qname="example.com.", qtype="A"), ns=n, nscount=1)

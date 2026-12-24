@@ -12162,42 +12162,62 @@ def _tls_grade_connection(host, port, sni, timeout):
     protocol/cipher — fetched even when the cert fails validation."""
     res = {'reachable': False, 'error': None, 'trusted': False,
            'verify_reason': None, 'der': None, 'proto': None, 'cipher': None,
-           'chain': None}
+           'chain': None, 'legacy_handshake': False}
     server_name = sni or host
     if _tls_is_ip(server_name):
         server_name = None   # SNI must not be an IP literal
 
+    def legacy_ctx(ctx):
+        # For servers a default client refuses: TLS 1.0/1.1, and DHE-DSS, the
+        # only suites a DSA certificate travels over. Used only after the
+        # default context failed the handshake, so a server that works today
+        # negotiates exactly as before. Kept inside this function so it stays
+        # self-contained (the drop's on-demand tier loads it on its own).
+        ctx.set_ciphers('ALL:@SECLEVEL=0')
+        ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        return ctx
+
     # 1. Verifying connection (chain only; hostname is checked separately). On a
-    #    healthy cert this is the single round trip and also yields the cert.
-    vctx = ssl.create_default_context()
-    vctx.check_hostname = False
-    try:
-        with socket.create_connection((host, port), timeout=timeout) as raw:
-            with vctx.wrap_socket(raw, server_hostname=server_name) as ss:
-                res.update(reachable=True, trusted=True,
-                           der=ss.getpeercert(binary_form=True),
-                           chain=_tls_unverified_chain(ss),
-                           proto=ss.version(),
-                           cipher=ss.cipher()[0] if ss.cipher() else None)
-                return res
-    except ssl.SSLCertVerificationError as e:
-        res['reachable'] = True
-        res['verify_reason'] = getattr(e, 'verify_message', None) or 'verify failed'
-    except ssl.SSLError as e:
-        res['reachable'] = True
-        res['error'] = f'TLS handshake error: {str(e)[:120]}'
-    except (socket.timeout, TimeoutError):
-        res['error'] = 'connection timed out'
-        return res
-    except (ConnectionRefusedError, OSError) as e:
-        res['error'] = f'{type(e).__name__}: {str(e)[:80]}'
-        return res
+    #    healthy cert this is the single round trip and also yields the cert. If
+    #    the default handshake fails, retry once with the legacy context, so a
+    #    TLS 1.0 or DSA-only server is still graded, its trust included.
+    for legacy in (False, True):
+        vctx = ssl.create_default_context()
+        vctx.check_hostname = False
+        if legacy:
+            legacy_ctx(vctx)
+        try:
+            with socket.create_connection((host, port), timeout=timeout) as raw:
+                with vctx.wrap_socket(raw, server_hostname=server_name) as ss:
+                    res.update(reachable=True, trusted=True, error=None,
+                               legacy_handshake=legacy,
+                               der=ss.getpeercert(binary_form=True),
+                               chain=_tls_unverified_chain(ss),
+                               proto=ss.version(),
+                               cipher=ss.cipher()[0] if ss.cipher() else None)
+                    return res
+        except ssl.SSLCertVerificationError as e:
+            res.update(reachable=True, error=None, legacy_handshake=legacy)
+            res['verify_reason'] = getattr(e, 'verify_message', None) or 'verify failed'
+            break
+        except ssl.SSLError as e:
+            res['reachable'] = True
+            if not legacy:
+                res['error'] = f'TLS handshake error: {str(e)[:120]}'
+        except (socket.timeout, TimeoutError):
+            res['error'] = 'connection timed out'
+            return res
+        except (ConnectionRefusedError, OSError) as e:
+            res['error'] = f'{type(e).__name__}: {str(e)[:80]}'
+            return res
 
     # 2. Cert failed validation (or handshake hiccup) — fetch it unverified so we can
-    #    say *why* it's invalid.
+    #    say *why* it's invalid. Legacy context only when step 1 needed it.
     uctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     uctx.check_hostname = False
     uctx.verify_mode = ssl.CERT_NONE
+    if res['legacy_handshake']:
+        legacy_ctx(uctx)
     try:
         with socket.create_connection((host, port), timeout=timeout) as raw:
             with uctx.wrap_socket(raw, server_hostname=server_name) as ss:
@@ -12231,6 +12251,12 @@ def _tls_check_target(host, port, sni, now):
     except Exception as e:
         return {**base, 'verdict': 'unreachable', 'status': 'unreachable',
                 'reasons': [f'certificate parse error: {str(e)[:100]}']}
+    if conn.get('legacy_handshake'):
+        graded['legacy_handshake'] = True
+        graded.setdefault('reasons', []).append(
+            f"legacy handshake only ({conn.get('proto') or '?'}, "
+            f"{conn.get('cipher') or '?'}): current browsers and default TLS "
+            f"clients refuse this server")
     return {**base, 'status': 'graded', **graded}
 
 
@@ -12416,6 +12442,19 @@ def do_cert_watch(targets='', interface=None, seconds=8, discover=False, learn=T
 
 
 
+# RFC 7919 ffdhe2048, the public finite-field group: lets the self-test serve
+# DHE-DSS without generating DH parameters (about 18 s) on every run.
+_CERT_SELFTEST_FFDHE2048 = """-----BEGIN DH PARAMETERS-----
+MIIBCAKCAQEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
++8yTnc4kmz75fS/jY2MMddj2gbICrsRhetPfHtXV/WVhJDP1H18GbtCFY2VVPe0a
+87VXE15/V8k1mE8McODmi3fipona8+/och3xWKE2rec1MKzKT0g6eXq8CrGCsyT7
+YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi
+7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD
+ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
+-----END DH PARAMETERS-----
+"""
+
+
 def _cert_selftest_v4(scenarios, now, cw):
     """Cert Watch v4 legs of _cert_selftest: a synthetic Chrome-anchored chain
     through a test root store (synthetic chains cannot anchor in the real one)."""
@@ -12579,9 +12618,93 @@ def _cert_selftest_v4(scenarios, now, cw):
                 ls.close()
             sc(name, r.get('status') == 'graded' and r.get('verdict') == 'untrusted'
                and any('P-256' in x for x in r.get('reasons', []))
-               and r.get('target') == _tls_hostport(host, port),
+               and r.get('target') == _tls_hostport(host, port)
+               and not r.get('legacy_handshake'),
                'untrusted + P-256 issuer finding off a real handshake',
                (r.get('verdict'), r.get('target'), [x[:50] for x in r.get('reasons', [])]))
+
+        # Legacy servers a default client refuses, graded through the legacy
+        # retry: a DSA certificate (it only travels over DHE-DSS, which needs DH
+        # parameters; RFC 7919 ffdhe2048 here) and a TLS 1.0-only server.
+        import warnings
+        dhp = os.path.join(d, 'ffdhe2048.pem')
+        with open(dhp, 'w') as fh:
+            fh.write(_CERT_SELFTEST_FFDHE2048)
+
+        def legacy_leg(name, mk_ctx, check_name, ok_fn, expect):
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', DeprecationWarning)
+                    lctx = mk_ctx()
+                ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                ls.bind(('127.0.0.1', 0))
+            except (ssl.SSLError, ValueError, OSError) as e:
+                # this OpenSSL cannot serve it: say so, not a pass on the client
+                sc(name, True, 'skipped: this OpenSSL cannot serve it', f'skipped: {e}')
+                return
+            ls.listen(4)
+            port = ls.getsockname()[1]
+
+            def _serve():
+                while True:
+                    try:
+                        conn, _ = ls.accept()
+                    except OSError:
+                        return
+                    try:
+                        with lctx.wrap_socket(conn, server_side=True) as t:
+                            t.recv(16)
+                    except Exception:
+                        pass
+            _thr.Thread(target=_serve, daemon=True).start()
+            try:
+                r = _tls_check_target('127.0.0.1', port, check_name, now)
+            finally:
+                ls.close()
+            rs = r.get('reasons', [])
+            sc(name, r.get('status') == 'graded' and bool(r.get('legacy_handshake'))
+               and any(x.startswith('legacy handshake only') for x in rs) and ok_fn(r, rs),
+               expect, (r.get('status'), r.get('proto'), r.get('cipher'), r.get('key'),
+                        [x[:40] for x in rs]))
+
+        def pem_pair(c, k, stem):
+            cp_, kp_ = os.path.join(d, stem + '.pem'), os.path.join(d, stem + '.key')
+            with open(cp_, 'wb') as fh:
+                fh.write(c.public_bytes(serialization.Encoding.PEM))
+            with open(kp_, 'wb') as fh:
+                fh.write(k.private_bytes(serialization.Encoding.PEM,
+                                         serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption()))
+            return cp_, kp_
+        dsa_cp, dsa_kp = pem_pair(cert('dsa.test', 'dsa.test', dsa_k.public_key(), dsa_k,
+                                       200, False, sans=['dsa.test']), dsa_k, 'dsa')
+
+        def dsa_ctx():
+            x = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+            x.load_cert_chain(dsa_cp, dsa_kp)
+            x.set_ciphers('DHE-DSS-AES128-SHA256:@SECLEVEL=0')
+            x.maximum_version = _ssl.TLSVersion.TLSv1_2
+            x.load_dh_params(dhp)
+            return x
+        legacy_leg('live-dsa-only-server', dsa_ctx, 'dsa.test',
+                   lambda r, rs: (r.get('cipher') or '').startswith('DHE-DSS')
+                   and (r.get('key') or '').startswith('DSA')
+                   and any('CVE-2025-58188' in x for x in rs),
+                   'graded over DHE-DSS, DSA key and CVE-2025-58188 named')
+        old_cp, old_kp = pem_pair(cert('old.test', 'old.test', lk.public_key(), lk, 200,
+                                       False, sans=['old.test']), lk, 'old')
+
+        def tls10_ctx():
+            x = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+            x.load_cert_chain(old_cp, old_kp)
+            x.set_ciphers('ALL:@SECLEVEL=0')
+            x.minimum_version = _ssl.TLSVersion.TLSv1
+            x.maximum_version = _ssl.TLSVersion.TLSv1
+            return x
+        legacy_leg('live-tls10-only-server', tls10_ctx, 'old.test',
+                   lambda r, rs: r.get('proto') == 'TLSv1'
+                   and any('deprecated protocol TLSv1' in x for x in rs),
+                   'graded over TLS 1.0, deprecated protocol named')
 
         # No root store: every chain would read as private, so it says so.
         fn.analyzer = cw.ChainAnalyzer(
@@ -17726,6 +17849,16 @@ def _http_analyze(packets, ports):
                     % (ev.get('carrier') or 'filter', ev.get('column') or 'target_id',
                        (' to the user\'s %s field' % leaf) if leaf else '',
                        '; over h2c' if ev.get('transport') == 'h2c' else ''))
+        if f.get('code') == 'HTTP-109' and ev.get('tool') == 'PentestCode':
+            return (' — PentestCode\'s own User-Agent, which it sends from its installer and '
+                    'when a page fetch is retried after a 403 challenge')
+        if f.get('code') == 'HTTP-135':
+            return (' — PentestCode\'s injection tester: its default %s in a %s value%s; '
+                    'it sends a browser User-Agent, so only this payload shows it'
+                    % ('template probe' if ev.get('attribution') else 'payload',
+                       ev.get('carrier') or 'query',
+                       ' (two numbers only, so another scanner could send it too)'
+                       if ev.get('attribution') else ''))
         if f.get('code') == 'HTTP-134':
             return (' — this Drupal site lists the resources it withheld from the caller '
                     '(meta.omitted): its JSON:API is from before the December 2026 fix, '
@@ -18006,7 +18139,9 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     (SA-CORE-2026-020, CVE-2026-154269: a filter or sort path that goes on past
     target_id / target_revision_id, critical when it reaches the user's mail / pass /
     init, plus a JSON:API response listing withheld resources as posture; see
-    result['drupal_jsonapi']), Brotli
+    result['drupal_jsonapi']), the v25 PentestCode tool marker (HTTP-135: its injection
+    tester's default payloads as a whole query or cookie value, a template probe named
+    as the tool's default probe; its own User-Agent rides HTTP-109), Brotli
     block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
@@ -18074,7 +18209,10 @@ def _http_selftest():
     bytes never kept) and the v22 IIS path equivalence (literal critical, encoded high
     or critical with Exchange context, the unpatched error page and the login
     redirect annotations, cross-linked with NemesIIS, over h2c, its own row once the
-    server showed the unpatched page), each
+    server showed the unpatched page) and the v25 PentestCode marker (all fifteen
+    payloads, the cookie carrier and the payload a Cookie header cuts in two, every
+    Cookie field, whole values only, the template attribution, the latch, IPv6 and the
+    tool's own User-Agent), each
     with a near-miss, Brotli arming, the
     verdict ladder,
     the catalog shape, the Watchtower normalizer, and a Scapy pcap end-to-end leg
@@ -18676,6 +18814,55 @@ def _http_selftest():
     ck('tool_marker_ipv6_parity',
        'HTTP-109' in {f.code for f in tcodes(tget(ua=b'artex-enrich/1.0'),
                                              src='fd00::9')[0]})
+
+    # v25 HTTP-135: PentestCode's injection-tester defaults (a nonce tag, five echo
+    # payloads, nine template probes) as a WHOLE query value (percent- and '+'-decoded)
+    # or a raw cookie value. inject_probe sends a browser User-Agent, so this is the only
+    # rule that sees it; the tool's own name rides HTTP-109 (installer / retry traffic).
+    import urllib.parse as _upt
+
+    def pc(fs):
+        return [f for f in fs if f.code == 'HTTP-135']
+    _pc_all = sorted(hw.TOOL_MARKER_PCTST_ALL)
+    _pc_q = [pc(tcodes(tget(b'/item?id=' + _upt.quote_plus(m).encode()))[0]) for m in _pc_all]
+    ck('http135_all_fifteen_query_markers',
+       len(_pc_all) == 15 and all(len(x) == 1 and x[0].severity == 'high' for x in _pc_q)
+       and {x[0].evidence['marker'].encode('latin-1') for x in _pc_q} == set(_pc_all))
+    _f = pc(tcodes(tget(extra=b'Cookie: sid=1; pref=<pctsttag>\r\n'))[0])
+    _fs2 = pc(tcodes(tget(extra=b'Cookie: theme=; echo pctstcmd\r\n'))[0])
+    ck('http135_cookie_raw_and_split_payload',
+       len(_f) == 1 and _f[0].evidence['carrier'] == 'cookie'
+       and _f[0].evidence['param'] == 'pref'
+       and len(_fs2) == 1 and _fs2[0].evidence.get('split_at_cookie_separator') is True
+       and _fs2[0].evidence['marker'] == '; echo pctstcmd'
+       # every Cookie field is read (h2c may split the list, RFC 9113 8.2.3), and a
+       # cookie value is compared raw: percent-encoding is a query-only decode
+       and len(pc(tcodes(tget(extra=b'Cookie: a=1\r\nCookie: b=<pctsttag>\r\n'))[0])) == 1
+       and not pc(tcodes(tget(extra=b'Cookie: pref=%3Cpctsttag%3E\r\n'))[0]))
+    _ft = pc(tcodes(tget(b'/p?name=%7B%7B7919*6841%7D%7D'))[0])
+    _fn = pc(tcodes(tget(b'/p?name=%3Cpctsttag%3E'))[0])
+    ck('http135_template_attributed_weaker',
+       len(_ft) == 1 and _ft[0].evidence.get('attribution') == 'PentestCode default template probe'
+       and len(_fn) == 1 and 'attribution' not in _fn[0].evidence
+       and _fn[0].evidence.get('tool') == 'PentestCode')
+    ck('http135_whole_value_only_bodies_silent',
+       not pc(tcodes(tget(b'/s?q=x%3Cpctsttag%3E'))[0])
+       and not pc(tcodes(tget(b'/s?q=%3Cpctsttag%3Ex'))[0])
+       and not pc(tcodes(b'POST /s HTTP/1.1\r\nHost: app\r\nContent-Type: '
+                         b'application/x-www-form-urlencoded\r\nContent-Length: 13\r\n'
+                         b'\r\nq=<pctsttag>')[0])
+       and not pc(tcodes(tget(extra=b'Cookie: note=see <pctsttag>\r\n'))[0]))
+    ck('http135_query_splits_on_ampersand_only',
+       len(pc(tcodes(tget(b'/r?cmd=%3B+echo+pctstcmd&x=1'))[0])) == 1)
+    _fs, _w = tcodes(*[tget(b'/a?q=%3Cpctsttag%3E')] * 3)
+    ck('http135_latched_counted_ipv6_parity',
+       [f.code for f in _fs] == ['HTTP-135'] and _w.stats.get('tool_markers_suppressed') == 2
+       and len(pc(tcodes(tget(b'/a?q=%3Cpctsttag%3E'), src='fd00::9')[0])) == 1)
+    ck('http109_pentestcode_user_agent_both_forms',
+       all(('HTTP-109', 'high') in {(f.code, f.severity) for f in tcodes(tget(ua=u))[0]}
+           for u in (b'pentestcode', b'pentestcode/local/local/cli',
+                     b'PentestCode/latest/0.2.6/cli'))
+       and not tcodes(tget(ua=b'Mozilla/5.0 (X11) Chrome/143.0.0.0 Safari/537.36'))[0])
 
     # v13 HTTP-113: GeoDjango raster definition that writes a file (Django4Shell).
     # Fires only on all five keys Django needs to create a raster (driver, name,
@@ -19595,7 +19782,8 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 88 codes over tiers A-G plus T (tool markers, v13; the v14 Drupal,
+    # catalog shape: 89 codes over tiers A-G plus T (tool markers, v13, and v25's
+    # PentestCode probe HTTP-135; the v14 Drupal,
     # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E, the v20
     # ScreenConnect rule in E and the Automate one in C, the v21 and v22 IIS rules in
     # B, the v23 Oracle XDB trigger in E and its listener posture in C, both v24 Drupal
@@ -19606,7 +19794,9 @@ def _http_selftest():
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     _unscored = {c for c in attributed if not hw.CVE_CATALOG.get(c, {}).get('score')}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 88
+       len(hw.FINDING_REGISTRY) == 89
+       and hw.FINDING_REGISTRY['HTTP-135'].tier == 'T'
+       and not hw.FINDING_REGISTRY['HTTP-135'].cves
        and hw.FINDING_REGISTRY['HTTP-131'].tier == 'E'
        and hw.FINDING_REGISTRY['HTTP-132'].tier == 'C'
        and not hw.FINDING_REGISTRY['HTTP-132'].cves
@@ -19915,6 +20105,15 @@ def _http_selftest():
             / TCP(sport=40142, dport=8080, flags='PA')
             / Raw(load=ja_req(b'/jsonapi/node/article?filter[uid.target_id]=5'
                               b'&sort=-created')),
+            # v25 PentestCode (HTTP-135): over IPv6 behind a Hop-by-Hop header, the
+            # '; echo pctstcmd' payload that a Cookie header cuts in half; over IPv4, a
+            # template probe in a query value.
+            Ether(**em) / IPv6(src='fd00::f0', dst='fd00::f1') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40150, dport=80, flags='PA')
+            / Raw(load=tget(b'/account', extra=b'Cookie: lang=; echo pctstcmd\r\n')),
+            Ether(**em) / IP(src='192.168.1.80', dst='192.168.1.81')
+            / TCP(sport=40151, dport=80, flags='PA')
+            / Raw(load=tget(b'/greet?name=%24%7B7919*6841%7D')),
         ]
         fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
         _os.close(fd_)
@@ -20087,6 +20286,14 @@ def _http_selftest():
            and not any(f.get('client') == 'fd00::e2' for f in rr.get('findings', []))
            and 'ragnarJaCanary' not in json.dumps(rr.get('findings', []), default=str)
            and 'ragnarJaOmitCanary' not in json.dumps(rr, default=str))
+        _pc_rows = sorted((f['af'], f['severity'], (f.get('evidence') or {}).get('carrier'),
+                           (f.get('evidence') or {}).get('marker'),
+                           (f.get('evidence') or {}).get('attribution'))
+                          for f in rr.get('findings', []) if f['code'] == 'HTTP-135')
+        ck('pcap_http135_pentestcode_rows',
+           _pc_rows == [('ipv4', 'high', 'query', '${7919*6841}',
+                         'PentestCode default template probe'),
+                        ('ipv6', 'high', 'cookie', '; echo pctstcmd', None)])
         ck('pcap_drupal_jsonapi_reported',
            rr.get('drupal_jsonapi') == {
                'column_traversal': 3, 'sensitive_leaf': 1, 'filter': 2, 'sort': 1,
@@ -20119,7 +20326,7 @@ def _http_selftest():
 # CVE, so no CVE rule sees it. The vendored engine (python/rmmwatch.py, with its tool
 # list python/rmm_vendors.yaml loaded from beside it) names the tool, the internal host
 # running it and, where the wire shows it, the server it calls. One rule per tool,
-# RMM-001..RMM-023 (RMM-004 SimpleHelp ships dropped, RMM-099 is retired), and each
+# RMM-001..RMM-024 (RMM-004 SimpleHelp ships dropped, RMM-099 is retired), and each
 # finding is classed by WHERE the session goes:
 #   * class A - rogue destination: the server is not run by the tool's vendor
 #     (self-hosted relay, on-prem edition, attacker infrastructure) -> 'rogue-rmm';
@@ -20131,7 +20338,11 @@ def _http_selftest():
 # and its /ws/id | /ws/relay WebSocket on any port, MeshCentral's agent.ashx upgrade
 # and agent download, the TeamViewer frame on TCP 5938, Nezha's cleartext gRPC over
 # h2c (v5: the engine follows an HTTP/2 connection from its preface and decodes HPACK,
-# so it sees an agent that CONNECTS during a capture window), and vendor names in DNS
+# so it sees an agent that CONNECTS during a capture window), the ManageEngine agent (v6:
+# the default ManageEngine / ManageEngineCA certificate a self-hosted Endpoint Central
+# server presents in a TLS 1.2 handshake - read from the SERVER's packet, so the host
+# is that packet's destination - plus the agent's SecureCommDetailsV2.json request in
+# cleartext HTTP and its endpointcentral-agent<N>.manageengine.com cloud hosts), and vendor names in DNS
 # queries / answers and TLS SNI for the cloud tools. Zero-config by design: with no
 # allowlist every session is reported at High. Ragnar keeps the allowlist in
 # data/rmm_watch.json in the engine's own shape (tool key -> servers / instances /
@@ -20442,7 +20653,8 @@ def _rmm_normalize(f):
 def do_rmm_watch(interface=None, seconds=20, pcap=None, quick=False, allowlist=None):
     """Passive remote-access / RMM tool detector (detection-only, never transmits).
     Names ScreenConnect, NetSupport Manager, RustDesk, MeshCentral, TeamViewer, AnyDesk,
-    LogMeIn / GoTo Resolve, Atera, Nezha (cleartext gRPC agent) and thirteen data-file tools (Quick Assist, NinjaOne,
+    LogMeIn / GoTo Resolve, Atera, Nezha (cleartext gRPC agent), the ManageEngine agent (a self-hosted
+    Endpoint Central server's default TLS 1.2 certificate, or the vendor cloud) and thirteen data-file tools (Quick Assist, NinjaOne,
     Datto RMM, Kaseya VSA, Pulseway, Action1, N-able N-sight, PDQ Connect, Syncro,
     Splashtop, Level, ITarian, RemotePC), the internal host running each and, where the
     wire shows it, the server it calls. Verdict rogue-rmm when a tool calls a server its
@@ -20601,8 +20813,35 @@ def _rmm_selftest():
         ck('class_a_sorts_first',
            [f['session_class'] for f in r['findings']] == ['A', 'B']
            and r['verdict'] == 'rogue-rmm')
-        ck('tools_watched_counts_data_file', r['tools_watched'] == 22
+        ck('tools_watched_counts_data_file', r['tools_watched'] == 23
            and r['vendor_data']['loaded'] and r['vendor_data']['codes'] == 13)
+
+        # v6 RMM-024 ManageEngine agent: the server's default certificate (class A,
+        # TLS 1.2 only), the vendor-cloud agent hosts (class B), and its allowlist key
+        def me_conn(sport, port=8383, sni='ec.example.net', **kw):
+            return [rw.mk_frame(V4['client'], V4['server'], sport, port, rw.mk_client_hello(sni))] + \
+                   [rw.mk_frame(V4['server'], V4['client'], port, sport, p)
+                    for p in rw.mk_me_server_flight(**kw)]
+        r = run(me_conn(42030, port=9443, split=True))
+        f0 = (r['findings'] or [{}])[0]
+        ck('manageengine_cert_class_a_rogue',
+           r['verdict'] == 'rogue-rmm' and codes(r) == ['RMM-024'] and f0.get('host') == V4['client']
+           and f0.get('server_addr') == V4['server'] and f0.get('server_name') == 'ec.example.net'
+           and 'nonstandard_port' in f0.get('annotations', []), got=f0)
+        r = run(me_conn(42031, tls13=True) + me_conn(42032, subject='ManageEngine Lab')
+                + me_conn(42037, issuer='Corp Issuing CA')
+                + [dnsq(V4, 'endpointcentral-agent1.manageengine.com.example.net', 42033),
+                   dnsq(V4, 'desktopcentral.manageengine.com', 42034)])
+        ck('manageengine_tls13_lookalikes_silent', r['findings'] == [] and r['verdict'] == 'clean')
+        r = run([dnsq(V4, 'endpointcentral-agentp7.manageengine.com', 42035)])
+        ck('manageengine_vendor_cloud_class_b',
+           r['verdict'] == 'rmm-in-use' and codes(r) == ['RMM-024']
+           and r['findings'][0]['session_class'] == 'B')
+        me_tool = _rmm_tools(rw).get('manageengine') or {}
+        r = run(me_conn(42036), allow={'manageengine': {'servers': ['ec.example.net']}})
+        ck('manageengine_allowlist_server_suppresses',
+           me_tool.get('code') == 'RMM-024' and me_tool.get('classes') == ['A', 'B']
+           and r['findings'] == [] and r['suppressed_count'] == 1 and r['verdict'] == 'clean')
 
         # allowlist: suppression
         r = run([preamble(V4, 42010)], allow={'screenconnect': {'servers': ['relay.example.net']}})
@@ -20736,7 +20975,7 @@ def _rmm_selftest():
         rv = _rmm_result(rw, fake, 5, {})
         ck('vendor_data_missing_reported',
            rv['vendor_data'] == {'loaded': False, 'codes': 0, 'error': 'pyyaml is not installed'}
-           and rv['tools_watched'] == 9
+           and rv['tools_watched'] == 10
            and any('pyyaml is not installed' in x for x in rv['reasons']))
 
         # Watchtower shape
@@ -20781,14 +21020,18 @@ def _rmm_selftest():
                 fr(43008, 8008, rw.mk_nezha_client(
                     methods=('ReportSystemInfo2', 'RequestTask', 'IOStream'),
                     authority='nz.evil.example:8008', secret='NZCANARY99')),
-            ]
+                # ManageEngine agent (v6): the client's ClientHello, then the
+                # self-hosted server's default certificate in its TLS 1.2 flight. The
+                # SERVER sends it, so the host must still come out as the client.
+                fr(43009, 8383, rw.mk_client_hello('ec.evil.example')),
+            ] + [fr(8383, 43009, p, src=s, dst=c) for p in rw.mk_me_server_flight()]
             rr = do_rmm_watch(pcap=pcap(frames), allowlist={})
             blob = json.dumps(rr)
             sc = [f for f in rr.get('findings', []) if f['code'] == 'RMM-001']
             ck('pcap_mixed_tools_%s' % fam,
                rr.get('success') and rr.get('verdict') == 'rogue-rmm'
                and codes(rr) == ['RMM-001', 'RMM-002', 'RMM-003', 'RMM-005', 'RMM-006',
-                                 'RMM-007', 'RMM-010', 'RMM-023']
+                                 'RMM-007', 'RMM-010', 'RMM-023', 'RMM-024']
                and sc and sc[0]['server_name'] == 'relay.evil.example'
                and 'unattended_access' in sc[0]['annotations']
                and all(f['host'] == c for f in rr['findings']),
@@ -20799,6 +21042,12 @@ def _rmm_selftest():
                and {'interactive_session', 'agent_secret_in_clear', 'cleartext_grpc',
                     'method:IOStream'} <= set(nz[0]['annotations'])
                and rr['frames_skipped'] == 0)
+            me = [f for f in rr.get('findings', []) if f['code'] == 'RMM-024']
+            ck('pcap_manageengine_server_cert_%s' % fam,
+               len(me) == 1 and me[0]['session_class'] == 'A' and me[0]['host'] == c
+               and me[0]['server_name'] == 'ec.evil.example' and me[0]['server_addr'] == s
+               and me[0]['port'] == 8383 and 'nonstandard_port' not in me[0]['annotations']
+               and rr['frames_skipped'] == 0, got=me)
             ck('pcap_secrets_never_logged_%s' % fam,
                'KEYCANARY77' not in blob and 'DATACANARY88' not in blob
                and 'NZCANARY99' not in blob)
@@ -32441,8 +32690,14 @@ def _ipsec_selftest():
 # response's own CNAME/DNAME chain (bounded at 16 hops), is reported as the new notice-level
 # DNSD-170 (no CVE) instead of a critical DNSD-006; a foreign NS cannot anchor its own glue, so
 # real injection stays critical. DNSD-006's cve field is relabelled "attack class: ..." because
-# the detector is structural and has no version awareness. Dual-stack; the engine never
-# transmits (AST-enforced in its conformance). Complements the ACTIVE do_dns_doctor.
+# the detector is structural and has no version awareness. v14 (engine v1.12) adds DNSD-045, an
+# RRSIG whose labels field is below its SIGNER's label count: the signed name then rebuilds as a
+# wildcard outside the signer's own zone (www.attacker.test. by attacker.test. with labels=1 ->
+# *.test.), the cross-zone wildcard cache poisoning of CVE-2026-11721 (BIND), CVE-2026-52688
+# (PowerDNS Recursor) and CVE-2026-44690 (Unbound). Those CVEs move off DNSD-040, which compares
+# against the OWNER and only fires when labels is HIGHER (now no CVE, and its owner count skips a
+# leading '*' as BIND and Unbound do). Dual-stack; the engine never transmits (AST-enforced in its
+# conformance). Complements the ACTIVE do_dns_doctor.
 _DNS_PASSIVE_PKG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                     'python', 'dns_doctor_passive')
 
@@ -32578,6 +32833,11 @@ def do_dns_watch(interface=None, seconds=20, learn=True, quick=False):
     sent it; DNSD-182 (notice) a bare OAST service name; DNSD-180 (warning) PentAGI's default
     update / support hosts. No CVEs; one finding per (source, suffix) per hour, with the rest
     counted. result['name_watch'] says whether the register loaded.
+    v14 (engine v1.12) adds DNSD-045 (critical): an RRSIG labelled below its signer, so the
+    signed name rebuilds as a wildcard outside the signer's zone - the cross-zone wildcard
+    cache poisoning of CVE-2026-11721 / CVE-2026-52688 / CVE-2026-44690 (BIND / PowerDNS
+    Recursor / Unbound). It reports the attempt and the rebuilt wildcard; ordinary wildcard
+    answers never drop below the signer and stay silent.
     Dual-stack; adapts the vendored dns_doctor_passive engine over a bounded capture."""
     iface = interface if _valid_iface(interface or '') else _capture_iface()
     if not iface:
@@ -32724,6 +32984,52 @@ def _dns_passive_selftest():
             _nwmod.REGISTER_PATH = _saved
         ck('name_watch_broken_register_reported',
            _bad.get('armed') is False and 'no_such_register' in str(_bad.get('reason')))
+
+        # v14 DNSD-045 (RRSIG labels below the signer), through Ragnar's engine and the
+        # Watchtower normaliser: the cross-zone wildcard shape pages with its three CVEs,
+        # legitimate wildcard signalling stays silent, and DNSD-040 (the over-count half)
+        # now carries no CVE.
+        from scapy.all import DNSRRRSIG
+
+        def sig(owner, labels, signer, src='192.168.1.1', dst='192.168.1.20'):
+            l3 = IPv6(src=src, dst=dst) if ':' in src else IP(src=src, dst=dst)
+            return raw(Ether() / l3 / UDP(sport=53, dport=40000) / DNS(
+                qr=1, qd=DNSQR(qname=owner), ancount=1,
+                an=DNSRRRSIG(rrname=owner, typecovered='A', algorithm=8, labels=labels,
+                             originalttl=3600, expiration=1800000000, inception=1700000000,
+                             keytag=1, signersname=signer, signature=b'\x11' * 32)))
+
+        def rs(*frames):
+            e = _dns_passive_engine(local_prefixes=['192.168.1.0/24'])
+            out = []
+            for fr in frames:
+                out += e.handle_frame(fr) or []
+            return out
+
+        def of(out, code):
+            return [f for f in out if f['code'] == code]
+        _o = rs(sig('www.attacker.test.', 1, 'attacker.test.'))
+        _f = of(_o, 'DNSD-045')
+        ck('dnsd045_cross_zone_wildcard_critical',
+           len(_f) == 1 and _f[0]['severity'] == 'critical' and not of(_o, 'DNSD-040')
+           and _f[0]['evidence'].get('rebuilt_wildcard') == '*.test.'
+           and _dns_passive_verdict(_o) == 'attack'
+           and _dns_passive_normalize(_f[0])['cves']
+           == ['CVE-2026-11721', 'CVE-2026-52688', 'CVE-2026-44690'])
+        ck('dnsd045_ipv6_parity',
+           [f['code'] for f in rs(sig('www.attacker.test.', 1, 'attacker.test.',
+                                      src='fd00::1', dst='fd00::20'))] == ['DNSD-045'])
+        ck('dnsd045_one_finding_per_repeat',
+           len(of(rs(sig('www.attacker.test.', 1, 'attacker.test.'),
+                     sig('www.attacker.test.', 1, 'attacker.test.')), 'DNSD-045')) == 1)
+        ck('dnsd045_legit_wildcards_silent',
+           not rs(sig('www.attacker.test.', 2, 'attacker.test.'),
+                  sig('a.b.c.example.com.', 2, 'example.com.'),
+                  sig('www.example.com.', 3, 'example.com.')))
+        _o = rs(sig('*.example.com.', 3, 'example.com.'))
+        ck('dnsd040_wildcard_owner_over_count_no_cve',
+           [f['code'] for f in _o] == ['DNSD-040']
+           and _dns_passive_normalize(_o[0])['cves'] == [])
     except ImportError as e:
         scenarios.append({'name': 'name_watch_adapter', 'pass': True, 'expect': 'skip',
                           'got': 'skip', 'skipped': str(e)})

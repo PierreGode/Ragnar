@@ -14,7 +14,7 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **462 CVEs detected from the wire**, out of **569** distinct CVE IDs named in Ragnar's
+- **463 CVEs detected from the wire**, out of **570** distinct CVE IDs named in Ragnar's
   code. The other 107 are named but not detected: 98 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
@@ -25,8 +25,8 @@ behind them is Solarflere's work.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
   **CVE-2026-154269** (Drupal's JSON:API access bypass, a filter or sort path that goes on past
   `target_id`).
-- **Weighted to the current threat wave:** just over half of the named IDs (299 of 569) are
-  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 109 from 2026. Another 134 are
+- **Weighted to the current threat wave:** just over half of the named IDs (300 of 570) are
+  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 110 from 2026. Another 134 are
   from 2020–2022 (38 / 53 / 43).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
@@ -202,7 +202,9 @@ finding code is documented in [nettools.md](nettools.md).
 - **Malformed-record parser bugs:** compression-pointer loops (CVE-2026-81642 Unbound,
   CVE-2026-2291 / CVE-2026-5172 dnsmasq) and malformed DNSKEY rdata (CVE-2025-8677 BIND,
   CVE-2026-4890 / CVE-2026-4891 dnsmasq).
-- **DNSSEC structural integrity:** RRSIG label overrun (CVE-2026-11721 / CVE-2026-52688),
+- **DNSSEC structural integrity:** RRSIG labels below the signer — cross-zone wildcard
+  cache poisoning (CVE-2026-11721 BIND / CVE-2026-52688 PowerDNS Recursor / CVE-2026-44690
+  Unbound) — and RRSIG label overrun,
   NSEC chain escape (CVE-2026-13321), NSEC3 apex-hash impersonation (CVE-2026-10723) and
   NSEC/NSEC3 coexistence (CVE-2026-13204).
 - **Protocol abuse:** SVCB AliasMode fan-out (CVE-2026-81563 / CVE-2026-81736), duplicated
@@ -544,14 +546,16 @@ and add nothing to the detected count above:
   `<correlation-id>.<oast-service>` callback in a DNS query or TLS SNI is the moment a blind
   SQL-injection / SSRF / XXE / command-injection payload executed, and PentAGI's default
   update hosts reveal an autonomous AI pentest agent. HTTP Watch adds **AI pentest-framework
-  tool markers** (ARTEX, norma, HexStrike and CyberStrikeAI default User-Agents, HexStrike's
-  XSS probe token, and CyberStrikeAI's webshell-manager and C2 implant markers).
+  tool markers** (ARTEX, norma, HexStrike, CyberStrikeAI and PentestCode default User-Agents,
+  HexStrike's XSS probe token, CyberStrikeAI's webshell-manager and C2 implant markers, and
+  PentestCode's injection-probe payloads).
 - **HTTP Watch** also flags an exposed Docker daemon and host-escape container
   configurations, and a DOCTYPE in a SOAP request (the XXE shape, never dereferenced).
 - **RMM Watch** finds remote-access tools nobody sanctioned. A signed ScreenConnect,
   NetSupport or RustDesk client pointed at an attacker's relay exploits no CVE, so it names
-  the tool, the internal host and the server it calls instead, for 22 tools (ScreenConnect,
-  NetSupport Manager, RustDesk, MeshCentral, TeamViewer, Nezha, AnyDesk, LogMeIn / GoTo, Atera,
+  the tool, the internal host and the server it calls instead, for 23 tools (ScreenConnect,
+  NetSupport Manager, RustDesk, MeshCentral, TeamViewer, Nezha, a ManageEngine agent enrolled to a
+  self-hosted server, AnyDesk, LogMeIn / GoTo, Atera,
   Quick Assist, NinjaOne, Datto RMM, Kaseya VSA, Splashtop and eight more). A session to a server the
   tool's vendor does not run is a rogue destination; a vendor-cloud session is reported for
   the operator to allowlist. Its one CVE mention, SimpleHelp's, is context.

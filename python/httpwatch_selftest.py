@@ -2269,7 +2269,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 88 codes", len(hw.FINDING_REGISTRY) == 88)
+    check("registry: 89 codes", len(hw.FINDING_REGISTRY) == 89)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -8240,6 +8240,28 @@ def test_tier_t_h2c():
     check("T04 over h2c (HPACK header name)",
           "HTTP-112" in _tt_codes(feed_h2(blk(
               extra=[(b"x-implant-token", b"abcdef")]))))
+    # T05 over h2c: the :path query, a single cookie field, and - the case
+    # RFC 9113 8.2.3 allows and the preflight calls for - a cookie list
+    # split across SEVERAL header fields.
+    check("T05 over h2c (:path query)",
+          "HTTP-135" in _tt_codes(feed_h2(blk(
+              path=b"/s?q=%3Cpctsttag%3E"))))
+    check("T05 over h2c (one cookie field)",
+          "HTTP-135" in _tt_codes(feed_h2(blk(
+              extra=[(b"cookie", b"sid=<pctsttag>")]))))
+    check("T05 over h2c (cookie split across fields)",
+          "HTTP-135" in _tt_codes(feed_h2(blk(
+              extra=[(b"cookie", b"a=1"),
+                     (b"cookie", b"sid=<pctsttag>"),
+                     (b"cookie", b"b=2")]))))
+    check("T05 over h2c (split echo payload across fields)",
+          "HTTP-135" in _tt_codes(feed_h2(blk(
+              extra=[(b"cookie", b"sid="),
+                     (b"cookie", b"echo pctstcmd"),
+                     (b"cookie", b"t=d")]))))
+    check("T05 over h2c: an unmarked cookie list is silent",
+          _tt_codes(feed_h2(blk(
+              extra=[(b"cookie", b"a=1"), (b"cookie", b"b=2")]))) == [])
 
 
 def test_tier_t_latch_and_allowlist():
@@ -8349,10 +8371,206 @@ def test_tier_t_registry():
         check(f"{code} severity", d.severity == sev)
         check(f"{code} confidence exact", d.confidence == hw.EXACT)
         check(f"{code} carries no CVE", d.cves == ())
-    check("Tier T codes are the four", hw.TOOL_MARKER_CODES ==
-          {"HTTP-109", "HTTP-110", "HTTP-111", "HTTP-112"})
+    check("Tier T codes are the five", hw.TOOL_MARKER_CODES ==
+          {"HTTP-109", "HTTP-110", "HTTP-111", "HTTP-112", "HTTP-135"})
     check("Tier T codes are NOT in the attack-dedup set (own latch)",
           not (hw.TOOL_MARKER_CODES & hw.ATTACK_CODES))
+
+
+# ---------------------------------------------------------------------------
+# T05: PentestCode injection-probe markers (HTTP-135)
+# ---------------------------------------------------------------------------
+
+def _t5_q(marker: bytes) -> bytes:
+    """A marker as a percent/plus-encoded whole query value."""
+    import urllib.parse as _up
+    return b"/item?q=" + _up.quote_plus(marker.decode("latin-1")).encode()
+
+
+def test_t05_register_is_assembled_from_the_constants():
+    check("T05: six tag/command payloads",
+          len(hw.TOOL_MARKER_PCTST_TAG) == 6)
+    check("T05: nine template probes",
+          len(hw.TOOL_MARKER_PCTST_MATH) == 9)
+    check("T05: fifteen markers in all",
+          len(hw.TOOL_MARKER_PCTST_ALL) == 15)
+    check("T05: tag and template sets are disjoint",
+          not (hw.TOOL_MARKER_PCTST_TAG & hw.TOOL_MARKER_PCTST_MATH))
+    # Every value must be rebuildable from the two constants, which is what
+    # the source cross-check compares against the tool's own source.
+    for m in hw.TOOL_MARKER_PCTST_TAG:
+        check(f"T05: {m!r} carries the nonce",
+              hw.TOOL_MARKER_PCTST_NONCE in m)
+    for m in hw.TOOL_MARKER_PCTST_MATH:
+        check(f"T05: {m!r} carries the math marker",
+              hw.TOOL_MARKER_PCTST_MATH_MARKER in m)
+    check("T05: the split-cookie fragment is the echo payload's tail",
+          hw.TOOL_MARKER_PCTST_SPLIT == b"echo pctstcmd")
+
+
+def test_t05_query_carrier():
+    for m in sorted(hw.TOOL_MARKER_PCTST_ALL):
+        out = _tt_feed(target=_t5_q(m), flow=f"q{m}")
+        check(f"T05 query: {m!r} fires", _tt_codes(out) == ["HTTP-135"])
+    # The three byte sequences the preflight captured off the wire.
+    for raw in (b"/item?q=%3Cpctsttag%3E&id=2",
+                b"/item?q=%3B+echo+pctstcmd&id=2",
+                b"/item?q=%7B%7B7919*6841%7D%7D&id=2"):
+        check(f"T05 query: captured bytes {raw.decode()} fire",
+              _tt_codes(_tt_feed(target=raw, flow=f"c{raw}")) == ["HTTP-135"])
+    # The parameter name is the target's own field and is not constrained.
+    check("T05 query: any parameter name carries it",
+          _tt_codes(_tt_feed(
+              target=b"/f?search=%3Cpctsttag%3E", flow="name")) == ["HTTP-135"])
+    f = [x for x in _tt_feed(target=_t5_q(b"<pctsttag>"), flow="ev")
+         if x.code == "HTTP-135"][0]
+    check("T05 query: evidence names the carrier and parameter",
+          f.evidence["carrier"] == "query" and f.evidence["param"] == "q")
+    check("T05 query: evidence names the tool",
+          f.evidence["tool"] == "PentestCode")
+    check("T05: the editable-marker caveat rides along",
+          "a quiet sensor is never proof of absence" in f.evidence["note"])
+
+
+def test_t05_cookie_carrier():
+    for m in sorted(hw.TOOL_MARKER_PCTST_ALL):
+        # A cookie value is raw on the wire, so it is NOT decoded.
+        out = _tt_feed(extra=b"Cookie: sid=" + m + b"\r\n", flow=f"ck{m}")
+        check(f"T05 cookie: {m!r} fires", _tt_codes(out) == ["HTTP-135"])
+    # The echo payload breaks at its own semicolon and arrives nameless.
+    out = _tt_feed(extra=b"Cookie: sid=; echo pctstcmd; theme=d\r\n",
+                   flow="split")
+    check("T05 cookie: the split echo payload fires",
+          _tt_codes(out) == ["HTTP-135"])
+    f = [x for x in out if x.code == "HTTP-135"][0]
+    check("T05 cookie: the split is recorded",
+          f.evidence.get("split_at_cookie_separator") is True)
+    check("T05 cookie: it reports the payload, not the fragment",
+          f.evidence["marker"] == "; echo pctstcmd")
+    # Surrounding cookies do not hide it, in either position.
+    for ck in (b"a=1; sid=<pctsttag>; b=2",
+               b"sid=<pctsttag>; b=2",
+               b"a=1; sid=<pctsttag>"):
+        check(f"T05 cookie: found among others ({ck.decode()})",
+              _tt_codes(_tt_feed(extra=b"Cookie: " + ck + b"\r\n",
+                                 flow=f"pos{ck}")) == ["HTTP-135"])
+
+
+def test_t05_template_attribution_is_weaker():
+    tag = [x for x in _tt_feed(target=_t5_q(b"<pctsttag>"), flow="a1")
+           if x.code == "HTTP-135"][0]
+    tpl = [x for x in _tt_feed(target=_t5_q(b"{{7919*6841}}"), flow="a2")
+           if x.code == "HTTP-135"][0]
+    check("T05: a nonce hit is attributed to the tool",
+          "attribution" not in tag.evidence)
+    check("T05: a template hit is attributed to the default probe only",
+          tpl.evidence["attribution"] == "PentestCode default template probe")
+    check("T05: and says why the attribution is weaker",
+          "another scanner could choose the same two numbers"
+          in tpl.evidence["note"])
+
+
+def test_t05_negatives():
+    cases = [
+        ("the nonce alone is not a marker", dict(target=b"/a?q=pctst")),
+        ("the nonce inside a token", dict(target=b"/a?q=xxpctstyy")),
+        ("the marker as a substring of a longer value",
+         dict(target=b"/a?q=how+to+use+%3Cpctsttag%3E")),
+        ("the math marker with no template around it",
+         dict(target=b"/a?q=7919*6841")),
+        ("a template with the wrong numbers",
+         dict(target=b"/a?q=%7B%7B7919*6842%7D%7D")),
+        ("the marker as a parameter NAME, not a value",
+         dict(target=b"/a?%3Cpctsttag%3E=1")),
+        ("the marker in a cookie NAME, not a value",
+         dict(extra=b"Cookie: <pctsttag>=1\r\n")),
+        ("a cookie pair with no '=' that is not the split payload",
+         dict(extra=b"Cookie: pctsttag\r\n")),
+        ("the forked-from project's own User-Agent",
+         dict(ua=b"opencode/1.0")),
+        ("the name inside a User-Agent comment",
+         dict(ua=b"Mozilla/5.0 (pentestcode; x)")),
+    ]
+    for name, kw in cases:
+        check(f"T05 negative: {name}",
+              _tt_codes(_tt_feed(flow=f"n{name}", **kw)) == [])
+    # Bodies are never searched: form and JSON alike.
+    for ctype, body in ((b"application/x-www-form-urlencoded",
+                         b"q=%3Cpctsttag%3E"),
+                        (b"application/json",
+                         b'{"q":"<pctsttag>"}')):
+        w = hw.HttpWatch()
+        post = (b"POST /f HTTP/1.1\r\nHost: v\r\nContent-Type: " + ctype
+                + b"\r\nContent-Length: " + str(len(body)).encode()
+                + b"\r\n\r\n" + body)
+        check(f"T05 negative: a marked {ctype.decode()} body is silent",
+              _tt_codes(w.feed("b", "10.0.0.9", "10.0.0.2", 80, post, True,
+                               now=1.0)) == [])
+    # And a response body that merely contains one.
+    w = hw.HttpWatch()
+    doc = b"<pctsttag>"
+    resp = (b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(doc)).encode()
+            + b"\r\n\r\n" + doc)
+    check("T05 negative: a marker reflected in a response body is silent",
+          _tt_codes(w.feed("rb", "10.0.0.2", "10.0.0.9", 80, resp, False,
+                           now=1.0)) == [])
+
+
+def test_t05_user_agent_both_forms():
+    for ua in (b"pentestcode",
+               b"pentestcode/0.2.6",
+               b"pentestcode/latest/0.2.6/cli",
+               b"PentestCode/latest/0.2.6/cli",
+               b"PENTESTCODE"):
+        out = _tt_feed(ua=ua, flow=f"ua{ua}")
+        check(f"T05 UA: {ua.decode()} fires T01", _tt_codes(out) == ["HTTP-109"])
+    f = [x for x in _tt_feed(ua=b"pentestcode/latest/0.2.6/cli", flow="uaev")
+         if x.code == "HTTP-109"][0]
+    check("T05 UA: named as PentestCode", f.evidence["tool"] == "PentestCode")
+    # The versioned form has THREE slashes; the name is taken up to the
+    # first, which is what keeps it visible at all.
+    prods, _ = hw.parse_user_agent(b"pentestcode/latest/0.2.6/cli")
+    check("T05 UA: product name is taken up to the FIRST slash",
+          prods == [b"pentestcode"])
+
+
+def test_t05_latch_and_allowlist():
+    # One finding per (code, src, dst) per window, like the rest of Tier T.
+    w = hw.HttpWatch()
+    req = _tt_req(target=_t5_q(b"<pctsttag>"))
+    a = w.feed("l1", "10.0.0.9", "10.0.0.2", 80, req, True, now=1.0)
+    b = w.feed("l2", "10.0.0.9", "10.0.0.2", 80, req, True, now=2.0)
+    check("T05 latch: the first fires", _tt_codes(a) == ["HTTP-135"])
+    check("T05 latch: the second is held down", _tt_codes(b) == [])
+    c = w.feed("l3", "10.0.0.8", "10.0.0.2", 80, req, True, now=3.0)
+    check("T05 latch: a different source is its own key",
+          _tt_codes(c) == ["HTTP-135"])
+    # An allowlisted source still reports, at info.
+    cfg = hw.WatchConfig(tool_marker_allow_src=frozenset({"10.0.0.9"}))
+    out = _tt_feed(target=_t5_q(b"<pctsttag>"), cfg=cfg, flow="allow")
+    f = [x for x in out if x.code == "HTTP-135"]
+    check("T05 allowlist: still reported", len(f) == 1)
+    check("T05 allowlist: dropped to info",
+          f and f[0].severity == hw.INFO
+          and f[0].evidence.get("allowlisted_source") is True)
+
+
+def test_t05_survives_segmentation():
+    # The marker split across TCP segments, down to one byte at a time.
+    for raw, where in ((_tt_req(target=_t5_q(b"<pctsttag>")), "query"),
+                       (_tt_req(extra=b"Cookie: sid=<pctsttag>\r\n"),
+                        "cookie"),
+                       (_tt_req(extra=b"Cookie: sid=; echo pctstcmd; t=d\r\n"),
+                        "split cookie")):
+        for mss in (512, 64, 17, 4, 1):
+            w = hw.HttpWatch()
+            got = []
+            for i in range(0, len(raw), mss):
+                got += _tt_codes(w.feed(
+                    f"seg{mss}{where}", "10.0.0.9", "10.0.0.2", 80,
+                    raw[i:i + mss], True, now=1.0))
+            check(f"T05 mss {mss}: the {where} marker still fires",
+                  got == ["HTTP-135"])
 
 
 # ---------------------------------------------------------------------------
@@ -10012,8 +10230,8 @@ def test_proxylogon_stage_outer_and_anon():
     # one finding, never two
     got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS1"][0]))
     check("stage: one HTTP-086 per cookie, no extra finding", len(got) == 1)
-    check("stage: code count unchanged at 88",
-          len(hw.FINDING_REGISTRY) == 88)
+    check("stage: code count unchanged at 89",
+          len(hw.FINDING_REGISTRY) == 89)
     # IPv6 endpoints, same verdicts
     for name, (val, parent, ann) in PL_FIXTURES.items():
         got = _pl_fire(_pl_req(b"X-BEResource=" + val),

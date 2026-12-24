@@ -2,7 +2,214 @@
 
 ## Releases
 
+### 2026-12-23
+
+#### feat(net): HTTP Watch v25 — HTTP-135 PentestCode: the AI pentest agent's injection-tester payloads in a query or cookie value
+*branch `feature/http-watch-v25`*
+
+- **HTTP Watch v25:** `python/httpwatch.py` and `python/httpwatch_selftest.py` are refreshed; the harness tiers, lab and oracles stay in the drop. **88 → 89 codes.**
+- **HTTP-135 PentestCode injection probe** (tier T, high, exact, no CVE). PentestCode is an open-source AI pentest agent. Censys reported on 22 December 2026 that an attacker used it to swap the downloads on five public sites for Windows malware. The rule catches its injection tester probing a cleartext web app with the tool's default payloads:
+  - **fifteen values rebuilt from the tool's two constants**, the nonce prefix `pctst` and the multiplication `7919*6841`:
+    - the tag `<pctsttag>`;
+    - five `echo pctstcmd` command forms, one per shell separator;
+    - nine template probes, one per template-engine syntax.
+  - **A query value** is percent- and `+`-decoded and split on `&` only. Wireshark's dissector also splits on `+ * ; ,`, which would break the command payloads into pieces.
+  - **A cookie value** is compared raw, and every `Cookie` field is read (h2c may split the list). A Cookie header cuts `; echo pctstcmd` in two at its own semicolon. The rule matches the second half as the nameless pair it becomes and reports the payload it came from.
+  - Whole values only, and bodies are not read.
+  - A template probe carries only the multiplication, not the nonce. It is reported as a *PentestCode default template probe* rather than as the tool.
+  - The tester sends a stock Chrome User-Agent, so HTTP-135 is the only rule that sees it. The tool's own User-Agent joins HTTP-109: `pentestcode` or `pentestcode/<channel>/<version>/cli`, sent by its installer and when a fetch is retried after a 403 challenge.
+  - It shares the tier T latch: one finding per code, source, destination and port per hour, with the rest counted in `tool_markers_suppressed`.
+- **Ragnar side:**
+  - **No capture, port or fold-key change.** The latch emits at most one HTTP-135 per client, server and port in a capture, and the row key already holds all of those.
+  - **Row notes**, in the server's reasons and on the card:
+    - for HTTP-135: the carrier, the split cookie and the weaker template attribution;
+    - for HTTP-109 when the User-Agent is PentestCode's. The engine's HTTP-109 summary still names only ARTEX, norma and HexStrike.
+  - **Card:** the `param` evidence (an attacker-chosen query or cookie name) now goes through the same bidi-safe text helper as the request target. That covers the older codes that send `param` too. JS cache-bust `20261223-http-watch-v25`.
+  - **HTTP self-test: 232 → 240 scenarios.** The new legs:
+    - all fifteen markers as query values, each named;
+    - the cookie carrier: the split payload, a marker in a second `Cookie` field, and a percent-encoded cookie (silent);
+    - the template attribution against the nonce attribution;
+    - whole values only: a marker inside a longer value, at the start of one, in a form body and quoted in a cookie, all silent;
+    - `&`-only splitting;
+    - the latch, with IPv6 parity;
+    - the tool's User-Agent in its bare and versioned forms, with a stock Chrome User-Agent silent;
+    - a pcap leg with a template probe over IPv4 and the split cookie over IPv6 behind a Hop-by-Hop header.
+
+    `catalog_shape` pins 89 codes, with HTTP-135 in tier T and no CVE.
+  - The header docstrings, card text (a v25 sentence, 89 codes), [nettools.md › HTTP Watch](nettools.md#http-watch) and CREDITS name PentestCode.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 4810/4810;
+    - conformance 1446/1446. The README says 1352; this box has more oracles, the same +94 as v24;
+    - dual-stack parity 1112/1112;
+    - cross-check 1788/1788 with 21 skipped, run as root. The README says 793 with 37 skipped; the skip set matches v24's;
+    - README verifier 1301/1303. The two misses are the conformance and cross-check counts, which differ here for the reasons above.
+  - **Source contract.** The conformance tier's T05 leg compared the register against PentestCode's own `inject-probe.ts` and `installation/index.ts` at the pinned commit `6565a0c`. Only the two raw source files were fetched; nothing was installed, built or run. The lines that leg evaluates were checked first: string literals and `+` only. All 18 checks pass, and 15 of 15 markers match byte for byte.
+  - **Lab** (sealed namespace, veth, kernel BPF): 53/53 with 1 skipped as shipped. With the sink's IPv6 bind fixed (see upstream notes) it passes **87/87 with nothing skipped**: 84/84 codes over IPv4 and over IPv6 on the real veth, with the same code set on both.
+  - **Bite:** still running when this PR opened (bite-after-PR). The result goes in the next HTTP Watch release entry, or in a patch PR if anything escapes.
+  - **Ragnar adapter:** 240/240, and **12/12 Ragnar-side mutations caught**:
+    - template hit attributed as the tool;
+    - split-cookie branch removed;
+    - substring match;
+    - query value not decoded;
+    - query split on `+`;
+    - HTTP-135 outside the latch;
+    - the User-Agent dropped from the register;
+    - only the first `Cookie` field read;
+    - cookie value percent-decoded;
+    - one template probe missing;
+    - the rule not wired in;
+    - HTTP-135 moved out of tier T.
+  - **Live, through Ragnar's own capture** (lo; curl with a stock Chrome User-Agent against a loopback stand-in; guard output pointed at a scratch directory):
+    - four HTTP-135 rows: the nonce tag in a query (IPv4), a template probe with the weaker attribution (IPv4), the split cookie payload (IPv6), and `| echo` over h2c;
+    - the repeat latched and counted;
+    - the tool's User-Agent → HTTP-109 with its note;
+    - silent: a marker inside a longer value, in a form body, percent-encoded in a cookie, and the bare multiplication.
+  - **Card render** (headless Chromium, 390 and 1000 px): no horizontal overflow, and every row note and evidence line wraps.
+  - **Suites:** Detector Self-Test 64 suites, 179/179; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1163 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+- **Upstream notes:**
+  - **The lab never runs IPv6 on a real NIC on a dual-stack Linux host.** The sink binds `[::]:8080` without `IPV6_V6ONLY` after binding `0.0.0.0:8080`. With `net.ipv6.bindv6only=0`, the Linux default, that fails with `EADDRINUSE`. The lab then reports "no IPv6 stack" and falls back to synthesised IPv6, so the real-NIC IPv6 leg and the on-NIC dual-stack parity check never run. Setting `IPV6_V6ONLY` on the IPv6 server fixes it (the 87/87 above).
+  - HTTP-109's registry summary still names only ARTEX, norma and HexStrike, though it now fires on PentestCode's User-Agent. Ragnar adds a row note.
+  - The cross-check's T05 tests write fixed paths (`/tmp/t05-cookies.pcap`, `t05-query.pcap`, `t05-delims.pcap`) instead of temp files, so runs by two users collide: `fs.protected_regular` stops root from reopening a file another user left.
+  - **Still open:**
+    - from v23: a TNS connect descriptor over 230 bytes, which arrives in its own DATA packet, is not read (`tns_connect_data` is unchanged);
+    - from v23: the cross-check's Z2 oracledb check still crashes the unguarded tier when CONNECT and DATA arrive separately;
+    - from v23: non-XDB TNS DATA is still buffered;
+    - from v20: the ConnectWise h2c calls still pass `now=0.0`.
+- **Not changed:**
+  - CVE counts: 570 / 463, KEV detected 75 (catalog 2026.12.23, unchanged).
+  - Default ports, the fold key, the visibility matrix, the Ragnarmobile catalog (it already lists HTTP Watch), and the language packs.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CREDITS.md](CREDITS.md)
+
+#### feat(net): RMM Watch v6 — RMM-024 ManageEngine agent: a genuine Endpoint Central agent enrolled to a self-hosted server, named by the server's default certificate
+*branch `feature/rmm-watch-v6`*
+
+- **RMM Watch v6 (engine 0.2.4-dev):** `python/rmmwatch.py` and `python/rmm_vendors.yaml` (one comment line: the next free code is RMM-025) are refreshed; the tools, lab and oracles stay in the drop harness. RMM Watch now names **23 tools**.
+- **RMM-024 ManageEngine agent.** Attackers install the genuine, signed Endpoint Central agent and enroll it to a server they run. Published cases: a WhatsApp account-theft operation on about 50 self-hosted servers, a WhatsApp script campaign, and XiSe RAT installing the unmodified MSI against an attacker's server on 8383. Three legs on one code:
+  - **class A, the certificate.** A self-hosted server presents a default leaf with subject CN `ManageEngine` and issuer CN `ManageEngineCA`. The engine reads it from the **server's** TLS 1.2 handshake packet: it walks the handshake records to the Certificate message and reads the leaf's names, bounds-checked, exact match only.
+    - Because the server sends that packet, the finding's host is the packet's destination (the client), and the server name is the SNI from the client's own ClientHello.
+    - A Certificate in its own packet counts only after that connection's ServerHello, so a client presenting a certificate (mutual TLS) never fires.
+    - TLS 1.3 encrypts the certificate and is never read.
+  - **class A, cleartext HTTP:** the agent's `/client-data/<n>/server-certificates/SecureCommDetailsV2.json` request.
+  - **class B, the vendor cloud:** `endpointcentral-agent[p]<1–2 digits>.manageengine.com`, by DNS and SNI, anchored at both ends.
+  - `nonstandard_port` marks a server off the agent defaults (8383 / 8020; MSP edition 8041 / 8040).
+  - A legitimate Endpoint Central server fires too, until it is allowed under `manageengine`.
+- **Ragnar side:**
+  - No capture change. The BPF already takes TCP on every port, and the names come within the first ~300 server bytes, well inside the 4096-byte snapshot.
+  - No new annotation, so no card JS or cache-bust change.
+  - The RMM self-test goes from 41 to **47** scenarios. The new legs:
+    - a ManageEngine server's certificate flight inside the mixed-tool replay over IPv4 and over IPv6 behind extension headers, where it must still credit the **client** as host;
+    - a split flight on a non-default port;
+    - TLS 1.3, a wrong subject, a wrong issuer and look-alike cloud names, all silent;
+    - the vendor cloud as class B;
+    - the `manageengine` allowlist key.
+
+    `tools_watched` is now 23 (10 built-in when the data file is missing).
+  - Header, docstring, card text, [nettools.md › RMM Watch](nettools.md#rmm-watch) and CREDITS name the ManageEngine agent.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, IPv6 enabled):
+  - **Drop tiers:** self-test 188/188, conformance 547/547, v6-parity 794/794, data-codes 47/47, fuzz 46/46, soak 17/17, bite 135/135, README verifier 241/241, tshark cross-check 9/9.
+  - **Drop oracles:**
+    - the new **me-oracle 25/25** in a sealed namespace (openssl lab certificates at RSA 2048 and 4096; every TLS 1.2 handshake fires with the client as host, every TLS 1.3 one stays silent; tshark reads the same names);
+    - Nezha oracle 15/15;
+    - the real-server lab 12/12 and RustDesk oracle 31/31 against real hbbs/hbbr and MeshCentral;
+    - the corpus pass over Wireshark's test captures: 191,898 frames, 0 crash sites, 0 findings.
+  - **Certificate reader against an independent parser:** tshark extracted 250 distinct certificates from 49 of Wireshark's capture files. On all 238 that Python `cryptography` parses, the engine's `x509_issuer_subject_cns` gives the same issuer and subject CNs, including 5 names with more than one CN. Of the 12 tokens `cryptography` rejects, 2 are tshark error text and 10 are malformed certificates: the engine reads names from 6 (out-of-spec encodings it tolerates by design; matching is still exact) and raises on 3, so nothing fires.
+  - **Ragnar adapter:**
+    - **10/11 Ragnar-side mutations caught**: rule not dispatched, host and server swapped, issuer check dropped, names loosened to substrings, cloud pattern unanchored, SNI looked up the wrong way round, port check on the client's port, allowlist key renamed, class B lost, and a split flight's direction forgotten.
+    - The 11th, dropping the TLS 1.3 gate, changes no result anywhere, including the drop's own tiers. A TLS 1.3 certificate only travels in encrypted application-data records, which the reader never opens, so the gate is a redundant guard, not a detection gap.
+  - **Live, through Ragnar's own capture** (`do_rmm_watch` on a veth between two sealed namespaces, Python's TLS stack serving the lab certificate, Watchtower output in a scratch directory):
+    - TLS 1.2 over IPv4 and IPv6 → RMM-024 class A, with the client as host, the SNI as server name and port 8383;
+    - no SNI → `bare_ip_server`;
+    - TLS 1.3 → silent;
+    - an agent-host lookup → class B `dns_only`;
+    - 57 packets, 0 frames skipped.
+  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1162 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+- **Upstream notes:**
+  - The v2 notes are still open in 0.2.4: TeamViewer TCP-only, the installer's relay paired with the download server's address, and `dns_only` + `connection_seen` together.
+  - The engine's dedup key still has no port.
+  - The TLS 1.3 gate in `rule_manageengine_cert` is unexercised by any tier (see above).
+  - me-oracle leaves its `meoracle-*` temp directory, with the lab private keys, in `/tmp`.
+  - The README's "complete within the first 291 bytes" read 296 here, with this host's lab certificates.
+- **Not changed:**
+  - CVE counts: 570 / 463. The KEV catalog date moved to 2026.12.23, counts unchanged.
+  - The visibility matrix, the JS, the Ragnarmobile catalog (it already lists RMM Watch, and renders every annotation RMM-024 uses), and the language packs.
+- **Docs:** [nettools.md › RMM Watch](nettools.md#rmm-watch), [CREDITS.md](CREDITS.md)
+
+#### feat(net): DNS Poison Checker v14 — RRSIG labels below the signer (DNSD-045): the BIND / PowerDNS / Unbound cross-zone wildcard poisoning CVEs are detected
+*branch `feature/dns-poison-v14`*
+
+- **DNS Poison Checker v14 (engine v1.12):** four vendored files change (`detect.py`, `engine.py`, `findings.py`, `selftest.py`); the other 14 are byte-identical. No new file, no capture filter or configuration change.
+- **The gap it closes.** DNS Watch credited CVE-2026-11721 (BIND) and CVE-2026-52688 (PowerDNS Recursor) to `DNSD-040`, but `DNSD-040` compares an RRSIG's labels field with its **owner** and fires only when it is higher. The attack sets it **lower**, so neither CVE was detected.
+  - The new **`DNSD-045`** (critical) compares with the **signer** instead. A signer can only sign names inside its own zone, so a labels value below the signer's count rebuilds the signed name as a wildcard outside that zone: `www.attacker.test.` signed by `attacker.test.` with labels=1 becomes `*.test.`.
+  - That is the cross-zone wildcard cache poisoning in all four vendor advisories. It also adds **CVE-2026-44690** (Unbound).
+  - The finding names the rebuilt wildcard. It reports an attempt, not a poisoned resolver; the signature is not verified.
+  - It checks type 46 only (never SIG(0), which carries labels=0 legitimately), in every section and every covered type, once per responder, owner and signer.
+  - Ordinary wildcard answers never drop below the signer, so they stay silent.
+- `DNSD-040` keeps the over-count half, now with no CVE. Its owner count skips a leading `*`, as BIND and Unbound count it, which closes a missed over-count on wildcard-owned RRSIGs.
+- **Ragnar side:**
+  - No capture change. Findings flow through the existing normaliser; `DNSD-040`'s empty CVE field becomes an empty list.
+  - `scripts/gen_cve_list.py` now maps the `_dns_passive*` adapter helpers to DNS Watch. Without that, the CVE ids the new self-test legs assert on would count under a separate "network_diagnostics" detector.
+  - The card text, [nettools.md › DNS Watch](nettools.md#dns-watch) and CREDITS describe `DNSD-045`.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, dnspython 2.8.0, scapy 2.6.1, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 184/184;
+    - conformance 1962/1962 with 71/71 codes (run from the package directory: it reads `namewatch.py` by relative path);
+    - cross-check 1429/1431. The two misses are the XFR-divergence checks reported for v13: they assume dnspython accepts out-of-zone AXFR records, and 2.8.0 rejects them. The README verifier's 3 failures follow from those two;
+    - source cross-check 13/13;
+    - bite tests: RRSIG 7/7, MaginotDNS 3/3, name watch 8/8;
+    - sealed netns lab **278/278** live phases (all 139 over both IPv4 and IPv6, including the six new DNSD-045 phases each; the three baseline-gated codes are deferred to conformance by design).
+  - **Ragnar adapter:**
+    - the DNS Watch self-test goes from 192 to **197** scenarios (184 vendored, 8 name-watch, and 5 new DNSD-045/040 legs run through Ragnar's own engine configuration and the Watchtower normaliser), all passing;
+    - **10/10 Ragnar-side mutations caught**: the detector call removed, `<` widened to `<=`, the floor taken from the owner, the repeat latch dropped, the DNSD-040 count reverted to plain `len()`, the root label counted, the CVEs moved back to DNSD-040, the Unbound CVE dropped, the normaliser reverted to a comma split, and the severity downgraded.
+  - **Live, loopback:** an injected cross-zone RRSIG raised `DNSD-045` critical over IPv4 and IPv6, with the rebuilt `*.test.`. Its Watchtower record (written to a scratch directory) carried the three CVEs. A legitimate wildcard stayed silent, and a wildcard-owned over-count raised `DNSD-040` with no CVE.
+  - **Live, real traffic** on wlan0 via 1.1.1.1 and 9.9.9.9: 48 DNSSEC queries, including six real wildcard answers from offline-signed zones (forpsi.cz, aktuality.sk, nazwa.pl; one- and two-label expansions), DS, DNSKEY over UDP and TCP, and NXDOMAIN proofs. **No `DNSD-045` or `DNSD-040`.** The same pcap gives identical findings through main's engine and v14's.
+  - **Suites:** Detector Self-Test 64 suites, 179/179 checks, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed — the same three as #1157–#1161 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Rendered** in Chromium at 390 px and 1000 px: no page overflow.
+- **Upstream gaps, reported:**
+  1. **New: DNSSEC denial proofs read as out of zone.** Every wildcard answer, NXDOMAIN or NODATA that carries its NSEC/NSEC3 proof fires critical findings:
+     - `DNSD-006` (MaginotDNS, critical) on all of them;
+     - plus `DNSD-042` for NSEC3 proofs;
+     - plus `DNSD-041` (critical) for an NSEC NXDOMAIN.
+
+     The detectors take the question name as the zone, and the proof records sit beside it under the zone apex. This is unchanged code, identical on main. It shows only where DNSSEC records are on the wire: a validating resolver's upstream leg, or a client that sets the DO bit. The pcap and a per-query breakdown are kept for the report.
+  2. `DNSD-008` treats ordinary RFC 1035 compression into an earlier record's RDATA as an anomaly (open since v5; seen again on the CNAME chains of www.microsoft.com and icloud.com).
+  3. The cross-check's dnspython XFR assumption (since v13).
+  4. The lab's seal check rejects the kernel's fallback tunnel devices. `gre0`, `sit0`, `tunl0` and the rest appear in every new namespace while the tunnel modules are loaded, so the lab ran with `net.core.fb_tunnels_only_for_init_net=2`, restored afterwards.
+  5. Conformance only runs from the package directory.
+- **Not changed:** the visibility matrix, the JS (no cache-bust), the Ragnarmobile catalog (DNS Watch is already listed), the language packs.
+- **CVE index:** 570 named / 463 detected (+1, CVE-2026-44690); DNS Watch 45 named / 42 detected; KEV unchanged at 75 (catalog 2026.12.22).
+- **Docs:** [nettools.md › DNS Watch](nettools.md#dns-watch), [CREDITS.md](CREDITS.md), [CVE.md](CVE.md)
+
 ### 2026-12-22
+
+#### fix(net): Cert Watch v7 — legacy TLS 1.0/1.1 and DSA (DHE-DSS) servers are graded instead of reported unreachable; the v7 lab skips nothing
+*branch `feature/cert-watch-v7`*
+
+- **Cert Watch v7:** again no module change. The module, its self-test, the root store, the updater, the forwarder, the units and the on-demand patches are byte-identical to v6. The lab's DSA case, which used to skip with "openssl would not negotiate a DSA ciphersuite", now runs a real DHE-DSS handshake: the cipher is named explicitly, with fixed DH parameters in `data/lab_dhparam.pem`. The lab has 25 cases and no skips. Not vendored, like the drop's other harnesses.
+- **Fix — legacy servers were reported unreachable.** v7's finding (a DSA certificate only travels over DHE-DSS) applies to Ragnar's on-demand card too. Both of the card's handshakes used Python's default context, which refuses TLS 1.0/1.1 and the DHE-DSS suites. So a TLS 1.0-only or DSA-only server came back **unreachable** ("TLS handshake error"), and neither `deprecated-tls` nor the DSA check (CVE-2025-58188) could ever fire on one. On main, `tls-v1-0.badssl.com:1010` and `tls-v1-1.badssl.com:1011` grade unreachable.
+  - After a failed default handshake the card retries **once** with a legacy context (`ALL:@SECLEVEL=0`, lowest protocol version), verifying the chain on that retry too. The certificate fetch then uses the same legacy context.
+  - A server that works with the default context negotiates exactly as before: TLS 1.3 for every public site checked, no note.
+  - The result carries `legacy_handshake` and the note "legacy handshake only (protocol, cipher): current browsers and default TLS clients refuse this server". The two badssl hosts now grade **deprecated-tls**, trusted.
+  - The minimum version is set explicitly as well as the security level: under a system OpenSSL config with `MinProtocol = TLSv1.2` (Ubuntu, older Debian), TLS 1.0 is refused without it.
+  - The retry lives inside `_tls_grade_connection`, so the drop's on-demand tier, which loads that function on its own, still runs (33/33).
+- The card text and [nettools.md › Cert Watch](nettools.md#cert-watch) describe the legacy retry.
+- **Validation:**
+  - **Drop tiers** on this Pi 5 (aarch64, Python 3.13.5, cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled):
+    - self-test 151/151, cross-check 94/94, forwarder 65/65, README verifier 76/76;
+    - units silent in isolation;
+    - `check_roots.py` 95 roots;
+    - sealed lab **25/25**, nothing skipped, the DSA case over a real DHE-DSS handshake. As shipped it scores 24/25, failing only the IPv6 host-route check reported for v6, and the v6 fix still applies;
+    - on-demand tier 33/33 with the `[::1]` fix (30/33 as shipped);
+    - the QEMU route skips ("qemu-system-x86_64 not installed").
+  - **Ragnar adapter:**
+    - Cert Watch self-test 35 → **37** scenarios, all passing (13 s). New: a local DHE-DSS server with a DSA certificate (graded, DSA key, CVE-2025-58188 named) and a local TLS 1.0-only server (graded, deprecated protocol named), both through the legacy retry with its note. The live P-256 legs now also check that a modern server does not take the legacy path. The DHE-DSS server uses the public RFC 7919 ffdhe2048 group, so no DH parameters are generated per run.
+    - **29/29 mutations caught**: the 22 from v4, plus retry removed, legacy cipher string dropped, certificate fetch not legacy, legacy flag lost on a certificate error, note dropped, and legacy tried first. The 29th, minimum version dropped, survives this box's OpenSSL config, which sets no `MinProtocol`; it is caught under a `MinProtocol = TLSv1.2` config, where the unmutated code still passes.
+  - **Live:** google.com, wikipedia.org, digicert, letsencrypt.org, 1.1.1.1, github.com and cloudflare.com unchanged (TLS 1.3, valid; the P-256 renewal notes as in v4). expired.badssl.com expired. tls-v1-0/-1-1.badssl.com deprecated-tls.
+  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1160 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Rendered** in Chromium at 1000 px and 390 px with the live results: no page overflow, the legacy notes behind the "+N more" toggle.
+- **Upstream gaps, still open and reported:** the on-demand test's `-accept ::1:<port>`; the lab's host-kernel IPv6 route capturing a fixture without a P-256 chain; the x86-64-only QEMU route; `data/network_diagnostics.py` (from before v4) and `__pycache__/` shipped in the drop; the units' `<you>` placeholder.
+- **Not changed:** the CVE index (569 / 462 / 75 KEV, catalog 2026.12.22), the visibility matrix, the JS (no cache-bust), the Ragnarmobile catalog and the language packs.
+- **Docs:** [certwatch.md](certwatch.md) (v7 README plus "In Ragnar"), [nettools.md › Cert Watch](nettools.md#cert-watch)
 
 #### docs(net): Cert Watch v6 — IPv6 test routes validated on a real IPv6 host; two upstream test bugs found
 *branch `feature/cert-watch-v6`*

@@ -604,10 +604,16 @@ its no-transmit invariant is AST-enforced in its own conformance. Findings (code
   loops, points forward or into RDATA (`CVE-2026-81642` Unbound, `CVE-2026-2291` /
   `CVE-2026-5172` dnsmasq); `DNSD-009` structurally invalid DNSKEY rdata (`CVE-2025-8677`
   BIND, `CVE-2026-4890` / `CVE-2026-4891` dnsmasq).
-- **DNSSEC structural integrity** — `DNSD-040` an RRSIG claiming more labels than its owner
-  (`CVE-2026-11721` BIND, `CVE-2026-52688` PowerDNS Recursor); `DNSD-041` an NSEC next-name
-  outside its zone (`CVE-2026-13321`); `DNSD-042` an NSEC3 owner outside the queried zone —
-  parent apex-hash impersonation (`CVE-2026-10723`); `DNSD-043` NSEC and NSEC3 for one zone in
+- **DNSSEC structural integrity** — `DNSD-045` an **RRSIG whose labels field is below its
+  signer's label count**, so the signed name rebuilds as a wildcard outside the signer's own
+  zone (`www.attacker.test.` signed by `attacker.test.` with labels=1 → `*.test.`) — the
+  cross-zone wildcard cache-poisoning shape (`CVE-2026-11721` BIND, `CVE-2026-52688` PowerDNS
+  Recursor, `CVE-2026-44690` Unbound); it reports the attempt, names the rebuilt wildcard, and
+  stays silent on ordinary wildcard answers, whose labels never drop below the signer;
+  `DNSD-040` the over-count half, an RRSIG claiming more labels than its owner (a malformed
+  record, no CVE; the owner count skips a leading `*`, as BIND and Unbound count it);
+  `DNSD-041` an NSEC next-name outside its zone (`CVE-2026-13321`); `DNSD-042` an NSEC3
+  owner outside the queried zone — parent apex-hash impersonation (`CVE-2026-10723`); `DNSD-043` NSEC and NSEC3 for one zone in
   one response with only one half signed (`CVE-2026-13204`); `DNSD-044` a **SIG/KEY record whose
   rdata length overflows the 16-bit size Windows DNS allocates** — **SIGRed** (`CVE-2020-1350`,
   CVSS 10.0, CISA KEV).
@@ -846,7 +852,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v24). **88 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v25). **89 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1192,7 +1198,7 @@ name-matched field) or `posture`:
   accepts 2.5 MiB, so a definition placed past 1 MiB is not seen — the result counts such bodies as
   `django_raster_body_truncated` so a quiet result is never read as proof of absence. The GeoDjango
   VRT SSRF (`CVE-2026-87890`) stays out (attacker latitude) and is named as context only.
-- **Tier T — AI pentest-framework tool markers** (*v13*; no CVE). Four rules fire on a literal
+- **Tier T — AI pentest-framework tool markers** (*v13*, PentestCode *v25*; no CVE). Four rules fire on a literal
   default value, taken from each tool's own source, in a field that decodes one way:
   `HTTP-109` (high) the agent User-Agents of ARTEX (`artex-enrich`), the norma agent library and
   HexStrike; `HTTP-110` (high) HexStrike's reflected-XSS probe token as a whole query value;
@@ -1206,6 +1212,23 @@ name-matched field) or `posture`:
   string evades them, and every finding says so; the structural rules stay the backstop.
   CyberStrikeAI's malleable-profile mode carries the implant token in a cookie, which is out of
   reach by design. Ragnar ships none of these tools, so no source is allow-listed.
+  - **PentestCode** (*v25*; `HTTP-135`, high, no CVE). An open-source AI pentest agent; Censys
+    reported on 22 December 2026 that an attacker used it to swap the downloads on public sites for
+    malware. The rule sees its **injection tester** probing a cleartext web app with default
+    payloads: fifteen values rebuilt from the tool's two constants (the nonce prefix `pctst` and the
+    multiplication `7919*6841`) — the tag `<pctsttag>`, five `echo pctstcmd` command forms (one per
+    shell separator) and nine template probes (one per template-engine syntax). A **query value**
+    is percent- and `+`-decoded and split on `&` only; a **cookie value** is compared raw, every
+    `Cookie` field is read (h2c may split the list), and `; echo pctstcmd` — which a Cookie header
+    cuts in two at its own semicolon — is matched as the nameless pair it becomes and reported as the
+    payload it came from. Only a **whole value** matches, so a page quoting one of these strings stays
+    silent; bodies are not read. A template probe carries only the multiplication, so it is reported
+    as a *PentestCode default template probe* rather than the tool itself. The tester sends a stock
+    Chrome User-Agent, so `HTTP-135` is the rule that sees it; the tool's own User-Agent
+    (`pentestcode`, or `pentestcode/<channel>/<version>/cli`, sent by its installer and when a page
+    fetch is retried after a 403 challenge) joins `HTTP-109`. It reports through the same
+    once-per-hour latch as the other tool markers. The register was checked against the tool's own
+    source at a pinned commit; the tool itself is never run.
 - **Drupal tier** (*v14*; `HTTP-114..119`, seven CVEs, five on CISA KEV). A site arms only from headers
   Drupal itself sends — `X-Drupal-Cache` / `X-Drupal-Dynamic-Cache`, or an installer answer of
   `Drupal already installed` — keyed on the request `Host` plus the server address, so several sites
@@ -1512,7 +1535,15 @@ JSON:API response, with a charset parameter too, the omitted entries never in th
 `omitted`, plain `application/json` and an ordinary `meta` silent; one `HTTP-134` per server), with
 pcap legs for a sort reaching `mail` and, from a second client, a filter past `target_revision_id`
 over IPv4, and a filter past `target_id` answered with `meta.omitted` plus an ordinary JSON:API
-request over IPv6 behind a Hop-by-Hop header on 8080.
+request over IPv6 behind a Hop-by-Hop header on 8080. v25 adds PentestCode cases (all fifteen
+markers as a query value, each named; the nonce tag as a cookie value and the `; echo` payload cut
+in two by the cookie separator; a marker in a second `Cookie` field; the template probe attributed
+as a default probe and the nonce tag as the tool; a marker inside a longer value, at the start of
+one, in a form body, percent-encoded in a cookie and quoted in a cookie silent; the `+`-encoded
+command payload kept whole; one finding per source and destination with the rest counted; IPv6; the
+tool's own User-Agent in its bare and versioned forms, and a stock Chrome User-Agent silent), with
+pcap legs for a template probe in a query over IPv4 and the split cookie payload over IPv6 behind a
+Hop-by-Hop header.
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
@@ -1551,7 +1582,7 @@ legitimate remote-access client pointed at an attacker's server exploits no CVE,
 see it. That is how a lot of intrusions keep their foothold, from vishing a user into Quick Assist to a
 ScreenConnect or NetSupport install calling the attacker's own relay. RMM Watch names **which tool**
 is in use, **on which internal host**, and, where the wire shows it, **which server it is calling**.
-The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.3), with the names of its data-file
+The engine is vendored as `python/rmmwatch.py` (RMM Watch 0.2.4), with the names of its data-file
 tools in `python/rmm_vendors.yaml` beside it.
 
 **Where the session goes decides the class**, not which tool it is, because the same tool can reach
@@ -1603,6 +1634,19 @@ because attackers move these tools onto 443 and 80:
   `:authority`, identify the server. `IOStream` is the web terminal and file sessions
   (`interactive_session`), and the agent sends its secret on every call (`agent_secret_in_clear`;
   the value is never kept). A dashboard with TLS turned on is not covered.
+- **RMM-024 ManageEngine agent** — attackers install the genuine, signed Endpoint Central agent and
+  enroll it to a server they run (one WhatsApp account-theft operation used about 50 self-hosted
+  servers). A self-hosted server presents a **default certificate**: subject CN `ManageEngine`,
+  issuer CN `ManageEngineCA`. The rule reads that certificate from the **server's** TLS 1.2
+  handshake, matching both names exactly. The client that received it is the host, and its
+  ClientHello's SNI is the server name. A certificate a client presents (mutual TLS) never fires,
+  because the engine only reads the packet after it has seen that connection's ServerHello. Also the
+  agent's `/client-data/<n>/server-certificates/SecureCommDetailsV2.json` request in cleartext HTTP
+  (class A). The vendor cloud is the `endpointcentral-agent<N>.manageengine.com` agent hosts, by DNS
+  and SNI (class B). `nonstandard_port` marks a server off the agent defaults (8383 / 8020, 8041 /
+  8040 for the MSP edition). The finding says "ManageEngine agent" because sibling products may ship
+  the same default certificate. A legitimate Endpoint Central server fires too, until you allow it
+  (an administrator's browser opening the console is still a true sighting of that server).
 
 RMM-004 SimpleHelp ships **dropped**: no session marker for it is published anywhere the module's
 author could find (every public SimpleHelp signature is an exploit, not a session).
@@ -1628,8 +1672,8 @@ are counted on the card, not hidden silently.
 **What it reads.** One short passive capture (promiscuous, so a SPAN / mirror port shows every host;
 a normal switch port shows this box and broadcast traffic): TCP on any port, DNS, RustDesk's UDP
 rendezvous ports, and all IPv6, so IPv6 behind extension headers is captured too. It parses the first
-payload of each flow, DNS, the ClientHello, cleartext HTTP message heads and the TeamViewer frame; the engine reads the
-capture itself, so Scapy is not needed. **Dual-stack** with full parity: addresses are compared in
+payload of each flow, DNS, the ClientHello, the server's TLS 1.2 certificate, cleartext HTTP message
+heads and the TeamViewer frame; the engine reads the capture itself, so Scapy is not needed. **Dual-stack** with full parity: addresses are compared in
 RFC 5952 form, and IPv6 extension-header chains and first fragments are walked.
 
 **Counting and windows.** One finding per tool, host (and, for a rogue destination, server) per
@@ -1647,7 +1691,10 @@ them.
 and the person on site settle that. A host using encrypted DNS with Encrypted ClientHello hides the
 vendor names (TeamViewer's 5938 frame still shows). Traffic inside a VPN or a Cloudflare tunnel is
 invisible. On-premises AnyDesk, Kaseya VSA, N-able N-central and Splashtop servers have no pinned wire
-marker for a rogue agent. The TeamViewer frame is read on TCP only.
+marker for a rogue agent. The TeamViewer frame is read on TCP only. ManageEngine's certificate is
+read in TLS 1.2 only (TLS 1.3 encrypts it), on the first full handshake (a resumed session does not
+resend it), from one packet; a server with a custom certificate does not match. On Ragnar's 4096-byte
+snapshot this costs nothing: the names come within the first ~300 bytes the server sends.
 
 **Nezha and Ragnar's capture windows.** HPACK state cannot be picked up mid-connection, so Nezha is
 seen only on connections that **start** inside a capture window. A Nezha agent keeps one long-lived
@@ -1666,14 +1713,14 @@ matters on boards whose `/tmp` is RAM: the RMM capture takes TCP on every port.
 `allowlist_key`, and `window` open / closed), `suppressed` (one entry per tool, host, server and
 reason, each with a `count`), `suppressed_count` (allowlisted sightings) and `suppressed_entries`,
 `errors` (frames skipped, by engine code site) and `frames_skipped`, `state` (open findings, closed
-windows, flows tracked), `packets`, `tools_watched` (22 when the data file loads), `vendor_data`
+windows, flows tracked), `packets`, `tools_watched` (23 when the data file loads), `vendor_data`
 (`loaded`, `codes`, `error`) and `allowlist`. **API:** `GET /api/net/rmm-watch` (query: `interface`, `seconds`);
 `GET /api/net/rmm-watch/allowlist`; `POST /api/net/rmm-watch/allowlist` with `{action: add|remove,
 key, field: servers|hosts|instances|all, value}`.
 
 **Needs PyYAML** for the data-file tools. The installer and both updaters install it (apt
 `python3-yaml` first, pip as the fallback), and the Docker image ships it. Without it the card says
-that the 13 data-file tools are not watched; the other nine still are.
+that the 13 data-file tools are not watched; the other ten still are.
 
 > **Watchtower feed.** RMM findings are appended as JSON-lines to `/var/log/ragnar/rmm_watch.jsonl`
 > (time-window deduplicated per code + host), so [Watchtower](#watchtower) folds them into the unified
@@ -2496,7 +2543,11 @@ and runs in two phases:
   presented certificate and the chain behind it **even when they fail validation** (an
   unverified fallback fetch), and grade it. Chain trust is checked against the system
   CA store; hostname matching (wildcard-aware, SAN then CN) is done independently so
-  *why* a cert is bad is unambiguous.
+  *why* a cert is bad is unambiguous. **Legacy servers are graded too:** when the
+  default handshake fails, Cert Watch retries once with a legacy context (TLS 1.0/1.1,
+  and the DHE-DSS suites a DSA certificate needs), trust included, and notes "legacy
+  handshake only": current browsers and default TLS clients refuse that server. A
+  server that works with the default context negotiates exactly as before.
 
 Per-target verdicts, worst first: **expired** · **not-yet-valid** · **self-signed** ·
 **untrusted** (chain doesn't build to a trusted CA — private CA or missing
@@ -2554,7 +2605,8 @@ intermediate's), and a test CA chain anchored through a lab root store for the P
 rule (distrusted, renewal note, P-384 and private chains untouched, the verdict rank,
 no chain, no store). It checks the bundled Chrome Root Store and the IPv6 target forms,
 and grades a local TLS server that sends a P-256 intermediate over IPv4 and IPv6,
-and checks that hostnames match against the SAN list (35 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
+local DHE-DSS (DSA certificate) and TLS 1.0-only servers through the legacy retry,
+and checks that hostnames match against the SAN list (37 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
 server through the real handshake path — no root, no network.
 
 - Endpoint: `POST /api/net/cert-watch` `{targets, discover, interface, seconds}`,
