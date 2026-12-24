@@ -5381,13 +5381,13 @@
                     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                         <div>
                             <span class="text-xs uppercase tracking-wide text-gray-400">USB HID Keyboard + Mouse Gadget</span>
-                            <p id="rubber-ducky-gadget-status" class="text-xs text-gray-300 mt-1">Checking…</p>
+                            <p id="rubber-ducky-gadget-status" class="text-xs text-gray-300 mt-1" role="status" aria-live="polite">Checking USB HID gadget status…</p>
                             <p id="rubber-ducky-gadget-mouse-status" class="text-xs text-gray-400 mt-1" role="status" aria-live="polite"></p>
                         </div>
-                        <div class="flex items-center gap-2">
-                            <button onclick="rubberDuckyGadget('enable')" class="text-xs bg-green-700 hover:bg-green-600 text-white px-3 py-1.5 rounded">Enable</button>
-                            <button onclick="rubberDuckyGadget('disable')" class="text-xs bg-red-800 hover:bg-red-700 text-white px-3 py-1.5 rounded">Disable</button>
-                            <button onclick="rubberDuckyGadgetStatus()" title="Refresh" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1.5 rounded">↺</button>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" id="rubber-ducky-gadget-enable-btn" onclick="rubberDuckyGadget('enable')" title="Add the USB keyboard + mouse gadget and connect it to the host" class="text-xs bg-green-700 hover:bg-green-600 text-white px-3 py-1.5 rounded disabled:opacity-40 disabled:cursor-not-allowed">Enable Gadget</button>
+                            <button type="button" id="rubber-ducky-gadget-disable-btn" onclick="rubberDuckyGadget('disable')" title="Remove the USB HID gadget from the host" class="text-xs bg-red-800 hover:bg-red-700 text-white px-3 py-1.5 rounded disabled:opacity-40 disabled:cursor-not-allowed">Disable Gadget</button>
+                            <button type="button" id="rubber-ducky-gadget-refresh-btn" onclick="rubberDuckyGadgetStatus()" title="Refresh USB HID gadget status" aria-label="Refresh USB HID gadget status" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2.5 py-1.5 rounded disabled:opacity-40 disabled:cursor-not-allowed">↺ Refresh</button>
                         </div>
                     </div>
                     <p class="text-[11px] text-gray-500 mt-2">On-demand: brings <code class="bg-slate-800 px-1 rounded">/dev/hidg0</code> (keyboard) and <code class="bg-slate-800 px-1 rounded">/dev/hidg1</code> (companion mouse) up or down now. Making it permanent across reboots is the installer/updater HID-gadget option.</p>
@@ -10796,7 +10796,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261224-upstream-merge"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261224-hid-gadget-status"></script>
 
 
 

@@ -86,13 +86,14 @@ blacklist (it otherwise claims the controller and blocks the gadget), and the
 config to take effect; the gadget then binds — and `/dev/hidg0` appears — once
 the gadget port is connected to a host.
 
-**On-demand (web UI):** the card has an **Enable / Disable** control that brings
-`/dev/hidg0` (keyboard) and `/dev/hidg1` (companion mouse) up or down live
-(via `scripts/hid_gadget.sh`), without a reboot, and shows readiness for both
-nodes. `MOUSE_*` commands need the companion mouse node; the devices API
-(`GET /api/rubber-ducky/devices`) reports `mouse_device`, `mouse_ready` and
-`mouse_hint`, and the web UI warns when a script uses mouse commands without
-that gadget. —
+**On-demand (web UI):** the card has **Enable Gadget / Disable Gadget** controls
+that bring `/dev/hidg0` (keyboard) and `/dev/hidg1` (companion mouse) up or down
+live (via `scripts/hid_gadget.sh`), without a reboot, and shows readiness for
+both nodes with plain-language host status (e.g. waiting for a USB host,
+connected to host). `MOUSE_*` commands need the companion mouse node; the
+devices API (`GET /api/rubber-ducky/devices`) reports `mouse_device`,
+`mouse_ready` and `mouse_hint`, and the web UI warns when a script uses mouse
+commands without that gadget. —
 provided the USB device controller already exists (i.e. the overlay above is in
 place). Use this to toggle the keyboard off when you are not testing. If no
 controller is present, the control says so and points you at the installer

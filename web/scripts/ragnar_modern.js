@@ -27614,26 +27614,72 @@ async function rubberDuckyLoadHistory() {
     }
 }
 
+let _rdGadgetBusy = false;
+
+function _rdGadgetSetButtons(data, busy) {
+    /**Keep the gadget buttons in step with the last status payload.*/
+    const enable = document.getElementById('rubber-ducky-gadget-enable-btn');
+    const disable = document.getElementById('rubber-ducky-gadget-disable-btn');
+    const refresh = document.getElementById('rubber-ducky-gadget-refresh-btn');
+    if (!enable || !disable || !refresh) return;
+    const isBusy = !!busy;
+    refresh.disabled = isBusy;
+    if (isBusy || !data || data.ok === false) {
+        enable.disabled = isBusy;
+        disable.disabled = isBusy;
+        enable.title = 'Add the USB keyboard + mouse gadget and connect it to the host';
+        disable.title = 'Remove the USB HID gadget from the host';
+        return;
+    }
+    const keyboardOn = !!data.hidg0;
+    const mouseOn = !!(data.hidg1 || data.mouse_ready || data.mouse_linked);
+    const noUdc = data.udc === false;
+    enable.disabled = noUdc || (keyboardOn && mouseOn);
+    disable.disabled = !keyboardOn && !data.hid_linked && !data.mouse_linked;
+    enable.title = noUdc
+        ? 'No USB device controller is available'
+        : (keyboardOn && mouseOn
+            ? 'Keyboard + mouse gadget is already enabled'
+            : 'Add the USB keyboard + mouse gadget and connect it to the host');
+    disable.title = disable.disabled
+        ? 'USB HID gadget is already off'
+        : 'Remove the USB HID gadget from the host';
+}
+
+function _rdHostLinkText(state) {
+    /**Turn the raw USB gadget controller state into a plain-language status.*/
+    const s = String(state || '').trim().toLowerCase();
+    if (!s || s === 'unknown') return '';
+    if (s === 'configured') return 'host connected';
+    if (s === 'not attached') return 'waiting for a USB host to connect';
+    if (s === 'suspended') return 'host connected (suspended)';
+    if (s === 'attached' || s === 'powered' || s === 'reconnected' || s === 'unconfigured') {
+        return 'host detected, finishing setup';
+    }
+    return `host state: ${s}`;
+}
+
 function rubberDuckyRenderGadgetMouse(data) {
     /**Render the companion boot-mouse gadget line from gadget/device probes*/
     const el = document.getElementById('rubber-ducky-gadget-mouse-status');
     if (!el) return;
     if (!data || data.ok === false) {
         el.textContent = '';
+        el.className = 'text-xs text-gray-400 mt-1';
         return;
     }
-    if (data.mouse_linked || data.hidg1) {
-        el.textContent = `Mouse gadget ready${data.hidg1 ? ' — /dev/hidg1' : ''} (MOUSE_* commands supported).`;
+    if (data.hidg1 || data.mouse_ready) {
+        const path = data.mouse_device || '/dev/hidg1';
+        el.textContent = `Mouse: Ready — ${path} · MOUSE_* commands supported.`;
         el.className = 'text-xs text-green-400 mt-1';
-    } else if (data.mouse_ready) {
-        el.textContent = `Mouse gadget ready${data.mouse_device ? ' — ' + data.mouse_device : ''} (MOUSE_* commands supported).`;
-        el.className = 'text-xs text-green-400 mt-1';
+    } else if (data.mouse_linked) {
+        el.textContent = 'Mouse: Linked — /dev/hidg1 is not ready yet. Turn the gadget on to use MOUSE_* commands.';
+        el.className = 'text-xs text-yellow-300 mt-1';
     } else if (data.udc === false) {
-        el.textContent = 'Mouse gadget unavailable — no USB device controller (see keyboard status).';
+        el.textContent = 'Mouse: Unavailable — no USB device controller (see keyboard status).';
         el.className = 'text-xs text-yellow-300 mt-1';
     } else {
-        el.textContent = data.mouse_hint
-            || 'Mouse gadget not enabled — MOUSE_* commands need /dev/hidg1 (use Enable above or the installer HID option).';
+        el.textContent = 'Mouse: Off — companion mouse gadget not ready. MOUSE_* commands need /dev/hidg1 (enable the gadget above or set RAGNAR_HID_MOUSE_DEVICE).';
         el.className = 'text-xs text-yellow-300 mt-1';
     }
 }
@@ -27644,29 +27690,37 @@ function rubberDuckyRenderGadget(data) {
     if (!el) return;
     rubberDuckyRenderGadgetMouse(data);
     if (!data || data.ok === false) {
-        el.textContent = '⚠ ' + ((data && data.error) || 'gadget status unavailable');
+        const why = (data && data.error) || 'gadget status unavailable';
+        el.textContent = `⚠ Unable to read USB HID gadget status: ${why}`;
         el.className = 'text-xs text-yellow-300 mt-1';
+        _rdGadgetSetButtons(data, _rdGadgetBusy);
         return;
     }
     if (data.hidg0) {
-        const attached = data.state === 'configured' ? ' · host attached' :
-                         (data.state ? ` · host: ${data.state}` : '');
-        el.textContent = `Enabled — /dev/hidg0 ready${attached}`;
+        const link = _rdHostLinkText(data.state);
+        el.textContent = `Keyboard: On — /dev/hidg0 ready${link ? ' · ' + link : ''}.`;
         el.className = 'text-xs text-green-400 mt-1';
-    } else if (!data.udc) {
-        el.textContent = 'No USB device controller — enable the HID-gadget option in the installer/updater and reboot';
+    } else if (data.udc === false) {
+        el.textContent = 'Keyboard: Unavailable — no USB device controller. Enable the HID-gadget option in the installer/updater, then reboot.';
         el.className = 'text-xs text-yellow-300 mt-1';
     } else {
-        el.textContent = 'Disabled — /dev/hidg0 not present';
+        el.textContent = 'Keyboard: Off — /dev/hidg0 is not enabled.';
         el.className = 'text-xs text-gray-400 mt-1';
     }
+    _rdGadgetSetButtons(data, _rdGadgetBusy);
 }
 
 async function rubberDuckyGadgetStatus() {
     /**Fetch and render the HID gadget status*/
+    const refreshBtn = document.getElementById('rubber-ducky-gadget-refresh-btn');
+    if (refreshBtn) refreshBtn.disabled = true;
     try {
         const r = await rdFetch('/api/rubber-ducky/gadget/status');
-        rubberDuckyRenderGadget(await r.json());
+        let data = await r.json().catch(() => ({ ok: false, error: `server returned HTTP ${r.status}` }));
+        if (!r.ok && data.ok !== false) {
+            data = { ok: false, error: data.error || `server returned HTTP ${r.status}` };
+        }
+        rubberDuckyRenderGadget(data);
     } catch (e) {
         rubberDuckyRenderGadget({ ok: false, error: e.message });
     }
@@ -27674,14 +27728,32 @@ async function rubberDuckyGadgetStatus() {
 
 async function rubberDuckyGadget(action) {
     /**Enable or disable the HID gadget on demand, then refresh status + devices*/
+    if (_rdGadgetBusy) return;
+    _rdGadgetBusy = true;
+    const turningOn = action === 'enable';
     const el = document.getElementById('rubber-ducky-gadget-status');
-    if (el) { el.textContent = action === 'enable' ? 'Enabling…' : 'Disabling…'; el.className = 'text-xs text-blue-300 mt-1'; }
+    const mouseEl = document.getElementById('rubber-ducky-gadget-mouse-status');
+    _rdGadgetSetButtons(null, true);
+    if (el) {
+        el.textContent = turningOn ? 'Turning on the USB HID keyboard + mouse gadget…' : 'Turning off the USB HID gadget…';
+        el.className = 'text-xs text-blue-300 mt-1';
+    }
+    if (mouseEl) {
+        mouseEl.textContent = 'Updating…';
+        mouseEl.className = 'text-xs text-blue-300 mt-1';
+    }
+    let data;
     try {
         const r = await rdFetch(`/api/rubber-ducky/gadget/${action}`, { method: 'POST' });
-        rubberDuckyRenderGadget(await r.json());
+        data = await r.json().catch(() => ({ ok: false, error: `server returned HTTP ${r.status}` }));
+        if (!r.ok && data.ok !== false) {
+            data = { ok: false, error: data.error || `server returned HTTP ${r.status}` };
+        }
     } catch (e) {
-        rubberDuckyRenderGadget({ ok: false, error: e.message });
+        data = { ok: false, error: e.message };
     }
+    _rdGadgetBusy = false;
+    rubberDuckyRenderGadget(data);
     // The device dropdown depends on /dev/hidg0, so refresh it too.
     await rubberDuckyRefreshDevices();
 }
