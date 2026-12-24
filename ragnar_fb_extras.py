@@ -2205,9 +2205,96 @@ def _vikingc_paste_ai(image, icon, cx, cy, box_w, box_h):
     image.paste(base.convert(image.mode))
 
 
+# Full-body pose frames (woman/fullbody/<name>.png) share one 1864x1636 canvas with
+# full_body.png placed at (420, 60). One fixed scale and one fixed placement are used
+# for every frame, derived from full_body.png exactly as the static avatar is drawn,
+# so no frame is cropped or fitted to its own bounds.
+_VIKINGC_FB_OFFSET = (420, 60)
+
+
+def _vikingc_frame_name(sd):
+    """Basename (no extension) of the status frame the screen currently shows, or None.
+
+    Real Ragnar keeps the colour twin's path in imagegen.info['ragnar_color_path'];
+    the preview stub sets imagegen to the colour sprite itself, so fall back to the
+    image's own filename.
+    """
+    frame = getattr(sd, "imagegen", None)
+    if frame is None:
+        return None
+    path = None
+    try:
+        path = getattr(frame, "info", {}).get("ragnar_color_path")
+    except Exception:
+        path = None
+    if not path:
+        path = getattr(frame, "filename", None)
+    if not path:
+        return None
+    if isinstance(path, bytes):
+        path = path.decode("utf-8", "replace")
+    return os.path.splitext(os.path.basename(str(path)))[0] or None
+
+
+def _vikingc_find(disp, *parts):
+    for root in _resource_roots(disp):
+        for pre in (("images", "status", "woman"), ("status", "woman")):
+            path = os.path.join(root, *pre, *parts)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def _vikingc_pose_sprite(disp, name):
+    """Scaled full-body pose frame and its paste position, or None if unavailable."""
+    key = ("pose", name)
+    if key in _VIKINGC_ART_CACHE:
+        return _VIKINGC_ART_CACHE[key]
+    result = None
+    try:
+        pose_path = _vikingc_find(disp, "fullbody", name + ".png")
+        fb_path = _vikingc_find(disp, "full_body.png")
+        if pose_path and fb_path:
+            fb = Image.open(fb_path).convert("RGBA")
+            bb = fb.getbbox() or (0, 0, fb.width, fb.height)
+            x0, y0, x1, y1 = 76, 198, 244, 386
+            bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+            sc = min((x1 - x0) / bw, (y1 - y0) / bh)
+            nw, nh = max(1, int(round(bw * sc))), max(1, int(round(bh * sc)))
+            px = x0 + (x1 - x0 - nw) // 2
+            py = y1 - nh
+            fr = Image.open(pose_path).convert("RGBA")
+            W, H = fr.size
+            sw, sh = max(1, int(round(W * sc))), max(1, int(round(H * sc)))
+            sp = fr.resize((sw, sh), Image.LANCZOS)
+            cx = _VIKINGC_FB_OFFSET[0] + bb[0]
+            cy = _VIKINGC_FB_OFFSET[1] + bb[1]
+            ox = int(round(px - cx * sw / float(W)))
+            oy = int(round(py - cy * sh / float(H)))
+            result = (sp, ox, oy)
+    except Exception:
+        result = None
+    _VIKINGC_ART_CACHE[key] = result
+    return result
+
+
 def _vikingc_avatar(disp, image, sd):
-    """Full-body Freydis in box (76, 198, 244, 386), bottom-aligned, cropped to the
-    art bounds exactly as in the approved preview."""
+    """Full-body Freydis in box (76, 198, 244, 386).
+
+    Draws woman/fullbody/<selected frame>.png for the status frame the screen has
+    picked (same body size and placement for every pose); falls back to the static
+    full_body.png, bottom-aligned and cropped to the art bounds, when no pose
+    frame matches."""
+    name = _vikingc_frame_name(sd)
+    pose = _vikingc_pose_sprite(disp, name) if name else None
+    if pose is not None:
+        sp, ox, oy = pose
+        base = image.convert("RGBA")
+        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        layer.paste(sp, (ox, oy))
+        base.alpha_composite(layer)
+        image.paste(base.convert(image.mode))
+        return
     key = ("avatar",)
     raw = _VIKINGC_ART_CACHE.get(key)
     if raw is None and key not in _VIKINGC_ART_CACHE:
@@ -3102,6 +3189,8 @@ def paint_key(disp, page, W, H, facts_cache=None):
         sysf.get("throttled"), sysf.get("throttled_hist"),
         sysf.get("ragnar_service"), sysf.get("version"),
         int(sysf.get("uptime_s") or 0) // 60,  # minute buckets
+        # selected Freydis frame, so a pose/expression change (every 2-8 s) redraws
+        _vikingc_frame_name(sd) if (int(W), int(H)) == tuple(PORTRAIT) else None,
     )
 
 

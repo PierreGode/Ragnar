@@ -1479,5 +1479,73 @@ class RefinedCOrnamentsAndFooter(unittest.TestCase):
         self.assertIsNotNone(avatar_mask().getbbox(), "helper leaves Freydis out when patched")
 
 
+class FullBodyPoseSwitching(unittest.TestCase):
+    """Portrait Layout C draws the full-body frame matching the selected status frame."""
+
+    WOMAN = os.path.join(HERE, "..", "resources", "images", "status", "woman")
+    PLAIN = ("axe", "bluetooth", "bow", "ftp", "laptop", "raspberry", "swords", "wifi")
+    IDLE = ("idle_bluetooth_blink", "idle_bluetooth_happy", "idle_laptop_blink", "idle_laptop_happy",
+            "idle_laptop_wink_r", "idle_swords_blink", "idle_swords_happy", "idle_swords_wink_l",
+            "idle_wifi_happy", "idle_wifi_wink_r")
+
+    def _shared(self, name=None, via="info"):
+        sd = fx.StubShared(assets_root=os.path.join(HERE, ".."))
+        if name is None:
+            sd.imagegen = None
+            return sd
+        im = Image.new("RGBA", (156, 156), (0, 0, 0, 0))
+        path = os.path.join(self.WOMAN, "color", name + ".png")
+        if via == "info":
+            im.info["ragnar_color_path"] = path
+        else:
+            im.filename = path
+        sd.imagegen = im
+        return sd
+
+    def _render(self, sd, size=None):
+        size = size or fx.PORTRAIT
+        img = Image.new("RGB", size, (0, 0, 0))
+        fx.render_dashboard(fx.StubDisplay(sd), img, ImageDraw.Draw(img), *size, None)
+        return img
+
+    def test_frames_installed(self):
+        for n in self.PLAIN + self.IDLE + ("default",):
+            self.assertTrue(os.path.isfile(os.path.join(self.WOMAN, "fullbody", n + ".png")), n)
+
+    def test_frame_name_from_color_path_or_filename(self):
+        self.assertEqual(fx._vikingc_frame_name(self._shared("axe")), "axe")
+        self.assertEqual(fx._vikingc_frame_name(self._shared("idle_wifi_wink_r", via="filename")),
+                         "idle_wifi_wink_r")
+        self.assertIsNone(fx._vikingc_frame_name(self._shared(None)))
+
+    def test_each_selected_frame_draws_its_pose(self):
+        base = self._render(self._shared(None))
+        seen = {}
+        for n in self.PLAIN + self.IDLE:
+            img = self._render(self._shared(n))
+            self.assertIsNotNone(fx._vikingc_pose_sprite(fx.StubDisplay(self._shared(n)), n), n)
+            crop = img.crop((76, 198, 244, 386)).tobytes()
+            self.assertNotEqual(crop, base.crop((76, 198, 244, 386)).tobytes(), n)
+            seen.setdefault(crop, []).append(n)
+        # different props give different pictures (expressions of one pose may share a body)
+        self.assertGreaterEqual(len(seen), 8)
+
+    def test_fallback_to_static_full_body(self):
+        base = self._render(self._shared(None))
+        for n in ("full_body", "no_such_pose"):
+            self.assertEqual(self._render(self._shared(n)).tobytes(), base.tobytes(), n)
+        self.assertIsNone(fx._vikingc_pose_sprite(fx.StubDisplay(self._shared(None)), "no_such_pose"))
+
+    def test_paint_key_includes_selected_frame(self):
+        disp_a = fx.StubDisplay(self._shared("axe"))
+        disp_b = fx.StubDisplay(self._shared("swords"))
+        ka = fx.paint_key(disp_a, "dashboard", *fx.PORTRAIT, None)
+        kb = fx.paint_key(disp_b, "dashboard", *fx.PORTRAIT, None)
+        self.assertNotEqual(ka, kb)
+        self.assertEqual(ka[-1], "axe")
+        self.assertEqual(kb[-1], "swords")
+        self.assertEqual(ka, fx.paint_key(fx.StubDisplay(self._shared("axe")), "dashboard", *fx.PORTRAIT, None))
+
+
 if __name__ == "__main__":
     unittest.main()
