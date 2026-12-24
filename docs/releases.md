@@ -2,6 +2,20 @@
 
 ## Releases
 
+### 2026-12-24
+
+#### feat(service): `ragnar_service.sh` starts, stops and checks Ragnar from a terminal
+*branch `feature/ragnar-service-script`*
+
+- **New `ragnar_service.sh`** in the Ragnar folder. With no command it opens a menu; the commands are `start`, `stop`, `restart`, `status`, `logs`, `enable` and `disable`.
+  - **`start` / `restart`** wait until the web UI listens (up to 180 s, `--wait SECS`, `--no-wait`) and print its addresses. Docker and VM bridge addresses are left out. The port comes from the unit's `RAGNAR_WEB_PORT`, else 8000. If Ragnar crashes while starting, the script shows the last 20 log lines.
+  - **`stop`** tells you when Ragnar will start again at the next boot. It also clears the `failed`/`timeout` mark that `TimeoutStopSec=5` leaves on a forced stop, so `systemctl status` reads `inactive` afterwards.
+  - **`status`** works without sudo and exits 0 when Ragnar runs and 3 when it does not. A forced stop reads as "stopped", not "failed".
+  - **`enable` / `disable`** set start at boot. `disable` leaves a running Ragnar running and says so.
+  - As a normal user, the script asks sudo only for the commands that change the service. With no `ragnar.service` it says so and points to Docker or the installer.
+- **Docs:** a "Starting and stopping Ragnar" section in `docs/INSTALL.md`, a line in the README and two knowledge-base answers.
+- **Tests:** `tests/test_ragnar_service_script.py` has 19 cases that run the script against a fake `systemctl`. Every command was also run against the real `ragnar.service` on the Pi 5 dev box, which was back up 34 s after `start`.
+
 ### 2026-12-23
 
 #### feat(net): HTTP Watch v25 — HTTP-135 PentestCode: the AI pentest agent's injection-tester payloads in a query or cookie value
