@@ -448,7 +448,7 @@
             return `<button class="fz-card${keyOf(r) === S.sel ? ' sel' : ''}" style="--c:${col}" data-sel="${esc(keyOf(r))}">
                 ${quartz(col)}
                 <div style="min-width:0"><div class="fz-name"><span>${esc(nameOf(r))}</span>${badges(r)}</div>
-                  <div class="fz-sub fz-mono">${esc(r.bssid)} · ch ${esc(r.channel)} · ${esc(r.band)}</div></div>
+                  <div class="fz-sub fz-mono"><span class="m">${esc(r.bssid)}</span><span class="c"><span class="sep"> · </span>ch ${esc(r.channel)} · ${esc(r.band)}</span></div></div>
                 <div><div class="fz-ppm">${esc(fmtPpm(r.ppm, 3))}</div><div class="fz-hz">${r.jitter_ppb == null ? esc(plural(r.captures, 'capture')) : '±' + esc(r.jitter_ppb.toFixed(1)) + ' ppb'}</div></div>
                 ${spark(r.history, col, 200, 22)}</button>`;
         }).join('');
