@@ -164,7 +164,9 @@
     function rxLive() {
         const st = S.status, rx = S.snap && S.snap.receiver;
         if (!st || !rx || rx.stale_s == null) return false;
-        return st.hackrf_connected && st.services['forseti-monitor'] === 'active' && rx.stale_s < Math.max(120, 4 * (rx.period_s || 25));
+        // stale_s is the newest capture in the database: decoding lags 20-110 s behind the radio on a Pi 5 (and
+        // more while it is hot), so only a long silence counts. Unplugged or stopped shows at once above.
+        return st.hackrf_connected && st.services['forseti-monitor'] === 'active' && rx.stale_s < Math.max(300, 6 * (rx.period_s || 25));
     }
 
     // Kernel density of a radio's per-capture medians on a fixed ppm grid (cached per snapshot).
