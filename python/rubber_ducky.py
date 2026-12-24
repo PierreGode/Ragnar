@@ -1298,8 +1298,9 @@ class RubberDuckyScript:
 
         This reuses the Ducky parser/executor but sends HID reports through a
         BleHidPeripheral instead of /dev/hidg*. It is opt-in and best-effort:
-        hosts that do not send LED lock reports will make lock-wait commands
-        time out (same as USB gadget on hosts without LED feedback).
+        hosts that do not send LED lock reports cannot satisfy WAIT_FOR_*_LOCK
+        commands over BLE HID and will fail loudly (USB gadget may also time out
+        when no LED feedback is available).
         """
         class _KbdShim:
             def __init__(self, hidp):

@@ -3513,13 +3513,18 @@ class AdvancedVulnScanner:
                                 and not self._zap_watchdog_stop.is_set()),
             'watchdog_paused': self._zap_user_stopped,
         }
-        # Preflight reason is useful even when running (explains mode/constraints).
-        status['preflight_block_reason'] = self._zap_preflight_reason(available_mb)
+        preflight_reason = self._zap_preflight_reason(available_mb)
+        status['start_block_reason'] = preflight_reason
+        # Back-compat field name; only meaningful when not running.
+        status['preflight_block_reason'] = preflight_reason
 
         if not self._is_zap_running():
+            status['can_start'] = preflight_reason == ''
             return status
 
         status['running'] = True
+        status['preflight_block_reason'] = ''
+        status['can_start'] = False
 
         try:
             # Get version

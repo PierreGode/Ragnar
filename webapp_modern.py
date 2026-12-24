@@ -387,6 +387,15 @@ def ble_status():
             hint = st.get('hint')
             name = st.get('name')
             adapter = st.get('adapter')
+    hid = _ble_hid_status()
+    if hid.get('running') and not (hid.get('keyboard_subscribed') or hid.get('mouse_subscribed')):
+        hid['hint'] = 'BLE HID is advertising but no host has subscribed to keyboard/mouse reports yet. Pair/connect a host and enable notifications/input.'
+    elif hid.get('running'):
+        hid['hint'] = ''
+    elif hid.get('enabled') and not hid.get('running'):
+        hid['hint'] = hid.get('error') or 'BLE HID is enabled but not running.'
+    else:
+        hid['hint'] = ''
     return jsonify({
         'enabled': enabled,
         'running': running,
@@ -406,6 +415,8 @@ def ble_status():
         'adapters': _ble_adapters(),
         # The Bluetooth link: the app's requests over BLE (ble_link.py).
         'link': _ble_link_status(enabled and running),
+        # Experimental BLE HID (separate opt-in mode).
+        'ble_hid': hid,
         # Power warning (under-voltage) — running BLE + a USB radio on a weak
         # PSU can reset the Pi; None when healthy.
         'power': _ble_power(),
@@ -531,7 +542,16 @@ def _stop_ble_hid():
 
 @app.route('/api/ble/hid/status', methods=['GET'])
 def ble_hid_status():
-    return jsonify(_ble_hid_status())
+    st = _ble_hid_status()
+    if st.get('running') and not (st.get('keyboard_subscribed') or st.get('mouse_subscribed')):
+        st['hint'] = 'BLE HID is advertising but no host has subscribed to keyboard/mouse reports yet. Pair/connect a host and enable notifications/input.'
+    elif st.get('running'):
+        st['hint'] = ''
+    elif st.get('enabled') and not st.get('running'):
+        st['hint'] = st.get('error') or 'BLE HID is enabled but not running.'
+    else:
+        st['hint'] = ''
+    return jsonify(st)
 
 
 @app.route('/api/ble/hid/toggle', methods=['POST'])
