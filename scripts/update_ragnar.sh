@@ -210,6 +210,12 @@ if [ -f "$ragnar_PATH/scripts/install_forseti.sh" ]; then
     bash "$ragnar_PATH/scripts/install_forseti.sh" || true
 fi
 
+echo -e "${BLUE}Step 5.2: Ensuring the 'ragnar' command (sudo ragnar stop / start / status)...${NC}"
+# Runs ragnar_service.sh from this checkout; never replaces a 'ragnar' it did not write. Never fatal.
+if [ -f "$ragnar_PATH/scripts/install_ragnar_command.sh" ]; then
+    bash "$ragnar_PATH/scripts/install_ragnar_command.sh" || true
+fi
+
 echo -e "${BLUE}Step 5.5: Restoring local runtime data...${NC}"
 for file in "${PRESERVE_FILES[@]}"; do
     backup_file="$BACKUP_DIR/$(basename $file)"

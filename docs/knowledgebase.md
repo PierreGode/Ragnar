@@ -1030,6 +1030,21 @@ Not from chat. Click **Restart Service** in **Config → System**.
 Source: web/index_modern.html
 <!-- proof: web/index_modern.html | restartService() -->
 
+### How do I stop or start Ragnar from a terminal?
+Run `sudo ragnar stop` or `sudo ragnar start` from any folder. With no command it opens a menu; `ragnar status` shows whether Ragnar runs and the web UI address.
+Source: INSTALL.md
+<!-- proof: docs/INSTALL.md | sudo ragnar stop -->
+
+### What if the ragnar command is not found?
+Run `sudo ./scripts/install_ragnar_command.sh` once in the Ragnar folder. Until then, `sudo ./ragnar_service.sh` in that folder does the same.
+Source: INSTALL.md
+<!-- proof: docs/INSTALL.md | sudo ./scripts/install_ragnar_command.sh -->
+
+### How do I keep Ragnar off at boot?
+Run `sudo ragnar disable`. `sudo ragnar enable` makes it start at boot again. A running Ragnar keeps running until you stop it.
+Source: INSTALL.md
+<!-- proof: docs/INSTALL.md | `disable` leaves a running Ragnar running -->
+
 ## Network control
 
 ### How do I block a device on my network?

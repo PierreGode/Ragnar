@@ -2061,6 +2061,12 @@ EOF
         log "WARNING" "Failed to start ragnar.service (it will start on next boot); check logs"
     fi
 
+    # The `ragnar` command (sudo ragnar stop / start / status, from any folder)
+    # runs ragnar_service.sh from this checkout. Never fatal.
+    if [ -f "$ragnar_PATH/scripts/install_ragnar_command.sh" ]; then
+        bash "$ragnar_PATH/scripts/install_ragnar_command.sh" || true
+    fi
+
     check_success "Services setup completed"
 }
 

@@ -8,6 +8,7 @@
 
 - [Prerequisites](#-prerequisites)
 - [Quick Install](#-quick-install)
+- [Starting and stopping Ragnar](#-starting-and-stopping-ragnar)
 - [Manual Install](#-manual-install)
 - [Pwnagotchi Bridge](#-pwnagotchi-bridge)
 - [License](#-license)
@@ -409,6 +410,44 @@ sudo systemctl stop ragnar.service
 sudo mv /home/Ragnar /home/ragnar/Ragnar        # adjust the source path
 sudo chown -R ragnar:ragnar /home/ragnar/Ragnar
 sudo /home/ragnar/Ragnar/update_ragnar.sh
+```
+
+### 🔌 Starting and stopping Ragnar
+
+Ragnar runs as the `ragnar.service` systemd service and starts at boot.
+The `ragnar` command starts, stops and checks it from any folder:
+
+```bash
+sudo ragnar              # a menu with every action
+sudo ragnar stop
+sudo ragnar start        # waits until the web UI answers, then prints its address
+ragnar status            # no sudo needed
+```
+
+| Command | What it does |
+|---|---|
+| `start` | Starts Ragnar, waits until the web UI answers and prints its address. It waits up to 180 s: `--wait SECS` changes that, `--no-wait` skips it. If Ragnar crashes while starting, it shows the last log lines. |
+| `stop` | Stops Ragnar. It starts again at the next boot unless you also run `disable`. |
+| `restart` | Restarts Ragnar and waits for the web UI like `start`. |
+| `status` | Shows whether Ragnar runs, whether it starts at boot, and the web UI address. It works without sudo, and exits 0 when Ragnar runs and 3 when it does not, for your own scripts. |
+| `logs` | Follows Ragnar's log live. Ctrl+C leaves. |
+| `enable` / `disable` | Starts Ragnar at every boot / keeps it off at boot. `disable` leaves a running Ragnar running. |
+
+Run as a normal user, `ragnar` asks sudo for the commands that change the
+service. An update (**Update System** or `update_ragnar.sh`) starts Ragnar again
+when it finishes, and leaves start-at-boot as you set it. In Docker, use
+`docker start ragnar` and `docker stop ragnar` instead.
+
+`ragnar` is a small file in `/usr/local/bin` that runs `ragnar_service.sh` from
+the Ragnar folder, so `sudo ./ragnar_service.sh stop` there does the same. The
+installer and every update put it in place with
+`scripts/install_ragnar_command.sh`. That script never replaces a `ragnar` file
+it did not write, and does not install over another program called `ragnar`.
+The uninstaller removes it. If `ragnar` is not found after an update from the
+terminal, run this once in the Ragnar folder:
+
+```bash
+sudo ./scripts/install_ragnar_command.sh
 ```
 
 ### 🧰 Manual Install
