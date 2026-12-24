@@ -291,7 +291,7 @@ def _chromium():
 
 
 @pytest.mark.skipif(_chromium() is None, reason="chromium not installed")
-@pytest.mark.parametrize("size", ["1440,1800", "800,480"])
+@pytest.mark.parametrize("size", ["1440,1800", "800,480", "390,844", "360,740"])
 def test_tab_in_a_real_browser(tmp_path, size):
     """Roles (twin, copied), the shared crystal, no HTML from SSIDs, the canvases draw, and the buttons
     send the right requests, in headless Chromium."""
@@ -299,8 +299,10 @@ def test_tab_in_a_real_browser(tmp_path, size):
     shutil.copy(JS, tmp_path / "forseti_tab.js")
     shutil.copy(CSS, tmp_path / "forseti.css")
     (tmp_path / "snapshot.js").write_text("window.__SNAP = " + json.dumps(synthetic_snapshot()) + ";")
-    out = subprocess.run([_chromium(), "--headless=new", "--no-sandbox", "--disable-gpu", f"--window-size={size}",
-                          "--virtual-time-budget=8000", "--dump-dom", f"file://{tmp_path}/harness.html"],
+    width = int(size.split(",")[0])
+    q = f"?w={width}" if width < 500 else ""   # narrower than headless Chromium's smallest window
+    out = subprocess.run([_chromium(), "--headless=new", "--no-sandbox", "--disable-gpu", f"--window-size={max(width, 500)},{size.split(',')[1]}",
+                          "--virtual-time-budget=8000", "--dump-dom", f"file://{tmp_path}/harness.html" + q],
                          capture_output=True, text=True, timeout=120).stdout
     m = re.search(r'<pre id="result">(.*?)</pre>', out, re.S)
     assert m, "harness did not report"

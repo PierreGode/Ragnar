@@ -31,6 +31,9 @@ window.fetch = async (url, opts) => {
     const fails = [], ok = (c, m) => { if (!c) fails.push('FAIL ' + m); };
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const root = document.getElementById('forseti-root');
+    // headless Chromium won't open a window narrower than ~485 px: ?w= narrows the tab itself
+    const wantW = +new URLSearchParams(location.search).get('w');
+    if (wantW) root.style.width = wantW + 'px';
     const card = (k) => root.querySelector(`[data-sel="${k}"]`);
     const A = '02:00:00:00:00:01', P = '02:00:00:00:00:02', X = '02:00:00:00:00:03';
     const lastCall = (path) => window.__calls.filter((c) => c.url.startsWith(path)).pop();
@@ -95,6 +98,14 @@ window.fetch = async (url, opts) => {
     const cmp = document.getElementById('fz-compare');
     ok(!cmp.hidden && cmp.textContent.includes('different crystals'), 'compare shows two different crystals');
     ok(!document.getElementById('fz-tray').hidden, 'compare tray shown');
+
+    // nothing sticks out sideways, at any width
+    await sleep(300);
+    const W = Math.round(root.getBoundingClientRect().right), wide = [];
+    root.querySelectorAll('*').forEach((e) => { const b = e.getBoundingClientRect(); if (b.width && b.right > W + 1 && !e.closest('.fz-tablewrap')) wide.push(e.className || e.tagName); });
+    ok(document.documentElement.scrollWidth <= document.documentElement.clientWidth && !wide.length, 'no horizontal overflow at ' + Math.round(root.getBoundingClientRect().width) + ' px: ' + wide.slice(0, 5).join(', '));
+    const big = root.querySelector('.fz-stat.big .v');
+    ok(big && big.scrollWidth <= big.clientWidth + 1, 'the crystal offset fits its tile');
 
     ForsetiTab.hide();
     ok(S.timers.length === 0 && !S.raf, 'hide stops polling and drawing');

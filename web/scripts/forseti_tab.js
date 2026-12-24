@@ -209,6 +209,14 @@
         ctx.textAlign = align || 'left'; ctx.textBaseline = base || 'alphabetic'; ctx.fillText(s, x, y);
     }
     const MONO = 'ui-monospace, Menlo, Consolas, monospace';
+    // s shortened with … to fit maxW pixels at this size
+    function fitText(ctx, s, maxW, size, font) {
+        ctx.font = `${size || 11}px ${font || 'ui-sans-serif, system-ui, sans-serif'}`;
+        if (ctx.measureText(s).width <= maxW) return s;
+        let t = s;
+        while (t.length > 1 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1);
+        return t + '…';
+    }
 
     // ------------------------------------------------------------------------------------- build
     function build() {
@@ -599,9 +607,10 @@
             const names = [...new Set(g.items.map((t) => nameOf(t.r)))];
             g.label = names.slice(0, 3).join(' + ') + (names.length > 3 ? ' …' : '');
             const wl = Math.max(ctx.measureText(g.label).width, 56) + 12;
+            g.lx = clamp(g.x, wl / 2 + 2, w - wl / 2 - 2);
             let row = 0;
-            while (rowEnd[row] != null && rowEnd[row] > g.x - wl / 2 && row < 4) row++;
-            rowEnd[row] = g.x + wl / 2; g.row = row;
+            while (rowEnd[row] != null && rowEnd[row] > g.lx - wl / 2 && row < 4) row++;
+            rowEnd[row] = g.lx + wl / 2; g.row = row;
         });
         const nRows = Math.max(1, rowEnd.length), lineTop = top + nRows * 24 + 10, avail = y0 - lineTop;
         const tops = [];
@@ -646,10 +655,10 @@
             const t = g.items[0], ly = top + g.row * 24 + 9, sel = g.items.some((o) => keyOf(o.r) === S.sel);
             const ty = Math.min(...g.items.map((o) => tops.find((q) => q.r === o.r).yt));
             ctx.strokeStyle = t.r && colorOf(t.r) + '55'; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
-            ctx.beginPath(); ctx.moveTo(g.x, ly + 16); ctx.lineTo(g.x, ty - 7); ctx.stroke(); ctx.setLineDash([]);
-            text(ctx, g.label, g.x, ly, sel ? '#fff' : '#cbd5e1', 11, 'center', 'alphabetic', 'ui-sans-serif, system-ui, sans-serif');
+            ctx.beginPath(); ctx.moveTo(g.lx, ly + 16); ctx.lineTo(g.x, ty - 7); ctx.stroke(); ctx.setLineDash([]);
+            text(ctx, g.label, g.lx, ly, sel ? '#fff' : '#cbd5e1', 11, 'center', 'alphabetic', 'ui-sans-serif, system-ui, sans-serif');
             const tw = g.items.find((o) => roleOf(o.r) === 'twin');
-            text(ctx, sgn(t.r.ppm, span < 3 ? 4 : 2), g.x, ly + 12, colorOf((tw || t).r), 10, 'center', 'alphabetic', MONO);
+            text(ctx, sgn(t.r.ppm, span < 3 ? 4 : 2), g.lx, ly + 12, colorOf((tw || t).r), 10, 'center', 'alphabetic', MONO);
         });
         // one BSSID at two offsets: the bridge between them
         const byB = {};
@@ -864,9 +873,9 @@
         const th = thresholds(), sorted = items.slice().sort((a, b) => a.ppm - b.ppm), rows = [];
         for (let i = 0; i < sorted.length; i++) for (let j = i + 1; j < sorted.length; j++) {
             const a = sorted[i], b = sorted[j], gap = b.ppm - a.ppm, x = gap / th.split_ppm;
-            rows.push(`<tr><td>${esc(a.label)}</td><td>${esc(b.label)}</td><td class="n">${esc(gap.toFixed(4))} ppm</td><td class="n">${esc(fmtHz(gap * 2437))}</td>
-                <td class="n">${x >= 1 ? esc(x >= 100 ? Math.round(x).toLocaleString() : x.toFixed(1)) + '×' : esc(x.toFixed(2)) + '×'}</td>
-                <td>${x >= 1 ? '<span class="fz-yes">✓ different crystals</span>' : '<span class="fz-no">✕ too close to tell apart</span>'}</td></tr>`);
+            rows.push(`<tr><td data-l="Radio">${esc(a.label)}</td><td data-l="and">${esc(b.label)}</td><td class="n" data-l="Gap">${esc(gap.toFixed(4))} ppm</td><td class="n" data-l="At 2.4 GHz">${esc(fmtHz(gap * 2437))}</td>
+                <td class="n" data-l="× threshold">${x >= 1 ? esc(x >= 100 ? Math.round(x).toLocaleString() : x.toFixed(1)) + '×' : esc(x.toFixed(2)) + '×'}</td>
+                <td data-l="Verdict">${x >= 1 ? '<span class="fz-yes">✓ different crystals</span>' : '<span class="fz-no">✕ too close to tell apart</span>'}</td></tr>`);
         }
         const recv = new Set(items.map((i) => i.receiver).filter(Boolean));
         el.innerHTML = `<div class="fz-panel-h"><div><h3>Compare crystals</h3>
@@ -874,10 +883,10 @@
               <button class="fz-btn ghost" data-act="cmp-clear">Clear</button></div>
             ${recv.size > 1 ? '<div class="fz-banner"><div>These were measured by different receivers, so their offsets differ by the receivers\' own error too.</div></div>' : ''}
             <div class="fz-chart"><h4>Where they sit<span>one shared axis</span></h4><canvas id="fz-cmp-axis"></canvas></div>
-            <div class="fz-chart" style="margin-top:.6rem"><h4>Shape of each crystal<span>every panel the same width, around its own median</span></h4><canvas id="fz-cmp-zoom"></canvas></div>
+            <div class="fz-chart" style="margin-top:.6rem"><h4>Shape of each crystal<span id="fz-cmp-zoom-h">every panel the same width, around its own median</span></h4><canvas id="fz-cmp-zoom"></canvas></div>
             <div class="fz-chart" style="margin-top:.6rem"><h4>How steady<span>ppb from each one's own median over its history</span></h4><canvas id="fz-cmp-trace"></canvas></div>
-            <table class="fz-table"><thead><tr><th>Radio</th><th>Radio</th><th style="text-align:right">Gap</th><th style="text-align:right">At 2.4 GHz</th>
-              <th style="text-align:right">× threshold</th><th>Verdict</th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="6" class="fz-dim">Add a second radio to compare.</td></tr>'}</tbody></table>`;
+            <div class="fz-tablewrap"><table class="fz-table"><thead><tr><th>Radio</th><th>Radio</th><th style="text-align:right">Gap</th><th style="text-align:right">At 2.4 GHz</th>
+              <th style="text-align:right">× threshold</th><th>Verdict</th></tr></thead><tbody>${rows.join('') || '<tr><td colspan="6" class="fz-dim">Add a second radio to compare.</td></tr>'}</tbody></table></div>`;
         drawCompare();
     }
 
@@ -914,14 +923,18 @@
                 text(ctx, `${gap.toFixed(3)} ppm · ${xm >= 100 ? Math.round(xm).toLocaleString() : xm.toFixed(1)}×`, (x1 + x2) / 2, y - 3, ok ? '#a7f3d0' : '#fecdd3', 10, 'center', 'alphabetic', MONO);
             }
         }
-        // 2. small multiples, same width each
+        // 2. small multiples, same width each; on a narrow screen they go in rows of panels at least 150 px wide
+        const ze = $('#fz-cmp-zoom'), gapPx = 12, PH = 150, n = items.length;
+        const cols = ze ? clamp(Math.floor((ze.clientWidth + gapPx) / (150 + gapPx)), 1, Math.max(1, n)) : 1, nr = Math.ceil(n / cols);
+        if (ze && ze.style.height !== (nr * PH + (nr - 1) * gapPx) + 'px') ze.style.height = (nr * PH + (nr - 1) * gapPx) + 'px';
         c = canvas('fz-cmp-zoom');
         if (c) {
-            const ctx = c.ctx, { w, h } = c, n = items.length, gapPx = 12, pw = (w - gapPx * (n - 1)) / n;
-            ctx.clearRect(0, 0, w, h);
+            const ctx = c.ctx, { w } = c, h = PH, pw = (w - gapPx * (cols - 1)) / cols;
+            ctx.clearRect(0, 0, w, c.h);
             const half = Math.max(0.15, ...items.map((i) => 1.2 * ((i.spread_ppb || 40) / 1000)), th.split_ppm * 1.5);
             items.forEach((it, idx) => {
-                const x0 = idx * (pw + gapPx), y0 = h - 22, kd = kdeOf(it);
+                ctx.save(); ctx.translate(0, Math.floor(idx / cols) * (PH + gapPx));
+                const x0 = (idx % cols) * (pw + gapPx), y0 = h - 22, kd = kdeOf(it);
                 const X = (p) => x0 + 6 + (p - (it.ppm - half)) / (2 * half) * (pw - 12);
                 ctx.fillStyle = 'rgba(2,6,23,.4)'; ctx.fillRect(x0, 0, pw, h);
                 ctx.fillStyle = 'rgba(34,211,238,.07)'; ctx.fillRect(X(it.ppm - th.split_ppm), 14, X(it.ppm + th.split_ppm) - X(it.ppm - th.split_ppm), y0 - 14);
@@ -930,10 +943,12 @@
                 for (let i = 0; i < kd.ys.length; i++) ctx.lineTo(X(kd.lo + (kd.hi - kd.lo) * i / (kd.ys.length - 1)), y0 - kd.ys[i] * (y0 - 26));
                 ctx.lineTo(X(kd.hi), y0); ctx.closePath();
                 ctx.fillStyle = it.col + '66'; ctx.strokeStyle = it.col; ctx.shadowColor = it.col; ctx.shadowBlur = S.still ? 0 : 10; ctx.fill(); ctx.stroke(); ctx.restore();
-                text(ctx, it.label, x0 + pw / 2, 11, '#cbd5e1', 10, 'center');
+                text(ctx, fitText(ctx, it.label, pw - 10, 10), x0 + pw / 2, 11, '#cbd5e1', 10, 'center');
                 text(ctx, `${sgn(it.ppm, 4)}`, x0 + pw / 2, h - 7, it.col, 10, 'center', 'alphabetic', MONO);
-                text(ctx, `±${half.toFixed(2)}`, x0 + pw - 6, h - 7, C.dim, 9, 'right', 'alphabetic', MONO);
+                if (pw >= 210) text(ctx, `±${half.toFixed(2)}`, x0 + pw - 6, h - 7, C.dim, 9, 'right', 'alphabetic', MONO);
+                ctx.restore();
             });
+            const hz = $('#fz-cmp-zoom-h'); if (hz) hz.textContent = `every panel ±${half.toFixed(2)} ppm around its own median`;
         }
         // 3. steadiness traces
         c = canvas('fz-cmp-trace');
@@ -998,7 +1013,7 @@
         const items = compareItems();
         if (!items.length) { el.hidden = true; return; }
         el.hidden = false;
-        el.innerHTML = `<span class="lbl">Compare</span>${items.map((it) => `<span class="fz-tchip" style="--c:${it.col}"><span style="color:${it.col}">●</span>${esc(it.label)}
+        el.innerHTML = `<span class="lbl">Compare</span><span class="cnt">${items.length} to compare</span>${items.map((it) => `<span class="fz-tchip" style="--c:${it.col}"><span style="color:${it.col}">●</span>${esc(it.label)}
             <button data-act="cmp-remove" data-key="${esc(it.key)}" aria-label="remove">×</button></span>`).join('')}
             <button class="fz-btn primary" data-act="cmp-go" style="margin-left:auto">${items.length < 2 ? 'Add one more' : 'Show comparison'}</button>`;
     }
