@@ -547,8 +547,8 @@ and add nothing to the detected count above:
   SQL-injection / SSRF / XXE / command-injection payload executed, and PentAGI's default
   update hosts reveal an autonomous AI pentest agent. HTTP Watch adds **AI pentest-framework
   tool markers** (ARTEX, norma, HexStrike, CyberStrikeAI and PentestCode default User-Agents,
-  HexStrike's XSS probe token, CyberStrikeAI's webshell-manager and C2 implant markers, and
-  PentestCode's injection-probe payloads).
+  HexStrike's XSS probe token, CyberStrikeAI's webshell-manager and C2 implant markers,
+  PentestCode's injection-probe payloads, and the Oktos agent's default-profile beacon).
 - **HTTP Watch** also flags an exposed Docker daemon and host-escape container
   configurations, and a DOCTYPE in a SOAP request (the XXE shape, never dereferenced).
 - **RMM Watch** finds remote-access tools nobody sanctioned. A signed ScreenConnect,

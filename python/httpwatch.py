@@ -278,6 +278,11 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "PentestCode's injection-probe default as a whole query or "
            "cookie value - its nonce tag, one of its five echo payloads, "
            "or one of its nine template probes"),
+        _f("HTTP-136", "oktos_agent_beacon", "T", CRITICAL, EXACT,
+           "Oktos agent beacon in its default profile - every field of one "
+           "stage on one request: the poll's path, cache-buster query and "
+           "Google Referer, or the result upload's path, localhost Origin "
+           "and JSON type, each with the agent's lone SESSID cookie"),
         _f("HTTP-113", "geodjango_raster_disk_write", "F", HIGH, EXACT,
            "GeoDjango raster definition whose driver resolves to an "
            "on-disk GDAL driver (Django4Shell); critical when the target "
@@ -2671,7 +2676,7 @@ ADCS_PRIVILEGED_TEMPLATES: Tuple[bytes, ...] = (
 # way. An operator who edits a string evades it in one line, which is why
 # the finding says so and the tool-agnostic rules stay the backstop.
 TOOL_MARKER_CODES = frozenset({"HTTP-109", "HTTP-110", "HTTP-111",
-                               "HTTP-112", "HTTP-135"})
+                               "HTTP-112", "HTTP-135", "HTTP-136"})
 TOOL_MARKER_WINDOW = 3600.0          # one finding per (code, src, dst) / hour
 
 # HTTP-113: Django's global_settings.py DATA_UPLOAD_MAX_MEMORY_SIZE, i.e.
@@ -11359,6 +11364,53 @@ TOOL_MARKER_EDITABLE_NOTE = (
     "line; a quiet sensor is never proof of absence. Tool-agnostic rules "
     "(rpcwatch DCSync, the structural httpwatch rules) are the backstop.")
 
+# ---------------------------------------------------------------------------
+# T06: HTTP-136 Oktos agent beacon, default profile
+# ---------------------------------------------------------------------------
+# Oktos is a post-exploitation framework with an MCP server and built-in AI
+# tasking, reported in intrusions against Indonesian payment gateways and in
+# a campaign against 60+ e-commerce and gambling sites. The values below are
+# read from SOCRadar's packet captures of a live agent in its lab, and the
+# project's own screenshots independently confirm the cookie placement, the
+# SESSID name and the ID format.
+#
+# The release was NEVER downloaded or run for this rule: it is a closed-source
+# binary that bundles mimikatz. Nothing here needed it - every byte the rule
+# matches is in a published capture.
+#
+# Not one of these fields is unusual on its own. A jQuery path, a Google
+# Referer, a localhost Origin and a session cookie are all ordinary traffic
+# separately, which is why the rule requires EVERY field of ONE stage on ONE
+# request, and why it reads headers and the request-target only.
+OKTOS_POLL_PATHS = frozenset({
+    b"/v1/status", b"/favicon.ico", b"/static/logo.png",
+    b"/jquery-3.3.1.min.js"})
+OKTOS_RESULT_PATHS = frozenset({b"/upload", b"/submit.php", b"/v1/data"})
+# '_' is NOT the fixed nine digits the published description claims. Across
+# nine captured polls it rises by 5,000 to 10,531 each time, which fits
+# milliseconds of host uptime (an inference from the numbers, not a stated
+# fact). Nine digits would cover only hosts up between about 28 hours and
+# 11.6 days, so a nine-digit rule would miss long-running servers - and most
+# of the leaked victim list is servers. The 12-digit CEILING is what keeps
+# ordinary jQuery traffic out: jQuery's own cache-buster is a 13-digit epoch
+# in milliseconds. Whole query, both parameters, in this order.
+OKTOS_QUERY_RE = re.compile(rb"_=[0-9]{1,12}&cb=[a-z0-9]{4}")
+# <hostname>-<4 digits>. The hostname may hold dots (web01.example.net-0042
+# is a real shape) and 253 is the DNS name ceiling. Readable, not opaque:
+# the project's session screenshot shows DESKTOP-OF61LQI-4987.
+OKTOS_SESS_RE = re.compile(rb"[A-Za-z0-9._-]{1,253}-[0-9]{4}")
+# RFC 6265 4.1.1 cookie-name is case-SENSITIVE, so this is an exact compare;
+# PHPSESSID is a different cookie and stays silent.
+OKTOS_COOKIE_NAME = b"SESSID"
+OKTOS_POLL_REFERER = b"https://www.google.com/"
+OKTOS_RESULT_ORIGIN = b"https://127.0.0.1"
+OKTOS_RESULT_CTYPE = b"application/json"
+OKTOS_NOTE = (
+    "A hit means the SOURCE host is running an Oktos agent and is already "
+    "compromised; the agent_hostname names the machine to isolate. The "
+    "request body is never read or logged. This is the default profile "
+    "only - the builder has a switch that randomises every field of it.")
+
 
 def parse_user_agent(ua: bytes) -> Tuple[List[bytes], List[bytes]]:
     """(product names, comment elements) from a User-Agent (RFC 9110 5.5.3).
@@ -11518,6 +11570,93 @@ def tool_marker_pentestcode_hit(
     return None
 
 
+def _oktos_header(header_pairs: Sequence[Tuple[bytes, bytes]],
+                  name: bytes) -> Optional[bytes]:
+    """First header field with this (lowercase) name, value unchanged."""
+    for n, v in header_pairs:
+        if n.lower() == name:
+            return v
+    return None
+
+
+def oktos_cookie_session(
+        header_pairs: Sequence[Tuple[bytes, bytes]]) -> Optional[bytes]:
+    """The agent's hostname, when the request carries its lone SESSID cookie.
+
+    EXACTLY ONE cookie, named SESSID, whose value is <hostname>-<4 digits>.
+    "Exactly one" is a condition, not decoration: a browser session on a real
+    site arrives beside other cookies, and the agent sends only its own.
+
+    Every Cookie header field is read and their pairs pooled, which IS the
+    join h2c needs - RFC 9113 8.2.3 lets a cookie list be split across
+    several fields, and counting per-field would see one cookie twice.
+    """
+    pairs: List[bytes] = []
+    for n, v in header_pairs:
+        if n.lower() != b"cookie":
+            continue
+        for pair in v.split(b";"):
+            pair = pair.strip()
+            if pair:
+                pairs.append(pair)
+    if len(pairs) != 1:
+        return None
+    name, eq, value = pairs[0].partition(b"=")
+    if not eq or name.strip() != OKTOS_COOKIE_NAME:
+        return None
+    value = value.strip()
+    if not OKTOS_SESS_RE.fullmatch(value):
+        return None
+    return value.rsplit(b"-", 1)[0]
+
+
+def tool_marker_oktos_hit(
+        method: bytes,
+        target: bytes,
+        header_pairs: Sequence[Tuple[bytes, bytes]],
+) -> Optional[Dict[str, Any]]:
+    """One Oktos beacon stage, every field of it, on one request.
+
+    Two stages, one code, because they are the same agent in the same
+    profile: the GET poll that asks for work and the POST upload that
+    returns output. The stage rides as evidence - `result` means the agent
+    has already sent something back.
+
+    The method is a condition, not a hint. A GET to /upload or a POST to
+    /favicon.ico is not this agent, and without the method the two stages
+    would blur into one looser rule.
+    """
+    m = (method or b"").upper()
+    path, _, query = (target or b"").partition(b"?")
+    if m == b"GET":
+        if path not in OKTOS_POLL_PATHS:
+            return None
+        if not OKTOS_QUERY_RE.fullmatch(query):
+            return None
+        if _oktos_header(header_pairs, b"referer") != OKTOS_POLL_REFERER:
+            return None
+        stage = "poll"
+    elif m == b"POST":
+        if path not in OKTOS_RESULT_PATHS:
+            return None
+        if query:
+            return None
+        if _oktos_header(header_pairs, b"origin") != OKTOS_RESULT_ORIGIN:
+            return None
+        ctype = _oktos_header(header_pairs, b"content-type") or b""
+        # RFC 9110 8.3: media-type is type/subtype with optional parameters,
+        # so a charset is fine and only the type itself is compared.
+        if ctype.split(b";", 1)[0].strip().lower() != OKTOS_RESULT_CTYPE:
+            return None
+        stage = "result"
+    else:
+        return None
+    host = oktos_cookie_session(header_pairs)
+    if host is None:
+        return None
+    return {"stage": stage, "path": path, "hostname": host}
+
+
 def tool_marker_implant_hit(
         header_pairs: Sequence[Tuple[bytes, bytes]]) -> Optional[int]:
     """Length of the X-Implant-Token value if the header is present.
@@ -11533,7 +11672,8 @@ def tool_marker_implant_hit(
 
 def check_tool_markers(header_pairs: Sequence[Tuple[bytes, bytes]],
                        target: bytes,
-                       flow_id: Optional[str] = None) -> List[Finding]:
+                       flow_id: Optional[str] = None,
+                       method: bytes = b"") -> List[Finding]:
     """Tier T over one request's headers and request-target.
 
     One function for both transports: HTTP/1.1 passes msg.headers and
@@ -11594,6 +11734,18 @@ def check_tool_markers(header_pairs: Sequence[Tuple[bytes, bytes]],
             ev["note"] = (TOOL_MARKER_PCTST_TEMPLATE_NOTE + " "
                           + TOOL_MARKER_EDITABLE_NOTE)
         out.append(make_finding("HTTP-135", ev, flow=flow_id))
+    kh = tool_marker_oktos_hit(method, target, header_pairs)
+    if kh:
+        out.append(make_finding("HTTP-136", {
+            "tool": "Oktos",
+            "stage": kh["stage"],
+            "path": kh["path"].decode("latin-1", "replace")[:128],
+            "agent_hostname": kh["hostname"].decode(
+                "latin-1", "replace")[:253],
+            "source_repo": "1y0n/oktos - SOCRadar captures and the "
+                           "project's screenshots; release not run",
+            "note": OKTOS_NOTE + " " + TOOL_MARKER_EDITABLE_NOTE},
+            flow=flow_id))
     tok = tool_marker_implant_hit(header_pairs)
     if tok is not None:
         out.append(make_finding("HTTP-112", {
@@ -14488,7 +14640,8 @@ def analyse_http1_message(msg: ParsedMessage, raw: bytes,
         findings.extend(check_lookup_grammar(msg, cfg, stats))
         # --- Tier T: tool markers (headers + request-target, no body) ---
         findings.extend(check_tool_markers(
-            msg.headers, msg.target or b"", flow_id=None))
+            msg.headers, msg.target or b"", flow_id=None,
+            method=msg.method or b""))
         # --- Tier F ---
         # The decoded body is built once and shared: dechunking a 23 MB
         # body twice would be the kind of cost that gets a rule disabled.
@@ -15570,7 +15723,8 @@ class H2ConnectionState:
                     and path and path_has_shortname(path)):
                 self.shortname_watch.mark(self.peer[0], self._now)
             findings.extend(check_tool_markers(
-                list(headers), path, flow_id=self.flow_id))
+                list(headers), path, flow_id=self.flow_id,
+                method=hmap.get(b":method", b"")))
             findings.extend(check_django_raster_fields(
                 path, list(headers), flow_id=self.flow_id))
             findings.extend(check_wp_fields(

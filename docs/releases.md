@@ -4,6 +4,94 @@
 
 ### 2026-12-24
 
+#### feat(net): HTTP Watch v26 — HTTP-136 Oktos agent beacon: a host already running the post-exploitation agent, named by its own session cookie
+*branch `feature/http-watch-v26`*
+
+- **HTTP Watch v26:** `python/httpwatch.py` and `python/httpwatch_selftest.py` are refreshed; the harness tiers, lab and oracles stay in the drop. **89 → 90 codes.**
+- **HTTP-136 Oktos agent beacon** (tier T, **critical**, exact, no CVE). Oktos is a post-exploitation framework with an MCP server and built-in AI tasking, reported in intrusions against payment gateways and e-commerce sites. The rule catches its agent beaconing home over cleartext HTTP in the default profile, so a hit means the **source** host already runs the agent. No single field is unusual, so every field of one stage must be on one request:
+  - **poll:** a `GET` to one of four paths (`/v1/status`, `/favicon.ico`, `/static/logo.png`, `/jquery-3.3.1.min.js`), the whole query `_=<1–12 digits>&cb=<4 of a-z0-9>` in that order, and `Referer: https://www.google.com/`;
+  - **result upload:** a `POST` to `/upload`, `/submit.php` or `/v1/data` with no query, `Origin: https://127.0.0.1` and a JSON media type;
+  - **both stages:** exactly one cookie, `SESSID=<hostname>-<4 digits>`, pooled across every `Cookie` field (h2c may split the list).
+
+  `_` grows like milliseconds of host uptime, so 1–12 digits are accepted; the ceiling keeps jQuery's own 13-digit epoch cache-buster out. Evidence carries the stage, the path and the **agent's hostname** from the cookie. The upload body is never read or kept. HTTP/1.1 and h2c.
+- **Ragnar side:**
+  - **No capture, port or fold-key change.** The tier T latch gives at most one HTTP-136 per client, server and port in a capture, and the row key already holds all of those.
+  - **Row note** (server reasons and card): which stage the agent was in, the name the machine calls itself, and that the client is already compromised and should be isolated. JS cache-bust `20261224-http-watch-v26`.
+  - **Self-test crashes now fail instead of passing as "skipped"** (HTTP, RADIUS, PIM, SSDP, RIP, DNS Watch). These wrappers recorded any exception as passed with a "skipped" note, so a crash showed green in the Detector Self-Test. That covered:
+    - a vendored engine's own suite crashing part-way (HTTP, RADIUS, PIM, SSDP);
+    - the end-to-end pcap replay crashing (RIP, RADIUS, PIM, SSDP);
+    - DNS Watch's vendored suite failing to load at all, which was reported as "requires scapy + dnspython".
+
+    Only a missing dependency still skips: a suite that cannot be imported, or scapy not installed.
+  - **The pcap replays use a fresh temp file each run** (RIP, RADIUS, PIM, SSDP). They wrote to a fixed `/tmp/<module>_selftest.pcap`. Once that file existed under another user, for example after a run as root or a replay that crashed before cleaning up, every later run's replay failed with `PermissionError`, and that failure was recorded as a pass. Each replay now gets its own `mkstemp` file, removed in a `finally`.
+  - PIM's vendored suite report is captured like the others. Its "179/179 checks passed" line used to print into the Detector Self-Test's output, and the entries for #1159–#1164 below read it as the Detector Self-Test's own count. The Detector Self-Test reports suites, not checks: 64, all passing, in each of those runs. Those entries now say so.
+  - **HTTP self-test: 240 → 247 scenarios.** The new legs:
+    - the poll on every path, with a 1-digit and a 12-digit `_` and the hostname taken from the cookie;
+    - the result upload on every path, with a charset parameter, its body never in the finding;
+    - silent when any one field is missing or wrong (21 cases: Referer, jQuery's 13-digit epoch, parameter order, case, path, method, a second cookie, `PHPSESSID` / `sessid`, the cookie suffix, Origin, media type, a query on the upload, `PUT`);
+    - a second cookie in another `Cookie` field, silent;
+    - the poll over h2c, and silent there with a split cookie list;
+    - the latch (first stage owns the slot) with IPv6 parity;
+    - a pcap leg with a poll over IPv4 and a result upload over IPv6 behind a Hop-by-Hop header on 8080.
+
+    `catalog_shape` pins 90 codes, with HTTP-136 critical in tier T and no CVE.
+  - The header docstrings, card text (a v26 sentence, 90 codes), [nettools.md › HTTP Watch](nettools.md#http-watch) and CREDITS name Oktos.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 4928/4928;
+    - conformance 1509/1509. The README says 1415; this box has more oracles, the same +94 as before;
+    - dual-stack parity 1187/1187;
+    - cross-check, run as root: 1848/1850 with 21 skipped (the same skip set as v25). The two failures are the v23 Z2 python-oracledb check (see upstream notes). With oracledb hidden, 1847/1847 with 22 skipped. The +62 checks over v25 match the README;
+    - README verifier 1344/1346. The two misses are the conformance and cross-check counts.
+  - **Lab** (sealed namespace, veth, kernel BPF): as shipped, 54/55 with 1 skipped and only 77 of 85 codes on IPv4. The cause is a start-up race (see upstream notes), not detection: the synthesised IPv6 capture from the same run has every code. With the capture given 8 s to start and the sink's IPv6 bind fixed, **89/89 with nothing skipped**: 85/85 codes over IPv4 and over IPv6 on the real veth.
+  - **Bite:** still running when this PR opened (bite-after-PR). The result goes in the next HTTP Watch release entry, or in a patch PR if anything escapes. **The v25 bite finished clean: 502/502 caught.**
+  - **Ragnar adapter:** 247/247, and **18/18 Ragnar-side mutations caught**:
+    - `_` ceiling dropped, and `_` pinned to the published nine digits;
+    - Referer, Origin and media type each unchecked;
+    - a charset parameter rejected;
+    - the lone-cookie count relaxed, and the cookie name compared case-insensitively;
+    - the result stage accepting any method, or a query;
+    - HTTP-136 outside the latch;
+    - the method not passed to the rule over h2c, or over HTTP/1.1;
+    - the hostname keeping its 4-digit suffix;
+    - only the first `Cookie` field pooled;
+    - HTTP-136 downgraded to high, or moved out of tier T;
+    - the rule not wired in.
+
+    Not passing the HTTP/1.1 method makes the drop's own self-test crash part-way (an `IndexError`). Before the wrapper fix above, Ragnar recorded that crash as a pass; it now fails `vendored_selftest`.
+  - **Wrapper fixes, proven by injected crashes** (the old code from `main` against the new):
+    - Each of RADIUS, PIM and SSDP's vendored suites raising: before, `vendored_selftest` passed as "skipped"; now it fails.
+    - Each of the four pcap replays raising: before, `pcap_e2e` passed; now it fails, naming the error.
+    - DNS Watch's suite raising at load: before, `success: true`; now a failing load row.
+    - Still skipped as before: a suite that cannot be imported (PIM, SSDP, HTTP), scapy missing (RIP, SSDP), and a missing dependency at DNS Watch's load.
+    - With stale files at the old fixed paths, all four modules now pass as ragnar and as root (RADIUS 10/10, PIM 8/8, SSDP 12/12, RIP 20/20). Before, those runs hit `PermissionError`, recorded as a pass.
+  - **Live, through Ragnar's own capture** (lo; curl against a loopback stand-in; guard output pointed at a scratch directory):
+    - three critical HTTP-136 rows: a poll (IPv4), a result upload (IPv6) and a poll over h2c, each with the right stage and hostname;
+    - a result upload after a poll from the same client to the same server, latched and counted;
+    - silent: jQuery's 13-digit epoch, a second cookie, `PHPSESSID`, a site's own Origin, and a `GET` to `/upload`;
+    - the upload body never in the result.
+  - **Card render** (headless Chromium, 390 and 1000 px): no horizontal overflow, and every row note and evidence line wraps.
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2259 passed, 3 failed:
+    - the known `test_env_manager` and `test_zap_target_resolve`;
+    - `test_pi_camera::test_mjpeg_parts_are_well_formed`, which is timing-dependent. It passed 2 of 3 reruns while the bite was loading the CPU, and it does not use `network_diagnostics`.
+
+    `test_watchtower_forseti` passes now.
+- **Upstream notes:**
+  - **The lab's capture start-up is a race.** `run_family` starts the capture and sends traffic after a fixed `sleep 2`. Under load (here, the bite running), the capture's start-up took 1.6–2.2 s, so the first cases were sent before it was listening. The request-smuggling codes HTTP-001..007 and 009 then come out as missing. It fails loudly, but as a detection failure. Waiting for the capture to report ready would fix it.
+  - **Still open from v25:** the lab's sink binds `[::]:8080` without `IPV6_V6ONLY`, so on a dual-stack Linux host the real-NIC IPv6 leg never runs.
+  - **One finding per stage would keep the result stage visible.** The latch has no stage in its key, so a result upload after a poll from the same client is folded into the poll's finding. That is documented upstream ("whichever arrives first owns the slot"), but it hides the stage that says output has already gone back.
+  - The cross-check adds four more fixed `/tmp/t06-*.pcap` paths (with v25's three `/tmp/t05-*`).
+  - The drop's self-test crashes with an `IndexError` instead of failing cleanly when HTTP-136 does not fire, so the checks after it never run.
+  - **Still open:**
+    - from v23: a TNS connect descriptor over 230 bytes, which arrives in its own DATA packet, is not read. The Z2 oracledb check fails on it every time here now;
+    - from v23: non-XDB TNS DATA buffering;
+    - from v20: the ConnectWise h2c calls still pass `now=0.0`;
+    - from v25: HTTP-109's summary names only ARTEX, norma and HexStrike.
+- **Not changed:**
+  - CVE counts: 570 / 463, KEV detected 75 (catalog 2026.12.23, unchanged).
+  - Default ports, the fold key, the visibility matrix, the Ragnarmobile catalog (it already lists HTTP Watch), and the language packs.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CREDITS.md](CREDITS.md)
+
 #### feat(service): the `ragnar` command starts, stops and checks Ragnar from a terminal
 *branch `feature/ragnar-service-script`*
 
@@ -88,7 +176,7 @@
     - the tool's User-Agent → HTTP-109 with its note;
     - silent: a marker inside a longer value, in a form body, percent-encoded in a cookie, and the bare multiplication.
   - **Card render** (headless Chromium, 390 and 1000 px): no horizontal overflow, and every row note and evidence line wraps.
-  - **Suites:** Detector Self-Test 64 suites, 179/179; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1163 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1163 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
 - **Upstream notes:**
   - **The lab never runs IPv6 on a real NIC on a dual-stack Linux host.** The sink binds `[::]:8080` without `IPV6_V6ONLY` after binding `0.0.0.0:8080`. With `net.ipv6.bindv6only=0`, the Linux default, that fails with `EADDRINUSE`. The lab then reports "no IPv6 stack" and falls back to synthesised IPv6, so the real-NIC IPv6 leg and the on-NIC dual-stack parity check never run. Setting `IPV6_V6ONLY` on the IPv6 server fixes it (the 87/87 above).
   - HTTP-109's registry summary still names only ARTEX, norma and HexStrike, though it now fires on PentestCode's User-Agent. Ragnar adds a row note.
@@ -145,7 +233,7 @@
     - TLS 1.3 → silent;
     - an agent-host lookup → class B `dns_only`;
     - 57 packets, 0 frames skipped.
-  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1162 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1162 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
 - **Upstream notes:**
   - The v2 notes are still open in 0.2.4: TeamViewer TCP-only, the installer's relay paired with the download server's address, and `dns_only` + `connection_seen` together.
   - The engine's dedup key still has no port.
@@ -185,7 +273,7 @@
     - **10/10 Ragnar-side mutations caught**: the detector call removed, `<` widened to `<=`, the floor taken from the owner, the repeat latch dropped, the DNSD-040 count reverted to plain `len()`, the root label counted, the CVEs moved back to DNSD-040, the Unbound CVE dropped, the normaliser reverted to a comma split, and the severity downgraded.
   - **Live, loopback:** an injected cross-zone RRSIG raised `DNSD-045` critical over IPv4 and IPv6, with the rebuilt `*.test.`. Its Watchtower record (written to a scratch directory) carried the three CVEs. A legitimate wildcard stayed silent, and a wildcard-owned over-count raised `DNSD-040` with no CVE.
   - **Live, real traffic** on wlan0 via 1.1.1.1 and 9.9.9.9: 48 DNSSEC queries, including six real wildcard answers from offline-signed zones (forpsi.cz, aktuality.sk, nazwa.pl; one- and two-label expansions), DS, DNSKEY over UDP and TCP, and NXDOMAIN proofs. **No `DNSD-045` or `DNSD-040`.** The same pcap gives identical findings through main's engine and v14's.
-  - **Suites:** Detector Self-Test 64 suites, 179/179 checks, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed — the same three as #1157–#1161 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed — the same three as #1157–#1161 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
   - **Rendered** in Chromium at 390 px and 1000 px: no page overflow.
 - **Upstream gaps, reported:**
   1. **New: DNSSEC denial proofs read as out of zone.** Every wildcard answer, NXDOMAIN or NODATA that carries its NSEC/NSEC3 proof fires critical findings:
@@ -227,7 +315,7 @@
     - Cert Watch self-test 35 → **37** scenarios, all passing (13 s). New: a local DHE-DSS server with a DSA certificate (graded, DSA key, CVE-2025-58188 named) and a local TLS 1.0-only server (graded, deprecated protocol named), both through the legacy retry with its note. The live P-256 legs now also check that a modern server does not take the legacy path. The DHE-DSS server uses the public RFC 7919 ffdhe2048 group, so no DH parameters are generated per run.
     - **29/29 mutations caught**: the 22 from v4, plus retry removed, legacy cipher string dropped, certificate fetch not legacy, legacy flag lost on a certificate error, note dropped, and legacy tried first. The 29th, minimum version dropped, survives this box's OpenSSL config, which sets no `MinProtocol`; it is caught under a `MinProtocol = TLSv1.2` config, where the unmutated code still passes.
   - **Live:** google.com, wikipedia.org, digicert, letsencrypt.org, 1.1.1.1, github.com and cloudflare.com unchanged (TLS 1.3, valid; the P-256 renewal notes as in v4). expired.badssl.com expired. tls-v1-0/-1-1.badssl.com deprecated-tls.
-  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1160 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1160 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
   - **Rendered** in Chromium at 1000 px and 390 px with the live results: no page overflow, the legacy notes behind the "+N more" toggle.
 - **Upstream gaps, still open and reported:** the on-demand test's `-accept ::1:<port>`; the lab's host-kernel IPv6 route capturing a fixture without a P-256 chain; the x86-64-only QEMU route; `data/network_diagnostics.py` (from before v4) and `__pycache__/` shipped in the drop; the units' `<you>` placeholder.
 - **Not changed:** the CVE index (569 / 462 / 75 KEV, catalog 2026.12.22), the visibility matrix, the JS (no cache-bust), the Ragnarmobile catalog and the language packs.
@@ -256,7 +344,7 @@
     - sealed lab **23/23** (DSA case skipped, as documented); 22/23 unchanged;
     - on-demand tier **33/33** against Ragnar's `network_diagnostics.py`, with the real `AF_INET6` handshake; 30/33 unchanged.
     - The QEMU route reports "skip: qemu-system-x86_64 not installed" for both the on-demand test and the lab.
-  - **Ragnar:** Cert Watch self-test 35/35, Detector Self-Test 64 suites and 179/179, all passing. pytest: 2199 passed, 3 failed, the same three as #1157–#1159 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Ragnar:** Cert Watch self-test 35/35, Detector Self-Test 64 suites, all passing. pytest: 2199 passed, 3 failed, the same three as #1157–#1159 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
 - **Upstream gaps found, reported and not patched** (the fixes are kept with the drop in `upstream-gap/`):
   - **Still open from v4:** `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`, which OpenSSL 3.5 rejects ("-accept argument malformed or ambiguous"); it needs `[::1]:<port>`.
   - **New:** the lab's host-kernel IPv6 route captures the `healthy` fixture (no P-256 chain, no root store), but the new check "IPv6: chain anchored and classified" requires `P256_CA_ISSUER`. Only the QEMU route's fixture can satisfy it, so the lab fails on any host with IPv6 enabled. The author's sandbox has IPv6 off at boot, so neither host-kernel check has run there. Serving the lab's P-256 chain and root store on the host route passes 23/23.
@@ -310,7 +398,7 @@
     - **22/22 mutations caught**: the patch's code and Ragnar's additions, plus the SAN fix reverted.
   - **Live:** google.com, wikipedia.org, www.digicert.com, letsencrypt.org and 1.1.1.1 grade valid. github.com (Sectigo DV E36) and cloudflare.com (GTS WE1) are valid with the P-256 renewal note: both issuers are P-256, and both current certificates expire before 2027-03-15.
   - Watchtower ingests v4 records: `EC_KEY_RECOVERABLE` → critical, `P256_CA_ISSUER` → medium. Its self-test is 40/40.
-  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing. pytest: 2199 passed, 3 failed, the same three as #1157 and #1158 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing. pytest: 2199 passed, 3 failed, the same three as #1157 and #1158 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
   - **Rendered** in Chromium at 1000 px and 390 px (live results plus lab-built distrust and recoverable-key rows): no page overflow, both new badges, and the toggle fits a phone.
 - **Upstream gaps found, reported and not patched:**
   - `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`, which OpenSSL 3.5 rejects as malformed; it needs `[::1]:<port>`. The check self-skips where IPv6 is off, so it fails on any host with IPv6. With the bracket form it passes 33/33.
