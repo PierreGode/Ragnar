@@ -40321,6 +40321,7 @@ async function _bleFailureText(err) {
 // backend refuses to run them together. Every action fails loud (HTTP 400/409/500)
 // and the panel surfaces the backend reason instead of pretending it worked.
 let _bleHidPollTimer = null;
+let _bleHidRunning = false;
 
 function _bleHidStatusText(st) {
     if (!st.enabled) return 'Off. Enable to advertise an experimental BLE keyboard + mouse.';
@@ -40334,12 +40335,33 @@ function _bleHidStatusText(st) {
 }
 
 function _bleHidSetActionsEnabled(enabled) {
-    ['ble-hid-send-text-btn', 'ble-hid-send-mouse-btn', 'ble-hid-ducky-run-btn'].forEach(id => {
+    ['ble-hid-send-text-btn', 'ble-hid-send-mouse-btn'].forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
         el.disabled = !enabled;
         el.title = enabled ? '' : 'Enable BLE HID first (advertise keyboard + mouse).';
     });
+    const parseOnly = !!(document.getElementById('ble-hid-ducky-parse-only') || {}).checked;
+    const runBtn = document.getElementById('ble-hid-ducky-run-btn');
+    if (runBtn) {
+        runBtn.disabled = !(enabled || parseOnly);
+        runBtn.title = (enabled || parseOnly) ? ''
+            : 'Enable BLE HID first (or check Parse only for a dry-run).';
+    }
+}
+
+function bleHidParseOnlyChanged(checkbox) {
+    const on = !!(checkbox && checkbox.checked);
+    const runBtn = document.getElementById('ble-hid-ducky-run-btn');
+    if (runBtn && on) {
+        runBtn.disabled = false;
+        runBtn.title = '';
+    } else if (runBtn) {
+        // Re-evaluate against the latest rendered running state.
+        const runDisabledByState = !_bleHidRunning;
+        runBtn.disabled = runDisabledByState;
+        runBtn.title = runDisabledByState ? 'Enable BLE HID first (or check Parse only for a dry-run).' : '';
+    }
 }
 
 function _renderBleHid(st) {
@@ -40373,7 +40395,8 @@ function _renderBleHid(st) {
             hint.classList.add('hidden');
         }
     }
-    _bleHidSetActionsEnabled(!!st.running);
+    _bleHidRunning = !!st.running;
+    _bleHidSetActionsEnabled(_bleHidRunning);
 }
 
 async function loadBleHid() {
@@ -40535,8 +40558,10 @@ async function bleHidDuckyExecute() {
                 if (btn) btn.disabled = false;
                 return;
             }
+            let done = false;
             try {
                 const r = await fetch(`/api/ble/hid/execute/${encodeURIComponent(jobId)}`);
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 const data = await r.json();
                 const job = data.job || {};
                 if (job.status === 'running') {
@@ -40544,6 +40569,7 @@ async function bleHidDuckyExecute() {
                     setTimeout(poll, 500);
                     return;
                 }
+                done = true;
                 if (job.status === 'done') {
                     const ex = job.result || {};
                     _bleHidResult('ble-hid-ducky-result', `✓ BLE HID job ${jobId} finished: executed ${ex.executed != null ? ex.executed : '?'} command(s)${ex.stopped ? ' (stopped)' : ''}.`, 'ok');
@@ -40552,9 +40578,10 @@ async function bleHidDuckyExecute() {
                     _bleHidResult('ble-hid-ducky-result', `✗ BLE HID job ${jobId} failed: ${job.error || ex.error || 'unknown error'} (executed ${ex.executed != null ? ex.executed : 0}).`, 'error');
                 }
             } catch (e) {
+                done = true;
                 _bleHidResult('ble-hid-ducky-result', `✗ Could not read BLE HID job ${jobId}: ${e.message || 'unknown error'}`, 'error');
             } finally {
-                if (btn) btn.disabled = false;
+                if (done && btn) btn.disabled = false;
             }
         };
         poll();
@@ -44170,6 +44197,7 @@ async function zapRefreshPreflight(manual) {
     if (btn && manual) btn.disabled = true;
     try {
         const response = await fetch('/api/zap/preflight');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         if (!data.success || !data.preflight) {
             throw new Error(data.error || 'preflight unavailable');

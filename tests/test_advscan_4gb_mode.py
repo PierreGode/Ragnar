@@ -7,9 +7,6 @@ auto-started in limited mode (ZAP starts on demand); and a full scan never runs
 more sub-scanners at once than the tier's worker count.
 """
 
-import os
-import subprocess
-import tempfile
 import threading
 import time
 import types

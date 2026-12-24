@@ -9341,12 +9341,12 @@
                     <div class="glass rounded-lg p-4 mb-4">
                         <div class="flex items-center justify-between gap-3">
                             <div class="min-w-0">
-                                <h4 class="font-medium">Advertise this box as a Bluetooth keyboard + mouse</h4>
+                                <h4 class="font-medium">Advertise This Box as a Bluetooth Keyboard + Mouse</h4>
                                 <p class="text-xs text-gray-500 mt-1">HOGP over BLE for a paired host. Opt-in and experimental; turn off <strong>Ragnar Mobile over Bluetooth</strong> first — both modes need the same radio.</p>
                             </div>
                             <label class="toggle-switch relative inline-flex items-center cursor-pointer shrink-0">
-                                <input type="checkbox" id="ble-hid-enabled" class="sr-only peer" onchange="toggleBleHid(this)">
-                                <div class="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all"></div>
+                                <input type="checkbox" id="ble-hid-enabled" name="ble_hid_enabled" aria-label="Enable experimental BLE HID keyboard and mouse" class="sr-only peer" onchange="toggleBleHid(this)">
+                                <div class="w-11 h-6 bg-gray-700 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white peer-focus-visible:ring-2 peer-focus-visible:ring-cyan-400 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-slate-900 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all"></div>
                             </label>
                         </div>
                         <p id="ble-hid-status" class="text-sm mt-3 text-gray-400" role="status" aria-live="polite">—</p>
@@ -9357,26 +9357,26 @@
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                         <!-- Keyboard check -->
                         <div class="glass rounded-lg p-4">
-                            <h4 class="font-medium mb-1">Keyboard check</h4>
+                            <h4 class="font-medium mb-1">Keyboard Check</h4>
                             <p class="text-xs text-gray-500 mb-3">Types text to the paired host over the experimental BLE HID keyboard (max 256 characters).</p>
                             <div class="flex gap-2">
-                                <input id="ble-hid-keyboard-text" type="text" maxlength="256" placeholder="Type a test string…" class="flex-1 min-w-0 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm focus:outline-none focus:border-cyan-400">
-                                <button type="button" id="ble-hid-send-text-btn" onclick="bleHidSendText()" class="bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-2 rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed">Send text</button>
+                                <input id="ble-hid-keyboard-text" name="ble_hid_keyboard_text" type="text" maxlength="256" autocomplete="off" aria-label="Keyboard test text" placeholder="Type a test string…" class="flex-1 min-w-0 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm focus:outline-none focus:border-cyan-400 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900">
+                                <button type="button" id="ble-hid-send-text-btn" onclick="bleHidSendText()" class="bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-2 rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed">Send Text</button>
                             </div>
                             <p id="ble-hid-keyboard-result" class="text-xs mt-2 text-gray-500 hidden" role="status" aria-live="polite"></p>
                         </div>
 
                         <!-- Mouse check -->
                         <div class="glass rounded-lg p-4">
-                            <h4 class="font-medium mb-1">Mouse check</h4>
+                            <h4 class="font-medium mb-1">Mouse Check</h4>
                             <p class="text-xs text-gray-500 mb-3">Sends one boot-mouse report (dx, dy, wheel) with the selected button bits.</p>
                             <div class="grid grid-cols-3 gap-2 mb-2">
-                                <label class="text-[11px] text-gray-400">X (−127…127)<input id="ble-hid-mouse-x" type="number" min="-127" max="127" value="0" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
-                                <label class="text-[11px] text-gray-400">Y (−127…127)<input id="ble-hid-mouse-y" type="number" min="-127" max="127" value="0" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
-                                <label class="text-[11px] text-gray-400">Wheel<input id="ble-hid-mouse-wheel" type="number" min="-127" max="127" value="0" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs"></label>
+                                <label class="text-[11px] text-gray-400">X (−127…127)<input id="ble-hid-mouse-x" name="ble_hid_mouse_x" type="number" min="-127" max="127" value="0" autocomplete="off" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400"></label>
+                                <label class="text-[11px] text-gray-400">Y (−127…127)<input id="ble-hid-mouse-y" name="ble_hid_mouse_y" type="number" min="-127" max="127" value="0" autocomplete="off" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400"></label>
+                                <label class="text-[11px] text-gray-400">Wheel<input id="ble-hid-mouse-wheel" name="ble_hid_mouse_wheel" type="number" min="-127" max="127" value="0" autocomplete="off" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400"></label>
                             </div>
                             <label class="block text-[11px] text-gray-400 mb-2">Buttons
-                                <select id="ble-hid-mouse-buttons" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs">
+                                <select id="ble-hid-mouse-buttons" name="ble_hid_mouse_buttons" autocomplete="off" class="mt-1 w-full bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400">
                                     <option value="0">None (move only)</option>
                                     <option value="1">Left</option>
                                     <option value="2">Right</option>
@@ -9384,7 +9384,7 @@
                                     <option value="3">Left + Right</option>
                                 </select>
                             </label>
-                            <button type="button" id="ble-hid-send-mouse-btn" onclick="bleHidSendMouse()" class="w-full bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-2 rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed">Send mouse report</button>
+                            <button type="button" id="ble-hid-send-mouse-btn" onclick="bleHidSendMouse()" class="w-full bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-2 rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed">Send Mouse Report</button>
                             <p id="ble-hid-mouse-result" class="text-xs mt-2 text-gray-500 hidden" role="status" aria-live="polite"></p>
                         </div>
                     </div>
@@ -9396,15 +9396,15 @@
                                 <h4 class="font-medium">DuckyScript over BLE HID</h4>
                                 <p class="text-xs text-gray-500 mt-0.5">Dry-run parses and simulates without touching the radio; Execute runs as a background job on the BLE keyboard + mouse.</p>
                             </div>
-                            <label class="flex items-center gap-1.5 text-xs text-amber-200"><input type="checkbox" id="ble-hid-ducky-parse-only"> Parse only (dry-run)</label>
+                            <label class="flex items-center gap-1.5 text-xs text-amber-200"><input type="checkbox" id="ble-hid-ducky-parse-only" name="ble_hid_parse_only" onchange="bleHidParseOnlyChanged(this)"> Parse only (dry-run)</label>
                         </div>
-                        <textarea id="ble-hid-ducky-content" rows="5" spellcheck="false" placeholder="STRING hello&#10;ENTER&#10;MOUSE_MOVE 20 0" class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-xs font-mono focus:outline-none focus:border-cyan-400"></textarea>
+                        <textarea id="ble-hid-ducky-content" name="ble_hid_ducky_content" rows="5" spellcheck="false" autocomplete="off" aria-label="DuckyScript source for BLE HID" placeholder="STRING hello&#10;ENTER&#10;MOUSE_MOVE 20 0&#10;…" class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-xs font-mono focus:outline-none focus:border-cyan-400 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"></textarea>
                         <div class="flex flex-wrap items-center gap-2 mt-2">
                             <label class="text-[11px] text-gray-400">Timeout (s)
-                                <input id="ble-hid-ducky-timeout" type="number" min="1" max="120" value="30" class="ml-1 w-16 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs">
+                                <input id="ble-hid-ducky-timeout" name="ble_hid_ducky_timeout" type="number" min="1" max="120" value="30" autocomplete="off" class="ml-1 w-16 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400">
                             </label>
-                            <button type="button" id="ble-hid-ducky-dryrun-btn" onclick="bleHidDuckyDryRun()" class="bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded text-xs">Dry-run</button>
-                            <button type="button" id="ble-hid-ducky-run-btn" onclick="bleHidDuckyExecute()" class="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded text-xs font-semibold">Execute over BLE HID</button>
+                            <button type="button" id="ble-hid-ducky-dryrun-btn" onclick="bleHidDuckyDryRun()" class="bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded text-xs">Dry-Run</button>
+                            <button type="button" id="ble-hid-ducky-run-btn" onclick="bleHidDuckyExecute()" class="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Execute over BLE HID</button>
                         </div>
                         <pre id="ble-hid-ducky-result" class="hidden mt-3 bg-slate-900/60 border border-slate-700 rounded p-3 text-[11px] font-mono text-gray-300 whitespace-pre-wrap max-h-64 overflow-y-auto"></pre>
                     </div>

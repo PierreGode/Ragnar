@@ -510,6 +510,7 @@ def _ble_hid_status():
     with _ble_hid_lock:
         srv = _ble_hid_server
         st = srv.status() if srv is not None else {'running': False, 'starting': False, 'error': None}
+    st = dict(st)
     st['enabled'] = bool(shared_data.config.get('ble_hid_enabled', False))
     st['adapter'] = shared_data.config.get('ble_adapter', '') or st.get('adapter')
     return st
@@ -519,11 +520,12 @@ def _start_ble_hid_locked():
     global _ble_hid_server
     try:
         import ble_hid
-        ok, reason = ble_hid.start_gate(shared_data.config, mobile_link_running=bool(_ble_link_status(True).get('connected') is not None and shared_data.config.get('ble_enabled', False) and (_ble_server is not None and _ble_server.status().get('running'))))
-        # Simpler gate: don't run alongside active mobile-link peripheral.
+        # Don't run alongside an active mobile-link peripheral.
         with _ble_lock:
-            mobile_running = _ble_server is not None and bool(_ble_server.status().get('running'))
-        ok, reason = ble_hid.start_gate(shared_data.config, mobile_link_running=mobile_running)
+            mobile_running = bool(_ble_server is not None
+                                  and _ble_server.status().get('running'))
+        ok, reason = ble_hid.start_gate(shared_data.config,
+                                        mobile_link_running=mobile_running)
         if not ok:
             return False, reason
         adapter = (shared_data.config.get('ble_adapter') or '').strip() or 'hci0'

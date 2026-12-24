@@ -46,7 +46,8 @@ def test_status_shape_defaults():
 
 def test_execute_on_ble_hid_sends_keyboard_and_mouse_reports():
     # Import parser without requiring real bluetooth stack.
-    import os, sys
+    import os
+    import sys
     here = os.path.dirname(__file__)
     for cand in (os.path.join(here, '..', 'python'), os.path.join(here, '..')):
         if os.path.exists(os.path.join(cand, 'rubber_ducky.py')):

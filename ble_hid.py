@@ -21,10 +21,7 @@ Safety / compatibility notes:
 
 from __future__ import annotations
 
-import json
-import os
 import threading
-import time
 from typing import Optional
 
 # Standard Bluetooth SIG UUIDs (HOGP)
@@ -499,12 +496,18 @@ class BleHidPeripheral:
                 for svc in app.services:
                     for ch in svc.chars:
                         for d in ch.descs:
-                            try: d.remove_from_connection()
-                            except Exception: pass
-                        try: ch.remove_from_connection()
-                        except Exception: pass
-                    try: svc.remove_from_connection()
-                    except Exception: pass
+                            try:
+                                d.remove_from_connection()
+                            except Exception:
+                                pass
+                        try:
+                            ch.remove_from_connection()
+                        except Exception:
+                            pass
+                    try:
+                        svc.remove_from_connection()
+                    except Exception:
+                        pass
                 app.remove_from_connection()
                 adv.remove_from_connection()
             except Exception:
