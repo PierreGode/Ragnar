@@ -2,6 +2,18 @@
 
 ## Releases
 
+### 2026-12-24
+
+#### fix(mesh): the phone's location for the Meshtastic node, and a USB node without GPS can have it
+*branch `fix/mesh-phone-gps`*
+
+- **The phone's location reaches the node.** The Ragnar mobile app can send the phone's location to the unit (`POST /api/wardriving/gps/phone`). Between wardriving sessions that location never reached the Meshtastic node on a unit without the Cap's GNSS (a Pi LoRa HAT, for example): the node was only offered the standby reader, which needs the Cap. The node now gets the phone's position when no receiver has a fix (`WardrivingEngine.position_gps`). On the Cap it already worked, because the phone's fixes land in the standby reader. A receiver with a fresh fix still wins.
+- **A USB node can have Ragnar's GPS too, when you ask.** New setting `meshtastic_share_gps_usb`, off by default. When it is on, a USB node gets the same hand-over as the node on the unit, but only while the node reports no GPS switched on and no fixed position, from the settings it sends when the link opens. A node with its own GPS, or with a fixed position, keeps it. Until those settings have arrived nothing is sent. A node reached over WiFi never gets it.
+- **A fixed position is respected on the unit's own node as well.** The node ignores positions sent to it in that case, so Ragnar no longer sends them.
+- **Status.** `GET /api/net/mesh/status` adds `gps_share` (`local`, `usb`, `off`, `own_gps`, `fixed`, `pending` or `remote`) and `node_gps` (what the node reports). The device tag on the Mesh Nodes page now covers a USB node too: *GPS from Ragnar*, *waiting for GPS fix*, *own GPS* or *fixed position*.
+- **Tests:** 15 new cases in `tests/test_mesh_gps_share.py`: the USB rules, firmware older than 2.3 (only `gps_enabled`), a node that has not sent its settings, the real `meshtastic` protobuf (settings not received versus all defaults), and where the position comes from (receiver, standby reader or phone).
+- **Not checked on a unit:** tested with simulated hardware only. No node, Cap or phone was connected while this was written.
+
 ### 2026-12-23
 
 #### feat(net): HTTP Watch v25 — HTTP-135 PentestCode: the AI pentest agent's injection-tester payloads in a query or cookie value

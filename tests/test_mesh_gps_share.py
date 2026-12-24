@@ -215,3 +215,164 @@ def test_a_listing_that_times_out_goes_by_the_kernels_sensor(tmp_path):
     assert caps.detect_camera(runner=slow, root=str(tmp_path / "empty"))["present"] is False
     # A listing that finished and found nothing is believed.
     assert caps.detect_camera(runner=lambda: "No cameras available!", root=root)["present"] is False
+
+
+# ── a USB node: only when asked, and only one with no GPS of its own ─────────
+
+class PosCfg:
+    def __init__(self, gps_mode=0, fixed_position=False, gps_enabled=False):
+        self.gps_mode, self.fixed_position, self.gps_enabled = gps_mode, fixed_position, gps_enabled
+
+
+class LocalCfg:
+    """The shape of meshtastic's localNode.localConfig: `position` is there
+    once the node has sent it on connect."""
+    def __init__(self, position=None):
+        self._position = position
+
+    def HasField(self, name):
+        return name == "position" and self._position is not None
+
+    @property
+    def position(self):
+        return self._position
+
+
+def _node_config(iface, position):
+    iface.localNode = types.SimpleNamespace(localConfig=LocalCfg(position))
+
+
+@pytest.fixture
+def usb(link, monkeypatch):
+    link._host, link._port = None, "/dev/ttyACM0"
+    monkeypatch.setattr(mn, "_share_usb_enabled", lambda: True)
+    _node_config(link._iface, PosCfg(gps_mode=2))          # NOT_PRESENT
+    return link
+
+
+def test_a_usb_node_without_gps_gets_the_fix_when_asked(usb):
+    assert usb.share_mode() == "usb"
+    assert usb.share_position(now=1000) is True
+    assert usb._iface.sent == [(59.3293, 18.0686, 32)]
+    st = usb.status()
+    assert st["gps_share"] == "usb" and st["node_gps"] == "none"
+    # GPS switched off on a board that has one counts as no GPS too.
+    _node_config(usb._iface, PosCfg(gps_mode=0))           # DISABLED
+    assert usb.share_mode() == "usb"
+
+
+def test_a_usb_node_is_left_alone_by_default(usb, monkeypatch):
+    monkeypatch.setattr(mn, "_share_usb_enabled", lambda: False)
+    asked = []
+    monkeypatch.setattr(mn, "_position_source", lambda: asked.append(1) or usb.fix["pos"])
+    assert usb.share_mode() == "off"
+    assert usb.share_position(now=1000) is False and asked == [] and usb._iface.sent == []
+
+
+@pytest.mark.parametrize("cfg, mode", [
+    (PosCfg(gps_mode=1), "own_gps"),                         # ENABLED
+    (PosCfg(gps_mode=0, gps_enabled=True), "own_gps"),       # firmware before 2.3
+    (PosCfg(gps_mode=2, fixed_position=True), "fixed"),
+    (None, "pending"),                                       # config not here yet
+])
+def test_a_usb_node_with_its_own_position_keeps_it(usb, monkeypatch, cfg, mode):
+    _node_config(usb._iface, cfg)
+    asked = []
+    monkeypatch.setattr(mn, "_position_source", lambda: asked.append(1) or usb.fix["pos"])
+    assert usb.share_mode() == mode
+    assert usb.share_position(now=1000) is False
+    assert asked == [] and usb._iface.sent == []              # the GPS is not even opened
+
+
+def test_a_usb_node_that_never_sent_a_config_is_left_alone(usb):
+    del usb._iface.localNode                                  # no localNode at all
+    assert usb.share_mode() == "pending" and usb.share_position(now=1000) is False
+
+
+def test_a_remote_node_never_gets_it_even_when_usb_is_allowed(usb):
+    usb._host, usb._port = "192.168.1.50:4403", None
+    assert usb.share_mode() == "remote" and usb.share_position(now=1000) is False
+
+
+def test_the_node_on_this_machine_keeps_a_fixed_position(link):
+    _node_config(link._iface, PosCfg(fixed_position=True))
+    assert link.share_mode() == "fixed" and link.share_position(now=1000) is False
+    _node_config(link._iface, PosCfg(gps_mode=2))
+    assert link.share_mode() == "local" and link.share_position(now=1000) is True
+
+
+def test_status_says_why_when_nothing_is_connected():
+    st = mn.MeshLink().status()
+    assert st["gps_share"] is None and st["node_gps"] is None
+
+
+def test_node_gps_state_reads_the_real_protobuf():
+    localonly = pytest.importorskip("meshtastic.protobuf.localonly_pb2")
+    config = pytest.importorskip("meshtastic.protobuf.config_pb2")
+    P = config.Config.PositionConfig
+    iface = types.SimpleNamespace(localNode=types.SimpleNamespace(localConfig=localonly.LocalConfig()))
+    assert mn.node_gps_state(iface) is None                   # nothing received: unknown, not "none"
+    iface.localNode.localConfig.position.CopyFrom(P())        # an all-default config did arrive
+    assert mn.node_gps_state(iface) == "none"
+    iface.localNode.localConfig.position.gps_mode = P.GpsMode.ENABLED
+    assert mn.node_gps_state(iface) == "own_gps"
+    iface.localNode.localConfig.position.fixed_position = True
+    assert mn.node_gps_state(iface) == "fixed"
+
+
+# ── where the node's position comes from: a receiver, else the phone ─────────
+
+class Fix:
+    """A GPS manager stand-in with or without a fix."""
+    def __init__(self, fix):
+        self.fix = fix
+
+    def has_fix(self):
+        return self.fix
+
+
+@pytest.fixture
+def idle(engine):
+    engine._phone_gps, engine._phone_gps_last = None, 0.0
+    return engine
+
+
+def _phone(engine, fix=True, age=1):
+    import time
+    engine._phone_gps = Fix(fix)
+    engine._phone_gps_last = time.time() - age
+    return engine._phone_gps
+
+
+def test_no_receiver_the_phone_gives_the_position(idle):
+    assert idle.position_gps(None, None) is None              # nothing at all
+    phone = _phone(idle)
+    assert idle.position_gps(None, None) is phone             # no Cap GNSS: the phone
+    _phone(idle, age=idle.PHONE_GPS_FRESH_SECONDS + 1)
+    assert idle.position_gps(None, None) is None              # a phone gone quiet is not used
+
+
+def test_a_receiver_with_a_fix_wins_over_the_phone(idle):
+    receiver = Fix(True)
+    idle._gps, idle._running = receiver, True
+    _phone(idle)
+    assert idle.position_gps(None, None) is receiver
+
+
+def test_a_receiver_without_a_fix_gives_way_to_the_phone(idle):
+    receiver = Fix(False)
+    idle._gps = receiver                                      # switched on, no drive running
+    phone = _phone(idle)
+    assert idle.position_gps(None, None) is phone
+    _phone(idle, fix=False)
+    assert idle.position_gps(None, None) is receiver          # neither has one: the receiver
+
+
+class FixGps(Gps):
+    def has_fix(self):
+        return True
+
+
+def test_the_standby_reader_is_still_opened_on_the_cap(idle):
+    gps = idle.position_gps("/dev/ttyS0", 115200, make=FixGps)
+    assert isinstance(gps, FixGps) and gps.running and idle._standby_gps is gps

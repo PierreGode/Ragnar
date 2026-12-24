@@ -2510,6 +2510,23 @@ class WardrivingEngine:
         self._standby_gps_retry = now + self.STANDBY_GPS_RETRY_SECONDS
         return None
 
+    def position_gps(self, port=None, baudrate=9600, make=None):
+        """The GPS to read a position from for something outside a session
+        (the Meshtastic node): the session's or the standby reader on `port`
+        (see standby_gps), else the phone-fed manager while the Ragnar app is
+        sending its location. Without this a unit with no receiver of its own
+        (no Cap GNSS) gave the node nothing between drives, phone or not.
+        A receiver without a fix gives way to the phone when the phone has one
+        (a receiver switched on from the Wardriving tab, no drive running,
+        while the phone's fixes land in the phone-fed manager). None when there
+        is no position source at all."""
+        gps = self.standby_gps(port, baudrate, make=make)
+        if gps is None or not gps.has_fix():
+            phone = self.current_gps()
+            if phone is not None and phone is not gps and phone.has_fix():
+                return phone
+        return gps
+
     def stop_standby_gps(self):
         mgr, self._standby_gps = self._standby_gps, None
         if mgr is not None:

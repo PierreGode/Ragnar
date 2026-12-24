@@ -15128,11 +15128,12 @@ def _mesh_standby_port():
 
 
 def _mesh_gps_fix():
-    """Ragnar's current GPS fix for the Meshtastic node on this unit: from the
-    wardriving session's GPS, or from the standby reader between sessions."""
+    """Ragnar's current GPS fix for the Meshtastic node: from the wardriving
+    session's GPS, from the standby reader between sessions, or from the phone
+    while the Ragnar app is sending its location."""
     engine = _get_wardriving_engine()
     port, baud = _mesh_standby_port()
-    gps = engine.standby_gps(port, baud)
+    gps = engine.position_gps(port, baud)
     return gps.get_position() if gps is not None else None
 
 
@@ -15143,7 +15144,8 @@ def _mesh_gps_release():
 
 meshtastic_node.set_position_source(
     _mesh_gps_fix, lambda: bool(shared_data.config.get('meshtastic_share_gps', True)),
-    release=_mesh_gps_release)
+    release=_mesh_gps_release,
+    usb_enabled=lambda: bool(shared_data.config.get('meshtastic_share_gps_usb', False)))
 
 def _get_wardriving_engine():
     global _wardriving_engine

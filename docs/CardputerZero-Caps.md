@@ -193,6 +193,11 @@ journalctl -u meshtasticd -n 40          # the daemon's own log
   handed over, or *waiting for GPS fix* (indoors, or just started). A node with
   a position broadcasts it to the mesh; switch the hand-over off with
   `meshtastic_share_gps: false` in the config if you do not want that.
+- **The phone's location works too.** When the Ragnar mobile app sends the
+  phone's location to the unit, and the Cap's GNSS has no fix of its own
+  (indoors), the node gets the phone's position instead. The same goes for a
+  unit with a LoRa board but no GNSS at all. A GNSS with a fresh fix always
+  wins.
 - The **Mesh Nodes** button only appears once a Meshtastic source is available
   (the daemon running, or a USB node plugged in).
 - `cardputer_lora_meshtastic.sh remove` is remembered: updates do not set it up

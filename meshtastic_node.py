@@ -340,26 +340,69 @@ def normalize_nodes(nodes, my_num=None):
 # hands its fix to the node the way the Meshtastic phone apps do: a position
 # sent through the client link, which the node adopts as its own and includes
 # in its normal position broadcasts.
+#
+# A USB node gets the fix too, but only when the user asks for it
+# (meshtastic_share_gps_usb) and only when the node itself says it has no GPS
+# switched on and no fixed position: a USB node is often someone's own radio,
+# set up the way they want. A node reached over the network is never sent one.
+# The fix itself can be Ragnar's receiver or the phone running the Ragnar app.
 SHARE_EVERY_SECONDS = 120      # while standing still
 SHARE_MIN_GAP_SECONDS = 30     # never more often than this
 SHARE_MOVED_METRES = 50        # ... but this much movement sends sooner
 
 _position_source = None        # callable -> {'lat', 'lon', 'alt'} or None
 _share_enabled = lambda: True  # noqa: E731
+_share_usb_enabled = lambda: False  # noqa: E731
 
 
 _position_release = None       # called when the link stops needing the GPS
 
 
-def set_position_source(source, enabled=None, release=None):
+def set_position_source(source, enabled=None, release=None, usb_enabled=None):
     """Tell the link where Ragnar's GPS fix comes from. `source()` returns
     {'lat', 'lon', 'alt'} or None without a fix; `enabled()` is the user's
-    setting (meshtastic_share_gps)."""
-    global _position_source, _share_enabled, _position_release
+    setting for the node on this machine (meshtastic_share_gps), and
+    `usb_enabled()` the opt-in for a USB node (meshtastic_share_gps_usb)."""
+    global _position_source, _share_enabled, _share_usb_enabled, _position_release
     _position_source = source
     _position_release = release
     if enabled is not None:
         _share_enabled = enabled
+    if usb_enabled is not None:
+        _share_usb_enabled = usb_enabled
+
+
+def _setting(fn):
+    try:
+        return bool(fn())
+    except Exception:
+        return False
+
+
+_GPS_MODE_ENABLED = 1          # Config.PositionConfig.GpsMode.ENABLED
+
+
+def node_gps_state(iface):
+    """What the connected node says about its own position, from the config it
+    sends when the link opens:
+      'fixed'   - a fixed position is set (the node ignores positions sent to it)
+      'own_gps' - its GPS is switched on
+      'none'    - its GPS is disabled or not present
+      None      - the config has not arrived (or there is no node)
+    An unset GPS mode reads as DISABLED, so firmware older than 2.3 (which has
+    only `gps_enabled`) is asked that flag too."""
+    try:
+        cfg = iface.localNode.localConfig
+        if not cfg.HasField("position"):
+            return None
+        pos = cfg.position
+        if pos.fixed_position:
+            return "fixed"
+        if pos.gps_mode == _GPS_MODE_ENABLED or getattr(pos, "gps_enabled", False):
+            return "own_gps"
+        return "none"
+    except Exception:
+        return None
 
 
 def _metres(lat1, lon1, lat2, lon2):
@@ -399,20 +442,49 @@ class MeshLink:
                     "info": self._info,
                     "port": self._port, "host": self._host, "owner": self._owner,
                     "gps_shared": dict(self._shared) if self._shared else None,
+                    "gps_share": self.share_mode(),
+                    "node_gps": node_gps_state(self._iface) if self._connected else None,
                     "error": self._error}
 
     def _on_this_machine(self):
         host = (self._host or "").rsplit(":", 1)[0]
         return host in ("127.0.0.1", "localhost", "::1")
 
+    def share_mode(self):
+        """Whether the connected node is handed Ragnar's GPS fix, and if not,
+        why (reads only; takes no lock):
+          'local'   - the node on this machine (meshtastic_share_gps, on by default)
+          'usb'     - a USB node with no GPS of its own (meshtastic_share_gps_usb,
+                      off by default)
+          'off'     - the setting for this kind of node is off
+          'own_gps' - a USB node with its GPS switched on keeps its own
+          'fixed'   - a node with a fixed position set keeps it
+          'pending' - a USB node whose config has not arrived yet
+          'remote'  - a node reached over the network: never
+          None      - no node connected"""
+        if not (self._connected and self._iface is not None):
+            return None
+        if self._host:
+            if not self._on_this_machine():
+                return "remote"
+            if not _setting(_share_enabled):
+                return "off"
+            return "fixed" if node_gps_state(self._iface) == "fixed" else "local"
+        if not _setting(_share_usb_enabled):
+            return "off"
+        state = node_gps_state(self._iface)
+        if state is None:
+            return "pending"
+        return "usb" if state == "none" else state
+
     def share_position(self, now=None):
-        """Hand Ragnar's GPS fix to the node on this machine when one is due.
-        True when a position was sent."""
+        """Hand Ragnar's GPS fix to the connected node when one is due and the
+        node may have it (see share_mode). True when a position was sent."""
         now = time.time() if now is None else now
-        if not (self._connected and self._iface is not None and self._on_this_machine()):
+        if self.share_mode() not in ("local", "usb"):
             return False
         try:
-            if _position_source is None or not _share_enabled():
+            if _position_source is None:
                 return False
             pos = _position_source()
         except Exception:
