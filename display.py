@@ -4288,6 +4288,10 @@ class Display:
 
         def _render_wd_gc9a01():
             """Render wardriving dashboard on GC9A01 240×240 round TFT."""
+            # 14px stats font. font_ssid is the closure font from _run_gc9a01;
+            # font_side is assigned in _render but is local there, so without
+            # this the stats rows below raise NameError on every wardrive refresh.
+            font_side = font_ssid
             wd = self._get_wardriving_data()
             st = wd.get('stats', {}) if wd else {}
             gps = wd.get('gps', {}) if wd else {}
@@ -4388,7 +4392,10 @@ class Display:
                 sx = 80
             draw.text((sx, 207), sats_str, font=font_ssid, fill=C_GRAY)
 
-            # Circular mask
+            # Circular mask (built here like _render does; without it this
+            # paste raised NameError on 'mask' and the wardrive screen crashed).
+            mask = _Image.new("L", (SIZE, SIZE), 0)
+            _ImageDraw.Draw(mask).ellipse((0, 0, SIZE - 1, SIZE - 1), fill=255)
             result = _Image.new("RGB", (SIZE, SIZE), C_BG)
             result.paste(img, mask=mask)
             return result
