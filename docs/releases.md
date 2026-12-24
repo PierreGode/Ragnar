@@ -24,7 +24,7 @@
 
     Only a missing dependency still skips: a suite that cannot be imported, or scapy not installed.
   - **The pcap replays use a fresh temp file each run** (RIP, RADIUS, PIM, SSDP). They wrote to a fixed `/tmp/<module>_selftest.pcap`. Once that file existed under another user, for example after a run as root or a replay that crashed before cleaning up, every later run's replay failed with `PermissionError`, and that failure was recorded as a pass. Each replay now gets its own `mkstemp` file, removed in a `finally`.
-  - PIM's vendored suite report is captured like the others. Its "179/179 checks passed" line used to print into the Detector Self-Test's output, and earlier release entries read it as the Detector Self-Test's own count. The Detector Self-Test reports suites: 64, all passing, in each of those runs.
+  - PIM's vendored suite report is captured like the others. Its "179/179 checks passed" line used to print into the Detector Self-Test's output, and the entries for #1159–#1164 below read it as the Detector Self-Test's own count. The Detector Self-Test reports suites, not checks: 64, all passing, in each of those runs. Those entries now say so.
   - **HTTP self-test: 240 → 247 scenarios.** The new legs:
     - the poll on every path, with a 1-digit and a 12-digit `_` and the hostname taken from the cookie;
     - the result upload on every path, with a charset parameter, its body never in the finding;
@@ -176,7 +176,7 @@
     - the tool's User-Agent → HTTP-109 with its note;
     - silent: a marker inside a longer value, in a form body, percent-encoded in a cookie, and the bare multiplication.
   - **Card render** (headless Chromium, 390 and 1000 px): no horizontal overflow, and every row note and evidence line wraps.
-  - **Suites:** Detector Self-Test 64 suites, 179/179; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1163 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1163 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
 - **Upstream notes:**
   - **The lab never runs IPv6 on a real NIC on a dual-stack Linux host.** The sink binds `[::]:8080` without `IPV6_V6ONLY` after binding `0.0.0.0:8080`. With `net.ipv6.bindv6only=0`, the Linux default, that fails with `EADDRINUSE`. The lab then reports "no IPv6 stack" and falls back to synthesised IPv6, so the real-NIC IPv6 leg and the on-NIC dual-stack parity check never run. Setting `IPV6_V6ONLY` on the IPv6 server fixes it (the 87/87 above).
   - HTTP-109's registry summary still names only ARTEX, norma and HexStrike, though it now fires on PentestCode's User-Agent. Ragnar adds a row note.
@@ -233,7 +233,7 @@
     - TLS 1.3 → silent;
     - an agent-host lookup → class B `dns_only`;
     - 57 packets, 0 frames skipped.
-  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1162 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1162 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
 - **Upstream notes:**
   - The v2 notes are still open in 0.2.4: TeamViewer TCP-only, the installer's relay paired with the download server's address, and `dns_only` + `connection_seen` together.
   - The engine's dedup key still has no port.
@@ -273,7 +273,7 @@
     - **10/10 Ragnar-side mutations caught**: the detector call removed, `<` widened to `<=`, the floor taken from the owner, the repeat latch dropped, the DNSD-040 count reverted to plain `len()`, the root label counted, the CVEs moved back to DNSD-040, the Unbound CVE dropped, the normaliser reverted to a comma split, and the severity downgraded.
   - **Live, loopback:** an injected cross-zone RRSIG raised `DNSD-045` critical over IPv4 and IPv6, with the rebuilt `*.test.`. Its Watchtower record (written to a scratch directory) carried the three CVEs. A legitimate wildcard stayed silent, and a wildcard-owned over-count raised `DNSD-040` with no CVE.
   - **Live, real traffic** on wlan0 via 1.1.1.1 and 9.9.9.9: 48 DNSSEC queries, including six real wildcard answers from offline-signed zones (forpsi.cz, aktuality.sk, nazwa.pl; one- and two-label expansions), DS, DNSKEY over UDP and TCP, and NXDOMAIN proofs. **No `DNSD-045` or `DNSD-040`.** The same pcap gives identical findings through main's engine and v14's.
-  - **Suites:** Detector Self-Test 64 suites, 179/179 checks, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed — the same three as #1157–#1161 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed — the same three as #1157–#1161 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
   - **Rendered** in Chromium at 390 px and 1000 px: no page overflow.
 - **Upstream gaps, reported:**
   1. **New: DNSSEC denial proofs read as out of zone.** Every wildcard answer, NXDOMAIN or NODATA that carries its NSEC/NSEC3 proof fires critical findings:
@@ -315,7 +315,7 @@
     - Cert Watch self-test 35 → **37** scenarios, all passing (13 s). New: a local DHE-DSS server with a DSA certificate (graded, DSA key, CVE-2025-58188 named) and a local TLS 1.0-only server (graded, deprecated protocol named), both through the legacy retry with its note. The live P-256 legs now also check that a modern server does not take the legacy path. The DHE-DSS server uses the public RFC 7919 ffdhe2048 group, so no DH parameters are generated per run.
     - **29/29 mutations caught**: the 22 from v4, plus retry removed, legacy cipher string dropped, certificate fetch not legacy, legacy flag lost on a certificate error, note dropped, and legacy tried first. The 29th, minimum version dropped, survives this box's OpenSSL config, which sets no `MinProtocol`; it is caught under a `MinProtocol = TLSv1.2` config, where the unmutated code still passes.
   - **Live:** google.com, wikipedia.org, digicert, letsencrypt.org, 1.1.1.1, github.com and cloudflare.com unchanged (TLS 1.3, valid; the P-256 renewal notes as in v4). expired.badssl.com expired. tls-v1-0/-1-1.badssl.com deprecated-tls.
-  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1160 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2199 passed, 3 failed, the same three as #1157–#1160 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
   - **Rendered** in Chromium at 1000 px and 390 px with the live results: no page overflow, the legacy notes behind the "+N more" toggle.
 - **Upstream gaps, still open and reported:** the on-demand test's `-accept ::1:<port>`; the lab's host-kernel IPv6 route capturing a fixture without a P-256 chain; the x86-64-only QEMU route; `data/network_diagnostics.py` (from before v4) and `__pycache__/` shipped in the drop; the units' `<you>` placeholder.
 - **Not changed:** the CVE index (569 / 462 / 75 KEV, catalog 2026.12.22), the visibility matrix, the JS (no cache-bust), the Ragnarmobile catalog and the language packs.
@@ -344,7 +344,7 @@
     - sealed lab **23/23** (DSA case skipped, as documented); 22/23 unchanged;
     - on-demand tier **33/33** against Ragnar's `network_diagnostics.py`, with the real `AF_INET6` handshake; 30/33 unchanged.
     - The QEMU route reports "skip: qemu-system-x86_64 not installed" for both the on-demand test and the lab.
-  - **Ragnar:** Cert Watch self-test 35/35, Detector Self-Test 64 suites and 179/179, all passing. pytest: 2199 passed, 3 failed, the same three as #1157–#1159 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Ragnar:** Cert Watch self-test 35/35, Detector Self-Test 64 suites, all passing. pytest: 2199 passed, 3 failed, the same three as #1157–#1159 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
 - **Upstream gaps found, reported and not patched** (the fixes are kept with the drop in `upstream-gap/`):
   - **Still open from v4:** `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`, which OpenSSL 3.5 rejects ("-accept argument malformed or ambiguous"); it needs `[::1]:<port>`.
   - **New:** the lab's host-kernel IPv6 route captures the `healthy` fixture (no P-256 chain, no root store), but the new check "IPv6: chain anchored and classified" requires `P256_CA_ISSUER`. Only the QEMU route's fixture can satisfy it, so the lab fails on any host with IPv6 enabled. The author's sandbox has IPv6 off at boot, so neither host-kernel check has run there. Serving the lab's P-256 chain and root store on the host route passes 23/23.
@@ -398,7 +398,7 @@
     - **22/22 mutations caught**: the patch's code and Ragnar's additions, plus the SAN fix reverted.
   - **Live:** google.com, wikipedia.org, www.digicert.com, letsencrypt.org and 1.1.1.1 grade valid. github.com (Sectigo DV E36) and cloudflare.com (GTS WE1) are valid with the P-256 renewal note: both issuers are P-256, and both current certificates expire before 2027-03-15.
   - Watchtower ingests v4 records: `EC_KEY_RECOVERABLE` → critical, `P256_CA_ISSUER` → medium. Its self-test is 40/40.
-  - **Suites:** Detector Self-Test 64 suites, 179/179, all passing. pytest: 2199 passed, 3 failed, the same three as #1157 and #1158 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
+  - **Suites:** Detector Self-Test 64 suites, all passing. pytest: 2199 passed, 3 failed, the same three as #1157 and #1158 (`test_env_manager`, `test_zap_target_resolve`, and `test_watchtower_forseti`, which reads this box's real logs).
   - **Rendered** in Chromium at 1000 px and 390 px (live results plus lab-built distrust and recoverable-key rows): no page overflow, both new badges, and the toggle fits a phone.
 - **Upstream gaps found, reported and not patched:**
   - `certwatch_ondemand_test.py` starts `openssl s_server -accept ::1:<port> -6`, which OpenSSL 3.5 rejects as malformed; it needs `[::1]:<port>`. The check self-skips where IPv6 is off, so it fails on any host with IPv6. With the bracket form it passes 33/33.
