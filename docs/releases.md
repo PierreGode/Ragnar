@@ -4,6 +4,77 @@
 
 ### 2026-12-24
 
+#### feat(net): HTTP Watch v26 — HTTP-136 Oktos agent beacon: a host already running the post-exploitation agent, named by its own session cookie
+*branch `feature/http-watch-v26`*
+
+- **HTTP Watch v26:** `python/httpwatch.py` and `python/httpwatch_selftest.py` are refreshed; the harness tiers, lab and oracles stay in the drop. **89 → 90 codes.**
+- **HTTP-136 Oktos agent beacon** (tier T, **critical**, exact, no CVE). Oktos is a post-exploitation framework with an MCP server and built-in AI tasking, reported in intrusions against payment gateways and e-commerce sites. The rule catches its agent beaconing home over cleartext HTTP in the default profile, so a hit means the **source** host already runs the agent. No single field is unusual, so every field of one stage must be on one request:
+  - **poll:** a `GET` to one of four paths (`/v1/status`, `/favicon.ico`, `/static/logo.png`, `/jquery-3.3.1.min.js`), the whole query `_=<1–12 digits>&cb=<4 of a-z0-9>` in that order, and `Referer: https://www.google.com/`;
+  - **result upload:** a `POST` to `/upload`, `/submit.php` or `/v1/data` with no query, `Origin: https://127.0.0.1` and a JSON media type;
+  - **both stages:** exactly one cookie, `SESSID=<hostname>-<4 digits>`, pooled across every `Cookie` field (h2c may split the list).
+
+  `_` grows like milliseconds of host uptime, so 1–12 digits are accepted; the ceiling keeps jQuery's own 13-digit epoch cache-buster out. Evidence carries the stage, the path and the **agent's hostname** from the cookie. The upload body is never read or kept. HTTP/1.1 and h2c.
+- **Ragnar side:**
+  - **No capture, port or fold-key change.** The tier T latch gives at most one HTTP-136 per client, server and port in a capture, and the row key already holds all of those.
+  - **Row note** (server reasons and card): which stage the agent was in, the name the machine calls itself, and that the client is already compromised and should be isolated. JS cache-bust `20261224-http-watch-v26`.
+  - **A crash inside the vendored self-test now fails `vendored_selftest`.** Until now the wrapper recorded any exception from the suite as passed with a "skipped" note, so a suite that crashed part-way showed green in the Detector Self-Test. Only a suite that cannot be imported is skipped now. The RADIUS, PIM and SSDP wrappers have the same pattern and are unchanged here.
+  - **HTTP self-test: 240 → 247 scenarios.** The new legs:
+    - the poll on every path, with a 1-digit and a 12-digit `_` and the hostname taken from the cookie;
+    - the result upload on every path, with a charset parameter, its body never in the finding;
+    - silent when any one field is missing or wrong (21 cases: Referer, jQuery's 13-digit epoch, parameter order, case, path, method, a second cookie, `PHPSESSID` / `sessid`, the cookie suffix, Origin, media type, a query on the upload, `PUT`);
+    - a second cookie in another `Cookie` field, silent;
+    - the poll over h2c, and silent there with a split cookie list;
+    - the latch (first stage owns the slot) with IPv6 parity;
+    - a pcap leg with a poll over IPv4 and a result upload over IPv6 behind a Hop-by-Hop header on 8080.
+
+    `catalog_shape` pins 90 codes, with HTTP-136 critical in tier T and no CVE.
+  - The header docstrings, card text (a v26 sentence, 90 codes), [nettools.md › HTTP Watch](nettools.md#http-watch) and CREDITS name Oktos.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 4928/4928;
+    - conformance 1509/1509. The README says 1415; this box has more oracles, the same +94 as before;
+    - dual-stack parity 1187/1187;
+    - cross-check, run as root: 1848/1850 with 21 skipped (the same skip set as v25). The two failures are the v23 Z2 python-oracledb check (see upstream notes). With oracledb hidden, 1847/1847 with 22 skipped. The +62 checks over v25 match the README;
+    - README verifier 1344/1346. The two misses are the conformance and cross-check counts.
+  - **Lab** (sealed namespace, veth, kernel BPF): as shipped, 54/55 with 1 skipped and only 77 of 85 codes on IPv4. The cause is a start-up race (see upstream notes), not detection: the synthesised IPv6 capture from the same run has every code. With the capture given 8 s to start and the sink's IPv6 bind fixed, **89/89 with nothing skipped**: 85/85 codes over IPv4 and over IPv6 on the real veth.
+  - **Bite:** still running when this PR opened (bite-after-PR). The result goes in the next HTTP Watch release entry, or in a patch PR if anything escapes. **The v25 bite finished clean: 502/502 caught.**
+  - **Ragnar adapter:** 247/247, and **18/18 Ragnar-side mutations caught**:
+    - `_` ceiling dropped, and `_` pinned to the published nine digits;
+    - Referer, Origin and media type each unchecked;
+    - a charset parameter rejected;
+    - the lone-cookie count relaxed, and the cookie name compared case-insensitively;
+    - the result stage accepting any method, or a query;
+    - HTTP-136 outside the latch;
+    - the method not passed to the rule over h2c, or over HTTP/1.1;
+    - the hostname keeping its 4-digit suffix;
+    - only the first `Cookie` field pooled;
+    - HTTP-136 downgraded to high, or moved out of tier T;
+    - the rule not wired in.
+
+    Not passing the HTTP/1.1 method makes the drop's own self-test crash part-way (an `IndexError`). Before the wrapper fix above, Ragnar recorded that crash as a pass; it now fails `vendored_selftest`.
+  - **Live, through Ragnar's own capture** (lo; curl against a loopback stand-in; guard output pointed at a scratch directory):
+    - three critical HTTP-136 rows: a poll (IPv4), a result upload (IPv6) and a poll over h2c, each with the right stage and hostname;
+    - a result upload after a poll from the same client to the same server, latched and counted;
+    - silent: jQuery's 13-digit epoch, a second cookie, `PHPSESSID`, a site's own Origin, and a `GET` to `/upload`;
+    - the upload body never in the result.
+  - **Card render** (headless Chromium, 390 and 1000 px): no horizontal overflow, and every row note and evidence line wraps.
+  - **Suites:** Detector Self-Test 64 suites, 179/179; Watchtower 40/40. pytest: 2260 passed, 2 failed, the known `test_env_manager` and `test_zap_target_resolve` (`test_watchtower_forseti` passes now).
+- **Upstream notes:**
+  - **The lab's capture start-up is a race.** `run_family` starts the capture and sends traffic after a fixed `sleep 2`. Under load (here, the bite running), the capture's start-up took 1.6–2.2 s, so the first cases were sent before it was listening. The request-smuggling codes HTTP-001..007 and 009 then come out as missing. It fails loudly, but as a detection failure. Waiting for the capture to report ready would fix it.
+  - **Still open from v25:** the lab's sink binds `[::]:8080` without `IPV6_V6ONLY`, so on a dual-stack Linux host the real-NIC IPv6 leg never runs.
+  - **One finding per stage would keep the result stage visible.** The latch has no stage in its key, so a result upload after a poll from the same client is folded into the poll's finding. That is documented upstream ("whichever arrives first owns the slot"), but it hides the stage that says output has already gone back.
+  - The cross-check adds four more fixed `/tmp/t06-*.pcap` paths (with v25's three `/tmp/t05-*`).
+  - The drop's self-test crashes with an `IndexError` instead of failing cleanly when HTTP-136 does not fire, so the checks after it never run.
+  - **Still open:**
+    - from v23: a TNS connect descriptor over 230 bytes, which arrives in its own DATA packet, is not read. The Z2 oracledb check fails on it every time here now;
+    - from v23: non-XDB TNS DATA buffering;
+    - from v20: the ConnectWise h2c calls still pass `now=0.0`;
+    - from v25: HTTP-109's summary names only ARTEX, norma and HexStrike.
+- **Not changed:**
+  - CVE counts: 570 / 463, KEV detected 75 (catalog 2026.12.23, unchanged).
+  - Default ports, the fold key, the visibility matrix, the Ragnarmobile catalog (it already lists HTTP Watch), and the language packs.
+- **Docs:** [nettools.md › HTTP Watch](nettools.md#http-watch), [CREDITS.md](CREDITS.md)
+
 #### feat(service): the `ragnar` command starts, stops and checks Ragnar from a terminal
 *branch `feature/ragnar-service-script`*
 

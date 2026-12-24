@@ -2269,7 +2269,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 89 codes", len(hw.FINDING_REGISTRY) == 89)
+    check("registry: 90 codes", len(hw.FINDING_REGISTRY) == 90)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -8365,14 +8365,16 @@ def test_tier_t_registry():
     for code, tier, sev in (("HTTP-109", "T", hw.HIGH),
                             ("HTTP-110", "T", hw.HIGH),
                             ("HTTP-111", "T", hw.CRITICAL),
-                            ("HTTP-112", "T", hw.CRITICAL)):
+                            ("HTTP-112", "T", hw.CRITICAL),
+                            ("HTTP-136", "T", hw.CRITICAL)):
         d = hw.FINDING_REGISTRY[code]
         check(f"{code} tier T", d.tier == tier)
         check(f"{code} severity", d.severity == sev)
         check(f"{code} confidence exact", d.confidence == hw.EXACT)
         check(f"{code} carries no CVE", d.cves == ())
-    check("Tier T codes are the five", hw.TOOL_MARKER_CODES ==
-          {"HTTP-109", "HTTP-110", "HTTP-111", "HTTP-112", "HTTP-135"})
+    check("Tier T codes are the six", hw.TOOL_MARKER_CODES ==
+          {"HTTP-109", "HTTP-110", "HTTP-111", "HTTP-112", "HTTP-135",
+           "HTTP-136"})
     check("Tier T codes are NOT in the attack-dedup set (own latch)",
           not (hw.TOOL_MARKER_CODES & hw.ATTACK_CODES))
 
@@ -8571,6 +8573,305 @@ def test_t05_survives_segmentation():
                     raw[i:i + mss], True, now=1.0))
             check(f"T05 mss {mss}: the {where} marker still fires",
                   got == ["HTTP-135"])
+
+
+# ---------------------------------------------------------------------------
+# T06: HTTP-136 Oktos agent beacon, default profile
+# ---------------------------------------------------------------------------
+# Every field of one stage on one request. The fixtures are the SOCRadar
+# captures and the lookalikes the preflight listed, which are the whole
+# point: each lookalike shares one or two fields with the agent and must
+# stay silent on the rest.
+
+T6_SESS = b"SESSID=DESKTOP-APS9SQ0-6326"
+T6_Q = b"?_=171940781&cb=9192"
+T6_REFERER = b"https://www.google.com/"
+T6_ORIGIN = b"https://127.0.0.1"
+
+
+def _t6_poll(target=b"/v1/status" + T6_Q, cookie=T6_SESS,
+             referer=T6_REFERER):
+    h = b"GET " + target + b" HTTP/1.1\r\nHost: v\r\n"
+    if cookie is not None:
+        h += b"Cookie: " + cookie + b"\r\n"
+    if referer is not None:
+        h += b"Referer: " + referer + b"\r\n"
+    return h + b"\r\n"
+
+
+def _t6_result(target=b"/upload", cookie=T6_SESS, origin=T6_ORIGIN,
+               ctype=b"application/json", body=b'{"session":"s","data":"x"}'):
+    h = b"POST " + target + b" HTTP/1.1\r\nHost: v\r\n"
+    if cookie is not None:
+        h += b"Cookie: " + cookie + b"\r\n"
+    if origin is not None:
+        h += b"Origin: " + origin + b"\r\n"
+    if ctype is not None:
+        h += b"Content-Type: " + ctype + b"\r\n"
+    h += b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n"
+    return h + body
+
+
+def _t6_fire(raw, flow=None, src="10.0.0.9", dst="10.0.0.2", now=1.0,
+             cfg=None, port=80):
+    w = hw.HttpWatch(cfg=cfg) if cfg is not None else hw.HttpWatch()
+    return _tt_codes(w.feed(flow or ("t6" + str(abs(hash(raw)))),
+                            src, dst, port, raw, True, now=now))
+
+
+def _t6_out(raw, flow=None, src="10.0.0.9", cfg=None):
+    w = hw.HttpWatch(cfg=cfg) if cfg is not None else hw.HttpWatch()
+    return [f for f in w.feed(flow or ("t6o" + str(abs(hash(raw)))), src,
+                              "10.0.0.2", 80, raw, True, now=1.0)
+            if f.code == "HTTP-136"]
+
+
+def _t6_h2(method, path, extra, peer=("198.51.100.7", "203.0.113.7", 80)):
+    """Drive a real HEADERS frame, as the h2c call site does."""
+    st = hw.H2ConnectionState("t6h2", synced=True, peer=peer)
+    pairs = [(b":method", method), (b":path", path), (b":scheme", b"http"),
+             (b":authority", b"oktos.lab")] + list(extra)
+    blk = b"".join(_hpack_literal(n, v) for n, v in pairs)
+    return [f.code for f in st.feed(
+        [hw.H2Frame(len(blk), hw.FRAME_HEADERS, hw.FLAG_END_HEADERS, 1, blk)],
+        from_client=True, now=1.0) if f.code in hw.TOOL_MARKER_CODES]
+
+
+def test_t06_constants():
+    check("T06: four poll paths", len(hw.OKTOS_POLL_PATHS) == 4)
+    check("T06: three result paths", len(hw.OKTOS_RESULT_PATHS) == 3)
+    check("T06: the two path sets are disjoint",
+          not (hw.OKTOS_POLL_PATHS & hw.OKTOS_RESULT_PATHS))
+    check("T06: the cookie name", hw.OKTOS_COOKIE_NAME == b"SESSID")
+    check("T06: the poll Referer", hw.OKTOS_POLL_REFERER == T6_REFERER)
+    check("T06: the result Origin", hw.OKTOS_RESULT_ORIGIN == T6_ORIGIN)
+    check("T06: the result media type",
+          hw.OKTOS_RESULT_CTYPE == b"application/json")
+    # The 12-digit ceiling is the whole false-positive defence against
+    # jQuery's own 13-digit epoch cache-buster.
+    check("T06: '_' accepts 12 digits",
+          hw.OKTOS_QUERY_RE.fullmatch(b"_=123456789012&cb=abcd") is not None)
+    check("T06: '_' refuses 13 digits",
+          hw.OKTOS_QUERY_RE.fullmatch(b"_=1234567890123&cb=abcd") is None)
+    check("T06: '_' accepts one digit",
+          hw.OKTOS_QUERY_RE.fullmatch(b"_=1&cb=abcd") is not None)
+    check("T06: the hostname may hold dots",
+          hw.OKTOS_SESS_RE.fullmatch(b"web01.example.net-0042") is not None)
+    check("T06: the id needs exactly four trailing digits",
+          hw.OKTOS_SESS_RE.fullmatch(b"HOST-123") is None
+          and hw.OKTOS_SESS_RE.fullmatch(b"HOST-12345") is None)
+
+
+def test_t06_poll_stage():
+    for p in sorted(hw.OKTOS_POLL_PATHS):
+        check(f"T06 poll: {p.decode()} fires",
+              _t6_fire(_t6_poll(target=p + T6_Q)) == ["HTTP-136"])
+    # The captured line, byte for byte.
+    check("T06 poll: the captured request fires",
+          _t6_fire(_t6_poll(
+              target=b"/jquery-3.3.1.min.js?_=171940781&cb=9192"))
+          == ["HTTP-136"])
+    # '_' is uptime in milliseconds, so every width up to the ceiling fires.
+    for n in (1, 5, 9, 10, 11, 12):
+        q = b"?_=" + b"1" * n + b"&cb=9192"
+        check(f"T06 poll: '_' with {n} digits fires",
+              _t6_fire(_t6_poll(target=b"/v1/status" + q)) == ["HTTP-136"])
+    check("T06 poll: a dotted hostname fires",
+          _t6_fire(_t6_poll(cookie=b"SESSID=web01.example.net-0042"))
+          == ["HTTP-136"])
+
+
+def test_t06_result_stage():
+    for p in sorted(hw.OKTOS_RESULT_PATHS):
+        check(f"T06 result: {p.decode()} fires",
+              _t6_fire(_t6_result(target=p)) == ["HTTP-136"])
+    check("T06 result: the captured upload fires",
+          _t6_fire(_t6_result(target=b"/submit.php")) == ["HTTP-136"])
+    # RFC 9110 8.3 lets a media-type carry parameters.
+    check("T06 result: a charset parameter is still application/json",
+          _t6_fire(_t6_result(ctype=b"application/json; charset=utf-8"))
+          == ["HTTP-136"])
+    check("T06 result: the media type compares case-insensitively",
+          _t6_fire(_t6_result(ctype=b"Application/JSON")) == ["HTTP-136"])
+
+
+def test_t06_evidence():
+    f = _t6_out(_t6_poll(target=b"/favicon.ico" + T6_Q))
+    check("T06 evidence: one finding", len(f) == 1)
+    ev = f[0].evidence
+    check("T06 evidence: names the tool", ev["tool"] == "Oktos")
+    check("T06 evidence: the stage is poll", ev["stage"] == "poll")
+    check("T06 evidence: the path", ev["path"] == "/favicon.ico")
+    check("T06 evidence: the hostname to isolate",
+          ev["agent_hostname"] == "DESKTOP-APS9SQ0")
+    check("T06 evidence: critical", f[0].severity == hw.CRITICAL)
+    check("T06 evidence: the release was not run",
+          "release not run" in ev["source_repo"])
+    check("T06 evidence: the body is never logged",
+          not any("body" in k for k in ev))
+    g = _t6_out(_t6_result(target=b"/v1/data"))
+    check("T06 evidence: the result stage is recorded",
+          len(g) == 1 and g[0].evidence["stage"] == "result")
+    check("T06 evidence: the hostname comes from the cookie on both stages",
+          g and g[0].evidence["agent_hostname"] == "DESKTOP-APS9SQ0")
+    check("T06 evidence: the editable-marker caveat rides along",
+          "a quiet sensor is never proof of absence" in g[0].evidence["note"])
+
+
+def test_t06_method_is_a_condition():
+    # Each stage belongs to its own method. Without the method check the two
+    # would blur into one looser rule, which is the bite mutation.
+    check("T06 method: GET to a result path is silent",
+          _t6_fire(b"GET /upload HTTP/1.1\r\nHost: v\r\nCookie: " + T6_SESS
+                   + b"\r\nOrigin: " + T6_ORIGIN
+                   + b"\r\nContent-Type: application/json\r\n\r\n") == [])
+    check("T06 method: POST to a poll path is silent",
+          _t6_fire(b"POST /v1/status" + T6_Q + b" HTTP/1.1\r\nHost: v\r\n"
+                   b"Cookie: " + T6_SESS + b"\r\nReferer: " + T6_REFERER
+                   + b"\r\nContent-Length: 0\r\n\r\n") == [])
+    for m in (b"HEAD", b"PUT", b"DELETE", b"OPTIONS"):
+        check(f"T06 method: {m.decode()} on a poll path is silent",
+              _t6_fire(m + b" /v1/status" + T6_Q + b" HTTP/1.1\r\nHost: v\r\n"
+                       b"Cookie: " + T6_SESS + b"\r\nReferer: "
+                       + T6_REFERER + b"\r\nContent-Length: 0\r\n\r\n") == [])
+        # The same method against a RESULT path with every result-stage field
+        # present. This is the case that separates "the method is a
+        # condition" from "the method is a hint": drop the method check and
+        # each of these fires.
+        for rp in sorted(hw.OKTOS_RESULT_PATHS):
+            check(f"T06 method: {m.decode()} on {rp.decode()} with full "
+                  f"result fields is silent",
+                  _t6_fire(m + b" " + rp + b" HTTP/1.1\r\nHost: v\r\n"
+                           b"Cookie: " + T6_SESS + b"\r\nOrigin: "
+                           + T6_ORIGIN + b"\r\nContent-Type: "
+                           b"application/json\r\nContent-Length: 0"
+                           b"\r\n\r\n") == [])
+
+
+def test_t06_negatives():
+    # jQuery's own cache-buster: a 13-digit epoch in milliseconds.
+    check("T06 negative: 13-digit '_' as jQuery sends is silent",
+          _t6_fire(_t6_poll(
+              target=b"/jquery-3.3.1.min.js?_=1719407810000&cb=9192")) == [])
+    for q, why in ((b"?_=171940781", "missing cb"),
+                   (b"?_=171940781&cb=9192&x=1", "an extra parameter"),
+                   (b"?cb=9192&_=171940781", "the two swapped"),
+                   (b"?_=171940781&cb=ABCD", "an uppercase cb"),
+                   (b"?_=171940781&cb=919", "a three-character cb"),
+                   (b"?_=&cb=9192", "an empty '_'"),
+                   (b"", "no query at all")):
+        check(f"T06 negative: {why} is silent",
+              _t6_fire(_t6_poll(target=b"/v1/status" + q)) == [])
+    for ck, why in ((b"SESSID=a1b2c3d4e5f67890", "an ordinary random token"),
+                    (b"SESSID=DESKTOP-APS9SQ0-6326; theme=dark",
+                     "a second cookie beside SESSID"),
+                    (b"theme=dark; SESSID=DESKTOP-APS9SQ0-6326",
+                     "a second cookie before SESSID"),
+                    (b"PHPSESSID=DESKTOP-APS9SQ0-6326", "PHPSESSID"),
+                    (b"sessid=DESKTOP-APS9SQ0-6326",
+                     "a lowercase cookie name (RFC 6265 is case-sensitive)"),
+                    (None, "no cookie at all")):
+        check(f"T06 negative: {why} is silent",
+              _t6_fire(_t6_poll(cookie=ck)) == [])
+    check("T06 negative: a Google Referer with a query is silent",
+          _t6_fire(_t6_poll(
+              referer=b"https://www.google.com/search?q=a")) == [])
+    check("T06 negative: no Referer is silent",
+          _t6_fire(_t6_poll(referer=None)) == [])
+    # Cobalt Strike ships the same jQuery profile path. Without the agent's
+    # query and lone cookie it is not this rule's business.
+    check("T06 negative: Cobalt Strike's jquery profile path is silent",
+          _t6_fire(b"GET /jquery-3.3.1.min.js HTTP/1.1\r\nHost: v\r\n"
+                   b"Referer: " + T6_REFERER + b"\r\n\r\n") == [])
+    # Result-stage lookalikes.
+    check("T06 negative: a JSON POST with the site's own Origin is silent",
+          _t6_fire(_t6_result(origin=b"https://shop.example.com")) == [])
+    check("T06 negative: a local dev server on :3000 is silent",
+          _t6_fire(_t6_result(origin=b"http://127.0.0.1:3000")) == [])
+    check("T06 negative: http in place of https Origin is silent",
+          _t6_fire(_t6_result(origin=b"http://127.0.0.1")) == [])
+    check("T06 negative: a form POST is silent",
+          _t6_fire(_t6_result(
+              ctype=b"application/x-www-form-urlencoded")) == [])
+    check("T06 negative: no Content-Type is silent",
+          _t6_fire(_t6_result(ctype=None)) == [])
+    check("T06 negative: no Origin is silent",
+          _t6_fire(_t6_result(origin=None)) == [])
+    check("T06 negative: a query on the result stage is silent",
+          _t6_fire(_t6_result(target=b"/upload?x=1")) == [])
+    check("T06 negative: an unlisted path is silent",
+          _t6_fire(_t6_poll(target=b"/v1/health" + T6_Q)) == []
+          and _t6_fire(_t6_result(target=b"/api/upload")) == [])
+    # The marker values in a body are not this rule's carrier.
+    body = b'{"path":"/v1/status","cookie":"SESSID=DESKTOP-APS9SQ0-6326"}'
+    check("T06 negative: the fields quoted in a body are silent",
+          _t6_fire(b"POST /api/log HTTP/1.1\r\nHost: v\r\nContent-Type: "
+                   b"application/json\r\nContent-Length: "
+                   + str(len(body)).encode() + b"\r\n\r\n" + body) == [])
+
+
+def test_t06_over_h2c():
+    poll = [(b"cookie", T6_SESS), (b"referer", T6_REFERER)]
+    check("T06 h2c: the poll fires over h2c",
+          _t6_h2(b"GET", b"/v1/status" + T6_Q, poll) == ["HTTP-136"])
+    res = [(b"cookie", T6_SESS), (b"origin", T6_ORIGIN),
+           (b"content-type", b"application/json")]
+    check("T06 h2c: the result fires over h2c",
+          _t6_h2(b"POST", b"/upload", res) == ["HTTP-136"])
+    # RFC 9113 8.2.3: a cookie list may arrive split across header fields.
+    # Pooling the pairs is what makes "exactly one cookie" mean one cookie.
+    split_one = [(b"cookie", b"SESSID=DESKTOP-APS9"),
+                 (b"cookie", b"SQ0-6326"), (b"referer", T6_REFERER)]
+    check("T06 h2c: a split cookie is not counted as two",
+          _t6_h2(b"GET", b"/v1/status" + T6_Q, split_one) == [])
+    split_two = [(b"cookie", T6_SESS), (b"cookie", b"theme=dark"),
+                 (b"referer", T6_REFERER)]
+    check("T06 h2c: two cookies in two fields are seen as two",
+          _t6_h2(b"GET", b"/v1/status" + T6_Q, split_two) == [])
+    check("T06 h2c: the method comes from :method, so GET/POST still split",
+          _t6_h2(b"GET", b"/upload", res) == []
+          and _t6_h2(b"POST", b"/v1/status" + T6_Q, poll) == [])
+
+
+def test_t06_latch_and_allowlist():
+    w = hw.HttpWatch()
+    req = _t6_poll()
+    a = w.feed("k1", "10.0.0.9", "10.0.0.2", 80, req, True, now=1.0)
+    b = w.feed("k2", "10.0.0.9", "10.0.0.2", 80, req, True, now=2.0)
+    check("T06 latch: the first fires", _tt_codes(a) == ["HTTP-136"])
+    check("T06 latch: the second is held down", _tt_codes(b) == [])
+    c = w.feed("k3", "10.0.0.7", "10.0.0.2", 80, req, True, now=3.0)
+    check("T06 latch: a different source is its own key",
+          _tt_codes(c) == ["HTTP-136"])
+    cfg = hw.WatchConfig(tool_marker_allow_src=frozenset({"10.0.0.9"}))
+    f = _t6_out(req, cfg=cfg, flow="kallow")
+    check("T06 allowlist: still reported", len(f) == 1)
+    check("T06 allowlist: dropped to info",
+          f and f[0].severity == hw.INFO
+          and f[0].evidence.get("allowlisted_source") is True)
+
+
+def test_t06_survives_segmentation():
+    for raw, where in ((_t6_poll(), "poll"), (_t6_result(), "result")):
+        for mss in (512, 64, 17, 4, 1):
+            w = hw.HttpWatch()
+            got = []
+            for i in range(0, len(raw), mss):
+                got += _tt_codes(w.feed(
+                    f"t6seg{mss}{where}", "10.0.0.9", "10.0.0.2", 80,
+                    raw[i:i + mss], True, now=1.0))
+            check(f"T06 mss {mss}: the {where} stage still fires",
+                  got == ["HTTP-136"])
+
+
+def test_t06_both_families():
+    # The rule reads only parsed HTTP, so both families must agree. The
+    # parity tier proves this across every fixture; this is the floor.
+    for raw, name in ((_t6_poll(), "poll"), (_t6_result(), "result")):
+        v4 = _t6_fire(raw, flow="f4" + name, src="10.0.0.9")
+        v6 = _t6_fire(raw, flow="f6" + name, src="2001:db8::9")
+        check(f"T06 v6: the {name} stage fires over IPv6", v6 == ["HTTP-136"])
+        check(f"T06 v6: identical verdict on both families", v4 == v6)
 
 
 # ---------------------------------------------------------------------------
@@ -10230,8 +10531,8 @@ def test_proxylogon_stage_outer_and_anon():
     # one finding, never two
     got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS1"][0]))
     check("stage: one HTTP-086 per cookie, no extra finding", len(got) == 1)
-    check("stage: code count unchanged at 89",
-          len(hw.FINDING_REGISTRY) == 89)
+    check("stage: code count unchanged at 90",
+          len(hw.FINDING_REGISTRY) == 90)
     # IPv6 endpoints, same verdicts
     for name, (val, parent, ann) in PL_FIXTURES.items():
         got = _pl_fire(_pl_req(b"X-BEResource=" + val),

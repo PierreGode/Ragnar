@@ -852,7 +852,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v25). **89 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v26). **90 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1198,7 +1198,7 @@ name-matched field) or `posture`:
   accepts 2.5 MiB, so a definition placed past 1 MiB is not seen — the result counts such bodies as
   `django_raster_body_truncated` so a quiet result is never read as proof of absence. The GeoDjango
   VRT SSRF (`CVE-2026-87890`) stays out (attacker latitude) and is named as context only.
-- **Tier T — AI pentest-framework tool markers** (*v13*, PentestCode *v25*; no CVE). Four rules fire on a literal
+- **Tier T — AI pentest-framework tool markers** (*v13*, PentestCode *v25*, Oktos *v26*; no CVE). Four rules fire on a literal
   default value, taken from each tool's own source, in a field that decodes one way:
   `HTTP-109` (high) the agent User-Agents of ARTEX (`artex-enrich`), the norma agent library and
   HexStrike; `HTTP-110` (high) HexStrike's reflected-XSS probe token as a whole query value;
@@ -1229,6 +1229,27 @@ name-matched field) or `posture`:
     fetch is retried after a 403 challenge) joins `HTTP-109`. It reports through the same
     once-per-hour latch as the other tool markers. The register was checked against the tool's own
     source at a pinned commit; the tool itself is never run.
+  - **Oktos** (*v26*; `HTTP-136`, **critical**, no CVE). A post-exploitation framework with an MCP
+    server and built-in AI tasking, reported in intrusions against payment gateways and e-commerce
+    sites. The rule sees its **agent beaconing home over cleartext HTTP in the default profile**, so
+    a hit means the **source** host already runs the agent. No single field is unusual, so the rule
+    needs **every field of one stage on one request**:
+    - **poll** — a `GET` to `/v1/status`, `/favicon.ico`, `/static/logo.png` or
+      `/jquery-3.3.1.min.js`, the whole query `_=<1–12 digits>&cb=<4 of a-z0-9>` in that order, and
+      `Referer: https://www.google.com/`;
+    - **result upload** — a `POST` to `/upload`, `/submit.php` or `/v1/data` with no query,
+      `Origin: https://127.0.0.1` and a JSON media type (a charset parameter is fine);
+    - both stages carry **exactly one cookie**, `SESSID=<hostname>-<4 digits>` (case-sensitive
+      name, so `PHPSESSID` stays silent). The cookie list is pooled across every `Cookie` field, as
+      h2c may split it, so a second cookie in another field still counts.
+
+    `_` grows like milliseconds of host uptime, so 1–12 digits are accepted; the 12-digit ceiling
+    keeps jQuery's own 13-digit epoch cache-buster out. The method is part of the stage (a `GET` to
+    `/upload` is not the agent). Evidence carries the stage (`result` means output has already gone
+    back), the path and the **agent's hostname** from the cookie, which names the machine to isolate;
+    the upload body is never read or kept. HTTP/1.1 and h2c. It shares the tier T latch, so one
+    capture from one client to one server reports the first stage seen and counts the rest. The
+    values come from published captures of a live agent; the agent itself is never run.
 - **Drupal tier** (*v14*; `HTTP-114..119`, seven CVEs, five on CISA KEV). A site arms only from headers
   Drupal itself sends — `X-Drupal-Cache` / `X-Drupal-Dynamic-Cache`, or an installer answer of
   `Drupal already installed` — keyed on the request `Host` plus the server address, so several sites
@@ -1543,7 +1564,16 @@ one, in a form body, percent-encoded in a cookie and quoted in a cookie silent; 
 command payload kept whole; one finding per source and destination with the rest counted; IPv6; the
 tool's own User-Agent in its bare and versioned forms, and a stock Chrome User-Agent silent), with
 pcap legs for a template probe in a query over IPv4 and the split cookie payload over IPv6 behind a
-Hop-by-Hop header.
+Hop-by-Hop header. v26 adds Oktos cases (every poll path, a 1-digit and a 12-digit `_`, the agent's
+hostname from the cookie; the result upload on each path, with a charset parameter, its body never
+in the finding; silent when any one field is missing or wrong — no or another Referer, jQuery's
+13-digit epoch, the parameters reversed, an upper-case `cb`, no query, another path, the other
+method, a second cookie, `PHPSESSID` or a lower-case `sessid`, a 2-digit suffix, no Origin or an
+`http` one, `text/plain`, a query on the upload, `PUT`; a second cookie in another `Cookie` field
+silent; the poll over h2c, and silent there with a split cookie list; one finding per client and
+server, the first stage owning it; IPv6), with pcap legs for a poll over IPv4 and a result upload
+over IPv6 behind a Hop-by-Hop header on 8080. A crash inside the vendored self-test now fails
+`vendored_selftest` (only a suite that cannot be imported is skipped).
 
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
