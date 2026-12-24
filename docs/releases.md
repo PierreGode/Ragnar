@@ -17,7 +17,14 @@
 - **Ragnar side:**
   - **No capture, port or fold-key change.** The tier T latch gives at most one HTTP-136 per client, server and port in a capture, and the row key already holds all of those.
   - **Row note** (server reasons and card): which stage the agent was in, the name the machine calls itself, and that the client is already compromised and should be isolated. JS cache-bust `20261224-http-watch-v26`.
-  - **A crash inside the vendored self-test now fails `vendored_selftest`.** Until now the wrapper recorded any exception from the suite as passed with a "skipped" note, so a suite that crashed part-way showed green in the Detector Self-Test. Only a suite that cannot be imported is skipped now. The RADIUS, PIM and SSDP wrappers have the same pattern and are unchanged here.
+  - **Self-test crashes now fail instead of passing as "skipped"** (HTTP, RADIUS, PIM, SSDP, RIP, DNS Watch). These wrappers recorded any exception as passed with a "skipped" note, so a crash showed green in the Detector Self-Test. That covered:
+    - a vendored engine's own suite crashing part-way (HTTP, RADIUS, PIM, SSDP);
+    - the end-to-end pcap replay crashing (RIP, RADIUS, PIM, SSDP);
+    - DNS Watch's vendored suite failing to load at all, which was reported as "requires scapy + dnspython".
+
+    Only a missing dependency still skips: a suite that cannot be imported, or scapy not installed.
+  - **The pcap replays use a fresh temp file each run** (RIP, RADIUS, PIM, SSDP). They wrote to a fixed `/tmp/<module>_selftest.pcap`. Once that file existed under another user, for example after a run as root or a replay that crashed before cleaning up, every later run's replay failed with `PermissionError`, and that failure was recorded as a pass. Each replay now gets its own `mkstemp` file, removed in a `finally`.
+  - PIM's vendored suite report is captured like the others. Its "179/179 checks passed" line used to print into the Detector Self-Test's output, and earlier release entries read it as the Detector Self-Test's own count. The Detector Self-Test reports suites: 64, all passing, in each of those runs.
   - **HTTP self-test: 240 → 247 scenarios.** The new legs:
     - the poll on every path, with a 1-digit and a 12-digit `_` and the hostname taken from the cookie;
     - the result upload on every path, with a charset parameter, its body never in the finding;
@@ -52,13 +59,23 @@
     - the rule not wired in.
 
     Not passing the HTTP/1.1 method makes the drop's own self-test crash part-way (an `IndexError`). Before the wrapper fix above, Ragnar recorded that crash as a pass; it now fails `vendored_selftest`.
+  - **Wrapper fixes, proven by injected crashes** (the old code from `main` against the new):
+    - Each of RADIUS, PIM and SSDP's vendored suites raising: before, `vendored_selftest` passed as "skipped"; now it fails.
+    - Each of the four pcap replays raising: before, `pcap_e2e` passed; now it fails, naming the error.
+    - DNS Watch's suite raising at load: before, `success: true`; now a failing load row.
+    - Still skipped as before: a suite that cannot be imported (PIM, SSDP, HTTP), scapy missing (RIP, SSDP), and a missing dependency at DNS Watch's load.
+    - With stale files at the old fixed paths, all four modules now pass as ragnar and as root (RADIUS 10/10, PIM 8/8, SSDP 12/12, RIP 20/20). Before, those runs hit `PermissionError`, recorded as a pass.
   - **Live, through Ragnar's own capture** (lo; curl against a loopback stand-in; guard output pointed at a scratch directory):
     - three critical HTTP-136 rows: a poll (IPv4), a result upload (IPv6) and a poll over h2c, each with the right stage and hostname;
     - a result upload after a poll from the same client to the same server, latched and counted;
     - silent: jQuery's 13-digit epoch, a second cookie, `PHPSESSID`, a site's own Origin, and a `GET` to `/upload`;
     - the upload body never in the result.
   - **Card render** (headless Chromium, 390 and 1000 px): no horizontal overflow, and every row note and evidence line wraps.
-  - **Suites:** Detector Self-Test 64 suites, 179/179; Watchtower 40/40. pytest: 2260 passed, 2 failed, the known `test_env_manager` and `test_zap_target_resolve` (`test_watchtower_forseti` passes now).
+  - **Suites:** Detector Self-Test 64 suites, all passing; Watchtower 40/40. pytest: 2259 passed, 3 failed:
+    - the known `test_env_manager` and `test_zap_target_resolve`;
+    - `test_pi_camera::test_mjpeg_parts_are_well_formed`, which is timing-dependent. It passed 2 of 3 reruns while the bite was loading the CPU, and it does not use `network_diagnostics`.
+
+    `test_watchtower_forseti` passes now.
 - **Upstream notes:**
   - **The lab's capture start-up is a race.** `run_family` starts the capture and sends traffic after a fixed `sleep 2`. Under load (here, the bite running), the capture's start-up took 1.6–2.2 s, so the first cases were sent before it was listening. The request-smuggling codes HTTP-001..007 and 009 then come out as missing. It fails loudly, but as a detection failure. Waiting for the capture to report ready would fix it.
   - **Still open from v25:** the lab's sink binds `[::]:8080` without `IPV6_V6ONLY`, so on a dual-stack Linux host the real-NIC IPv6 leg never runs.

@@ -190,6 +190,8 @@ installed it also runs the end-to-end packet-crafting leg for the capture-based
 scanners, and Cert Watch grades a real self-signed cert over a local (loopback)
 handshake. This is how you confirm the routing-security detectors are working on a
 given box without waiting for a real attack — endpoint `GET /api/net/routing-selftest`.
+A check that crashes is reported as failed, never as skipped; only a check whose optional
+dependency is missing (Scapy, or a vendored module's own suite) is skipped.
 The sweep fans out to ~60 suites, so on a small single-core board it runs for minutes.
 For clients that can't hold a request open that long (the mobile app, and the box's own
 web panel), start it in the background and poll: `POST /api/net/routing-selftest/start`

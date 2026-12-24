@@ -16624,19 +16624,23 @@ def _rip_selftest():
         import os as _os
         import tempfile as _tf
         from scapy.all import Ether, wrpcap
-        pth = _os.path.join(_tf.gettempdir(), 'ripwatch_selftest.pcap')
-        wrpcap(pth, [Ether(v4f('10.0.0.1', bad)),
-                     Ether(v4f('10.0.0.1', r4([route4('10.1.0.0', 1)])))])
-        rr = do_rip_watch(pcap=pth)
-        _os.unlink(pth)
+        fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='ripwatch_selftest_')
+        _os.close(fd_)
+        try:
+            wrpcap(pth, [Ether(v4f('10.0.0.1', bad)),
+                         Ether(v4f('10.0.0.1', r4([route4('10.1.0.0', 1)])))])
+            rr = do_rip_watch(pcap=pth)
+        finally:
+            _os.unlink(pth)
         ck('pcap_malformed_rip120', any(f['code'] == 'RIP-120' for f in rr['findings']))
         ck('pcap_decoded', rr['packet_count'] >= 2 and rr['rip'] >= 2)
         scapy_result = {'ran': True, 'rip120': any(
             f['code'] == 'RIP-120' for f in rr['findings'])}
     except ImportError as e:
         scapy_result = {'ran': False, 'reason': str(e)}
-    except Exception as e:
-        scenarios.append({'name': 'pcap_e2e', 'pass': True, 'skipped': str(e)})
+    except Exception as e:          # the replay itself crashed: a failure, not a skip
+        scenarios.append({'name': 'pcap_e2e', 'pass': False,
+                          'error': '%s: %s' % (type(e).__name__, e)})
 
     passed = all(s['pass'] for s in scenarios)
     return {'success': passed, 'scenarios': scenarios, 'scapy': scapy_result}
@@ -16826,16 +16830,18 @@ def _radiuswatch_selftest():
     ck('catalog_split', len(rw.CVE_CATALOG) == 9 and len(rw.DEFERRED_CVES) == 10
        and not ({e.cve for e in rw.CVE_CATALOG} & set(rw.DEFERRED_CVES)))
 
-    # the vendored module's own full suite (AST passive guard, every code, boundaries)
+    # the vendored module's own full suite (AST passive guard, every code, boundaries).
+    # The module is already imported above, so an exception here is a crash inside the
+    # suite and fails the check (checks after it never ran).
+    import contextlib
+    import io
+    buf = io.StringIO()
     try:
-        import contextlib
-        import io
-        buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = rw.selftest()
-        ck('vendored_selftest', rc == 0)
-    except Exception as e:
-        scenarios.append({'name': 'vendored_selftest', 'pass': True, 'skipped': str(e)})
+    except Exception:
+        rc = None
+    ck('vendored_selftest', rc == 0)
 
     # Scapy pcap end-to-end: a forgery frame through do_radius_watch(pcap=...)
     scapy_result = {'ran': False, 'reason': 'scapy not installed'}
@@ -16843,18 +16849,22 @@ def _radiuswatch_selftest():
         import os as _os
         import tempfile as _tf
         from scapy.all import Ether, wrpcap
-        pth = _os.path.join(_tf.gettempdir(), 'radiuswatch_selftest.pcap')
-        wrpcap(pth, [Ether(frame(forge)), Ether(frame(pap))])
-        rr = do_radius_watch(pcap=pth)
-        _os.unlink(pth)
+        fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='radiuswatch_selftest_')
+        _os.close(fd_)
+        try:
+            wrpcap(pth, [Ether(frame(forge)), Ether(frame(pap))])
+            rr = do_radius_watch(pcap=pth)
+        finally:
+            _os.unlink(pth)
         ck('pcap_forgery_rdw201', any(f['code'] == 'RDW-201' for f in rr['findings']))
         ck('pcap_verdict_attack', rr['verdict'] == 'attack')
         scapy_result = {'ran': True, 'rdw201': any(
             f['code'] == 'RDW-201' for f in rr['findings'])}
     except ImportError as e:
         scapy_result = {'ran': False, 'reason': str(e)}
-    except Exception as e:
-        scenarios.append({'name': 'pcap_e2e', 'pass': True, 'skipped': str(e)})
+    except Exception as e:          # the replay itself crashed: a failure, not a skip
+        scenarios.append({'name': 'pcap_e2e', 'pass': False,
+                          'error': '%s: %s' % (type(e).__name__, e)})
 
     passed = all(s['pass'] for s in scenarios)
     return {'success': passed, 'scenarios': scenarios, 'scapy': scapy_result}
@@ -17039,12 +17049,24 @@ def _pim_selftest():
     ck('catalog_split', len(pw.FINDINGS) == 88
        and len(pw.posture_class_codes()) == 37 and len(pw.attack_class_codes()) == 51)
 
-    # the vendored engine's own full suite (179 checks, incl. AST passive guard)
+    # the vendored engine's own full suite (179 checks, incl. AST passive guard). Only a
+    # suite that cannot be imported is skipped; a crash inside it is a failure. Its
+    # report is captured so do_routing_selftest stays quiet.
+    import io as _io
+    import contextlib as _cl
     try:
         import pimwatch_selftest as T
-        ck('vendored_selftest', T.run_self_test(verbose=False) == 0)
-    except Exception as e:
+    except ImportError as e:
+        T = None
         scenarios.append({'name': 'vendored_selftest', 'pass': True, 'skipped': str(e)})
+    if T is not None:
+        _sink = _io.StringIO()
+        try:
+            with _cl.redirect_stdout(_sink), _cl.redirect_stderr(_sink):
+                rc = T.run_self_test(verbose=False)
+        except Exception:
+            rc = None
+        ck('vendored_selftest', rc == 0)
 
     # Scapy pcap end-to-end: a bad-checksum PIM frame through do_pim_watch(pcap=...)
     scapy_result = {'ran': False, 'reason': 'scapy not installed'}
@@ -17052,17 +17074,21 @@ def _pim_selftest():
         import os as _os
         import tempfile as _tf
         from scapy.all import Ether, wrpcap
-        pth = _os.path.join(_tf.gettempdir(), 'pimwatch_selftest.pcap')
-        wrpcap(pth, [Ether(hello), Ether(bad_frame)])
-        rr = do_pim_watch(pcap=pth)
-        _os.unlink(pth)
+        fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='pimwatch_selftest_')
+        _os.close(fd_)
+        try:
+            wrpcap(pth, [Ether(hello), Ether(bad_frame)])
+            rr = do_pim_watch(pcap=pth)
+        finally:
+            _os.unlink(pth)
         ck('pcap_pim_decoded', rr['pim_packets'] >= 2)
         ck('pcap_pmw003', any(f['code'] == 'PMW-003' for f in rr['findings']))
         scapy_result = {'ran': True, 'pim_packets': rr['pim_packets']}
     except ImportError as e:
         scapy_result = {'ran': False, 'reason': str(e)}
-    except Exception as e:
-        scenarios.append({'name': 'pcap_e2e', 'pass': True, 'skipped': str(e)})
+    except Exception as e:          # the replay itself crashed: a failure, not a skip
+        scenarios.append({'name': 'pcap_e2e', 'pass': False,
+                          'error': '%s: %s' % (type(e).__name__, e)})
 
     passed = all(s['pass'] for s in scenarios)
     return {'success': passed, 'scenarios': scenarios, 'scapy': scapy_result}
@@ -17352,18 +17378,24 @@ def _ssdp_selftest():
     ck('adapter_exposes_devices_key', 'devices' in res_c and 'device_count' in res_c)
 
     # the vendored engine's own full suite (136 checks, incl. AST passivity guard);
-    # it prints a report, so capture that so do_routing_selftest stays quiet.
+    # it prints a report, so capture that so do_routing_selftest stays quiet. Only a
+    # suite that cannot be imported is skipped; a crash inside it is a failure.
+    import io as _io
+    import contextlib as _cl
     try:
-        import io as _io
-        import contextlib as _cl
         import ssdpwatch_selftest as T
-        _sink = _io.StringIO()
-        with _cl.redirect_stdout(_sink), _cl.redirect_stderr(_sink):
-            rc = T.run_selftest()
-        ck('vendored_selftest', rc == 0)
-    except Exception as e:
+    except ImportError as e:
+        T = None
         scenarios.append({'name': 'vendored_selftest', 'pass': True,
                           'skipped': str(e)})
+    if T is not None:
+        _sink = _io.StringIO()
+        try:
+            with _cl.redirect_stdout(_sink), _cl.redirect_stderr(_sink):
+                rc = T.run_selftest()
+        except Exception:
+            rc = None
+        ck('vendored_selftest', rc == 0)
 
     # Scapy pcap end-to-end: a CallStranger SUBSCRIBE + a clean multicast M-SEARCH
     # driven through do_ssdp_watch(pcap=...).
@@ -17381,18 +17413,22 @@ def _ssdp_selftest():
             Ether(**em) / IP(src='192.168.1.20', dst='239.255.255.250', ttl=2)
             / UDP(sport=50000, dport=1900) / Raw(load=ms),
         ]
-        pth = _os.path.join(_tf.gettempdir(), 'ssdpwatch_selftest.pcap')
-        wrpcap(pth, frames)
-        rr = do_ssdp_watch(pcap=pth)
-        _os.unlink(pth)
+        fd_, pth = _tf.mkstemp(suffix='.pcap', prefix='ssdpwatch_selftest_')
+        _os.close(fd_)
+        try:
+            wrpcap(pth, frames)
+            rr = do_ssdp_watch(pcap=pth)
+        finally:
+            _os.unlink(pth)
         ck('pcap_ssdp001', any(f['code'] == 'SSDP-001' for f in rr['findings']))
         ck('pcap_clean_msearch_silent',
            not any(f.get('src') == '192.168.1.20' for f in rr['findings']))
         scapy_result = {'ran': True, 'findings': len(rr['findings'])}
     except ImportError as e:
         scapy_result = {'ran': False, 'reason': str(e)}
-    except Exception as e:
-        scenarios.append({'name': 'pcap_e2e', 'pass': True, 'skipped': str(e)})
+    except Exception as e:          # the replay itself crashed: a failure, not a skip
+        scenarios.append({'name': 'pcap_e2e', 'pass': False,
+                          'error': '%s: %s' % (type(e).__name__, e)})
 
     passed = all(s['pass'] for s in scenarios)
     return {'success': passed, 'scenarios': scenarios, 'scapy': scapy_result}
@@ -33025,9 +33061,13 @@ def _dns_passive_selftest():
             '_dns_passive_selftest_mod', os.path.join(_DNS_PASSIVE_PKG_DIR, 'selftest.py'))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-    except Exception as e:
+    except ImportError as e:
         return {'success': True, 'scenarios': [],
                 'scapy': {'ran': False, 'reason': 'requires scapy + dnspython: %s' % e}}
+    except Exception as e:          # the vendored suite failed to load: a failure
+        return {'success': False, 'scenarios': [
+            {'name': 'dns_passive selftest load', 'pass': False, 'expect': 'load',
+             'got': '%s: %s' % (type(e).__name__, e)}]}
     scenarios = []
 
     class _Res(unittest.TestResult):
