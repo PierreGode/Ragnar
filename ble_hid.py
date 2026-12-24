@@ -130,6 +130,13 @@ CHAR_FLAGS_MANUFACTURER = ['read', 'encrypt-read']
 CHAR_FLAGS_BATTERY = ['read', 'notify', 'encrypt-read', 'encrypt-notify']
 REPORT_REF_DESC_FLAGS = ['read', 'encrypt-read']
 
+ADAPTER_IFACE = 'org.bluez.Adapter1'
+
+
+def pairable_turned_off(interface, changed) -> bool:
+    """An adapter PropertiesChanged signal that switches pairing off."""
+    return str(interface) == ADAPTER_IFACE and 'Pairable' in (changed or {}) and not bool((changed or {})['Pairable'])
+
 
 def keyboard_report(modifiers: int = 0, keys: list[int] | None = None) -> bytes:
     """8-byte keyboard input report (no report ID, as carried in Report char)."""
@@ -491,6 +498,27 @@ class BleHidPeripheral:
             except Exception:
                 pass
 
+            # Keep Pairable on while the HID mode runs: desktop Bluetooth
+            # widgets (wf-panel-pi, blueman) turn pairing back off, which
+            # stops macOS from pairing the HID device.
+            def on_adapter_pairable_off(interface, changed, invalidated):
+                if not pairable_turned_off(interface, changed):
+                    return
+                try:
+                    props.Set(ADAPTER, 'Pairable', dbus.Boolean(True))
+                    self._log('something turned Bluetooth pairing off (a desktop '
+                              'Bluetooth widget does this) — turned it back on; '
+                              'the HID mode needs pairing')
+                except Exception as _e:
+                    self._log(f'could not turn pairing back on: {_e}', 'warning')
+
+            try:
+                bus.add_signal_receiver(
+                    on_adapter_pairable_off, signal_name='PropertiesChanged',
+                    dbus_interface=PROPS, bus_name=BLUEZ, path=adapter_path)
+            except Exception as _e:
+                self._log(f'cannot watch the pairing setting: {_e}', 'debug')
+
             AGENT_MANAGER = 'org.bluez.AgentManager1'
             AGENT = 'org.bluez.Agent1'
 
@@ -584,6 +612,12 @@ class BleHidPeripheral:
                     pass
             try:
                 agent_manager.UnregisterAgent(agent.path)
+            except Exception:
+                pass
+            try:
+                bus.remove_signal_receiver(
+                    on_adapter_pairable_off, signal_name='PropertiesChanged',
+                    dbus_interface=PROPS, bus_name=BLUEZ, path=adapter_path)
             except Exception:
                 pass
             try:

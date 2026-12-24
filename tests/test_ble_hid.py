@@ -98,3 +98,28 @@ def test_characteristic_flags_require_encryption_for_hid():
 
 def test_report_reference_descriptor_flags():
     assert ble_hid.REPORT_REF_DESC_FLAGS == ['read', 'encrypt-read']
+
+
+def test_pairable_turned_off_predicate():
+    # The BLE HID mode must re-assert Pairable=True when a desktop widget
+    # switches the adapter back to Pairable=False.
+    assert ble_hid.pairable_turned_off('org.bluez.Adapter1', {'Pairable': False}) is True
+    assert ble_hid.pairable_turned_off('org.bluez.Adapter1', {'Pairable': True}) is False
+    assert ble_hid.pairable_turned_off('org.bluez.Adapter1', {}) is False
+    assert ble_hid.pairable_turned_off('org.freedesktop.DBus.Properties', {'Pairable': False}) is False
+
+
+def test_ble_hid_keeps_pairable_on_and_watches_adapter_props():
+    # Source-level check: while the HID mode runs the code registers a
+    # PropertiesChanged receiver that forces Pairable=True, and removes it
+    # on stop (paired with the restore of the previous Pairable value).
+    import os
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'ble_hid.py')).read()
+    assert "def on_adapter_pairable_off" in src
+    assert "pairable_turned_off(interface, changed)" in src
+    assert "bus.add_signal_receiver(" in src
+    assert "bus.remove_signal_receiver(" in src
+    # The remove must happen next to the Pairable restore.
+    idx_remove = src.find("bus.remove_signal_receiver(")
+    idx_restore = src.find("props.Set(ADAPTER, 'Pairable', prev_pairable)")
+    assert idx_remove != -1 and idx_restore != -1 and idx_remove < idx_restore
