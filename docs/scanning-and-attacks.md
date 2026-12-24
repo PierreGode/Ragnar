@@ -242,6 +242,25 @@ so inference can stay on hardware you control. See
 Credential attacks against common services: **FTP, SSH, SMB, RDP, Telnet, SQL**.
 Off unless enabled, and governed by the same scan blacklist as everything else.
 
+Attempts use only the wordlists you supply: **Configuration → Security →
+Credential Wordlists & Attempts** lists `data/input/dictionary/*.txt` with
+size/line counts, previews, upload (plain UTF-8 `.txt`, max 5 MB / 250,000
+lines), per-engagement selection of the active users/passwords lists, deletion
+(active lists are protected) and optional rule-based password mutation
+(capitalise/uppercase/leet/digit/year/suffix rules). API:
+`GET /api/wordlists`, `GET /api/wordlists/preview`,
+`POST /api/wordlists/{upload,select,delete,mutate}`.
+
+Runs are parallel and resumable: a bounded per-host worker pool
+(`credential_workers`, always 1 on Pi Zero) under a global attempt-rate cap
+(`credential_rate_limit`/s), a per-user failure cap and exponential backoff
+with a persisted cool-down after repeated connection errors
+(`credential_error_*`, `credential_lockout_pause`). Progress is stored per
+host/protocol/wordlist in SQLite (`GET /api/credentials/progress`,
+`POST /api/credentials/progress/reset`), so an interrupted run resumes where
+it left off; changing the active wordlist starts fresh. Hardware profiles set
+sensible workers/rate per board (Pi Zero 1 worker / 1/s; Pi 4/5 higher).
+
 ## File stealing
 
 Extracts data from services that authentication attacks open up, storing what it

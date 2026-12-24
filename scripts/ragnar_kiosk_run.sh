@@ -98,10 +98,20 @@ rm -f "$PROFILE_DIR"/Singleton{Lock,Socket,Cookie} 2>/dev/null || true
 # building the array once here and reusing it below.
 CHROMIUM_ARGS=(
     --kiosk
+    # SPI ili9486 modesetting uses AccelMethod none (glamor off).
+    # The GPU compositor then leaves a flat gray X window. Same
+    # --disable-gpu the 3.5" TFT runner uses, plus the switches that
+    # keep Ozone from presenting through GBM.
+    --disable-gpu
+    --disable-gpu-compositing
+    --disable-gpu-rasterization
+    --use-gl=angle
+    --use-angle=swiftshader
+    --enable-unsafe-swiftshader
+    --disable-features=TranslateUI,Translate,Vulkan
     --noerrdialogs
     --disable-infobars
     --disable-translate
-    --disable-features=TranslateUI,Translate
     --disable-session-crashed-bubble
     --disable-pinch
     --overscroll-history-navigation=0

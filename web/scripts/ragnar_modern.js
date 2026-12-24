@@ -573,6 +573,34 @@ const configMetadata = {
         label: "OpenAI API Token",
         description: "Your OpenAI API key for AI-powered features. Keep this confidential."
     },
+    ntfy_enabled: {
+        label: "Enable ntfy Notifications",
+        description: "Push alerts to an ntfy topic (ntfy.sh or self-hosted). No account required for public topics."
+    },
+    ntfy_server: {
+        label: "ntfy Server",
+        description: "Base URL of the ntfy server, e.g. https://ntfy.sh or https://ntfy.example.com"
+    },
+    ntfy_topic: {
+        label: "ntfy Topic",
+        description: "Topic name to publish to, e.g. ragnar-alerts"
+    },
+    ntfy_token: {
+        label: "ntfy Access Token",
+        description: "Optional bearer token for auth-protected ntfy topics. Leave blank for public topics."
+    },
+    webhook_enabled: {
+        label: "Enable Webhook Notifications",
+        description: "POST alert payloads to a generic JSON webhook (Slack/Discord/Mattermost/anything)."
+    },
+    webhook_url: {
+        label: "Webhook URL",
+        description: "HTTPS endpoint that accepts POST with a JSON body."
+    },
+    webhook_flavour: {
+        label: "Webhook Format",
+        description: "json = {source,title,message,priority,ts}; slack = {text: \"*title*\\nmessage\"} for Slack/Discord-compatible endpoints."
+    },
     wardriving_enabled: {
         label: "Enable Wardriving",
         description: "Enable the wardriving tab for WiFi network discovery with GPS mapping. Requires a USB GPS module for location data. Note: Automatic AP mode is disabled while wardriving is enabled — AP mode (hostapd) would take over wlan0 and block WiFi scanning."
@@ -731,6 +759,7 @@ document.addEventListener('DOMContentLoaded', function() {
     initializeSocket();
     initializeTabs();
     initializeMobileMenu();
+    initializeNavDropdowns();
     loadInitialData();
     setupAutoRefresh();
     setupEpaperAutoRefresh();
@@ -1455,9 +1484,18 @@ async function ragnarScriptsAutoSync() {
     try {
         await fetch('/api/ragnar-scripts/sync', { method: 'POST' });
     } catch (e) { return; /* offline / best-effort */ }
-    // Re-list so freshly-pulled scripts appear: the ducky Payload Library (which
-    // now folds in the RagnarScripts payloads) and the console install section.
-    if (document.getElementById('rubber-ducky-library') && typeof rubberDuckyLoadLibrary === 'function') rubberDuckyLoadLibrary();
+    // Also pull the small auto-clone DuckyScript libraries + any existing
+    // payload source checkouts in the background. Best-effort; does not block
+    // the listing below if the network is offline.
+    try {
+        await fetch('/api/rubber-ducky/payload-sources/sync', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ auto: true })
+        });
+    } catch (e) { /* offline / best-effort */ }
+    // Re-list so freshly-pulled scripts appear: the Pentest payload workspace
+    // (bundled + RagnarScripts + cloned libraries) and the console install section.
+    if (document.getElementById('rubber-ducky-workspace') && typeof rubberDuckyLoadLibrary === 'function') rubberDuckyLoadLibrary(true);
     const s = document.getElementById('sc-library');
     if (s && s.open && typeof scLoadLibrary === 'function') scLoadLibrary();
 }
@@ -1519,6 +1557,8 @@ function showTab(tabName) {
         selectedBtn.classList.add('bg-Ragnar-600');
         selectedBtn.classList.remove('text-gray-300', 'hover:text-white', 'hover:bg-gray-700');
     }
+    if (typeof syncNavDropdownActive === 'function') syncNavDropdownActive(tabName);
+    if (typeof closeNavDropdowns === 'function') closeNavDropdowns();
     
     loadTabData(tabName);
 
@@ -1529,7 +1569,12 @@ function showTab(tabName) {
     if (tabName === 'config') {
         try { refreshSensingInstallCard(); syncRusenseTabToggle(); syncTerminalToggle(); syncMeshTabToggle(); } catch (e) { /* ignore */ }
         try { showConfigSubtab(localStorage.getItem('cfg-subtab') || 'system'); } catch (e) { /* ignore */ }
+        try { loadMpi3501LcdCard(); } catch (e) { /* ignore */ }
     }
+    if (tabName === 'controls') {
+        try { loadControls(); } catch (e) { /* ignore */ }
+    }
+
 
     const mobileMenu = document.getElementById('mobile-menu');
     if (mobileMenu) {
@@ -1563,6 +1608,14 @@ function showConfigSubtab(name) {
         _setSubtabActive(document.getElementById('cfg-subtab-' + key), key === name);
     });
     try { localStorage.setItem('cfg-subtab', name); } catch (e) { /* ignore */ }
+    if (name === 'bluetooth') {
+        try { loadBle(); } catch (e) { /* ignore */ }
+        try { loadBleHid(); } catch (e) { /* ignore */ }
+    }
+    if (name === 'security') {
+        try { loadWordlists(); } catch (e) { /* ignore */ }
+        try { loadCredentialProgress(); } catch (e) { /* ignore */ }
+    }
 }
 
 function showNetworkSubtab(name, layer) {
@@ -8473,7 +8526,11 @@ function renderIncidents(incidents, elId, max) {
     const el = document.getElementById(elId);
     if (!el) return;
     const list = (incidents || []).slice(0, max || 4);
-    if (!list.length) { el.innerHTML = ''; return; }
+    if (!list.length) {
+        el.innerHTML = '';
+        if (elId === 'dash-incidents' && typeof _syncDashWatchtowerClear === 'function') _syncDashWatchtowerClear(_dashWtAlertCount);
+        return;
+    }
     el.innerHTML = list.map(inc => {
         const [cls] = _WT_SEV_STYLE[inc.severity] || _WT_SEV_STYLE.info;
         const ents = Object.entries(inc.entities || {})
@@ -8494,6 +8551,7 @@ function renderIncidents(incidents, elId, max) {
             ).join('')}
         </div>`;
     }).join('');
+    if (elId === 'dash-incidents' && typeof _syncDashWatchtowerClear === 'function') _syncDashWatchtowerClear(_dashWtAlertCount);
 }
 async function refreshIncidents(elId, minSev) {
     const q = '/api/net/incidents?limit=6' + (minSev ? '&min_severity=' + encodeURIComponent(minSev) : '');
@@ -8605,7 +8663,8 @@ function renderDashWatchtower(d) {
     if (!d || d.success === false) return;
     if (!d.enabled) {
         chipsEl.innerHTML = '<span class="text-xs text-gray-500">Watchtower is off — enable it in Diagnostics to aggregate the watcher daemons here.</span>';
-        listEl.innerHTML = ''; if (srcEl) srcEl.textContent = '';
+        listEl.innerHTML = ''; if (srcEl) srcEl.innerHTML = '';
+        _syncDashWatchtowerClear(0);
         return;
     }
     const s = d.summary || {};
@@ -8614,26 +8673,123 @@ function renderDashWatchtower(d) {
         .filter(k => bySev[k]).map(k => _wtSevChip(k, bySev[k]));
     chipsEl.innerHTML = chips.length ? chips.join(' ')
         : '<span class="px-2.5 py-1 rounded border bg-green-950/40 border-green-900 text-green-400">✓ All clear — no watcher alerts</span>';
-    const alerts = (d.alerts || []).slice(0, 5);
-    listEl.innerHTML = alerts.map(a => {
+    const groups = _dashWatchtowerGroups(d.alerts || []).slice(0, 5);
+    listEl.innerHTML = groups.map(g => {
+        const a = g.latest;
         const [cls] = _WT_SEV_STYLE[a.severity] || _WT_SEV_STYLE.info;
-        const t = a.ts ? new Date(a.ts * 1000).toLocaleString() : '';
+        const latest = a.ts ? new Date(a.ts * 1000).toLocaleString() : '';
+        const first = g.firstTs ? new Date(g.firstTs * 1000).toLocaleString() : '';
+        const raw = a.title || '';
+        const plain = _dashWatchtowerPlain(raw);
+        const count = g.count > 1 ? `<span class="ml-2 text-xs font-semibold opacity-90">${g.count} times</span>` : '';
+        const when = g.count > 1 && first && first !== latest
+            ? `latest ${latest} · first ${first}`
+            : latest;
+        const rawLine = plain !== raw && raw
+            ? `<div class="text-[11px] opacity-60 mt-1 break-all">${escapeHtml(raw)}</div>`
+            : '';
         return `<div class="rounded-lg border ${cls} px-3 py-2 text-sm">
             <span class="text-xs uppercase tracking-wide opacity-80">${escapeHtml(a.label || a.source)}</span>
-            <span class="ml-1">${escapeHtml(a.title || '')}</span>
-            <span class="text-xs opacity-60 ml-1">· ${escapeHtml(t)}</span>
+            <span class="ml-1">${escapeHtml(plain)}</span>${count}
+            <span class="text-xs opacity-60 ml-1">· ${escapeHtml(when)}</span>
+            ${rawLine}
         </div>`;
     }).join('');
-    if (srcEl) {
-        const srcs = s.sources || [];
-        const on = srcs.filter(x => x.present).length;
-        srcEl.textContent = srcs.length
-            ? `${on}/${srcs.length} watchers logging: ` + srcs.map(x => (x.present ? '● ' : '○ ') + (x.label || x.name)).join('  ')
-            : '';
+    if (srcEl) _renderDashWatchtowerSources(srcEl, s.sources || []);
+    _syncDashWatchtowerClear(groups.reduce((n, g) => n + g.count, 0));
+}
+
+function _dashWatchtowerGroups(alerts) {
+    /**Collapse repeats of the same finding so one alert is one row.*/
+    const order = [];
+    const byKey = new Map();
+    alerts.forEach(a => {
+        const key = [a.severity || '', a.source || '', a.label || '', a.title || ''].join('\n');
+        let g = byKey.get(key);
+        if (!g) {
+            g = { latest: a, count: 0, firstTs: a.ts || 0, latestTs: a.ts || 0 };
+            byKey.set(key, g);
+            order.push(g);
+        }
+        g.count += 1;
+        const ts = a.ts || 0;
+        if (ts && (!g.firstTs || ts < g.firstTs)) g.firstTs = ts;
+        if (ts >= (g.latestTs || 0)) { g.latestTs = ts; g.latest = a; }
+    });
+    return order;
+}
+
+function _dashWatchtowerPlain(title) {
+    /**Turn a raw all-caps detector line into a short sentence. Unknown lines stay as they are.*/
+    const raw = String(title || '').trim();
+    if (!raw) return '';
+    if (/MDNS_OFF_LINK_SOURCE/i.test(raw)) {
+        return 'An mDNS source was seen from off the local link';
+    }
+    const letters = raw.replace(/[^A-Za-z]/g, '');
+    const caps = raw.replace(/[^A-Z]/g, '');
+    if (letters.length >= 8 && caps.length / letters.length > 0.8 && /_/.test(raw)) {
+        const words = raw.replace(/[_/]+/g, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+        return words.charAt(0).toUpperCase() + words.slice(1);
+    }
+    return raw;
+}
+
+// Compact watcher summary: "X/N watchers logging" + pills for the watchers that
+// are actually logging + a toggle that expands every watcher into a grid.
+let _dashWtSourcesExpanded = false;
+let _dashWtAlertCount = 0;
+function _renderDashWatchtowerSources(srcEl, rawSrcs) {
+    // De-duplicate by source name (a watcher listed twice is shown once).
+    const seen = new Set();
+    const srcs = [];
+    rawSrcs.forEach(x => {
+        const key = String(x.name || x.label || '');
+        if (seen.has(key)) return;
+        seen.add(key);
+        srcs.push(x);
+    });
+    if (!srcs.length) { srcEl.innerHTML = ''; return; }
+    const active = srcs.filter(x => x.present);
+    const label = x => escapeHtml(x.label || x.name);
+    const tip = x => x.present ? 'logging to ' + escapeHtml(x.path || '') : 'no log found — is the watcher running?';
+    const pills = active.map(x => `<span class="wt-src-pill" title="${tip(x)}">● ${label(x)}</span>`).join('');
+    const cells = srcs.map(x =>
+        `<div class="wt-src-cell ${x.present ? 'is-on' : 'is-off'}" title="${tip(x)}"><span aria-hidden="true">${x.present ? '●' : '○'}</span><span>${label(x)}</span></div>`
+    ).join('');
+    const open = _dashWtSourcesExpanded;
+    srcEl.innerHTML =
+        `<div class="flex flex-wrap items-center gap-2">` +
+            `<span class="whitespace-nowrap">${active.length}/${srcs.length} watchers logging</span>` +
+            pills +
+            `<button type="button" id="dash-watchtower-source-toggle" class="wt-src-toggle" aria-expanded="${open ? 'true' : 'false'}" aria-controls="dash-watchtower-source-grid" onclick="toggleDashWatchtowerSources()">${open ? 'Hide' : 'Show all ' + srcs.length} ${open ? '▴' : '▾'}</button>` +
+        `</div>` +
+        `<div id="dash-watchtower-source-grid" class="wt-src-grid${open ? '' : ' hidden'}">${cells}</div>`;
+}
+function toggleDashWatchtowerSources() {
+    _dashWtSourcesExpanded = !_dashWtSourcesExpanded;
+    const grid = document.getElementById('dash-watchtower-source-grid');
+    const btn = document.getElementById('dash-watchtower-source-toggle');
+    if (grid) grid.classList.toggle('hidden', !_dashWtSourcesExpanded);
+    if (btn) {
+        const n = grid ? grid.children.length : 0;
+        btn.setAttribute('aria-expanded', _dashWtSourcesExpanded ? 'true' : 'false');
+        btn.textContent = (_dashWtSourcesExpanded ? 'Hide' : 'Show all ' + n) + (_dashWtSourcesExpanded ? ' ▴' : ' ▾');
     }
 }
+// Clear is a quiet secondary action; mute it while there is nothing to clear.
+function _syncDashWatchtowerClear(alertCount) {
+    _dashWtAlertCount = alertCount || 0;
+    const btn = document.getElementById('dash-watchtower-clear');
+    if (!btn) return;
+    const inc = document.getElementById('dash-incidents');
+    const hasIncidents = !!(inc && inc.children.length);
+    const mute = !alertCount && !hasIncidents;
+    btn.disabled = mute;
+    btn.classList.toggle('is-muted', mute);
+}
 async function refreshDashWatchtower() {
-    try { renderDashWatchtower(await fetchAPI('/api/net/watchtower?limit=5&min_severity=medium')); }
+    try { renderDashWatchtower(await fetchAPI('/api/net/watchtower?limit=40&min_severity=medium')); }
     catch (e) { /* offline — leave as-is */ }
     refreshIncidents('dash-incidents');
 }
@@ -14201,6 +14357,55 @@ function setupAutoRefresh() {
     setPwnStatusPollInterval(PWN_STATUS_POLL_INTERVAL);
 }
 
+// ---- Desktop nav dropdowns (Tools / System) --------------------------------
+function closeNavDropdowns(exceptKey) {
+    document.querySelectorAll('.nav-dd').forEach(dd => {
+        if (exceptKey && dd.dataset.navDd === exceptKey) return;
+        const menu = dd.querySelector('.nav-dd-menu');
+        const btn = dd.querySelector('.nav-dd-btn');
+        if (menu) menu.classList.add('hidden');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+    });
+}
+function toggleNavDropdown(key, ev) {
+    if (ev) ev.stopPropagation();
+    const dd = document.querySelector(`.nav-dd[data-nav-dd="${key}"]`);
+    if (!dd) return;
+    const menu = dd.querySelector('.nav-dd-menu');
+    const btn = dd.querySelector('.nav-dd-btn');
+    const willOpen = menu && menu.classList.contains('hidden');
+    closeNavDropdowns(key);
+    if (menu) menu.classList.toggle('hidden', !willOpen);
+    if (btn) btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+}
+function syncNavDropdownActive(tabName) {
+    document.querySelectorAll('.nav-dd').forEach(dd => {
+        const btn = dd.querySelector('.nav-dd-btn');
+        if (!btn) return;
+        const childActive = [...dd.querySelectorAll('.nav-dd-item[data-tab]')]
+            .some(it => it.getAttribute('data-tab') === tabName);
+        btn.classList.toggle('bg-Ragnar-600', childActive);
+        if (childActive) btn.classList.remove('text-gray-300', 'hover:text-white', 'hover:bg-gray-700');
+        else btn.classList.add('text-gray-300', 'hover:text-white', 'hover:bg-gray-700');
+    });
+}
+function initializeNavDropdowns() {
+    if (!document.querySelector('.nav-dd')) return;
+    document.addEventListener('click', (e) => {
+        const item = e.target.closest && e.target.closest('.nav-dd-menu .nav-dd-item');
+        if (item) { closeNavDropdowns(); return; }
+        if (e.target.closest && e.target.closest('.nav-dd')) return;
+        closeNavDropdowns();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const openBtn = document.querySelector('.nav-dd-btn[aria-expanded="true"]');
+        if (!openBtn) return;
+        closeNavDropdowns();
+        openBtn.focus();
+    });
+}
+
 function initializeMobileMenu() {
     const menuBtn = document.getElementById('mobile-menu-btn');
     const mobileMenu = document.getElementById('mobile-menu');
@@ -14716,11 +14921,11 @@ function updateDashboardStats(stats) {
     scaleStatNumber('scanned-network-count', scannedNetworks);
     updateElement('dashboard-scanned-network-count', scannedNetworks);
     scaleStatNumber('dashboard-scanned-network-count', scannedNetworks);
-    updateElement('points-count', points);
+    updateElement('points-count', Number.isFinite(Number(points)) ? Number(points).toLocaleString() : points);
 
     const activeSummary = totalTargets > 0 ? `${activeTargets}/${totalTargets} active` : `${activeTargets} active`;
-    const newSummary = newTargets > 0 ? `${newTargets} new` : 'No new targets';
-    const lostSummary = lostTargets > 0 ? `${lostTargets} lost` : 'No targets lost';
+    const newSummary = newTargets > 0 ? `${newTargets} new in 24h` : 'No new targets in 24h';
+    const lostSummary = lostTargets > 0 ? `${lostTargets} lost in 24h` : 'No targets lost in 24h';
 
     updateElement('active-target-summary', activeSummary);
     updateElement('new-target-summary', newSummary);
@@ -16638,6 +16843,8 @@ async function runThreatSweep() {
     btn.innerHTML = `<svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>Scanning airspace…</span>`;
 
     panel.classList.remove('hidden');
+    const sweepDrawer = document.getElementById('threat-sweep-drawer');
+    if (sweepDrawer) sweepDrawer.open = true;
     panel.className = 'mb-4 rounded-lg border border-slate-700 bg-slate-900/50 p-4';
     panel.innerHTML = `<div class="flex items-center space-x-2 text-gray-300 text-sm"><svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>Scanning WiFi airspace for rogue APs, evil twins, and suspicious devices… (~10s)</span></div>`;
 
@@ -17453,6 +17660,30 @@ async function loadVulnerabilityIntel() {
     }
 }
 
+// Friendly local/relative time for scan timestamps like "2026-12-18T16:57:20".
+// Keeps the raw value in the title attribute.
+function formatFriendlyScanDate(raw) {
+    if (raw == null || raw === '') return '';
+    const rawStr = String(raw);
+    const esc = rawStr.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    let d = new Date(rawStr);
+    if (isNaN(d.getTime()) && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(rawStr)) d = new Date(rawStr.replace(' ', 'T'));
+    if (isNaN(d.getTime())) return '<span class="text-xs text-gray-500" title="' + esc + '">' + esc + '</span>';
+    const diffMs = Date.now() - d.getTime();
+    const mins = Math.round(diffMs / 60000);
+    let text;
+    if (diffMs >= 0 && mins < 1) text = 'just now';
+    else if (diffMs >= 0 && mins < 60) text = mins + 'm ago';
+    else if (diffMs >= 0 && mins < 24 * 60) text = Math.floor(mins / 60) + 'h ago';
+    else {
+        const sameYear = d.getFullYear() === new Date().getFullYear();
+        const opts = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+        if (!sameYear) opts.year = 'numeric';
+        text = d.toLocaleString(undefined, opts);
+    }
+    return '<span class="text-xs text-gray-500" title="' + esc + '">' + text + '</span>';
+}
+
 function displayVulnerabilityIntel(scans) {
     const container = document.getElementById('vulnerability-intel-container');
     
@@ -17474,6 +17705,7 @@ function displayVulnerabilityIntel(scans) {
     scans.forEach(scan => {
         const serviceCount = scan.total_services || 0;
         const scriptCount = scan.services.reduce((sum, svc) => sum + (svc.scripts?.length || 0), 0);
+        const cveCount = scan.services.reduce((sum, svc) => sum + ((svc.cves && svc.cves.length) || 0), 0);
         
         html += `
             <div class="bg-slate-800 bg-opacity-50 rounded-lg border border-slate-700 overflow-hidden">
@@ -17490,7 +17722,7 @@ function displayVulnerabilityIntel(scans) {
                     <div class="flex items-center space-x-4">
                         ${scan.download_url ? `
                             <a href="${scan.download_url}" target="_blank" rel="noopener noreferrer"
-                               class="text-xs px-3 py-1 rounded-full bg-cyan-900/60 text-cyan-200 border border-cyan-500/40 hover:bg-cyan-800/80 transition">
+                               class="text-xs px-3 py-1 rounded-full bg-Ragnar-600 hover:bg-Ragnar-700 text-white font-semibold transition">
                                 ${scan.scan_type === 'lynis' ? 'Download full report' : 'View full report'}
                             </a>
                         ` : ''}
@@ -17500,9 +17732,10 @@ function displayVulnerabilityIntel(scans) {
                                 View audit log
                             </a>
                         ` : ''}
-                        <span class="text-sm text-cyan-400">📡 ${serviceCount} services</span>
-                        ${scriptCount > 0 ? `<span class="text-sm text-purple-400">📜 ${scriptCount} scripts</span>` : ''}
-                        <span class="text-xs text-gray-500">${scan.scan_date}</span>
+                        <span class="text-sm text-cyan-400">${serviceCount} ${serviceCount === 1 ? 'service' : 'services'}</span>
+                        ${scriptCount > 0 ? `<span class="text-sm text-purple-400">${scriptCount} ${scriptCount === 1 ? 'script' : 'scripts'}</span>` : ''}
+                        ${cveCount > 0 ? `<span class="text-sm text-red-400">${cveCount} ${cveCount === 1 ? 'CVE' : 'CVEs'}</span>` : ''}
+                        ${formatFriendlyScanDate(scan.scan_date)}
                         <svg id="vuln-chevron-${scan.ip.replace(/\./g, '-')}" class="w-5 h-5 text-gray-400 transform transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                         </svg>
@@ -17550,6 +17783,13 @@ function displayVulnerabilityIntel(scans) {
                                             ${service.version ? `
                                                 <div class="text-sm text-cyan-300 font-mono bg-slate-900 bg-opacity-50 px-2 py-1 rounded inline-block">
                                                     ${escapeHtml(service.version)}
+                                                </div>
+                                            ` : ''}
+                                            ${(service.cves && service.cves.length) ? `
+                                                <div class="mt-2 flex flex-wrap gap-1">
+                                                    ${service.cves.map(c => `
+                                                        <span class="text-xs px-2 py-0.5 rounded bg-red-900 bg-opacity-40 text-red-300 border border-red-500/30 font-mono" title="CVE">${escapeHtml(c)}</span>
+                                                    `).join('')}
                                                 </div>
                                             ` : ''}
                                         </div>
@@ -17647,6 +17887,8 @@ async function loadConfigData() {
 
         // Load Bluetooth card state (mobile app over Bluetooth)
         loadBle();
+        // Experimental BLE HID keyboard + mouse card
+        loadBleHid();
 
         // Load GPS-backfill opt-in state (gates the map Backfill GPS button)
         loadWardrivingBackfillState();
@@ -17656,6 +17898,9 @@ async function loadConfigData() {
 
         // Load on-screen kiosk state + service badge
         loadKioskState();
+
+        // Load MPI3501 SPI LCD (fb0) card (hidden when no fb0 panel)
+        loadMpi3501LcdCard();
 
         // Load scan intensity profile + dropdown
         loadScanIntensity();
@@ -17882,6 +18127,273 @@ async function loadSecurityConfig() {
         }
     } catch (error) {
         console.error('Error loading security config:', error);
+    }
+}
+
+// ============================================================================
+// WORDLIST MANAGER + CREDENTIAL PROGRESS (Config → Security)
+// Operator-supplied wordlists only; attempts are explicit runs of the
+// connectors, this card only manages the lists and shows saved progress.
+// ============================================================================
+
+function _wlStatus(msg, ok) {
+    const el = document.getElementById('wl-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'text-xs mt-2 ' + (msg ? (ok ? 'text-emerald-300' : 'text-red-300') : 'hidden');
+}
+
+function _credStatus(msg, ok) {
+    const el = document.getElementById('cred-progress-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'text-xs mt-2 ' + (msg ? (ok ? 'text-emerald-300' : 'text-red-300') : 'hidden');
+}
+
+function _wlBytes(n) {
+    if (!n && n !== 0) return '—';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function renderWordlists(data) {
+    const listEl = document.getElementById('wl-list');
+    if (!listEl) return;
+    const active = (data && data.active) || {};
+    const au = document.getElementById('wl-active-users');
+    const ap = document.getElementById('wl-active-passwords');
+    if (au) au.textContent = active.users || '—';
+    if (ap) ap.textContent = active.passwords || '—';
+    const files = (data && data.files) || [];
+    const srcSel = document.getElementById('wl-mutate-source');
+    if (srcSel) {
+        const keep = srcSel.value;
+        srcSel.innerHTML = files.map(f => `<option value="${escapeHtml(f.name)}">${escapeHtml(f.name)}</option>`).join('')
+            || '<option value="">(no wordlists)</option>';
+        if (files.some(f => f.name === keep)) srcSel.value = keep;
+    }
+    if (!files.length) {
+        listEl.innerHTML = '<p class="text-gray-500 py-2">No wordlists yet — upload a plain <code>.txt</code> list.</p>';
+        return;
+    }
+    listEl.innerHTML = '';
+    files.forEach(f => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-2 py-2';
+        const badges = [];
+        if (f.is_active_users) badges.push('<span class="text-[10px] uppercase bg-blue-900/60 text-blue-300 px-1.5 py-0.5 rounded">users</span>');
+        if (f.is_active_passwords) badges.push('<span class="text-[10px] uppercase bg-emerald-900/60 text-emerald-300 px-1.5 py-0.5 rounded">passwords</span>');
+        const info = document.createElement('div');
+        info.className = 'min-w-0';
+        info.innerHTML = `<span class="text-gray-200 font-mono truncate">${escapeHtml(f.name)}</span> ${badges.join(' ')}`
+            + `<div class="text-[11px] text-gray-500">${_wlBytes(f.size_bytes)} · ${f.line_count} lines${f.modified_at ? ' · ' + escapeHtml(f.modified_at) : ''}</div>`;
+        row.appendChild(info);
+        const actions = document.createElement('div');
+        actions.className = 'flex items-center gap-1 shrink-0';
+        const mk = (label, fn, title) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded';
+            b.textContent = label;
+            if (title) b.title = title;
+            b.onclick = fn;
+            return b;
+        };
+        actions.appendChild(mk('Preview', () => previewWordlist(f.name)));
+        if (!f.is_active_users) actions.appendChild(mk('Use users', () => selectWordlist('users', f.name)));
+        if (!f.is_active_passwords) actions.appendChild(mk('Use passwords', () => selectWordlist('passwords', f.name)));
+        if (!f.is_active_users && !f.is_active_passwords) {
+            const del = mk('Delete', () => deleteWordlist(f.name));
+            del.className = 'text-xs bg-red-900/60 hover:bg-red-800 text-red-100 px-2 py-1 rounded';
+            actions.appendChild(del);
+        }
+        row.appendChild(actions);
+        listEl.appendChild(row);
+    });
+}
+
+async function loadWordlists() {
+    const listEl = document.getElementById('wl-list');
+    if (!listEl) return;
+    try {
+        const data = await fetchAPI('/api/wordlists');
+        renderWordlists(data);
+        const s = data.credential_settings;
+        const setEl = document.getElementById('cred-settings');
+        const wEl = document.getElementById('cred-workers');
+        const rEl = document.getElementById('cred-rate');
+        if (s) {
+            if (wEl && document.activeElement !== wEl) wEl.value = s.configured_workers != null ? s.configured_workers : s.workers;
+            if (rEl && document.activeElement !== rEl) rEl.value = s.rate_limit;
+            if (setEl) setEl.textContent = `Effective: ${s.workers} worker(s)${s.pi_zero_clamped ? ' (Pi Zero clamp)' : ''} · ${s.rate_limit}/s · max ${s.max_attempts_per_user} fails/user · error threshold ${s.error_threshold} · lockout pause ${s.lockout_pause}s`;
+        }
+    } catch (e) {
+        listEl.innerHTML = `<p class="text-red-400 py-2">Failed to load wordlists: ${escapeHtml(e.message)}</p>`;
+    }
+}
+
+async function previewWordlist(name) {
+    const box = document.getElementById('wl-preview');
+    try {
+        const data = await fetchAPI('/api/wordlists/preview?name=' + encodeURIComponent(name) + '&limit=50');
+        _wlStatus(`Previewing ${data.name} — ${data.line_count} lines total${data.truncated ? ', first ' + data.lines.length + ' shown' : ''}.`, true);
+        if (box) {
+            box.classList.remove('hidden');
+            box.textContent = (data.lines || []).join('\n');
+        }
+    } catch (e) {
+        _wlStatus('Preview failed: ' + e.message, false);
+    }
+}
+
+async function selectWordlist(role, name) {
+    try {
+        await postAPI('/api/wordlists/select', { role, name });
+        _wlStatus(`Active ${role} wordlist is now ${name}.`, true);
+        if (typeof showNotification === 'function') showNotification(`Active ${role} wordlist: ${name}`, 'success');
+        await loadWordlists();
+    } catch (e) {
+        _wlStatus('Select failed: ' + e.message, false);
+    }
+}
+
+async function deleteWordlist(name) {
+    if (!window.confirm(`Delete wordlist ${name}? This cannot be undone.`)) return;
+    try {
+        const data = await postAPI('/api/wordlists/delete', { name });
+        _wlStatus(`Deleted ${name}.`, true);
+        renderWordlists(data);
+    } catch (e) {
+        _wlStatus('Delete failed: ' + e.message, false);
+    }
+}
+
+async function uploadWordlist() {
+    const fileEl = document.getElementById('wl-upload-file');
+    const nameEl = document.getElementById('wl-upload-name');
+    const owEl = document.getElementById('wl-upload-overwrite');
+    const file = fileEl && fileEl.files && fileEl.files[0];
+    if (!file) { _wlStatus('Choose a .txt file to upload first.', false); return; }
+    const fd = new FormData();
+    fd.append('file', file);
+    const nm = nameEl ? nameEl.value.trim() : '';
+    if (nm) fd.append('name', nm);
+    if (owEl && owEl.checked) fd.append('overwrite', 'true');
+    try {
+        const r = await fetch('/api/wordlists/upload', { method: 'POST', body: fd });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || data.success === false) throw new Error(data.error || ('unexpected ' + r.status + ' response'));
+        _wlStatus(`Uploaded ${data.file ? data.file.name : file.name}${data.file ? ' (' + data.file.line_count + ' lines)' : ''}.`, true);
+        if (typeof showNotification === 'function') showNotification('Wordlist uploaded', 'success');
+        if (fileEl) fileEl.value = '';
+        renderWordlists(data);
+    } catch (e) {
+        _wlStatus('Upload failed: ' + e.message, false);
+    }
+}
+
+async function mutateWordlistUI() {
+    const sourceEl = document.getElementById('wl-mutate-source');
+    const nameEl = document.getElementById('wl-mutate-name');
+    const sufEl = document.getElementById('wl-mutate-suffixes');
+    const val = id => { const el = document.getElementById(id); return !!(el && el.checked); };
+    const suffixes = sufEl ? sufEl.value.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const rules = {
+        capitalize: val('wl-mutate-capitalize'),
+        uppercase: val('wl-mutate-uppercase'),
+        leet: val('wl-mutate-leet'),
+        append_digits: val('wl-mutate-digits'),
+        append_years: val('wl-mutate-years'),
+        suffixes,
+    };
+    try {
+        const data = await postAPI('/api/wordlists/mutate', {
+            source: sourceEl ? sourceEl.value : '',
+            name: nameEl ? nameEl.value.trim() : '',
+            rules,
+        });
+        _wlStatus(`Created ${data.file ? data.file.name : 'wordlist'}${data.file ? ' (' + data.file.line_count + ' lines)' : ''}. Select it as passwords to use it.`, true);
+        if (typeof showNotification === 'function') showNotification('Mutated wordlist created', 'success');
+        renderWordlists(data);
+    } catch (e) {
+        _wlStatus('Mutate failed: ' + e.message, false);
+    }
+}
+
+async function saveCredentialSettings() {
+    const wEl = document.getElementById('cred-workers');
+    const rEl = document.getElementById('cred-rate');
+    const payload = {};
+    if (wEl && wEl.value !== '') payload.credential_workers = parseInt(wEl.value, 10);
+    if (rEl && rEl.value !== '') payload.credential_rate_limit = parseFloat(rEl.value);
+    try {
+        await postAPI('/api/config', payload);
+        _credStatus('Pacing saved. It applies to the next connector run.', true);
+        if (typeof showNotification === 'function') showNotification('Credential pacing saved', 'success');
+        await loadWordlists();
+        await loadCredentialProgress();
+    } catch (e) {
+        _credStatus('Save failed: ' + e.message, false);
+    }
+}
+
+function renderCredentialProgress(data) {
+    const listEl = document.getElementById('cred-progress-list');
+    if (!listEl) return;
+    const rows = (data && data.progress) || [];
+    const s = data && data.settings;
+    const setEl = document.getElementById('cred-settings');
+    if (setEl && s) setEl.textContent = `Effective: ${s.workers} worker(s)${s.pi_zero_clamped ? ' (Pi Zero clamp)' : ''} · ${s.rate_limit}/s · max ${s.max_attempts_per_user} fails/user · error threshold ${s.error_threshold} · lockout pause ${s.lockout_pause}s`;
+    if (!rows.length) {
+        listEl.innerHTML = '<p class="text-gray-500 py-2">No saved progress — runs start fresh and save progress as they go.</p>';
+        return;
+    }
+    listEl.innerHTML = '';
+    rows.forEach(p => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between gap-2 py-2';
+        const paused = p.paused_remaining > 0 ? ` · paused ${p.paused_remaining}s` : '';
+        const info = document.createElement('div');
+        info.className = 'min-w-0';
+        info.innerHTML = `<span class="text-gray-200 font-mono">${escapeHtml(p.protocol || '')} ${escapeHtml(p.ip || '')}</span>`
+            + `<div class="text-[11px] text-gray-500">${escapeHtml(p.status || '')} · ${p.attempts_done != null ? p.attempts_done : (p.next_index || 0)}/${p.total_attempts || 0} (${p.percent != null ? p.percent : 0}%) · ${p.successes || 0} success(es)${paused}${p.last_error ? ' · ' + escapeHtml(p.last_error) : ''}</div>`;
+        row.appendChild(info);
+        const bar = document.createElement('div');
+        bar.className = 'w-24 shrink-0';
+        bar.innerHTML = `<div class="h-1.5 bg-slate-800 rounded overflow-hidden"><div class="h-full bg-emerald-500" style="width:${Math.min(100, Math.max(0, p.percent || 0))}%"></div></div>`;
+        row.appendChild(bar);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded shrink-0';
+        btn.textContent = 'Clear';
+        btn.onclick = () => resetCredentialProgressUI(p.protocol, p.ip);
+        row.appendChild(btn);
+        listEl.appendChild(row);
+    });
+}
+
+async function loadCredentialProgress() {
+    const listEl = document.getElementById('cred-progress-list');
+    if (!listEl) return;
+    try {
+        const data = await fetchAPI('/api/credentials/progress?limit=100');
+        renderCredentialProgress(data);
+    } catch (e) {
+        listEl.innerHTML = `<p class="text-red-400 py-2">Failed to load progress: ${escapeHtml(e.message)}</p>`;
+    }
+}
+
+async function resetCredentialProgressUI(protocol, ip) {
+    const what = protocol ? `${protocol} ${ip || ''}` : 'all saved progress';
+    if (!window.confirm(`Clear ${what}? The next run will start fresh.`)) return;
+    try {
+        const body = protocol ? { protocol, ip: ip || undefined } : {};
+        const data = await postAPI('/api/credentials/progress/reset', body);
+        _credStatus(`Cleared ${data.cleared != null ? data.cleared : 0} progress row(s).`, true);
+        await loadCredentialProgress();
+    } catch (e) {
+        _credStatus('Clear failed: ' + e.message, false);
     }
 }
 
@@ -20392,6 +20904,42 @@ function markSharedSeen(peerCount) {
     _applyFilesFlag();
 }
 
+
+// Inline two-step confirmation for the Config > Power & Danger Zone buttons.
+// First click arms the button ("Click again to confirm", auto-resets after 5 s);
+// the second click runs the existing handler. The handler's own confirm() dialog
+// is skipped only for that confirmed second click, so other callers keep it.
+let _dangerInlineConfirmed = false;
+const _dangerArmTimers = new WeakMap();
+function resetDangerButton(btn) {
+    if (!btn) return;
+    const t = _dangerArmTimers.get(btn);
+    if (t) clearTimeout(t);
+    _dangerArmTimers.delete(btn);
+    if (btn.dataset.armed === '1') {
+        btn.dataset.armed = '0';
+        btn.classList.remove('is-armed');
+        if (btn.dataset.origHtml != null) btn.innerHTML = btn.dataset.origHtml;
+    }
+}
+function confirmDangerClick(btn, fnName) {
+    if (!btn) return;
+    if (btn.dataset.armed === '1') {
+        resetDangerButton(btn);
+        const fn = window[fnName];
+        if (typeof fn !== 'function') return;
+        _dangerInlineConfirmed = true;
+        try { return fn(); } finally { _dangerInlineConfirmed = false; }
+    }
+    document.querySelectorAll('.btn-danger-outline[data-armed="1"]').forEach(resetDangerButton);
+    if (btn.dataset.origHtml == null) btn.dataset.origHtml = btn.innerHTML;
+    btn.dataset.armed = '1';
+    btn.classList.add('is-armed');
+    btn.innerHTML = '<span aria-live="polite">Click again to confirm</span>';
+    _dangerArmTimers.set(btn, setTimeout(() => resetDangerButton(btn), 5000));
+}
+window.confirmDangerClick = confirmDangerClick;
+
 async function restartService() {
     if (!confirm('This will restart the Ragnar service. The web interface may be temporarily unavailable. Continue?')) {
         return;
@@ -20852,7 +21400,7 @@ function meshMaybeLoadOsUpdates(meshData) {
 }
 
 async function rebootSystem() {
-    if (!confirm('This will reboot the entire system. The device will be offline for several minutes. Continue?')) {
+    if (!_dangerInlineConfirmed && !confirm('This will reboot the entire system. The device will be offline for several minutes. Continue?')) {
         return;
     }
     
@@ -20878,7 +21426,7 @@ async function rebootSystem() {
 }
 
 async function shutdownSystem() {
-    if (!confirm('⚠️ This will SHUT DOWN the system completely.\n\nYou will need physical access to power the device back on.\n\nContinue?')) {
+    if (!_dangerInlineConfirmed && !confirm('⚠️ This will SHUT DOWN the system completely.\n\nYou will need physical access to power the device back on.\n\nContinue?')) {
         return;
     }
     
@@ -20910,7 +21458,7 @@ async function shutdownSystem() {
 // ============================================================================
 
 async function resetVulnerabilities() {
-    if (!confirm('⚠️ Reset All Vulnerabilities?\n\nThis will permanently delete:\n• All discovered vulnerabilities\n• Vulnerability scan results\n• Network intelligence vulnerability data\n\nThis action cannot be undone. Continue?')) {
+    if (!_dangerInlineConfirmed && !confirm('⚠️ Reset All Vulnerabilities?\n\nThis will permanently delete:\n• All discovered vulnerabilities\n• Vulnerability scan results\n• Network intelligence vulnerability data\n\nThis action cannot be undone. Continue?')) {
         return;
     }
     
@@ -20924,7 +21472,7 @@ async function resetVulnerabilities() {
             
             // Update vulnerability count display
             updateElement('vuln-count', '0');
-            updateElement('config-vuln-count', '0');
+            updateElement('config-vuln-count', '0 stored');
             updateElement('vulnerability-count', '0');
             
             // Refresh current tab if we're on network or discovered tabs
@@ -20944,7 +21492,7 @@ async function resetVulnerabilities() {
 }
 
 async function resetThreatIntelligence() {
-    if (!confirm('⚠️ Reset Threat Intelligence?\n\nThis will permanently delete:\n• All threat intelligence findings\n• Enriched threat data\n• Threat cache\n\nThis action cannot be undone. Continue?')) {
+    if (!_dangerInlineConfirmed && !confirm('⚠️ Reset Threat Intelligence?\n\nThis will permanently delete:\n• All threat intelligence findings\n• Enriched threat data\n• Threat cache\n\nThis action cannot be undone. Continue?')) {
         return;
     }
     
@@ -20978,7 +21526,7 @@ async function updateVulnerabilityCount() {
         const stats = await fetchAPI('/api/stats');
         const count = stats.vulnerability_count || 0;
         updateElement('vuln-count', count.toString());
-        updateElement('config-vuln-count', count.toString());
+        updateElement('config-vuln-count', `${count} stored`);
     } catch (error) {
         console.error('Error updating vulnerability count:', error);
         updateElement('vuln-count', '?');
@@ -24555,7 +25103,7 @@ async function runManualLynisPentest() {
 // mesh peer id, sent as X-Ragnar-Target so this unit's secret-gated mesh gateway
 // relays each call there (the peer must also tick "Allow mesh units to run
 // payloads"). Mirrors the Device Console's scState.
-const duckyState = { unit: 'local', units: [], gateway: false };
+const duckyState = { unit: 'local', units: [], gateway: false, armed: false };
 
 function rdTarget() {
     return (duckyState.unit && duckyState.unit !== 'local') ? duckyState.unit : null;
@@ -24572,12 +25120,18 @@ function rdFetch(url, opts = {}) {
 
 async function rubberDuckyInit() {
     /**Initialize rubber ducky UI on pentest tab load*/
+    _rdLoadFilters();
+    _rdLoadPrefs();
+    _rdUpdateDetectedBadge();
+    rubberDuckyShowTab('browse');
     await rubberDuckyRefreshUnits();
     await rubberDuckyLoadMeshAllow();
     await rubberDuckyRefreshScripts();
     await rubberDuckyRefreshDevices();
     await rubberDuckyGadgetStatus();
     rubberDuckyLoadLibrary();
+    rubberDuckyLoadHistory();
+    rubberDuckyLoadEngagement();
     revshellInit();
 }
 
@@ -24638,7 +25192,8 @@ function rubberDuckyUnitChanged() {
     rubberDuckyRefreshScripts();
     rubberDuckyRefreshDevices();
     rubberDuckyGadgetStatus();
-    rubberDuckyLoadLibrary();
+    rubberDuckyDetailClose();
+    rubberDuckyLoadLibrary(true);
     const sea = document.getElementById('rubber-ducky-preview');
     if (sea) sea.classList.add('hidden');
 }
@@ -24678,83 +25233,2132 @@ async function _rdJson(r) {
     return r.json();
 }
 
-async function rubberDuckyLoadLibrary() {
-    /**Fetch the bundled payload library AND the external RagnarScripts library,
-       then render both as one combined list with per-row Install buttons.*/
-    const box = document.getElementById('rubber-ducky-library');
-    if (!box) return;
-    box.innerHTML = '<p class="text-gray-500">Loading…</p>';
+async function rubberDuckyLoadLibrary(force) {
+    /**Reload the payload workspace: bundled + RagnarScripts + cloned libraries.*/
+    if (force) await rubberDuckyRefreshScripts();
+    return rubberDuckyLoadPayloads(force);
+}
+
+async function rubberDuckyLoadHak5(force) {
+    /**Backwards-compatible entry point used by older callers: load all payloads.*/
+    return rubberDuckyLoadPayloads(force);
+}
+
+function _rdNormalizeLocalPayload(p, source) {
+    const isRag = source === 'ragnar';
+    return Object.assign({
+        category: isRag ? 'ragnar' : 'bundled',
+        rel: p.name,
+        install_name: p.name,
+        label: p.name,
+        source,
+        source_name: isRag ? 'RagnarScripts' : 'Bundled with Ragnar',
+        source_short: isRag ? 'RagnarScripts' : 'Bundled',
+        compat: 'ok',
+        target_os: [],
+        extra_files: [],
+        description: '',
+    }, p, {
+        source,
+        rel: p.rel || p.name,
+        install_name: p.install_name || p.name,
+    });
+}
+
+async function rubberDuckyLoadPayloads(force) {
+    /**Fetch local (bundled/RagnarScripts) and cloned libraries in parallel.*/
+    if (!force && hak5State.loaded && hak5State.unit === duckyState.unit) {
+        rubberDuckyHak5Render();
+        return;
+    }
+    if (hak5State.loading) return;
+    _rdLoadFilters();
+    hak5State.loading = true;
+    _hak5SetRefreshBusy(true);
+    const box = document.getElementById('rubber-ducky-hak5');
+    if (box && !hak5State.loaded) box.innerHTML = '<p class="text-gray-500">Loading…</p>';
+    const errors = [];
     try {
-        // Fetch both sources; a failure of either (e.g. no RagnarScripts clone)
-        // must not blank the whole list, so each falls back to empty.
-        const [libData, ragData] = await Promise.all([
-            rdFetch('/api/rubber-ducky/library').then(_rdJson).catch(() => ({ payloads: [] })),
-            rdFetch('/api/rubber-ducky/ragnar-scripts').then(_rdJson).catch(() => ({ available: false, scripts: [] })),
+        const [libRes, ragRes, extRes] = await Promise.all([
+            rdFetch('/api/rubber-ducky/library').then(_rdJson).catch(e => ({ _error: e.message })),
+            rdFetch('/api/rubber-ducky/ragnar-scripts').then(_rdJson).catch(e => ({ _error: e.message })),
+            rdFetch('/api/rubber-ducky/payload-sources').then(_rdJson).catch(e => ({ _error: e.message })),
         ]);
-        const rows = [];
-        ((libData && libData.payloads) || []).forEach(p =>
-            rows.push({ name: p.name, description: p.description, source: 'bundled' }));
-        if (ragData && ragData.available) {
-            (ragData.scripts || []).forEach(p =>
-                rows.push({ name: p.name, description: p.description, source: 'ragnar', installed: p.installed }));
+        const local = [];
+        if (libRes && Array.isArray(libRes.payloads)) {
+            libRes.payloads.forEach(p => local.push(_rdNormalizeLocalPayload(p, 'bundled')));
+        } else {
+            errors.push('bundled' + (libRes && libRes._error ? ': ' + libRes._error : ' unavailable'));
         }
-        if (!rows.length) { box.innerHTML = '<p class="text-gray-500">No library payloads.</p>'; return; }
-        box.innerHTML = '';
-        rows.forEach(p => {
-            const row = document.createElement('div');
-            row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-2';
-            const tag = p.source === 'ragnar'
-                ? '<span class="text-[10px] uppercase tracking-wide bg-indigo-900/60 text-indigo-300 px-1.5 py-0.5 rounded shrink-0" title="From the RagnarScripts library">RagnarScripts</span>'
-                : '<span class="text-[10px] uppercase tracking-wide bg-slate-700 text-gray-300 px-1.5 py-0.5 rounded shrink-0" title="Bundled with Ragnar">bundled</span>';
-            row.innerHTML = `<div class="min-w-0"><div class="text-gray-200 truncate flex items-center gap-1.5"><span class="truncate">${escapeHtml(p.name)}</span>${tag}</div>`
-                + `<div class="text-gray-500 truncate">${escapeHtml(p.description || '')}</div></div>`;
-            const btn = document.createElement('button');
-            const installed = p.installed === true;
-            btn.className = 'text-xs px-2 py-1 rounded shrink-0 ' + (installed ? 'bg-slate-800 text-gray-400 hover:bg-slate-700' : 'bg-slate-700 hover:bg-slate-600 text-white');
-            btn.textContent = installed ? 'Reinstall' : 'Install';
-            btn.onclick = () => (p.source === 'ragnar' ? rubberDuckyInstallRagnar(p.name) : rubberDuckyInstall(p.name));
-            row.appendChild(btn);
-            box.appendChild(row);
-        });
+        if (ragRes && ragRes.available && Array.isArray(ragRes.scripts)) {
+            ragRes.scripts.forEach(p => local.push(_rdNormalizeLocalPayload(p, 'ragnar')));
+            hak5State.ragnarAvailable = true;
+            hak5State.ragnarRepo = ragRes.repo || '';
+        } else {
+            hak5State.ragnarAvailable = false;
+            hak5State.ragnarRepo = '';
+            if (ragRes && ragRes._error) errors.push('RagnarScripts: ' + ragRes._error);
+        }
+        if (extRes && extRes.success !== false && Array.isArray(extRes.sources)) {
+            hak5State.unit = duckyState.unit;
+            hak5State.sources = extRes.sources || [];
+            hak5State.payloads = extRes.payloads || [];
+            hak5State.available = !!extRes.available_sources;
+            hak5State.compatible = extRes.compatible || 0;
+            hak5State.curated = Array.isArray(extRes.curated) ? extRes.curated : [];
+            hak5State.forgeTemplates = Array.isArray(extRes.forge_templates) ? extRes.forge_templates : [];
+            _rdRenderRegistryPanel();
+        } else {
+            if (!hak5State.loaded) {
+                hak5State.unit = duckyState.unit;
+                hak5State.sources = [];
+                hak5State.payloads = [];
+                hak5State.available = false;
+                hak5State.compatible = 0;
+            }
+            if (extRes && extRes._error) errors.push('libraries: ' + extRes._error);
+        }
+        hak5State.localPayloads = local;
+        hak5State.unit = duckyState.unit;
+        hak5State.loaded = true;
+        hak5State.confirmRel = null;
+        _rdRenderInstalledTab();
+        if (!local.length && !hak5State.payloads.length && errors.length) {
+            if (box) box.innerHTML = `<p class="text-red-400">Error: ${escapeHtml(errors[0])}</p>`;
+        } else {
+            rubberDuckyHak5Render();
+            if (errors.length) rubberDuckyHak5Status('Some sources failed to load: ' + errors.join('; '), 'warn');
+        }
     } catch (e) {
-        box.innerHTML = `<p class="text-red-400">Error: ${escapeHtml(e.message)}</p>`;
+        if (box) box.innerHTML = `<p class="text-red-400">Error: ${escapeHtml(e.message)}</p>`;
+    } finally {
+        hak5State.loading = false;
+        _hak5SetRefreshBusy(false);
+    }
+}
+
+// hak5State keeps its historical name but now holds the whole payload
+// workspace: cloned library payloads (payloads), local bundled/RagnarScripts
+// payloads (localPayloads), per-source metadata (sources), filters, installed
+// scripts and the preview drawer state.
+const RD_OS_LABELS = { windows: 'Windows', linux: 'Linux', macos: 'macOS', windows_or_linux: 'Windows/Linux' };
+const RD_FILTERS_KEY = 'ragnar.ducky.payloadFilters.v1';
+const RD_FAVORITES_KEY = 'ragnar.ducky.favorites.v1';
+const RD_RECENT_KEY = 'ragnar.ducky.recent.v1';
+const RD_RISK_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
+const RD_TRUST_LABELS = { trusted: 'trusted', curated: 'curated', community: 'community', untrusted: 'untrusted' };
+
+const hak5State = {
+    unit: null, loaded: false, available: false,
+    payloads: [], sources: [], localPayloads: [],
+    ragnarAvailable: false, ragnarRepo: '',
+    sourceFilter: '', osFilter: '', category: '', sort: 'default',
+    riskFilter: '', tacticFilter: '', search: '',
+    repo: '', compatible: 0, loading: false, syncing: false,
+    syncingSources: new Set(),
+    compatFilter: 'runnable', installedOnly: false, favoritesOnly: false,
+    favorites: new Set(), recent: [],
+    curated: [], forgeTemplates: [], registryOpen: false,
+    installedScripts: new Set(), installedList: [],
+    confirmRel: null, installing: new Set(), lastInstallError: '',
+    statusTimer: null, searchTimer: null,
+    activeTab: 'browse', detectedFamily: null,
+    detail: null, filtersLoaded: false,
+};
+
+function _rdLoadPrefs() {
+    try {
+        const rawF = localStorage.getItem(RD_FAVORITES_KEY);
+        if (rawF) (JSON.parse(rawF) || []).forEach(k => hak5State.favorites.add(String(k)));
+    } catch (e) { /* ignore */ }
+    try {
+        const rawR = localStorage.getItem(RD_RECENT_KEY);
+        if (rawR) hak5State.recent = (JSON.parse(rawR) || []).filter(x => x && x.source && x.rel);
+    } catch (e) { hak5State.recent = []; }
+}
+
+function _rdSavePrefs() {
+    try { localStorage.setItem(RD_FAVORITES_KEY, JSON.stringify([...hak5State.favorites])); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(RD_RECENT_KEY, JSON.stringify(hak5State.recent.slice(0, 8))); } catch (e) { /* ignore */ }
+}
+
+function _hak5IsRunnable(p) {
+    return p.compat === 'ok';
+}
+
+function _hak5Key(p) {
+    return `${p.source || 'hak5'}:${p.rel || p.name || ''}`;
+}
+
+function _hak5InstallName(p) {
+    if (p.install_name) return p.install_name;
+    return p.name || '';
+}
+
+function _hak5IsInstalled(p) {
+    return hak5State.installedScripts.has(_hak5InstallName(p));
+}
+
+function _hak5MatchesSearch(p, q, cat) {
+    if (cat && p.category !== cat) return false;
+    if (!q) return true;
+    const techs = (p.mitre_techniques || []).map(x => typeof x === 'string' ? x : (x.id + ' ' + x.name));
+    return ((p.label || p.name || '') + ' ' + (p.description || '') + ' '
+        + (p.category || '') + ' ' + (p.source_short || p.source_name || p.source || '') + ' '
+        + ((p.target_os || []).join(' ')) + ' ' + ((p.tags || []).join(' ')) + ' '
+        + (p.author || '') + ' ' + ((p.risk_flags || []).join(' ')) + ' '
+        + ((p.mitre_tactics || []).join(' ')) + ' ' + techs.join(' '))
+        .toLowerCase().includes(q);
+}
+
+function _rdMatchesRisk(p, filter) {
+    if (!filter) return true;
+    const lvl = String(p.risk_level || 'low').toLowerCase();
+    if (filter === 'high') return lvl === 'high';
+    if (filter === 'medium') return lvl === 'medium';
+    if (filter === 'low') return lvl !== 'high' && lvl !== 'medium';
+    return true;
+}
+
+function _rdMatchesTactic(p, filter) {
+    if (!filter) return true;
+    return (p.mitre_tactics || []).some(x => String(x).toLowerCase() === filter.toLowerCase());
+}
+
+function _rdAllSources() {
+    const localMeta = (id) => {
+        const list = hak5State.localPayloads.filter(p => p.source === id);
+        const isRag = id === 'ragnar';
+        return {
+            id,
+            name: isRag ? 'RagnarScripts' : 'Bundled with Ragnar',
+            short: isRag ? 'RagnarScripts' : 'Bundled',
+            available: isRag ? !!hak5State.ragnarAvailable : true,
+            count: list.length,
+            compatible: list.filter(_hak5IsRunnable).length,
+            local: true, canPull: false, repo_url: '',
+            trust: isRag ? 'curated' : 'trusted', forge: 'local', custom: false,
+            updated_at: '', commit: '', commit_subject: '',
+        };
+    };
+    const out = [localMeta('bundled'), localMeta('ragnar')];
+    (hak5State.sources || []).forEach(s => out.push(Object.assign({ canPull: true, local: false }, s)));
+    return out;
+}
+
+function _rdAllPayloads() {
+    return (hak5State.localPayloads || []).concat(hak5State.payloads || []);
+}
+
+function _rdDetectedFamily(data) {
+    if (!data) return null;
+    if (['windows', 'linux', 'macos'].includes(data.os)) return data.os;
+    if (data.os === 'windows_or_linux') return 'windows_or_linux';
+    if (data.likely_macos) return 'macos';
+    return null;
+}
+
+function _rdMatchesOs(p, filter) {
+    if (!filter) return true;
+    let wanted = filter === 'detected' ? hak5State.detectedFamily : filter;
+    if (!wanted) return true;
+    const tags = Array.isArray(p.target_os) ? p.target_os : [];
+    if (wanted === 'windows_or_linux') return tags.includes('windows') || tags.includes('linux');
+    return tags.includes(wanted);
+}
+
+function _rdLoadFilters() {
+    if (hak5State.filtersLoaded) return;
+    hak5State.filtersLoaded = true;
+    try {
+        const raw = window.localStorage && localStorage.getItem(RD_FILTERS_KEY);
+        if (!raw) return;
+        const f = JSON.parse(raw) || {};
+        if (typeof f.sourceFilter === 'string') hak5State.sourceFilter = f.sourceFilter;
+        if (typeof f.osFilter === 'string') hak5State.osFilter = f.osFilter;
+        if (typeof f.category === 'string') hak5State.category = f.category;
+        if (['default', 'name', 'source', 'category', 'risk'].includes(f.sort)) hak5State.sort = f.sort;
+        if (['runnable', 'all', 'unsupported'].includes(f.compatFilter)) hak5State.compatFilter = f.compatFilter;
+        if (typeof f.installedOnly === 'boolean') hak5State.installedOnly = f.installedOnly;
+        if (typeof f.favoritesOnly === 'boolean') hak5State.favoritesOnly = f.favoritesOnly;
+        if (typeof f.riskFilter === 'string') hak5State.riskFilter = f.riskFilter;
+        if (typeof f.tacticFilter === 'string') hak5State.tacticFilter = f.tacticFilter;
+        if (typeof f.search === 'string') {
+            hak5State.search = f.search;
+            const inp = document.getElementById('rubber-ducky-hak5-search');
+            if (inp) inp.value = f.search;
+        }
+    } catch (e) { /* localStorage unavailable: use defaults */ }
+}
+
+function _rdSaveFilters() {
+    try {
+        const inp = document.getElementById('rubber-ducky-hak5-search');
+        if (inp) hak5State.search = inp.value || '';
+        localStorage.setItem(RD_FILTERS_KEY, JSON.stringify({
+            search: hak5State.search || '',
+            sourceFilter: hak5State.sourceFilter || '',
+            osFilter: hak5State.osFilter || '',
+            category: hak5State.category || '',
+            sort: hak5State.sort || 'default',
+            compatFilter: hak5State.compatFilter || 'runnable',
+            installedOnly: !!hak5State.installedOnly,
+            favoritesOnly: !!hak5State.favoritesOnly,
+            riskFilter: hak5State.riskFilter || '',
+            tacticFilter: hak5State.tacticFilter || '',
+        }));
+    } catch (e) { /* ignore */ }
+}
+
+function _rdHighlight(text, q) {
+    /**Escape text, wrapping case-insensitive search matches in <mark>.*/
+    const raw = String(text ?? '');
+    if (!q) return escapeHtml(raw);
+    const low = raw.toLowerCase();
+    let out = '';
+    let idx = 0;
+    while (idx < raw.length) {
+        const pos = low.indexOf(q, idx);
+        if (pos < 0) { out += escapeHtml(raw.slice(idx)); break; }
+        out += escapeHtml(raw.slice(idx, pos))
+            + '<mark class="bg-yellow-500/30 text-yellow-100 rounded px-0.5">'
+            + escapeHtml(raw.slice(pos, pos + q.length)) + '</mark>';
+        idx = pos + q.length;
+    }
+    return out;
+}
+
+function _rdRelativeTime(iso) {
+    if (!iso) return '';
+    const t = new Date(iso).getTime();
+    if (!isFinite(t)) return '';
+    const secs = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (secs < 60) return 'just now';
+    const mins = Math.round(secs / 60);
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    const days = Math.round(hrs / 24);
+    if (days < 14) return `${days}d ago`;
+    return new Date(t).toLocaleDateString();
+}
+
+function _rdFormatSize(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+
+function _rdTrustBadge(trust) {
+    const t = String(trust || 'untrusted').toLowerCase();
+    const colors = {
+        trusted: 'bg-emerald-900/50 text-emerald-300',
+        curated: 'bg-cyan-900/50 text-cyan-300',
+        community: 'bg-amber-900/50 text-amber-300',
+        untrusted: 'bg-red-900/60 text-red-300',
+    };
+    const titles = {
+        trusted: 'Trusted source (official / bundled)',
+        curated: 'Curated source (reviewed collection)',
+        community: 'Community source — review payloads before installing',
+        untrusted: 'Untrusted custom source — never auto-synced; review before installing',
+    };
+    const label = RD_TRUST_LABELS[t] || t;
+    return `<span class="text-[10px] uppercase tracking-wide ${colors[t] || colors.untrusted} px-1.5 py-0.5 rounded shrink-0" title="${escapeHtml(titles[t] || label)}">${escapeHtml(label)}</span>`;
+}
+
+function _rdRiskBadge(p) {
+    const lvl = String(p.risk_level || 'low').toLowerCase();
+    if (!RD_RISK_LABELS[lvl]) return '';
+    const cls = lvl === 'high' ? 'bg-red-900/60 text-red-300'
+        : lvl === 'medium' ? 'bg-amber-900/50 text-amber-300'
+        : 'bg-slate-800 text-gray-400 border border-slate-700';
+    const title = (p.risk_reasons || []).join('; ') || `Risk: ${lvl}`;
+    return `<span class="text-[10px] uppercase tracking-wide ${cls} px-1.5 py-0.5 rounded shrink-0" title="${escapeHtml(title)}">${escapeHtml(RD_RISK_LABELS[lvl])} risk</span>`;
+}
+
+function _rdMitreText(p) {
+    const techs = (p.mitre_techniques || []).map(x => {
+        if (typeof x === 'string') return x;
+        return [x.id, x.name].filter(Boolean).join(' ');
+    }).filter(Boolean);
+    return techs.join(', ');
+}
+
+function _rdToggleFavorite(p) {
+    const key = _hak5Key(p);
+    if (hak5State.favorites.has(key)) hak5State.favorites.delete(key);
+    else hak5State.favorites.add(key);
+    _rdSavePrefs();
+    rubberDuckyHak5Render();
+}
+
+function _rdRecordRecent(p, meta) {
+    if (!p) return;
+    const key = _hak5Key(p);
+    const entry = {
+        key,
+        source: p.source || '',
+        rel: p.rel || p.name || '',
+        label: (meta && (meta.label || meta.title)) || p.label || p.name || '',
+        source_short: p.source_short || p.source || '',
+    };
+    hak5State.recent = [entry].concat(hak5State.recent.filter(x => x.key !== key)).slice(0, 8);
+    _rdSavePrefs();
+    _rdRenderRecent();
+}
+
+function _rdRenderRecent() {
+    const box = document.getElementById('rubber-ducky-recent');
+    if (!box) return;
+    const items = hak5State.recent || [];
+    if (!items.length) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+    }
+    box.classList.remove('hidden');
+    box.classList.add('flex');
+    box.innerHTML = '<span class="text-gray-500 uppercase tracking-wide text-[10px] mr-1">Recent:</span>';
+    items.forEach(it => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'text-[11px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-800/70 text-gray-300 hover:bg-slate-700';
+        b.textContent = it.label || it.rel;
+        b.title = `${it.source_short || it.source}: ${it.rel}`;
+        b.onclick = () => {
+            const p = _rdAllPayloads().find(x => x.source === it.source && (x.rel === it.rel || x.name === it.rel));
+            if (p) rubberDuckyDetailOpen(p);
+            else rubberDuckyHak5Status('That payload is not in the loaded libraries.', 'warn');
+        };
+        box.appendChild(b);
+    });
+}
+
+function _rdPopulateTacticSelect() {
+    const sel = document.getElementById('rubber-ducky-hak5-tactic');
+    if (!sel) return;
+    const tactics = new Set();
+    _rdAllPayloads().forEach(p => (p.mitre_tactics || []).forEach(x => tactics.add(String(x))));
+    const list = [...tactics].sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = '<option value="">All tactics</option>'
+        + list.map(x => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');
+    if (!list.includes(hak5State.tacticFilter)) hak5State.tacticFilter = '';
+    sel.value = hak5State.tacticFilter;
+}
+
+async function rubberDuckyBodySearch() {
+    const inp = document.getElementById('rubber-ducky-hak5-search');
+    const q = (inp && inp.value || '').trim();
+    const box = document.getElementById('rubber-ducky-body-results');
+    if (!box) return;
+    if (q.length < 2) {
+        box.classList.remove('hidden');
+        box.innerHTML = '<span class="text-amber-300">Enter at least 2 characters in the search box, then press Search bodies.</span>';
+        return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = '<span class="text-gray-500">Searching script bodies…</span>';
+    try {
+        const r = await rdFetch(`/api/rubber-ducky/payload-sources/search?q=${encodeURIComponent(q)}&limit=200`);
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'search failed');
+        const results = data.results || [];
+        const head = document.createElement('div');
+        head.className = 'flex items-center justify-between mb-1';
+        head.innerHTML = `<span class="text-gray-400">Body search for <strong class="text-yellow-200">${escapeHtml(q)}</strong> — ${results.length} match${results.length === 1 ? '' : 'es'}</span>`;
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'text-[11px] text-gray-400 hover:text-white underline';
+        close.textContent = 'clear';
+        close.onclick = rubberDuckyHak5ClearBodySearch;
+        head.appendChild(close);
+        box.innerHTML = '';
+        box.appendChild(head);
+        if (!results.length) {
+            const none = document.createElement('div');
+            none.className = 'text-gray-500';
+            none.textContent = 'No payload bodies matched.';
+            box.appendChild(none);
+            return;
+        }
+        const list = document.createElement('div');
+        list.className = 'space-y-1 max-h-48 overflow-y-auto';
+        results.forEach(hit => {
+            const row = document.createElement('div');
+            row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-1';
+            const info = document.createElement('div');
+            info.className = 'min-w-0 flex-1';
+            info.innerHTML = `<div class="text-gray-200 truncate">${escapeHtml(hit.label || hit.name || hit.rel)} <span class="text-gray-500">· ${escapeHtml(hit.source_short || hit.source)}</span></div>`
+                + `<div class="text-gray-500 truncate font-mono">${hit.line_number ? 'L' + hit.line_number + ': ' : ''}${escapeHtml(hit.match_line || hit.description || '')}</div>`;
+            const open = document.createElement('button');
+            open.type = 'button';
+            open.className = 'text-[11px] bg-slate-700 hover:bg-slate-600 text-white px-2 py-0.5 rounded shrink-0';
+            open.textContent = 'Preview';
+            open.onclick = () => rubberDuckyDetailOpen({
+                source: hit.source, rel: hit.rel, name: hit.name, label: hit.label,
+                category: hit.category, description: hit.description,
+                install_name: hit.install_name, compat: hit.compat,
+                risk_level: hit.risk_level, source_short: hit.source_short,
+                trust: hit.trust,
+            });
+            row.appendChild(info);
+            row.appendChild(open);
+            list.appendChild(row);
+        });
+        box.appendChild(list);
+    } catch (e) {
+        box.innerHTML = `<span class="text-red-400">Body search failed: ${escapeHtml(e.message)}</span>`;
+    }
+}
+
+function rubberDuckyHak5ClearBodySearch() {
+    const box = document.getElementById('rubber-ducky-body-results');
+    if (box) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+    }
+}
+
+function rubberDuckyHak5SearchInput(immediate) {
+    const inp = document.getElementById('rubber-ducky-hak5-search');
+    const clear = document.getElementById('rubber-ducky-hak5-search-clear');
+    const val = inp ? inp.value : '';
+    hak5State.search = val;
+    if (clear) clear.classList.toggle('hidden', !val);
+    if (hak5State.searchTimer) {
+        clearTimeout(hak5State.searchTimer);
+        hak5State.searchTimer = null;
+    }
+    if (immediate) {
+        rubberDuckyHak5Render();
+        _rdSaveFilters();
+        return;
+    }
+    hak5State.searchTimer = setTimeout(() => {
+        hak5State.searchTimer = null;
+        rubberDuckyHak5Render();
+        _rdSaveFilters();
+    }, 180);
+}
+
+function rubberDuckyHak5ClearSearch() {
+    const inp = document.getElementById('rubber-ducky-hak5-search');
+    if (inp) { inp.value = ''; inp.focus(); }
+    rubberDuckyHak5SearchInput(true);
+}
+
+function rubberDuckyHak5FilterChange() {
+    const osSel = document.getElementById('rubber-ducky-hak5-os');
+    const catSel = document.getElementById('rubber-ducky-hak5-category');
+    const sortSel = document.getElementById('rubber-ducky-hak5-sort');
+    const riskSel = document.getElementById('rubber-ducky-hak5-risk');
+    const tacticSel = document.getElementById('rubber-ducky-hak5-tactic');
+    if (osSel) hak5State.osFilter = osSel.value || '';
+    if (catSel) hak5State.category = catSel.value || '';
+    if (sortSel) hak5State.sort = sortSel.value || 'default';
+    if (riskSel) hak5State.riskFilter = riskSel.value || '';
+    if (tacticSel) hak5State.tacticFilter = tacticSel.value || '';
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+    _rdSaveFilters();
+}
+
+function rubberDuckyHak5ToggleFavorites() {
+    hak5State.favoritesOnly = !hak5State.favoritesOnly;
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+    _rdSaveFilters();
+}
+
+function rubberDuckyHak5SetCompat(mode) {
+    if (!['runnable', 'all', 'unsupported'].includes(mode)) return;
+    hak5State.compatFilter = mode;
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+    _rdSaveFilters();
+}
+
+function rubberDuckyHak5ToggleInstalled() {
+    hak5State.installedOnly = !hak5State.installedOnly;
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+    _rdSaveFilters();
+}
+
+function rubberDuckyHak5SetSource(sourceId) {
+    const next = String(sourceId || '');
+    hak5State.sourceFilter = (hak5State.sourceFilter === next) ? '' : next;
+    hak5State.category = '';
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5Render();
+    _rdSaveFilters();
+}
+
+function rubberDuckyHak5SourceChange() {
+    /**Kept for callers of the old source select; source chips are primary now.*/
+    const sel = document.getElementById('rubber-ducky-hak5-source');
+    hak5State.sourceFilter = sel ? sel.value : '';
+    hak5State.category = '';
+    hak5State.confirmRel = null;
+    rubberDuckyHak5Render();
+    _rdSaveFilters();
+}
+
+function rubberDuckyHak5ResetFilters() {
+    const search = document.getElementById('rubber-ducky-hak5-search');
+    const clear = document.getElementById('rubber-ducky-hak5-search-clear');
+    if (search) search.value = '';
+    if (clear) clear.classList.add('hidden');
+    hak5State.search = '';
+    hak5State.sourceFilter = '';
+    hak5State.osFilter = '';
+    hak5State.category = '';
+    hak5State.sort = 'default';
+    hak5State.installedOnly = false;
+    hak5State.favoritesOnly = false;
+    hak5State.riskFilter = '';
+    hak5State.tacticFilter = '';
+    hak5State.compatFilter = _rdAllPayloads().some(_hak5IsRunnable) ? 'runnable' : 'all';
+    hak5State.confirmRel = null;
+    rubberDuckyHak5ClearStatus();
+    rubberDuckyHak5ClearBodySearch();
+    _rdSaveFilters();
+    rubberDuckyHak5Render();
+}
+
+function rubberDuckyHak5ShowAll() {
+    rubberDuckyHak5SetCompat('all');
+}
+
+function rubberDuckyHak5Status(message, kind, actions) {
+    /**Inline status line under the list (replaces alert()). Auto-clears.*/
+    const el = document.getElementById('rubber-ducky-hak5-status');
+    if (!el) return;
+    if (hak5State.statusTimer) { clearTimeout(hak5State.statusTimer); hak5State.statusTimer = null; }
+    if (!message) {
+        el.textContent = '';
+        el.className = 'hidden text-[11px] mt-2';
+        return;
+    }
+    el.textContent = '';
+    const span = document.createElement('span');
+    span.textContent = message;
+    el.appendChild(span);
+    (actions || []).forEach(a => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'underline hover:text-white';
+        b.textContent = a.label;
+        b.onclick = () => { if (typeof a.fn === 'function') a.fn(); };
+        el.appendChild(b);
+    });
+    el.className = 'text-[11px] mt-2 flex flex-wrap items-center gap-2 '
+        + (kind === 'error' ? 'text-red-400' : kind === 'warn' ? 'text-amber-300' : 'text-emerald-300');
+    hak5State.statusTimer = setTimeout(() => rubberDuckyHak5Status(''), kind === 'error' ? 10000 : 9000);
+}
+
+function rubberDuckyHak5ClearStatus() {
+    const el = document.getElementById('rubber-ducky-hak5-status');
+    if (el && !el.classList.contains('hidden')) rubberDuckyHak5Status('');
+}
+
+function _hak5SetRefreshBusy(busy) {
+    const btn = document.getElementById('rubber-ducky-hak5-refresh');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.classList.toggle('opacity-50', !!busy);
+    btn.classList.toggle('cursor-not-allowed', !!busy);
+    const icon = btn.querySelector('span') || btn;
+    icon.classList.toggle('animate-spin', !!busy);
+}
+
+async function rubberDuckySyncPayloadSources(source) {
+    /**Clone missing / git-pull existing payload libraries (one source or all).*/
+    if (hak5State.syncing) return;
+    const sid = typeof source === 'string' ? source : '';
+    const sources = _rdAllSources();
+    const meta = sid ? sources.find(s => s.id === sid) : null;
+    const sourceArg = (sid && meta && meta.canPull) ? sid : '';
+    const labelMap = {};
+    sources.forEach(s => { labelMap[s.id] = s.short || s.name || s.id; });
+    hak5State.syncing = true;
+    hak5State.syncingSources = new Set([sourceArg || '*']);
+    rubberDuckyHak5Render();
+    rubberDuckyHak5Status(sourceArg
+        ? `Pulling ${labelMap[sourceArg] || sourceArg} payload library…`
+        : 'Pulling payload libraries… (first clone can take a minute)', 'ok');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/sync', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(sourceArg ? { source: sourceArg } : {})
+        });
+        const data = await _rdJson(r);
+        if (!r.ok && !data.results) throw new Error(data.error || `unexpected ${r.status} response`);
+        const results = data.results || [];
+        const fails = results.filter(x => !x.ok);
+        hak5State.syncing = false;
+        hak5State.syncingSources.clear();
+        await rubberDuckyLoadPayloads(true);
+        const parts = results.filter(x => x.ok).map(x => {
+            const nm = labelMap[x.source] || x.source;
+            if (x.action === 'clone') return `${nm} cloned`;
+            if (x.action === 'pull') return `${nm} ${x.changed ? 'updated' : 'up to date'}`;
+            return `${nm} ${x.action || 'ok'}`;
+        });
+        let msg = parts.length ? parts.join(' · ') : `${results.length} source${results.length === 1 ? '' : 's'} up to date`;
+        if (fails.length) {
+            msg += ' · ' + fails.map(x => `${labelMap[x.source] || x.source}: ${x.error || x.action}`).join('; ');
+        }
+        rubberDuckyHak5Status(msg, fails.length ? 'warn' : 'ok');
+        rubberDuckyHak5Render();
+    } catch (e) {
+        hak5State.syncing = false;
+        hak5State.syncingSources.clear();
+        rubberDuckyHak5Render();
+        rubberDuckyHak5Status('Pull failed: ' + e.message, 'error');
+    }
+}
+
+
+function _rdRenderRegistryPanel() {
+    const panel = document.getElementById('rubber-ducky-registry-panel');
+    if (panel) panel.classList.toggle('hidden', !hak5State.registryOpen);
+    const sel = document.getElementById('rubber-ducky-reg-curated');
+    if (sel) {
+        const keep = sel.value;
+        const cur = (hak5State.curated || []).filter(c => !c.builtin &&
+            !(hak5State.sources || []).some(s => s.id === c.id && s.custom));
+        sel.innerHTML = '<option value="">Choose a curated source…</option>'
+            + cur.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} [${escapeHtml(c.forge || 'git')}]</option>`).join('');
+        if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+    }
+    const customBox = document.getElementById('rubber-ducky-reg-custom');
+    if (customBox) {
+        const custom = (hak5State.sources || []).filter(s => s.custom);
+        customBox.textContent = custom.length
+            ? 'Custom sources: ' + custom.map(s => s.id).join(', ')
+            : 'No custom sources registered yet.';
+    }
+}
+
+function rubberDuckyRegistryToggle() {
+    hak5State.registryOpen = !hak5State.registryOpen;
+    _rdRenderRegistryPanel();
+}
+
+function _rdRegistryStatus(msg, kind) {
+    const el = document.getElementById('rubber-ducky-registry-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'text-[11px] ' + (kind === 'error' ? 'text-red-300' : kind === 'ok' ? 'text-emerald-300' : 'text-gray-500');
+}
+
+async function rubberDuckyRegistrySave() {
+    const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    const body = {
+        id: val('rd-reg-id').toLowerCase(),
+        name: val('rd-reg-name'),
+        short: val('rd-reg-name') || val('rd-reg-id'),
+        repo_url: val('rd-reg-repo'),
+        local_path: val('rd-reg-local'),
+        branch: val('rd-reg-branch'),
+        subpath: val('rd-reg-subpath'),
+        layout: val('rd-reg-layout') || 'payload_dirs',
+        prefix: val('rd-reg-prefix'),
+        trust: val('rd-reg-trust') || 'untrusted',
+        pinned_commit: val('rd-reg-pin'),
+        auto_clone: !!((document.getElementById('rd-reg-auto') || {}).checked),
+    };
+    if (!body.id) { _rdRegistryStatus('Source id is required.', 'error'); return; }
+    if (!body.repo_url && !body.local_path) { _rdRegistryStatus('Enter a Git repo URL or local folder path.', 'error'); return; }
+    _rdRegistryStatus('Saving source…', '');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/registry', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'save failed');
+        _rdRegistryStatus(`Saved ${body.id}. Pull it from its source chip to clone from ${body.forge || 'git'}.`, 'ok');
+        ['rd-reg-id', 'rd-reg-name', 'rd-reg-repo', 'rd-reg-local', 'rd-reg-branch', 'rd-reg-subpath', 'rd-reg-prefix', 'rd-reg-pin']
+            .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+        await rubberDuckyLoadPayloads(true);
+    } catch (e) {
+        _rdRegistryStatus('Save failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyRegistryAddCurated() {
+    const sel = document.getElementById('rubber-ducky-reg-curated');
+    const id = sel ? sel.value : '';
+    const item = (hak5State.curated || []).find(c => c.id === id);
+    if (!item) { _rdRegistryStatus('Pick a curated source first.', 'error'); return; }
+    _rdRegistryStatus(`Adding ${item.name || item.id}…`, '');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/registry', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'add failed');
+        _rdRegistryStatus(`Added ${item.id} (${item.trust || 'community'}). Use its Clone button to fetch it.`, 'ok');
+        await rubberDuckyLoadPayloads(true);
+    } catch (e) {
+        _rdRegistryStatus('Add failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyRegistryRemove(id) {
+    if (!id) return;
+    if (!confirm(`Remove custom source "${id}" from the registry? Cloned files on disk are not deleted.`)) return;
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/registry', {
+            method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id }),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'remove failed');
+        _rdRegistryStatus(`Removed ${id}.`, 'ok');
+        await rubberDuckyLoadPayloads(true);
+    } catch (e) {
+        _rdRegistryStatus('Remove failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyLoadEngagement() {
+    try {
+        const r = await rdFetch('/api/rubber-ducky/engagement');
+        const data = await _rdJson(r);
+        const prof = (data && data.profile) || {};
+        const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
+        set('rd-engagement-name', prof.engagement);
+        set('rd-engagement-auth', prof.authorization_ref);
+        set('rd-engagement-operator', prof.operator);
+        set('rd-engagement-scope', prof.scope_notes);
+        _rdEngagementSummary(prof);
+    } catch (e) { /* profile optional */ }
+}
+
+function _rdEngagementSummary(prof) {
+    const el = document.getElementById('rubber-ducky-engagement-summary');
+    if (!el) return;
+    const bits = [];
+    if (prof && prof.engagement) bits.push(prof.engagement);
+    if (prof && prof.authorization_ref) bits.push('auth ' + prof.authorization_ref);
+    if (prof && prof.operator) bits.push('op ' + prof.operator);
+    el.textContent = bits.length ? '· ' + bits.join(' · ') : '· not configured';
+}
+
+async function rubberDuckyEngagementSave() {
+    const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    const body = {
+        engagement: val('rd-engagement-name'),
+        authorization_ref: val('rd-engagement-auth'),
+        operator: val('rd-engagement-operator'),
+        scope_notes: val('rd-engagement-scope'),
+    };
+    const status = document.getElementById('rubber-ducky-engagement-status');
+    if (status) { status.textContent = 'Saving…'; status.className = 'text-[11px] text-gray-500'; }
+    try {
+        const r = await rdFetch('/api/rubber-ducky/engagement', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'save failed');
+        _rdEngagementSummary(data.profile || body);
+        if (status) { status.textContent = 'Engagement profile saved — future run snapshots and exports include it.'; status.className = 'text-[11px] text-emerald-300'; }
+    } catch (e) {
+        if (status) { status.textContent = 'Save failed: ' + e.message; status.className = 'text-[11px] text-red-300'; }
+    }
+}
+
+function _rdRenderSourceChips() {
+    const box = document.getElementById('rubber-ducky-source-chips');
+    if (!box) return;
+    const sources = _rdAllSources();
+    const all = _rdAllPayloads();
+    if (hak5State.sourceFilter && !sources.some(s => s.id === hak5State.sourceFilter)) {
+        hak5State.sourceFilter = '';
+    }
+    box.innerHTML = '';
+    sources.forEach(s => {
+        const sourcePayloads = all.filter(p => p.source === s.id);
+        const count = typeof s.count === 'number' ? s.count : sourcePayloads.length;
+        const installed = sourcePayloads.filter(_hak5IsInstalled).length;
+        const active = hak5State.sourceFilter === s.id;
+        const unavailable = !s.available;
+        const wrap = document.createElement('div');
+        wrap.className = 'inline-flex items-center rounded-full border text-[11px] overflow-hidden '
+            + (active ? 'border-yellow-500 bg-yellow-900/30 text-yellow-100' : 'border-slate-700 bg-slate-800/70 text-gray-300');
+        const filterBtn = document.createElement('button');
+        filterBtn.type = 'button';
+        filterBtn.className = 'px-2 py-1 hover:bg-slate-700/70 flex items-center gap-1';
+        filterBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        filterBtn.title = active ? 'Click again to show all sources' : `Show only ${s.name || s.short || s.id}`;
+        let status = '';
+        if (s.canPull) {
+            if (hak5State.syncingSources.has(s.id) || hak5State.syncingSources.has('*')) status = 'syncing…';
+            else if (!s.available) status = 'not cloned';
+            else {
+                const when = _rdRelativeTime(s.updated_at);
+                status = when ? `updated ${when}` : 'cloned';
+            }
+        } else if (unavailable) {
+            status = 'not cloned';
+        } else if (installed) {
+            status = `${installed} installed`;
+        }
+        const bits = [escapeHtml(s.short || s.name || s.id), _rdTrustBadge(s.trust)];
+        if (!unavailable || s.canPull) bits.push(`<span class="text-gray-500">(${count})</span>`);
+        if (status) bits.push(`<span class="text-gray-500">· ${escapeHtml(status)}</span>`);
+        if (s.commit && s.canPull) filterBtn.title += ` · commit ${s.commit}${s.commit_subject ? ' — ' + s.commit_subject : ''}`;
+        filterBtn.innerHTML = bits.join(' ');
+        filterBtn.onclick = () => rubberDuckyHak5SetSource(s.id);
+        wrap.appendChild(filterBtn);
+        if (s.canPull) {
+            const pull = document.createElement('button');
+            pull.type = 'button';
+            const syncingThis = hak5State.syncingSources.has(s.id) || hak5State.syncingSources.has('*');
+            pull.className = 'px-2 py-1 border-l border-slate-700 '
+                + (s.available ? 'bg-slate-700 hover:bg-slate-600 text-white' : 'bg-indigo-700 hover:bg-indigo-600 text-white');
+            pull.disabled = hak5State.syncing;
+            pull.title = `${s.available ? 'Pull' : 'Clone'} ${s.name || s.id}${s.repo_url ? ' (' + s.repo_url + ')' : ''}`;
+            pull.textContent = syncingThis ? '…' : `${s.available ? 'Pull' : 'Clone'} ${s.short || s.name || s.id}`;
+            if (hak5State.syncing) pull.classList.add('opacity-50', 'cursor-not-allowed');
+            pull.onclick = (ev) => { ev.stopPropagation(); rubberDuckySyncPayloadSources(s.id); };
+            wrap.appendChild(pull);
+        }
+        if (s.custom) {
+            const rm = document.createElement('button');
+            rm.type = 'button';
+            rm.className = 'px-1.5 py-1 border-l border-slate-700 bg-slate-800 hover:bg-red-900/60 text-red-300';
+            rm.title = `Remove custom source ${s.name || s.id} from the registry (does not delete cloned files)`;
+            rm.textContent = '✕';
+            rm.onclick = (ev) => { ev.stopPropagation(); rubberDuckyRegistryRemove(s.id); };
+            wrap.appendChild(rm);
+        }
+        box.appendChild(wrap);
+    });
+    const allBtn = document.getElementById('rubber-ducky-hak5-sync-all');
+    if (allBtn) {
+        const busy = hak5State.syncingSources.has('*');
+        allBtn.disabled = hak5State.syncing;
+        allBtn.classList.toggle('opacity-50', hak5State.syncing);
+        allBtn.classList.toggle('cursor-not-allowed', hak5State.syncing);
+        const label = allBtn.querySelector('span') || allBtn;
+        label.textContent = busy ? 'Pulling…' : 'Pull all';
+    }
+}
+
+function _rdPopulateOsSelect() {
+    const sel = document.getElementById('rubber-ducky-hak5-os');
+    if (!sel) return;
+    const opts = ['<option value="">Any OS</option>'];
+    if (hak5State.detectedFamily) {
+        const lbl = RD_OS_LABELS[hak5State.detectedFamily] || hak5State.detectedFamily;
+        opts.push(`<option value="detected">Recommended for ${escapeHtml(lbl)}</option>`);
+    }
+    ['windows', 'linux', 'macos'].forEach(os => {
+        opts.push(`<option value="${os}">${RD_OS_LABELS[os]}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+    const valid = [...sel.options].some(o => o.value === hak5State.osFilter);
+    if (!valid) hak5State.osFilter = '';
+    sel.value = hak5State.osFilter;
+}
+
+function _rdSortRows(rows, mode) {
+    const srcOrder = {};
+    _rdAllSources().forEach((s, i) => { srcOrder[s.id] = i; });
+    if (hak5State.sort === 'name') {
+        return rows.slice().sort((a, b) =>
+            String(a.label || a.name || '').localeCompare(String(b.label || b.name || ''), undefined, { sensitivity: 'base', numeric: true }));
+    }
+    if (hak5State.sort === 'source') {
+        return rows.slice().sort((a, b) =>
+            ((srcOrder[a.source] ?? 99) - (srcOrder[b.source] ?? 99))
+            || String(a.label || a.name || '').localeCompare(String(b.label || b.name || ''), undefined, { sensitivity: 'base', numeric: true }));
+    }
+    if (hak5State.sort === 'category') {
+        return rows.slice().sort((a, b) =>
+            String(a.category || '').localeCompare(String(b.category || ''), undefined, { sensitivity: 'base' })
+            || String(a.label || a.name || '').localeCompare(String(b.label || b.name || ''), undefined, { sensitivity: 'base', numeric: true }));
+    }
+    if (hak5State.sort === 'risk') {
+        const order = { high: 0, medium: 1, low: 2 };
+        return rows.slice().sort((a, b) =>
+            ((order[a.risk_level] ?? 2) - (order[b.risk_level] ?? 2))
+            || String(a.label || a.name || '').localeCompare(String(b.label || b.name || ''), undefined, { sensitivity: 'base', numeric: true }));
+    }
+    if (mode === 'all') {
+        // Runnable first, keeping the library order within each group.
+        return rows.map((p, i) => [p, i]).sort((a, b) =>
+            ((_hak5IsRunnable(b[0]) ? 1 : 0) - (_hak5IsRunnable(a[0]) ? 1 : 0)) || (a[1] - b[1])
+        ).map(x => x[0]);
+    }
+    return rows;
+}
+
+function rubberDuckyHak5Render() {
+    /**Filter + draw the unified payload library (local + cloned sources).*/
+    const box = document.getElementById('rubber-ducky-hak5');
+    const countEl = document.getElementById('rubber-ducky-hak5-count');
+    if (!box) return;
+    _rdRenderSourceChips();
+    _rdPopulateOsSelect();
+    _rdPopulateTacticSelect();
+    _rdRenderRecent();
+    _rdRenderRegistryPanel();
+    const sortSel = document.getElementById('rubber-ducky-hak5-sort');
+    if (sortSel) sortSel.value = hak5State.sort;
+    const riskSel = document.getElementById('rubber-ducky-hak5-risk');
+    if (riskSel) riskSel.value = hak5State.riskFilter || '';
+
+    const all = _rdAllPayloads();
+    const sources = _rdAllSources();
+    const source = hak5State.sourceFilter;
+    const srcMeta = sources.find(s => s.id === source);
+    if (!all.length) {
+        if (countEl) countEl.textContent = '';
+        box.innerHTML = '<p class="text-gray-500">No payloads available yet. Use <strong>Pull all</strong> above to clone '
+            + 'Hak5, DuckyScriptPayloads, dsymbol and Flipper BadUSB libraries, or add a custom source (bundled payloads load automatically).</p>';
+        return;
+    }
+    if (source && srcMeta && !srcMeta.available) {
+        if (countEl) countEl.textContent = '';
+        box.innerHTML = `<p class="text-gray-500">${escapeHtml(srcMeta.name || source)} is not cloned yet. `
+            + `Press <strong>${srcMeta.canPull ? 'Clone' : 'Pull'}</strong> above to fetch it`
+            + (srcMeta.repo_url ? ` from <code class="bg-slate-800 px-1 rounded">${escapeHtml(srcMeta.repo_url)}</code>` : '') + '.</p>';
+        return;
+    }
+    const scoped = source ? all.filter(p => p.source === source) : all;
+    const q = ((document.getElementById('rubber-ducky-hak5-search') || {}).value || '').trim().toLowerCase();
+    if (q !== (hak5State.search || '').trim().toLowerCase()) hak5State.search = q;
+    const clearBtn = document.getElementById('rubber-ducky-hak5-search-clear');
+    if (clearBtn) clearBtn.classList.toggle('hidden', !q);
+
+    // Category options carry counts for the current source/search/OS slice.
+    const catSel = document.getElementById('rubber-ducky-hak5-category');
+    if (catSel) {
+        const catBase = scoped.filter(p => _hak5MatchesSearch(p, q, '') && _rdMatchesOs(p, hak5State.osFilter)
+            && _rdMatchesRisk(p, hak5State.riskFilter) && _rdMatchesTactic(p, hak5State.tacticFilter));
+        const counts = new Map();
+        catBase.forEach(p => { if (p.category) counts.set(p.category, (counts.get(p.category) || 0) + 1); });
+        const cats = [...counts.keys()].sort();
+        if (!cats.includes(hak5State.category)) hak5State.category = '';
+        catSel.innerHTML = '<option value="">All categories</option>'
+            + cats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)} (${counts.get(c)})</option>`).join('');
+        catSel.value = hak5State.category;
+    }
+    const cat = hak5State.category || '';
+    const base = scoped.filter(p => _hak5MatchesSearch(p, q, cat) && _rdMatchesOs(p, hak5State.osFilter)
+        && _rdMatchesRisk(p, hak5State.riskFilter) && _rdMatchesTactic(p, hak5State.tacticFilter));
+    _hak5UpdatePills(base);
+
+    const mode = hak5State.compatFilter;
+    let pool = base;
+    if (mode === 'runnable') pool = base.filter(_hak5IsRunnable);
+    else if (mode === 'unsupported') pool = base.filter(p => !_hak5IsRunnable(p));
+    let rows = hak5State.installedOnly ? pool.filter(_hak5IsInstalled) : pool.slice();
+    if (hak5State.favoritesOnly) rows = rows.filter(p => hak5State.favorites.has(_hak5Key(p)));
+    rows = _rdSortRows(rows, mode);
+
+    if (countEl) {
+        const noun = mode === 'runnable' ? ' runnable' : mode === 'unsupported' ? ' unsupported' : '';
+        let text = `Showing ${rows.length} of ${pool.length}${noun}${hak5State.installedOnly ? ' installed' : ''}`;
+        if (mode === 'runnable') {
+            const hidden = base.length - pool.length;
+            if (hidden > 0) text += ` · ${hidden} unsupported hidden`;
+        }
+        countEl.textContent = text;
+        if (mode === 'runnable' && base.length - pool.length > 0) {
+            countEl.appendChild(document.createTextNode(' '));
+            const link = document.createElement('button');
+            link.type = 'button';
+            link.className = 'underline hover:text-gray-300';
+            link.textContent = 'show all';
+            link.onclick = rubberDuckyHak5ShowAll;
+            countEl.appendChild(link);
+        }
+    }
+    if (!rows.length) {
+        const extra = hak5State.favoritesOnly ? ' No favorites match — star payloads with ☆ to collect them here.' : '';
+        box.innerHTML = '<div class="text-gray-500 flex items-center gap-2 flex-wrap"><span>No payloads match these filters.' + escapeHtml(extra) + '</span>'
+            + '<button type="button" onclick="rubberDuckyHak5ResetFilters()" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-2 py-0.5 rounded">Reset filters</button></div>';
+        return;
+    }
+    box.innerHTML = '';
+    rows.forEach(p => box.appendChild(_hak5BuildRow(p)));
+}
+
+function _rdSourceBadge(p) {
+    const src = p.source || 'library';
+    let cls = 'bg-indigo-900/60 text-indigo-300';
+    if (src === 'bundled') cls = 'bg-slate-700 text-gray-300';
+    else if (src === 'ragnar') cls = 'bg-indigo-900/60 text-indigo-300';
+    else if (src === 'hak5') cls = 'bg-cyan-900/50 text-cyan-300';
+    else if (src === 'flipper') cls = 'bg-purple-900/50 text-purple-300';
+    else if (src === 'duckyscript') cls = 'bg-emerald-900/50 text-emerald-300';
+    else if (src === 'dsymbol') cls = 'bg-amber-900/50 text-amber-300';
+    const label = p.source_short || p.source || 'library';
+    const title = p.source_name || label;
+    return `<span class="text-[10px] uppercase tracking-wide ${cls} px-1.5 py-0.5 rounded shrink-0" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
+}
+
+function _hak5BuildRow(p) {
+    const ok = _hak5IsRunnable(p);
+    const installed = _hak5IsInstalled(p);
+    const modified = installed && !!p.installed_modified;
+    const ckey = _hak5Key(p);
+    const installing = hak5State.installing.has(ckey);
+    const q = (hak5State.search || '').trim().toLowerCase();
+    const row = document.createElement('div');
+    row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-2'
+        + (ok ? '' : ' opacity-80');
+
+    const unsupportedBadge = ok ? ''
+        : '<span class="text-[10px] uppercase tracking-wide bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded shrink-0" title="Uses DuckyScript this executor does not implement, so it will not run">Unsupported</span>';
+    const installedBadge = installed
+        ? (modified
+            ? '<span class="text-[10px] uppercase tracking-wide bg-amber-900/50 text-amber-300 px-1.5 py-0.5 rounded shrink-0" title="The installed copy in files/rubber-ducky/ was edited locally">Modified</span>'
+            : '<span class="text-[10px] uppercase tracking-wide bg-slate-700 text-emerald-300 px-1.5 py-0.5 rounded shrink-0" title="Already copied into files/rubber-ducky/">Installed</span>')
+        : '';
+    const errorNote = ok ? ''
+        : `<div class="text-amber-300/80 truncate" title="${escapeHtml(p.first_error || 'Failed to parse on this executor.')}">${escapeHtml(p.first_error ? 'Unsupported syntax: ' + p.first_error : 'Failed to parse on this executor.')}</div>`;
+    const metaBits = [`<span>${escapeHtml(p.category || '')}</span>`];
+    (Array.isArray(p.target_os) ? p.target_os : []).forEach(os => {
+        metaBits.push(`<span class="text-sky-300/80">${escapeHtml(RD_OS_LABELS[os] || os)}</span>`);
+    });
+    if (p.extra_files && p.extra_files.length) {
+        metaBits.push(`<span title="Expects ${escapeHtml(p.extra_files.join(', '))} beside payload.txt — enable stage companions on install">+${p.extra_files.length} companion${p.extra_files.length > 1 ? 's' : ''}</span>`);
+    }
+    if (Array.isArray(p.parameters) && p.parameters.length) {
+        metaBits.push(`<span class="text-fuchsia-300/80" title="Parameterised payload: ${escapeHtml(p.parameters.map(x => x.name).join(', '))}">${p.parameters.length} param${p.parameters.length > 1 ? 's' : ''}</span>`);
+    }
+    if (p.pinned) {
+        metaBits.push(p.hash_mismatch
+            ? '<span class="text-red-300" title="Pinned hash no longer matches the payload — it changed upstream">pinned · changed</span>'
+            : '<span class="text-emerald-300" title="Content hash is pinned">pinned</span>');
+    }
+    const techText = _rdMitreText(p);
+    if (techText) {
+        metaBits.push(`<span class="text-indigo-300/80" title="${escapeHtml(techText)}">${escapeHtml(techText.slice(0, 64))}${techText.length > 64 ? '…' : ''}</span>`);
+    }
+
+    const info = document.createElement('div');
+    info.className = 'min-w-0 flex-1 cursor-pointer rounded hover:bg-slate-800/40 px-1 -mx-1 py-0.5 focus:outline-none focus:ring-1 focus:ring-yellow-500/60';
+    info.setAttribute('role', 'button');
+    info.tabIndex = 0;
+    info.title = 'Preview payload details and dry-run';
+    info.onclick = () => rubberDuckyDetailOpen(p);
+    info.onkeydown = (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            rubberDuckyDetailOpen(p);
+        }
+    };
+    info.innerHTML = `<div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${_rdHighlight(p.label || p.name, q)}</span>${_rdSourceBadge(p)}${_rdTrustBadge(p.trust || (hak5State.sources.find(s => s.id === p.source) || {}).trust || (p.source === 'bundled' ? 'trusted' : p.source === 'ragnar' ? 'curated' : 'untrusted'))}${_rdRiskBadge(p)}${unsupportedBadge}${installedBadge}</div>`
+        + `<div class="text-gray-500 truncate">${_rdHighlight(p.description || '', q)}</div>`
+        + errorNote
+        + `<div class="text-[10px] text-gray-600 flex items-center gap-1.5 flex-wrap">${metaBits.join('<span>·</span>')}</div>`;
+    row.appendChild(info);
+
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center gap-1 shrink-0 flex-wrap justify-end';
+    const mkBtn = (label, cls, fn, title, disabled) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'text-xs px-2 py-1 rounded shrink-0 ' + cls;
+        b.textContent = label;
+        if (title) b.title = title;
+        if (disabled) {
+            b.disabled = true;
+            b.classList.add('opacity-50', 'cursor-not-allowed');
+        }
+        b.onclick = fn;
+        return b;
+    };
+
+    const fav = hak5State.favorites.has(ckey);
+    actions.appendChild(mkBtn(fav ? '★' : '☆', fav
+        ? 'bg-yellow-900/60 text-yellow-300 border border-yellow-700/60'
+        : 'bg-slate-800 hover:bg-slate-700 text-gray-400 border border-slate-700',
+        () => _rdToggleFavorite(p), fav ? 'Remove from favorites' : 'Add to favorites'));
+    actions.appendChild(mkBtn('Preview', 'bg-slate-800 hover:bg-slate-700 text-gray-300 border border-slate-700',
+        () => rubberDuckyDetailOpen(p), 'Open full script preview and dry-run'));
+
+    if (!ok && hak5State.confirmRel === ckey) {
+        const ask = document.createElement('span');
+        ask.className = 'text-[11px] text-amber-300';
+        ask.textContent = 'Install anyway?';
+        actions.appendChild(ask);
+        actions.appendChild(mkBtn('Confirm', 'bg-amber-700 hover:bg-amber-600 text-white',
+            () => { hak5State.confirmRel = null; rubberDuckyInstallHak5(p); }));
+        actions.appendChild(mkBtn('Cancel', 'bg-slate-800 hover:bg-slate-700 text-gray-300 border border-slate-600',
+            () => { hak5State.confirmRel = null; rubberDuckyHak5Render(); }));
+    } else if (installed) {
+        actions.appendChild(mkBtn('Select', 'bg-slate-700 hover:bg-slate-600 text-white',
+            () => rubberDuckyHak5SelectInstalled(p), 'Select this script in the runner'));
+        actions.appendChild(mkBtn(installing ? 'Installing…' : 'Reinstall', 'bg-slate-800 hover:bg-slate-700 text-gray-400 border border-slate-700',
+            () => rubberDuckyHak5RequestInstall(p), 'Copy it from the payload library again', installing));
+    } else if (ok) {
+        actions.appendChild(mkBtn(installing ? 'Installing…' : 'Install', 'bg-slate-700 hover:bg-slate-600 text-white',
+            () => rubberDuckyInstallHak5(p), '', installing));
+    } else {
+        actions.appendChild(mkBtn(installing ? 'Installing…' : 'Install anyway', 'bg-transparent hover:bg-slate-800 text-amber-300 border border-amber-700/60',
+            () => rubberDuckyHak5RequestInstall(p), 'Copies it, but it will not run on this executor', installing));
+    }
+    row.appendChild(actions);
+    return row;
+}
+
+function _hak5UpdatePills(base) {
+    /**Pill counts follow the current search + category + OS slice.*/
+    const runnable = base.filter(_hak5IsRunnable).length;
+    const counts = {
+        runnable,
+        all: base.length,
+        unsupported: base.length - runnable,
+        installed: base.filter(_hak5IsInstalled).length,
+        favorites: base.filter(p => hak5State.favorites.has(_hak5Key(p))).length,
+    };
+    document.querySelectorAll('#rubber-ducky-hak5-filters [data-hak5-count]').forEach(el => {
+        el.textContent = counts[el.getAttribute('data-hak5-count')] ?? 0;
+    });
+    document.querySelectorAll('#rubber-ducky-hak5-filters [data-hak5-compat]').forEach(btn => {
+        const active = btn.getAttribute('data-hak5-compat') === hak5State.compatFilter;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = btn.className
+            .replace(/\b(bg-yellow-500|text-slate-900|font-semibold|bg-slate-800|text-gray-300|hover:bg-slate-700)\b/g, '')
+            .replace(/\s+/g, ' ').trim()
+            + (active ? ' bg-yellow-500 text-slate-900 font-semibold' : ' bg-slate-800 text-gray-300 hover:bg-slate-700');
+    });
+    const toggle = document.getElementById('rubber-ducky-hak5-installed-toggle');
+    if (toggle) {
+        toggle.setAttribute('aria-pressed', hak5State.installedOnly ? 'true' : 'false');
+        toggle.className = 'text-[11px] px-2 py-0.5 rounded-full border '
+            + (hak5State.installedOnly
+                ? 'border-emerald-700 bg-emerald-900/60 text-emerald-300'
+                : 'border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700');
+    }
+    const favToggle = document.getElementById('rubber-ducky-hak5-favorites-toggle');
+    if (favToggle) {
+        favToggle.setAttribute('aria-pressed', hak5State.favoritesOnly ? 'true' : 'false');
+        favToggle.className = 'text-[11px] px-2 py-0.5 rounded-full border '
+            + (hak5State.favoritesOnly
+                ? 'border-yellow-600 bg-yellow-900/60 text-yellow-200'
+                : 'border-slate-600 bg-slate-800 text-gray-300 hover:bg-slate-700');
+    }
+}
+
+function rubberDuckyHak5RequestInstall(p) {
+    /**Unsupported payloads get an inline two-step confirmation instead of window.confirm().*/
+    rubberDuckyHak5ClearStatus();
+    if (!_hak5IsRunnable(p)) {
+        hak5State.confirmRel = _hak5Key(p);
+        rubberDuckyHak5Render();
+        return;
+    }
+    rubberDuckyInstallHak5(p);
+}
+
+function _rdSelectScriptName(name) {
+    const sel = document.getElementById('rubber-ducky-script-select');
+    if (!sel) return false;
+    if (![...sel.options].some(o => o.value === name)) return false;
+    sel.value = name;
+    rubberDuckyOnScriptSelect();
+    return true;
+}
+
+function rubberDuckyHak5SelectInstalled(p) {
+    /**Pick the installed copy in the runner's script dropdown.*/
+    const name = _hak5InstallName(p);
+    if (!_rdSelectScriptName(name)) {
+        rubberDuckyHak5Status(`${name} is not in the script list any more.`, 'error');
+        rubberDuckyRefreshScripts();
+        return;
+    }
+    rubberDuckyHak5Status(`Selected ${name}.`, 'ok');
+}
+
+async function _rdInstallPayload(p, opts) {
+    const options = opts || {};
+    let url, body;
+    if (p.source === 'bundled') {
+        url = '/api/rubber-ducky/library/install';
+        body = { name: p.rel || p.name };
+    } else if (p.source === 'ragnar') {
+        url = '/api/rubber-ducky/ragnar-scripts/install';
+        body = { name: p.rel || p.name };
+    } else {
+        url = '/api/rubber-ducky/payload-sources/install';
+        body = { source: p.source || 'hak5', rel: p.rel };
+    }
+    if (options.params && typeof options.params === 'object') body.params = options.params;
+    if (options.companions) body.companions = options.companions;
+    const r = await rdFetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+    const data = await _rdJson(r);
+    if (!r.ok || !data.success) throw new Error(data.error || 'install failed');
+    return data;
+}
+
+async function rubberDuckyInstallHak5(payloadOrRel, opts) {
+    /**Copy one library payload in, select/edit it, and report inline (no popups).
+       Unsupported payloads reach here only after explicit confirmation.*/
+    const p = (payloadOrRel && typeof payloadOrRel === 'object')
+        ? payloadOrRel
+        : _rdAllPayloads().find(x => x.rel === payloadOrRel);
+    const options = opts || {};
+    rubberDuckyHak5ClearStatus();
+    if (!p) {
+        rubberDuckyHak5Status('Unknown payload — reload the library and try again.', 'error');
+        return null;
+    }
+    const key = _hak5Key(p);
+    if (hak5State.installing.has(key)) return null;
+    hak5State.installing.add(key);
+    hak5State.confirmRel = null;
+    hak5State.lastInstallError = '';
+    rubberDuckyHak5Render();
+    try {
+        const data = await _rdInstallPayload(p, options);
+        p.installed = true;
+        p.installed_modified = false;
+        p.content_hash = data.content_hash || p.content_hash;
+        await rubberDuckyRefreshScripts();
+        if (options.edit) {
+            await rubberDuckyEditLoadScript(data.name);
+            rubberDuckyShowTab('editor');
+        } else if (options.select !== false) {
+            _rdSelectScriptName(data.name);
+        }
+        hak5State.installing.delete(key);
+        rubberDuckyHak5Render();
+        if (options.edit) {
+            rubberDuckyHak5Status(`Installed ${data.name} and opened it in the editor.`, 'ok');
+        } else if (!_hak5IsRunnable(p)) {
+            rubberDuckyHak5Status(`Installed ${data.name} and selected it. It is unsupported, so running it will fail.`, 'warn');
+        } else {
+            const extra = (data.companions_installed && data.companions_installed.length)
+                ? ` (${data.companions_installed.length} companion file${data.companions_installed.length > 1 ? 's' : ''} staged)`
+                : (data.rendered ? ' (parameters rendered)' : '');
+            rubberDuckyHak5Status(`Installed ${data.name}${extra} and selected it.`, 'ok', [
+                { label: 'Edit', fn: () => { rubberDuckyEditLoadScript(data.name); rubberDuckyShowTab('editor'); } },
+                { label: 'Run', fn: () => rubberDuckyExecute() },
+            ]);
+        }
+        return data;
+    } catch (e) {
+        hak5State.installing.delete(key);
+        hak5State.lastInstallError = e.message;
+        rubberDuckyHak5Render();
+        rubberDuckyHak5Status('Install failed: ' + e.message, 'error');
+        return null;
     }
 }
 
 async function rubberDuckyInstall(name) {
-    /**Copy a library payload into the scripts folder and select it*/
-    try {
-        const r = await rdFetch('/api/rubber-ducky/library/install', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name })
-        });
-        const data = await _rdJson(r);
-        if (!r.ok || !data.success) throw new Error(data.error || 'install failed');
-        await rubberDuckyRefreshScripts();
-        const sel = document.getElementById('rubber-ducky-script-select');
-        if (sel) { sel.value = data.name; rubberDuckyOnScriptSelect(); }
-    } catch (e) {
-        alert('Install failed: ' + e.message);
-    }
+    /**Legacy bundled-library install helper (kept for any old callers).*/
+    const p = hak5State.localPayloads.find(x => x.source === 'bundled' && (x.rel === name || x.name === name))
+        || { source: 'bundled', name, rel: name, label: name, install_name: name, compat: 'ok', target_os: [] };
+    return rubberDuckyInstallHak5(p);
 }
 
 async function rubberDuckyInstallRagnar(name) {
-    /**Install a RagnarScripts payload (routed here from the combined Payload
-       Library list), then select it and refresh the list's Install/Reinstall.*/
+    /**Legacy RagnarScripts install helper (kept for any old callers).*/
+    const p = hak5State.localPayloads.find(x => x.source === 'ragnar' && (x.rel === name || x.name === name))
+        || { source: 'ragnar', name, rel: name, label: name, install_name: name, compat: 'ok', target_os: [] };
+    return rubberDuckyInstallHak5(p);
+}
+
+function _rdInstalledBadge(name) {
+    const low = String(name || '').toLowerCase();
+    const classes = 'text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ';
+    if (low.startsWith('hak5_')) return `<span class="${classes}bg-cyan-900/50 text-cyan-300">Hak5</span>`;
+    if (low.startsWith('flipper_')) return `<span class="${classes}bg-purple-900/50 text-purple-300">Flipper</span>`;
+    if (low.startsWith('duckyscript_')) return `<span class="${classes}bg-emerald-900/50 text-emerald-300">DuckyScriptPayloads</span>`;
+    if (low.startsWith('dsymbol_')) return `<span class="${classes}bg-amber-900/50 text-amber-300">dsymbol</span>`;
+    const local = (hak5State.localPayloads || []).find(p => p.name === name);
+    if (local && local.source === 'bundled') return `<span class="${classes}bg-slate-700 text-gray-300">Bundled</span>`;
+    if (local && local.source === 'ragnar') return `<span class="${classes}bg-indigo-900/60 text-indigo-300">RagnarScripts</span>`;
+    return `<span class="${classes}bg-slate-800 text-gray-400 border border-slate-700">Local</span>`;
+}
+
+function _rdUpdateTabLabels() {
+    const inst = document.getElementById('rd-tab-installed');
+    if (inst) inst.textContent = `Installed (${(hak5State.installedList || []).length})`;
+}
+
+function _rdRenderInstalledTab() {
+    const box = document.getElementById('rubber-ducky-installed-list');
+    if (!box) return;
+    _rdUpdateTabLabels();
+    const list = hak5State.installedList || [];
+    if (!list.length) {
+        box.innerHTML = '<p class="text-gray-500">No scripts in files/rubber-ducky/ yet. Find one in Browse, or create a new script.</p>';
+        return;
+    }
+    box.innerHTML = '';
+    list.forEach(sc => {
+        const row = document.createElement('div');
+        row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-2';
+        const when = sc.modified ? new Date(sc.modified * 1000).toLocaleString() : '';
+        row.innerHTML = `<div class="min-w-0"><div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(sc.name)}</span>${_rdInstalledBadge(sc.name)}</div>`
+            + `<div class="text-gray-500 truncate">${escapeHtml(String(sc.size ?? ''))} bytes${when ? ' · ' + escapeHtml(when) : ''}</div></div>`;
+        const actions = document.createElement('div');
+        actions.className = 'flex items-center gap-1 shrink-0 flex-wrap justify-end';
+        const mk = (label, cls, fn, title) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'text-xs px-2 py-1 rounded shrink-0 ' + cls;
+            b.textContent = label;
+            if (title) b.title = title;
+            b.onclick = fn;
+            actions.appendChild(b);
+        };
+        mk('Select', 'bg-slate-700 hover:bg-slate-600 text-white', () => {
+            if (_rdSelectScriptName(sc.name)) rubberDuckyHak5Status(`Selected ${sc.name}.`, 'ok');
+        }, 'Select this script in the runner');
+        mk('Edit', 'bg-slate-800 hover:bg-slate-700 text-gray-300 border border-slate-700', async () => {
+            const ok = await rubberDuckyEditLoadScript(sc.name);
+            if (ok) rubberDuckyShowTab('editor');
+        }, 'Load into the inline editor');
+        row.appendChild(actions);
+        box.appendChild(row);
+    });
+}
+
+function rubberDuckyShowTab(tab) {
+    /**The payload list, installed scripts, editor, and run history are all
+       visible together. Callers that used to switch tabs now scroll to the
+       section they meant, and nothing is hidden.*/
+    const tabs = ['browse', 'installed', 'editor', 'history'];
+    if (!tabs.includes(tab)) tab = 'browse';
+    hak5State.activeTab = tab;
+    tabs.forEach(t => {
+        const pane = document.getElementById(`rd-pane-${t}`);
+        if (pane) pane.classList.remove('hidden');
+    });
+    if (tab === 'installed') _rdRenderInstalledTab();
+    if (tab === 'history' && typeof rubberDuckyLoadHistory === 'function') rubberDuckyLoadHistory();
+    if (tab === 'browse' && hak5State.loaded) rubberDuckyHak5Render();
+    if (tab === 'editor' || tab === 'history' || tab === 'installed') {
+        const pane = document.getElementById(`rd-pane-${tab}`);
+        if (pane) pane.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    if (tab === 'editor') {
+        const name = document.getElementById('rubber-ducky-edit-content');
+        if (name) name.focus({ preventScroll: true });
+    }
+}
+
+function _rdUpdateDetectedBadge() {
+    const el = document.getElementById('rubber-ducky-detected-badge');
+    if (!el) return;
+    if (!hak5State.detectedFamily) {
+        el.classList.add('hidden');
+        el.textContent = '';
+        return;
+    }
+    const label = RD_OS_LABELS[hak5State.detectedFamily] || hak5State.detectedFamily;
+    el.textContent = `Detected host: ${label} · show recommended`;
+    el.classList.remove('hidden');
+}
+
+function rubberDuckyHak5FilterForDetected() {
+    if (!hak5State.detectedFamily) return;
+    rubberDuckyShowTab('browse');
+    hak5State.osFilter = 'detected';
+    hak5State.compatFilter = 'all';
+    hak5State.confirmRel = null;
+    _rdSaveFilters();
+    rubberDuckyHak5Render();
+    rubberDuckyHak5Status(`Showing payloads recommended for ${RD_OS_LABELS[hak5State.detectedFamily] || hak5State.detectedFamily}.`, 'ok');
+}
+
+// ---------------------------------------------------------------------------
+// Payload preview drawer (full source, metadata, dry-run, install actions)
+// ---------------------------------------------------------------------------
+
+function _rdDetailStatus(msg, kind) {
+    if (hak5State.detail) hak5State.detail.status = { msg: msg || '', kind: kind || '' };
+    const el = document.getElementById('rubber-ducky-detail-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'text-[11px] w-full '
+        + (kind === 'error' ? 'text-red-300' : kind === 'warn' ? 'text-amber-300' : kind === 'ok' ? 'text-emerald-300' : 'text-gray-400');
+}
+
+function rubberDuckyDetailClose() {
+    const panel = document.getElementById('rubber-ducky-detail');
+    const backdrop = document.getElementById('rubber-ducky-detail-backdrop');
+    if (panel) { panel.classList.add('hidden'); panel.classList.remove('flex'); }
+    if (backdrop) backdrop.classList.add('hidden');
+    hak5State.detail = null;
+}
+
+async function rubberDuckyDetailOpen(p) {
+    const panel = document.getElementById('rubber-ducky-detail');
+    const backdrop = document.getElementById('rubber-ducky-detail-backdrop');
+    if (!panel || !p) return;
+    const detail = {
+        payload: p, content: null, loading: true, error: null,
+        check: null, checking: false, confirm: false, busy: false,
+        meta: null, status: { msg: '', kind: '' },
+        params: {}, paramsRendered: false, rendered: null, paramMsg: null,
+        pinBusy: false,
+    };
+    hak5State.detail = detail;
+    const bundleCb = document.getElementById('rubber-ducky-detail-bundle');
+    if (bundleCb) { delete bundleCb.dataset.touched; bundleCb.checked = false; }
+    const paramStatus = document.getElementById('rubber-ducky-detail-param-status');
+    if (paramStatus) paramStatus.textContent = '';
+    const renderedPre = document.getElementById('rubber-ducky-detail-rendered');
+    if (renderedPre) { renderedPre.textContent = ''; renderedPre.classList.add('hidden'); }
+    const diffWrap = document.getElementById('rubber-ducky-detail-diff-wrap');
+    if (diffWrap) diffWrap.classList.add('hidden');
+    if (backdrop) backdrop.classList.remove('hidden');
+    panel.classList.remove('hidden');
+    panel.classList.add('flex');
+    panel.focus();
+    _rdRenderDetail();
     try {
-        const r = await rdFetch('/api/rubber-ducky/ragnar-scripts/install', {
+        const url = `/api/rubber-ducky/payload-sources/payload?source=${encodeURIComponent(p.source || '')}&rel=${encodeURIComponent(p.rel || '')}`;
+        const r = await rdFetch(url);
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'failed to load payload');
+        if (hak5State.detail !== detail) return;
+        detail.meta = data;
+        detail.content = data.content || '';
+        detail.loading = false;
+        if (hak5State.detail === detail) _rdRecordRecent(p, data);
+        Object.assign(p, {
+            description: data.description ?? p.description,
+            compat: data.compat ?? p.compat,
+            first_error: data.first_error ?? p.first_error,
+            target_os: data.target_os || p.target_os,
+            install_name: data.install_name || p.install_name,
+            installed_modified: data.installed_modified ?? p.installed_modified,
+            extra_files: data.extra_files || p.extra_files,
+            size: data.size ?? p.size,
+            risk_level: data.risk_level || p.risk_level,
+            risk_flags: data.risk_flags || p.risk_flags,
+            risk_reasons: data.risk_reasons || p.risk_reasons,
+            mitre_tactics: data.mitre_tactics || p.mitre_tactics,
+            mitre_techniques: data.mitre_techniques || p.mitre_techniques,
+            pinned: data.pinned,
+            hash_mismatch: data.hash_mismatch,
+            parameters: data.parameters || p.parameters,
+            companion_specs: data.companion_specs || p.companion_specs,
+        });
+        _rdRenderDetail();
+        if (typeof rubberDuckyHak5Render === 'function' && hak5State.loaded) rubberDuckyHak5Render();
+    } catch (e) {
+        if (hak5State.detail !== detail) return;
+        detail.loading = false;
+        detail.error = e.message;
+        _rdRenderDetail();
+    }
+}
+
+function _rdRenderDetail() {
+    const d = hak5State.detail;
+    const panel = document.getElementById('rubber-ducky-detail');
+    if (!d || !panel) return;
+    const p = d.payload;
+    const meta = d.meta || {};
+    const title = document.getElementById('rubber-ducky-detail-title');
+    const badges = document.getElementById('rubber-ducky-detail-badges');
+    const metaBox = document.getElementById('rubber-ducky-detail-meta');
+    const desc = document.getElementById('rubber-ducky-detail-desc');
+    const warning = document.getElementById('rubber-ducky-detail-warning');
+    const sourceEl = document.getElementById('rubber-ducky-detail-source');
+    const sizeEl = document.getElementById('rubber-ducky-detail-size');
+    const checkEl = document.getElementById('rubber-ducky-detail-check');
+    const installBtn = document.getElementById('rubber-ducky-detail-install');
+    const editBtn = document.getElementById('rubber-ducky-detail-install-edit');
+    const checkBtn = document.getElementById('rubber-ducky-detail-check-btn');
+    const copyBtn = document.getElementById('rubber-ducky-detail-copy');
+    const pinBtn = document.getElementById('rubber-ducky-detail-pin');
+
+    const label = meta.label || p.label || p.name || 'Payload';
+    if (title) {
+        title.textContent = label;
+        title.title = `${meta.source_name || p.source_name || p.source || ''}${(meta.rel || p.rel) ? ' · ' + (meta.rel || p.rel) : ''}`;
+    }
+    const ok = _hak5IsRunnable({ compat: meta.compat ?? p.compat });
+    const installed = _hak5IsInstalled(p) || !!meta.installed;
+    const modified = installed && (meta.installed_modified ?? p.installed_modified);
+    const targetOs = (meta.target_os || p.target_os || []);
+    if (badges) {
+        const bits = [];
+        bits.push(_rdSourceBadge(Object.assign({}, p, { source_short: meta.source_short || p.source_short, source_name: meta.source_name || p.source_name })));
+        bits.push(ok
+            ? '<span class="text-[10px] uppercase tracking-wide bg-emerald-900/50 text-emerald-300 px-1.5 py-0.5 rounded">Runnable</span>'
+            : '<span class="text-[10px] uppercase tracking-wide bg-amber-900/60 text-amber-300 px-1.5 py-0.5 rounded">Unsupported</span>');
+        bits.push(_rdTrustBadge(meta.trust || p.trust || (hak5State.sources.find(s => s.id === p.source) || {}).trust || (p.source === 'bundled' ? 'trusted' : p.source === 'ragnar' ? 'curated' : 'untrusted')));
+        bits.push(_rdRiskBadge({ risk_level: meta.risk_level || p.risk_level, risk_reasons: meta.risk_reasons || p.risk_reasons }));
+        if (meta.pinned ?? p.pinned) {
+            bits.push((meta.hash_mismatch ?? p.hash_mismatch)
+                ? '<span class="text-[10px] uppercase tracking-wide bg-red-900/60 text-red-300 px-1.5 py-0.5 rounded" title="The payload changed upstream since it was pinned">Pinned · changed</span>'
+                : '<span class="text-[10px] uppercase tracking-wide bg-emerald-900/50 text-emerald-300 px-1.5 py-0.5 rounded" title="Content hash pinned">Pinned</span>');
+        }
+        if (installed) {
+            bits.push(modified
+                ? '<span class="text-[10px] uppercase tracking-wide bg-amber-900/50 text-amber-300 px-1.5 py-0.5 rounded" title="Edited locally in files/rubber-ducky/">Modified</span>'
+                : '<span class="text-[10px] uppercase tracking-wide bg-slate-700 text-emerald-300 px-1.5 py-0.5 rounded">Installed</span>');
+        }
+        (Array.isArray(targetOs) ? targetOs : []).forEach(os => {
+            bits.push(`<span class="text-[10px] uppercase tracking-wide bg-sky-900/40 text-sky-300 px-1.5 py-0.5 rounded">${escapeHtml(RD_OS_LABELS[os] || os)}</span>`);
+        });
+        badges.innerHTML = bits.join('');
+    }
+    if (metaBox) {
+        const rows = [
+            ['Source', meta.source_name || p.source_name || p.source || '—'],
+            ['Category', meta.category || p.category || '—'],
+            ['Installed file', meta.install_name || p.install_name || _hak5InstallName(p) || '—', true],
+            ['Size', _rdFormatSize(meta.size ?? p.size ?? 0)],
+            ['Library path', meta.rel || p.rel || '—', true],
+            ['Target OS', targetOs.length ? targetOs.map(os => RD_OS_LABELS[os] || os).join(', ') : 'Not tagged'],
+        ];
+        const extras = meta.extra_files || p.extra_files || [];
+        if (extras.length) rows.push(['Companion files', extras.join(', '), true]);
+        const riskLvl = String(meta.risk_level || p.risk_level || 'low').toLowerCase();
+        const riskReasons = meta.risk_reasons || p.risk_reasons || [];
+        rows.push(['Risk', `${RD_RISK_LABELS[riskLvl] || riskLvl}${riskReasons.length ? ' — ' + riskReasons.join('; ') : ''}`]);
+        const tactics = meta.mitre_tactics || p.mitre_tactics || [];
+        const techs = _rdMitreText({ mitre_techniques: meta.mitre_techniques || p.mitre_techniques || [] });
+        if (tactics.length) rows.push(['MITRE tactics', tactics.join(', ')]);
+        if (techs) rows.push(['MITRE techniques', techs]);
+        const metaSource = meta.metadata_source || '';
+        const author = meta.author || '';
+        const license = meta.license || '';
+        if (author || license) rows.push(['Author / license', [author, license].filter(Boolean).join(' · ')]);
+        const commit = meta.source_commit || meta.commit || '';
+        if (commit) rows.push(['Source commit', String(commit).slice(0, 12), true]);
+        if (meta.content_hash) rows.push(['Content SHA-256', meta.content_hash, true]);
+        if (metaSource) rows.push(['Metadata', metaSource === 'sidecar' ? 'payload.json sidecar' : (metaSource === 'index' ? 'library index' : 'heuristic')]);
+        metaBox.innerHTML = rows.map(([k, v, mono]) =>
+            `<div class="bg-slate-800/40 border border-slate-800 rounded px-2 py-1.5 min-w-0">`
+            + `<div class="text-[10px] uppercase tracking-wide text-gray-500">${escapeHtml(k)}</div>`
+            + `<div class="text-gray-200 truncate ${mono ? 'font-mono' : ''}" title="${escapeHtml(String(v))}">${escapeHtml(String(v))}</div></div>`
+        ).join('');
+    }
+    if (desc) {
+        const text = meta.description || p.description || '';
+        desc.textContent = text || 'No description provided.';
+    }
+    if (warning) {
+        const warns = [];
+        if (!ok) {
+            const first = meta.first_error || p.first_error;
+            warns.push(first ? `Unsupported syntax: ${first} — installs but will not run on this executor.` : 'Failed to parse on this executor — installs but will not run.');
+        }
+        const extras = meta.extra_files || p.extra_files || [];
+        const compSpecs = meta.companion_specs || p.companion_specs || [];
+        if (extras.length) {
+            warns.push(`References companion file${extras.length > 1 ? 's' : ''} (${extras.join(', ')}). Enable “Stage companion files” below to copy them into <script>_files/ on install.`);
+        }
+        const riskLvlW = String(meta.risk_level || p.risk_level || 'low').toLowerCase();
+        if (riskLvlW === 'high') {
+            const rr = meta.risk_reasons || p.risk_reasons || [];
+            warns.push('High-risk payload — execution requires the Armed toggle. Review side effects and have written authorization before running.' + (rr.length ? '\nSide effects: ' + rr.join('; ') : ''));
+        }
+        if (meta.hash_mismatch ?? p.hash_mismatch) {
+            warns.push('This payload no longer matches its pinned hash — upstream content changed since you pinned it. Review before installing.');
+        }
+        if (warns.length) {
+            warning.textContent = warns.join('\n');
+            warning.classList.remove('hidden');
+        } else {
+            warning.textContent = '';
+            warning.classList.add('hidden');
+        }
+    }
+    if (sourceEl) {
+        if (d.loading) sourceEl.textContent = 'Loading…';
+        else if (d.error) sourceEl.textContent = 'Could not load script: ' + d.error;
+        else sourceEl.textContent = d.content || '(empty payload)';
+    }
+    if (sizeEl) {
+        if (d.content != null) {
+            const lines = d.content ? d.content.split(/\r?\n/).length : 0;
+            sizeEl.textContent = `${_rdFormatSize(meta.size ?? p.size ?? 0)} · ${lines} line${lines === 1 ? '' : 's'}`;
+        } else {
+            sizeEl.textContent = '';
+        }
+    }
+    if (checkEl) {
+        if (d.check != null) {
+            checkEl.textContent = d.check;
+            checkEl.classList.remove('hidden');
+        } else {
+            checkEl.classList.add('hidden');
+            checkEl.textContent = '';
+        }
+    }
+    if (installBtn) {
+        installBtn.disabled = !!d.busy;
+        installBtn.classList.toggle('opacity-50', !!d.busy);
+        installBtn.classList.toggle('cursor-not-allowed', !!d.busy);
+        if (!ok) {
+            installBtn.textContent = d.busy ? 'Installing…' : (d.confirm ? 'Confirm install' : 'Install anyway');
+            installBtn.className = 'text-xs px-3 py-1.5 rounded font-semibold '
+                + (d.confirm ? 'bg-amber-600 hover:bg-amber-500 text-white' : 'bg-amber-800 hover:bg-amber-700 text-amber-100');
+        } else {
+            installBtn.textContent = d.busy ? 'Installing…' : (installed ? 'Reinstall & Select' : 'Install & Select');
+            installBtn.className = 'text-xs bg-yellow-600 hover:bg-yellow-700 text-white px-3 py-1.5 rounded font-semibold';
+        }
+    }
+    if (editBtn) {
+        editBtn.disabled = !!d.busy;
+        editBtn.classList.toggle('opacity-50', !!d.busy);
+        editBtn.classList.toggle('cursor-not-allowed', !!d.busy);
+        editBtn.textContent = d.busy ? 'Working…' : (installed ? 'Reinstall & Edit' : 'Install & Edit');
+        editBtn.className = 'text-xs bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded font-semibold';
+    }
+    if (checkBtn) {
+        checkBtn.disabled = !!d.busy || !!d.checking || d.content == null;
+        checkBtn.classList.toggle('opacity-50', checkBtn.disabled);
+        checkBtn.classList.toggle('cursor-not-allowed', checkBtn.disabled);
+        checkBtn.textContent = d.checking ? 'Checking…' : 'Check (dry-run)';
+    }
+    if (copyBtn) {
+        copyBtn.disabled = d.content == null;
+        copyBtn.classList.toggle('opacity-50', copyBtn.disabled);
+        copyBtn.classList.toggle('cursor-not-allowed', copyBtn.disabled);
+    }
+    if (pinBtn) {
+        const isPinned = !!(meta.pinned ?? p.pinned);
+        pinBtn.textContent = d.pinBusy ? '…' : (isPinned ? 'Unpin hash' : 'Pin hash');
+        pinBtn.title = isPinned
+            ? `Pinned ${meta.pinned_hash || p.pinned_hash || ''}${(meta.hash_mismatch ?? p.hash_mismatch) ? ' — current content differs' : ''}. Click to unpin.`
+            : "Pin this payload's content hash so library updates that change it are flagged";
+        pinBtn.disabled = !!d.pinBusy || d.content == null;
+        pinBtn.classList.toggle('opacity-50', pinBtn.disabled);
+    }
+    _rdRenderDetailParams(d);
+    _rdRenderDetailDiff(d);
+    const st = d.status || { msg: '', kind: '' };
+    const statusEl = document.getElementById('rubber-ducky-detail-status');
+    if (statusEl) {
+        statusEl.textContent = st.msg || '';
+        statusEl.className = 'text-[11px] w-full '
+            + (st.kind === 'error' ? 'text-red-300' : st.kind === 'warn' ? 'text-amber-300' : st.kind === 'ok' ? 'text-emerald-300' : 'text-gray-400');
+    }
+}
+
+
+function _rdParamSchema(d) {
+    if (!d) return [];
+    const meta = d.meta || {};
+    const raw = meta.parameters || d.payload.parameters || [];
+    return Array.isArray(raw) ? raw : [];
+}
+
+function _rdCompanionSpecs(d) {
+    if (!d) return [];
+    const meta = d.meta || {};
+    const raw = meta.companion_specs || d.payload.companion_specs || [];
+    return Array.isArray(raw) ? raw : [];
+}
+
+function _rdDetailBundleChecked(d) {
+    const cb = document.getElementById('rubber-ducky-detail-bundle');
+    return !!(cb && cb.checked);
+}
+
+function _rdRenderDetailParams(d) {
+    const wrap = document.getElementById('rubber-ducky-detail-params');
+    const fields = document.getElementById('rubber-ducky-detail-param-fields');
+    const status = document.getElementById('rubber-ducky-detail-param-status');
+    const rendered = document.getElementById('rubber-ducky-detail-rendered');
+    const bundleWrap = document.getElementById('rubber-ducky-detail-bundle-wrap');
+    const bundle = document.getElementById('rubber-ducky-detail-bundle');
+    if (!wrap || !fields) return;
+    const specs = _rdParamSchema(d);
+    const extras = (d.meta && d.meta.extra_files) || d.payload.extra_files || [];
+    const compSpecs = _rdCompanionSpecs(d);
+    if (bundleWrap) {
+        const showBundle = compSpecs.length > 0 || extras.length > 0;
+        bundleWrap.classList.toggle('hidden', !showBundle);
+        if (bundle && showBundle && !bundle.dataset.touched) {
+            bundle.checked = true;
+        }
+    }
+    if (!specs.length) {
+        wrap.classList.add('hidden');
+        return;
+    }
+    wrap.classList.remove('hidden');
+    const sig = JSON.stringify(specs);
+    if (d._paramSig !== sig) {
+        d._paramSig = sig;
+        fields.innerHTML = '';
+        specs.forEach(spec => {
+            const name = spec.name;
+            const row = document.createElement('label');
+            row.className = 'text-gray-400 flex flex-col gap-1 min-w-0';
+            const head = document.createElement('span');
+            head.className = 'text-[11px]';
+            head.innerHTML = `${escapeHtml(spec.label || name)} <span class="text-gray-500 font-mono">${escapeHtml(name)}</span>${spec.required ? ' <span class="text-red-400">*</span>' : ''}`;
+            row.appendChild(head);
+            let input;
+            if (Array.isArray(spec.options) && spec.options.length) {
+                input = document.createElement('select');
+                spec.options.forEach(opt => {
+                    const o = document.createElement('option');
+                    o.value = opt; o.textContent = opt;
+                    input.appendChild(o);
+                });
+            } else {
+                input = document.createElement('input');
+                input.type = spec.type === 'port' ? 'number' : 'text';
+                if (spec.type === 'port') { input.min = '1'; input.max = '65535'; }
+                if (spec.pattern) input.pattern = spec.pattern;
+                input.placeholder = spec.placeholder || spec.default || '';
+            }
+            input.className = 'bg-slate-800 border border-slate-700 rounded px-2 py-1 text-xs text-gray-100 focus:outline-none focus:border-yellow-400';
+            input.dataset.rdParam = name;
+            input.value = d.params && d.params[name] !== undefined ? d.params[name] : (spec.default ?? '');
+            input.addEventListener('input', () => {
+                if (!d.params) d.params = {};
+                d.params[name] = input.value;
+                d.paramsRendered = false;
+            });
+            input.addEventListener('change', () => {
+                if (!d.params) d.params = {};
+                d.params[name] = input.value;
+                d.paramsRendered = false;
+            });
+            row.appendChild(input);
+            if (spec.help) {
+                const help = document.createElement('span');
+                help.className = 'text-[10px] text-gray-500';
+                help.textContent = spec.help;
+                row.appendChild(help);
+            }
+            fields.appendChild(row);
+            if (d.params && d.params[name] === undefined) d.params[name] = input.value;
+        });
+    }
+    if (status && d.paramMsg) {
+        status.textContent = d.paramMsg.msg || '';
+        status.className = 'text-[11px] mt-2 ' + (d.paramMsg.kind === 'error' ? 'text-red-300' : d.paramMsg.kind === 'ok' ? 'text-emerald-300' : 'text-gray-500');
+    }
+    if (rendered) {
+        if (d.rendered) {
+            rendered.textContent = d.rendered;
+            rendered.classList.remove('hidden');
+        } else {
+            rendered.textContent = '';
+            rendered.classList.add('hidden');
+        }
+    }
+}
+
+function _rdRenderDetailDiff(d) {
+    const wrap = document.getElementById('rubber-ducky-detail-diff-wrap');
+    const pre = document.getElementById('rubber-ducky-detail-diff');
+    if (!wrap || !pre) return;
+    const meta = d.meta || {};
+    const diff = meta.installed_diff || d.payload.installed_diff || '';
+    const modified = meta.installed_modified ?? d.payload.installed_modified;
+    if (diff && modified) {
+        pre.textContent = diff;
+        wrap.classList.remove('hidden');
+    } else {
+        pre.textContent = '';
+        wrap.classList.add('hidden');
+    }
+}
+
+function _rdCollectDetailParams(d) {
+    const specs = _rdParamSchema(d);
+    const vals = {};
+    specs.forEach(spec => {
+        const el = document.querySelector(`[data-rd-param="${spec.name}"]`);
+        let v = el ? el.value : (d.params && d.params[spec.name] !== undefined ? d.params[spec.name] : (spec.default ?? ''));
+        vals[spec.name] = v;
+    });
+    return vals;
+}
+
+function _rdDetailParamStatus(d, msg, kind) {
+    d.paramMsg = { msg: msg || '', kind: kind || '' };
+    const status = document.getElementById('rubber-ducky-detail-param-status');
+    if (status) {
+        status.textContent = d.paramMsg.msg;
+        status.className = 'text-[11px] mt-2 ' + (kind === 'error' ? 'text-red-300' : kind === 'ok' ? 'text-emerald-300' : 'text-gray-500');
+    }
+}
+
+async function rubberDuckyDetailRenderParams() {
+    const d = hak5State.detail;
+    if (!d) return;
+    const p = d.payload;
+    const vals = _rdCollectDetailParams(d);
+    d.params = vals;
+    _rdDetailParamStatus(d, 'Rendering preview (validate only — no device touched)…', '');
+    const renderedEl = document.getElementById('rubber-ducky-detail-rendered');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/payload-sources/render', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name })
+            body: JSON.stringify({ source_id: p.source, rel: p.rel, params: vals }),
         });
         const data = await _rdJson(r);
-        if (!r.ok || !data.success) throw new Error(data.error || 'install failed');
-        await rubberDuckyRefreshScripts();
-        const sel = document.getElementById('rubber-ducky-script-select');
-        if (sel) { sel.value = data.name; rubberDuckyOnScriptSelect(); }
-        rubberDuckyLoadLibrary();   // refresh the installed/reinstall labels
+        if (hak5State.detail !== d) return;
+        if (!data.success) {
+            const errs = data.errors || [data.error || 'render failed'];
+            d.rendered = null;
+            d.paramsRendered = false;
+            _rdDetailParamStatus(d, '✗ ' + errs.join('; '), 'error');
+        } else {
+            d.rendered = data.rendered || '';
+            d.paramsRendered = true;
+            _rdDetailParamStatus(d, '✓ Parameters valid — preview updated (' + (data.rendered || '').split(/\r?\n/).length + ' lines).', 'ok');
+        }
+        if (renderedEl) {
+            renderedEl.textContent = d.rendered || '';
+            renderedEl.classList.toggle('hidden', !d.rendered);
+        }
     } catch (e) {
-        alert('Install failed: ' + e.message);
+        _rdDetailParamStatus(d, 'Render failed: ' + e.message, 'error');
     }
+}
+
+async function rubberDuckyDetailPin() {
+    const d = hak5State.detail;
+    if (!d || d.pinBusy) return;
+    const p = d.payload;
+    const meta = d.meta || {};
+    const isPinned = !!(meta.pinned ?? p.pinned);
+    d.pinBusy = true;
+    _rdRenderDetail();
+    try {
+        const r = await rdFetch('/api/rubber-ducky/pins', {
+            method: isPinned ? 'DELETE' : 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: p.source, rel: p.rel }),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'pin update failed');
+        if (isPinned) {
+            meta.pinned = false; p.pinned = false; meta.hash_mismatch = false; p.hash_mismatch = false;
+            _rdDetailStatus('Unpinned payload hash.', 'ok');
+        } else {
+            const hash = (data.pin && data.pin.hash) || meta.pinned_hash || '';
+            meta.pinned = true; p.pinned = true; meta.pinned_hash = hash; p.pinned_hash = hash;
+            meta.hash_mismatch = false; p.hash_mismatch = false;
+            _rdDetailStatus('Pinned hash ' + String(hash).slice(0, 16) + '… — future library changes that alter this payload will be flagged.', 'ok');
+        }
+        d.pinBusy = false;
+        _rdRenderDetail();
+        if (hak5State.loaded) rubberDuckyHak5Render();
+    } catch (e) {
+        d.pinBusy = false;
+        _rdDetailStatus('Pin update failed: ' + e.message, 'error');
+        _rdRenderDetail();
+    }
+}
+
+async function rubberDuckyDetailInstall(edit) {
+    const d = hak5State.detail;
+    if (!d) return;
+    const p = d.payload;
+    const ok = _hak5IsRunnable({ compat: (d.meta && d.meta.compat) ?? p.compat });
+    if (!ok && !d.confirm) {
+        d.confirm = true;
+        _rdDetailStatus('This payload is unsupported on this executor. Click Confirm install to copy it anyway.', 'warn');
+        _rdRenderDetail();
+        return;
+    }
+    if (d.busy) return;
+    const specs = _rdParamSchema(d);
+    const opts = { select: !edit, edit: !!edit };
+    if (specs.length) {
+        const vals = _rdCollectDetailParams(d);
+        d.params = vals;
+        d.busy = true;
+        _rdDetailStatus('Validating parameters…', '');
+        _rdRenderDetail();
+        try {
+            const rr = await rdFetch('/api/rubber-ducky/payload-sources/render', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ source_id: p.source, rel: p.rel, params: vals }),
+            });
+            const rdata = await _rdJson(rr);
+            if (!rdata.success) {
+                d.busy = false;
+                const errs = rdata.errors || [rdata.error || 'invalid parameters'];
+                _rdDetailParamStatus(d, '✗ ' + errs.join('; '), 'error');
+                _rdDetailStatus('Parameter validation failed — fix the highlighted fields.', 'error');
+                _rdRenderDetail();
+                return;
+            }
+            d.rendered = rdata.rendered || '';
+        } catch (e) {
+            d.busy = false;
+            _rdDetailStatus('Parameter validation failed: ' + e.message, 'error');
+            _rdRenderDetail();
+            return;
+        }
+        opts.params = vals;
+    }
+    if (_rdDetailBundleChecked(d) && (_rdCompanionSpecs(d).length || (d.meta && d.meta.extra_files) || (p.extra_files && p.extra_files.length))) {
+        opts.companions = true;
+    }
+    d.busy = true;
+    d.confirm = false;
+    _rdDetailStatus(edit ? 'Installing and opening the editor…' : 'Installing and selecting…', '');
+    _rdRenderDetail();
+    const data = await rubberDuckyInstallHak5(p, opts);
+    if (!d || hak5State.detail !== d) return;
+    if (!data) {
+        d.busy = false;
+        _rdDetailStatus('Install failed: ' + (hak5State.lastInstallError || 'unknown error'), 'error');
+        _rdRenderDetail();
+        return;
+    }
+    d.busy = false;
+    if (d.meta) { d.meta.installed = true; d.meta.installed_modified = false; d.meta.installed_diff = ''; }
+    p.installed = true;
+    p.installed_modified = false;
+    p.installed_diff = '';
+    if (edit) {
+        rubberDuckyDetailClose();
+        return;
+    }
+    let note = '';
+    if (data.companions_installed && data.companions_installed.length) note += ` (${data.companions_installed.length} companion file${data.companions_installed.length > 1 ? 's' : ''} staged in ${data.bundle_dir || '<script>_files/'})`;
+    if (data.rendered) note += ' — parameters rendered';
+    _rdDetailStatus(`Installed ${data.name} and selected it.${note}`, 'ok');
+    _rdRenderDetail();
+}
+
+async function rubberDuckyDetailCheck() {
+    const d = hak5State.detail;
+    if (!d || d.content == null || d.checking) return;
+    d.checking = true;
+    d.check = null;
+    _rdDetailStatus('Running dry-run check (no hardware touched)…', '');
+    _rdRenderDetail();
+    try {
+        const r = await rdFetch('/api/rubber-ducky/check', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: d.content })
+        });
+        const data = await _rdJson(r);
+        if (hak5State.detail !== d) return;
+        const lines = [];
+        if (data.success) lines.push('✓ Parses and simulates cleanly (no hardware touched).');
+        else {
+            lines.push('✗ Check failed:');
+            (data.errors || []).forEach(err => lines.push('  - ' + err));
+        }
+        (data.warnings || []).forEach(w => lines.push('⚠ ' + w));
+        const sim = data.simulation;
+        if (sim) {
+            lines.push(`Commands: ${data.command_count} · Simulated executions: ${sim.executed}`
+                + ` · Estimated duration: ${sim.estimated_seconds}s`);
+            if (sim.typed_text) lines.push('Would type: ' + JSON.stringify(sim.typed_text.slice(0, 500)));
+            const summary = data.summary || _rdSummarizeCheckEvents(sim.events);
+            _rdFormatCheckSummary(summary).forEach(line => lines.push(line));
+            const vars = Object.entries(sim.variables || {});
+            if (vars.length) lines.push('Final variables: ' + vars.map(([k, v]) => `${k}=${v}`).join(', '));
+        }
+        d.check = lines.join('\n');
+        d.checking = false;
+        d.status = { msg: data.success ? 'Dry-run clean.' : 'Dry-run failed — see details.', kind: data.success ? 'ok' : 'error' };
+        if (hak5State.detail === d) _rdRenderDetail();
+    } catch (e) {
+        if (hak5State.detail !== d) return;
+        d.checking = false;
+        d.check = 'Check failed: ' + e.message;
+        d.status = { msg: 'Check failed.', kind: 'error' };
+        _rdRenderDetail();
+    }
+}
+
+async function rubberDuckyDetailCopy() {
+    const d = hak5State.detail;
+    if (!d || d.content == null) return;
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(d.content);
+        } else {
+            const ta = document.createElement('textarea');
+            ta.value = d.content;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+        }
+        _rdDetailStatus('Copied payload source to the clipboard.', 'ok');
+    } catch (e) {
+        _rdDetailStatus('Copy failed: ' + e.message, 'error');
+    }
+    _rdRenderDetail();
+}
+
+// Keyboard shortcuts for the payload workspace: Escape closes the preview
+// drawer; "/" focuses the library search unless typing in a field. Both are
+// ignored while the Pentest card itself is hidden.
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && hak5State.detail) {
+        e.preventDefault();
+        rubberDuckyDetailClose();
+        return;
+    }
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const t = e.target;
+        const tag = (t && t.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
+        const card = document.getElementById('rubber-ducky-workspace');
+        const inp = document.getElementById('rubber-ducky-hak5-search');
+        if (!card || !inp || card.offsetParent === null) return;
+        e.preventDefault();
+        rubberDuckyShowTab('browse');
+        inp.focus();
+        inp.select();
+    }
+});
+
+// Payload workspace editor state: the revision loaded from disk, so a save
+// can refuse to clobber changes made underneath the editor (Files tab, git).
+let _rdEditRevision = null;
+
+function _rdEditStatus(message, kind) {
+    const el = document.getElementById('rubber-ducky-edit-status');
+    if (!el) return;
+    el.textContent = message || '';
+    el.className = 'text-[11px] mt-2 ' + (kind === 'error' ? 'text-red-300'
+        : kind === 'ok' ? 'text-green-300' : 'text-gray-400');
+}
+
+function rubberDuckyEditDirty() {
+    _rdEditStatus('Unsaved changes');
+}
+
+function _rdEditHideCheck() {
+    const box = document.getElementById('rubber-ducky-edit-check');
+    if (box) { box.classList.add('hidden'); box.textContent = ''; }
 }
 
 function rubberDuckyEditNew() {
@@ -24763,26 +27367,40 @@ function rubberDuckyEditNew() {
     const c = document.getElementById('rubber-ducky-edit-content');
     if (n) n.value = '';
     if (c) c.value = '';
+    _rdEditRevision = null;
+    _rdEditHideCheck();
+    _rdEditStatus('New script. Save before running.');
     if (n) n.focus();
 }
 
-async function rubberDuckyEditLoad() {
-    /**Load the selected script's contents into the editor*/
-    const name = document.getElementById('rubber-ducky-script-select').value;
-    if (!name) { alert('Select a script first'); return; }
+async function rubberDuckyEditLoadScript(name) {
+    /**Load one installed script (with its revision) into the editor.*/
+    if (!name) return false;
     try {
-        const r = await rdFetch(`/api/files/preview?path=${encodeURIComponent('/rubber-ducky/' + name)}`);
-        const data = await r.json();
-        if (data.type !== 'text') throw new Error('not a text file');
-        document.getElementById('rubber-ducky-edit-name').value = name;
-        document.getElementById('rubber-ducky-edit-content').value = data.content || '';
+        const r = await rdFetch(`/api/rubber-ducky/script?name=${encodeURIComponent(name)}`);
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'load failed');
+        document.getElementById('rubber-ducky-edit-name').value = data.name;
+        document.getElementById('rubber-ducky-edit-content').value = data.source || '';
+        _rdEditRevision = data.revision || null;
+        _rdEditHideCheck();
+        _rdEditStatus(`Loaded ${data.name}`);
+        return true;
     } catch (e) {
-        alert('Could not load: ' + e.message);
+        _rdEditStatus('Could not load: ' + e.message, 'error');
+        return false;
     }
 }
 
+async function rubberDuckyEditLoad() {
+    /**Load the selected script (with its revision) into the editor*/
+    const name = document.getElementById('rubber-ducky-script-select').value;
+    if (!name) { alert('Select a script first'); return; }
+    await rubberDuckyEditLoadScript(name);
+}
+
 async function rubberDuckyEditSave() {
-    /**Save the editor contents as a script in files/rubber-ducky/*/
+    /**Revision-checked save of the editor contents to files/rubber-ducky/*/
     const name = document.getElementById('rubber-ducky-edit-name').value.trim();
     const content = document.getElementById('rubber-ducky-edit-content').value;
     const statusDiv = document.getElementById('rubber-ducky-status');
@@ -24790,10 +27408,12 @@ async function rubberDuckyEditSave() {
     try {
         const r = await rdFetch('/api/rubber-ducky/save', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, content })
+            body: JSON.stringify({ name, source: content, revision: _rdEditRevision })
         });
         const data = await _rdJson(r);
         if (!r.ok || !data.success) throw new Error(data.error || 'save failed');
+        _rdEditRevision = data.revision || _rdEditRevision;
+        _rdEditStatus(`✅ Saved ${data.name}`, 'ok');
         await rubberDuckyRefreshScripts();
         const sel = document.getElementById('rubber-ducky-script-select');
         if (sel) { sel.value = data.name; rubberDuckyOnScriptSelect(); }
@@ -24803,6 +27423,7 @@ async function rubberDuckyEditSave() {
             statusDiv.classList.remove('hidden');
         }
     } catch (e) {
+        _rdEditStatus('❌ Save failed: ' + e.message, 'error');
         if (statusMsg) {
             statusMsg.textContent = `❌ Save failed: ${e.message}`;
             statusMsg.className = 'rounded-lg border border-red-700 bg-red-900/70 px-4 py-3 text-sm text-red-200';
@@ -24811,34 +27432,304 @@ async function rubberDuckyEditSave() {
     }
 }
 
+function _rdSummarizeCheckEvents(events) {
+    /**Fallback keyboard/mouse summary when an older server omits `summary`.*/
+    const counts = {};
+    (events || []).forEach(e => {
+        const t = e && e.type;
+        if (t) counts[t] = (counts[t] || 0) + 1;
+    });
+    const sum = list => list.reduce((a, t) => a + (counts[t] || 0), 0);
+    const kb = sum(['string', 'key', 'key_with_modifier', 'hold', 'release']);
+    const mouse = sum(['mouse_move', 'mouse_click', 'mouse_scroll', 'mouse_button']);
+    return {
+        keyboard_events: kb,
+        keyboard_keys: sum(['key', 'key_with_modifier', 'hold', 'release']),
+        mouse_events: mouse,
+        mouse_moves: counts.mouse_move || 0,
+        mouse_clicks: counts.mouse_click || 0,
+        mouse_scrolls: counts.mouse_scroll || 0,
+        mouse_buttons: counts.mouse_button || 0,
+        unmapped_chars: counts.unmapped || 0,
+        uses_keyboard: kb > 0,
+        uses_mouse: mouse > 0,
+    };
+}
+
+function _rdFormatCheckSummary(summary) {
+    /**Human readable keyboard vs mouse mix + mouse gadget readiness warning*/
+    const lines = [];
+    if (!summary) return lines;
+    const mouseBits = [];
+    if (summary.mouse_moves) mouseBits.push(`${summary.mouse_moves} move(s)`);
+    if (summary.mouse_clicks) mouseBits.push(`${summary.mouse_clicks} click(s)`);
+    if (summary.mouse_scrolls) mouseBits.push(`${summary.mouse_scrolls} scroll(s)`);
+    if (summary.mouse_buttons) mouseBits.push(`${summary.mouse_buttons} press/release`);
+    const kb = summary.keyboard_events || 0;
+    const mouse = summary.mouse_events || 0;
+    let kbLine = `Keyboard: ${kb} event(s)`;
+    if (summary.typed_chars != null) kbLine += ` · ${summary.typed_chars} char(s) typed`;
+    if (summary.keyboard_keys) kbLine += ` · ${summary.keyboard_keys} key press(es)`;
+    lines.push(kbLine);
+    lines.push(`Mouse: ${mouse} event(s)` + (mouseBits.length ? ` — ${mouseBits.join(', ')}` : ''));
+    if (summary.unmapped_chars) {
+        lines.push(`⚠ ${summary.unmapped_chars} character(s) have no US-layout key mapping and will be skipped.`);
+    }
+    if (summary.uses_mouse) {
+        const info = _rdDevicesInfo || {};
+        if (info.mouse_ready) {
+            lines.push(`Mouse gadget: ready${info.mouse_device ? ' (' + info.mouse_device + ')' : ''} — MOUSE_* commands can run.`);
+        } else {
+            lines.push('⚠ Mouse commands detected but no companion mouse HID gadget was found — MOUSE_* commands will fail on execute. Enable the HID gadget (keyboard + mouse) first.');
+        }
+    }
+    return lines;
+}
+
+async function rubberDuckyEditCheck() {
+    /**Dry-run the editor source: parse + simulate, no HID hardware touched.*/
+    const content = document.getElementById('rubber-ducky-edit-content').value;
+    const box = document.getElementById('rubber-ducky-edit-check');
+    if (box) { box.classList.remove('hidden'); box.textContent = 'Checking (dry-run)…'; }
+    try {
+        const r = await rdFetch('/api/rubber-ducky/check', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: content })
+        });
+        const data = await _rdJson(r);
+        const lines = [];
+        if (data.success) {
+            lines.push('✓ Parses and simulates cleanly (no hardware touched).');
+        } else {
+            lines.push('✗ Check failed:');
+            (data.errors || []).forEach(err => lines.push('  - ' + err));
+        }
+        (data.warnings || []).forEach(w => lines.push('⚠ ' + w));
+        const sim = data.simulation;
+        if (sim) {
+            lines.push(`Commands: ${data.command_count} · Simulated executions: ${sim.executed}`
+                + ` · Estimated duration: ${sim.estimated_seconds}s`);
+            if (sim.typed_text) lines.push('Would type: ' + JSON.stringify(sim.typed_text.slice(0, 500)));
+            const summary = data.summary || _rdSummarizeCheckEvents(sim.events);
+            _rdFormatCheckSummary(summary).forEach(line => lines.push(line));
+            const vars = Object.entries(sim.variables || {});
+            if (vars.length) lines.push('Final variables: ' + vars.map(([k, v]) => `${k}=${v}`).join(', '));
+        }
+        if (box) box.textContent = lines.join('\n');
+        _rdEditStatus(data.success ? 'Dry-run clean.' : 'Dry-run failed — see details below.',
+                      data.success ? 'ok' : 'error');
+    } catch (e) {
+        if (box) box.textContent = 'Check failed: ' + e.message;
+        _rdEditStatus('❌ Check failed: ' + e.message, 'error');
+    }
+}
+
+async function rubberDuckyEditDelete() {
+    /**Delete the saved script named in the editor (run history is kept).*/
+    const name = document.getElementById('rubber-ducky-edit-name').value.trim();
+    if (!name) { _rdEditStatus('Name a saved script first.', 'error'); return; }
+    if (!confirm(`Delete saved script ${name}? Run history snapshots are kept.`)) return;
+    try {
+        const r = await rdFetch('/api/rubber-ducky/script', {
+            method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, revision: _rdEditRevision })
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) throw new Error(data.error || 'delete failed');
+        _rdEditStatus(`Deleted ${data.name}. Run history kept.`, 'ok');
+        rubberDuckyEditNew();
+        _rdEditStatus(`Deleted ${data.name}. Run history kept.`, 'ok');
+        await rubberDuckyRefreshScripts();
+    } catch (e) {
+        _rdEditStatus('❌ Delete failed: ' + e.message, 'error');
+    }
+}
+
+const _RD_TEMPLATES = {
+    hello: {
+        name: 'hello.ducky',
+        source: 'REM Hello world — the safe first payload\nDELAY 1000\nSTRINGLN Hello from Ragnar!\n',
+    },
+    countdown: {
+        name: 'countdown.ducky',
+        source: 'REM WHILE loop + variables: counts down from 5\nVAR $N = 5\nWHILE ($N > 0)\n    STRINGLN Countdown: $N\n    $N = ($N - 1)\n    DELAY 500\nEND_WHILE\nSTRINGLN Liftoff!\n',
+    },
+    function: {
+        name: 'function_demo.ducky',
+        source: 'REM FUNCTION with a parameter and RETURN value\nFUNCTION DOUBLE($N)\n    RETURN ($N * 2)\nEND_FUNCTION\n\nVAR $RESULT = DOUBLE(21)\nSTRINGLN The answer is $RESULT\n',
+    },
+    'gui-run': {
+        name: 'gui_run.ducky',
+        source: 'REM Open the Windows Run dialog and launch notepad\nGUI r\nDELAY 500\nSTRINGLN notepad\n',
+    },
+};
+
+function rubberDuckyEditTemplate() {
+    /**Load a starter template into the editor (replacing its contents).*/
+    const sel = document.getElementById('rubber-ducky-edit-template');
+    const tpl = _RD_TEMPLATES[sel && sel.value];
+    if (!tpl) { alert('Choose a template first'); return; }
+    const c = document.getElementById('rubber-ducky-edit-content');
+    if (c && c.value.trim() && !confirm('Replace the editor contents with this template?')) return;
+    document.getElementById('rubber-ducky-edit-name').value = tpl.name;
+    if (c) c.value = tpl.source;
+    _rdEditRevision = null;
+    _rdEditHideCheck();
+    _rdEditStatus(`Template loaded as ${tpl.name}. Check it, then Save.`);
+}
+
+async function rubberDuckyLoadHistory() {
+    /**Render recent run snapshots: exact source + outcome per execution.*/
+    const box = document.getElementById('rubber-ducky-history');
+    if (!box) return;
+    try {
+        const r = await rdFetch('/api/rubber-ducky/history?limit=10');
+        const data = await _rdJson(r);
+        const runs = (data && data.runs) || [];
+        if (!runs.length) { box.innerHTML = '<p class="text-gray-500">No runs recorded yet.</p>'; return; }
+        box.innerHTML = '';
+        runs.forEach(run => {
+            const result = run.result || {};
+            const when = run.finished_at ? new Date(run.finished_at).toLocaleString() : '';
+            const row = document.createElement('div');
+            row.className = 'flex items-start justify-between gap-2 border-b border-slate-800 pb-2';
+            const badge = result.success
+                ? '<span class="text-[10px] uppercase tracking-wide bg-emerald-900/60 text-emerald-300 px-1.5 py-0.5 rounded shrink-0">ok</span>'
+                : '<span class="text-[10px] uppercase tracking-wide bg-red-900/60 text-red-300 px-1.5 py-0.5 rounded shrink-0">failed</span>';
+            const rlvl = String(run.risk_level || (run.risk && run.risk.level) || 'low').toLowerCase();
+            const riskBadge = rlvl === 'high'
+                ? '<span class="text-[10px] uppercase tracking-wide bg-red-900/60 text-red-300 px-1.5 py-0.5 rounded shrink-0">high risk</span>'
+                : rlvl === 'medium'
+                    ? '<span class="text-[10px] uppercase tracking-wide bg-amber-900/50 text-amber-300 px-1.5 py-0.5 rounded shrink-0">medium risk</span>'
+                    : '';
+            const armedBadge = run.armed
+                ? '<span class="text-[10px] uppercase tracking-wide bg-red-800/70 text-red-200 px-1.5 py-0.5 rounded shrink-0" title="Executed with high-risk arming enabled">armed</span>'
+                : '';
+            const eng = run.engagement && typeof run.engagement === 'object' ? run.engagement : {};
+            const engBits = [];
+            if (eng.engagement) engBits.push(eng.engagement);
+            if (eng.authorization_ref) engBits.push('auth ' + eng.authorization_ref);
+            if (eng.operator) engBits.push('op ' + eng.operator);
+            const paramKeys = run.parameters && typeof run.parameters === 'object' ? Object.keys(run.parameters) : [];
+            row.innerHTML = `<div class="min-w-0"><div class="text-gray-200 flex items-center gap-1.5 flex-wrap"><span class="truncate">${escapeHtml(run.name || '')}</span>${badge}${riskBadge}${armedBadge}</div>`
+                + `<div class="text-gray-500 truncate">${escapeHtml(when)} · ${escapeHtml(String(result.executed ?? ''))}/${escapeHtml(String(result.total ?? ''))} commands${result.error ? ' · ' + escapeHtml(result.error) : ''}</div>`
+                + (engBits.length ? `<div class="text-gray-500 truncate">Engagement: ${escapeHtml(engBits.join(' · '))}</div>` : '')
+                + (paramKeys.length ? `<div class="text-gray-500 truncate">Params: ${escapeHtml(run.parameters && paramKeys.map(k => `${k}=${run.parameters[k]}`).join(', ') || '')}</div>` : '')
+                + `</div>`;
+            box.appendChild(row);
+        });
+    } catch (e) {
+        box.innerHTML = '<p class="text-red-400">Run history unavailable: ' + escapeHtml(e.message) + '</p>';
+    }
+}
+
+let _rdGadgetBusy = false;
+
+function _rdGadgetSetButtons(data, busy) {
+    /**Keep the gadget buttons in step with the last status payload.*/
+    const enable = document.getElementById('rubber-ducky-gadget-enable-btn');
+    const disable = document.getElementById('rubber-ducky-gadget-disable-btn');
+    const refresh = document.getElementById('rubber-ducky-gadget-refresh-btn');
+    if (!enable || !disable || !refresh) return;
+    const isBusy = !!busy;
+    refresh.disabled = isBusy;
+    if (isBusy || !data || data.ok === false) {
+        enable.disabled = isBusy;
+        disable.disabled = isBusy;
+        enable.title = 'Add the USB keyboard + mouse gadget and connect it to the host';
+        disable.title = 'Remove the USB HID gadget from the host';
+        return;
+    }
+    const keyboardOn = !!data.hidg0;
+    const mouseOn = !!(data.hidg1 || data.mouse_ready || data.mouse_linked);
+    const noUdc = data.udc === false;
+    enable.disabled = noUdc || (keyboardOn && mouseOn);
+    disable.disabled = !keyboardOn && !data.hid_linked && !data.mouse_linked;
+    enable.title = noUdc
+        ? 'No USB device controller is available'
+        : (keyboardOn && mouseOn
+            ? 'Keyboard + mouse gadget is already enabled'
+            : 'Add the USB keyboard + mouse gadget and connect it to the host');
+    disable.title = disable.disabled
+        ? 'USB HID gadget is already off'
+        : 'Remove the USB HID gadget from the host';
+}
+
+function _rdHostLinkText(state) {
+    /**Turn the raw USB gadget controller state into a plain-language status.*/
+    const s = String(state || '').trim().toLowerCase();
+    if (!s || s === 'unknown') return '';
+    if (s === 'configured') return 'host connected';
+    if (s === 'not attached') return 'waiting for a USB host to connect';
+    if (s === 'suspended') return 'host connected (suspended)';
+    if (s === 'attached' || s === 'powered' || s === 'reconnected' || s === 'unconfigured') {
+        return 'host detected, finishing setup';
+    }
+    return `host state: ${s}`;
+}
+
+function rubberDuckyRenderGadgetMouse(data) {
+    /**Render the companion boot-mouse gadget line from gadget/device probes*/
+    const el = document.getElementById('rubber-ducky-gadget-mouse-status');
+    if (!el) return;
+    if (!data || data.ok === false) {
+        el.textContent = '';
+        el.className = 'text-xs text-gray-400 mt-1';
+        return;
+    }
+    if (data.hidg1 || data.mouse_ready) {
+        const path = data.mouse_device || '/dev/hidg1';
+        el.textContent = `Mouse: Ready — ${path} · MOUSE_* commands supported.`;
+        el.className = 'text-xs text-green-400 mt-1';
+    } else if (data.mouse_linked) {
+        el.textContent = 'Mouse: Linked — /dev/hidg1 is not ready yet. Turn the gadget on to use MOUSE_* commands.';
+        el.className = 'text-xs text-yellow-300 mt-1';
+    } else if (data.udc === false) {
+        el.textContent = 'Mouse: Unavailable — no USB device controller (see keyboard status).';
+        el.className = 'text-xs text-yellow-300 mt-1';
+    } else {
+        el.textContent = 'Mouse: Off — companion mouse gadget not ready. MOUSE_* commands need /dev/hidg1 (enable the gadget above or set RAGNAR_HID_MOUSE_DEVICE).';
+        el.className = 'text-xs text-yellow-300 mt-1';
+    }
+}
+
 function rubberDuckyRenderGadget(data) {
     /**Render the USB HID gadget status line from a status/enable/disable payload*/
     const el = document.getElementById('rubber-ducky-gadget-status');
     if (!el) return;
+    rubberDuckyRenderGadgetMouse(data);
     if (!data || data.ok === false) {
-        el.textContent = '⚠ ' + ((data && data.error) || 'gadget status unavailable');
+        const why = (data && data.error) || 'gadget status unavailable';
+        el.textContent = `⚠ Unable to read USB HID gadget status: ${why}`;
         el.className = 'text-xs text-yellow-300 mt-1';
+        _rdGadgetSetButtons(data, _rdGadgetBusy);
         return;
     }
     if (data.hidg0) {
-        const attached = data.state === 'configured' ? ' · host attached' :
-                         (data.state ? ` · host: ${data.state}` : '');
-        el.textContent = `Enabled — /dev/hidg0 ready${attached}`;
+        const link = _rdHostLinkText(data.state);
+        el.textContent = `Keyboard: On — /dev/hidg0 ready${link ? ' · ' + link : ''}.`;
         el.className = 'text-xs text-green-400 mt-1';
-    } else if (!data.udc) {
-        el.textContent = 'No USB device controller — enable the HID-gadget option in the installer/updater and reboot';
+    } else if (data.udc === false) {
+        el.textContent = 'Keyboard: Unavailable — no USB device controller. Enable the HID-gadget option in the installer/updater, then reboot.';
         el.className = 'text-xs text-yellow-300 mt-1';
     } else {
-        el.textContent = 'Disabled — /dev/hidg0 not present';
+        el.textContent = 'Keyboard: Off — /dev/hidg0 is not enabled.';
         el.className = 'text-xs text-gray-400 mt-1';
     }
+    _rdGadgetSetButtons(data, _rdGadgetBusy);
 }
 
 async function rubberDuckyGadgetStatus() {
     /**Fetch and render the HID gadget status*/
+    const refreshBtn = document.getElementById('rubber-ducky-gadget-refresh-btn');
+    if (refreshBtn) refreshBtn.disabled = true;
     try {
         const r = await rdFetch('/api/rubber-ducky/gadget/status');
-        rubberDuckyRenderGadget(await r.json());
+        let data = await r.json().catch(() => ({ ok: false, error: `server returned HTTP ${r.status}` }));
+        if (!r.ok && data.ok !== false) {
+            data = { ok: false, error: data.error || `server returned HTTP ${r.status}` };
+        }
+        rubberDuckyRenderGadget(data);
     } catch (e) {
         rubberDuckyRenderGadget({ ok: false, error: e.message });
     }
@@ -24846,20 +27737,38 @@ async function rubberDuckyGadgetStatus() {
 
 async function rubberDuckyGadget(action) {
     /**Enable or disable the HID gadget on demand, then refresh status + devices*/
+    if (_rdGadgetBusy) return;
+    _rdGadgetBusy = true;
+    const turningOn = action === 'enable';
     const el = document.getElementById('rubber-ducky-gadget-status');
-    if (el) { el.textContent = action === 'enable' ? 'Enabling…' : 'Disabling…'; el.className = 'text-xs text-blue-300 mt-1'; }
+    const mouseEl = document.getElementById('rubber-ducky-gadget-mouse-status');
+    _rdGadgetSetButtons(null, true);
+    if (el) {
+        el.textContent = turningOn ? 'Turning on the USB HID keyboard + mouse gadget…' : 'Turning off the USB HID gadget…';
+        el.className = 'text-xs text-blue-300 mt-1';
+    }
+    if (mouseEl) {
+        mouseEl.textContent = 'Updating…';
+        mouseEl.className = 'text-xs text-blue-300 mt-1';
+    }
+    let data;
     try {
         const r = await rdFetch(`/api/rubber-ducky/gadget/${action}`, { method: 'POST' });
-        rubberDuckyRenderGadget(await r.json());
+        data = await r.json().catch(() => ({ ok: false, error: `server returned HTTP ${r.status}` }));
+        if (!r.ok && data.ok !== false) {
+            data = { ok: false, error: data.error || `server returned HTTP ${r.status}` };
+        }
     } catch (e) {
-        rubberDuckyRenderGadget({ ok: false, error: e.message });
+        data = { ok: false, error: e.message };
     }
+    _rdGadgetBusy = false;
+    rubberDuckyRenderGadget(data);
     // The device dropdown depends on /dev/hidg0, so refresh it too.
     await rubberDuckyRefreshDevices();
 }
 
 async function rubberDuckyRefreshScripts() {
-    /**Fetch and populate script list*/
+    /**Fetch and populate script list + the Installed tab/badges*/
     try {
         const response = await rdFetch('/api/rubber-ducky/scripts');
         const data = await response.json();
@@ -24870,19 +27779,33 @@ async function rubberDuckyRefreshScripts() {
         }
 
         const select = document.getElementById('rubber-ducky-script-select');
+        const keepSelected = select.value;
         select.innerHTML = '<option value="">Select a script...</option>';
 
-        if (data.scripts.length === 0) {
+        // Keep library Installed/Modified badges and the Installed tab in sync.
+        const scripts = data.scripts || [];
+        hak5State.installedScripts = new Set(scripts.map(sc => sc.name));
+        hak5State.installedList = scripts;
+        _rdRenderInstalledTab();
+        const hak5Sync = () => {
+            if (document.getElementById('rubber-ducky-hak5') && hak5State.loaded) rubberDuckyHak5Render();
+        };
+
+        if (scripts.length === 0) {
             select.innerHTML += '<option disabled>No scripts found in files/rubber-ducky/</option>';
+            hak5Sync();
             return;
         }
 
-        data.scripts.forEach(script => {
+        scripts.forEach(script => {
             const option = document.createElement('option');
             option.value = script.name;
             option.textContent = `${script.name} (${script.size} bytes)`;
             select.appendChild(option);
         });
+        // Rebuilding the options drops the selection; keep it if still present.
+        if (keepSelected && [...select.options].some(o => o.value === keepSelected)) select.value = keepSelected;
+        hak5Sync();
     } catch (error) {
         console.error('Error loading scripts:', error);
     }
@@ -24919,8 +27842,10 @@ async function rubberDuckyUploadScript(input) {
     }
 }
 
+let _rdDevicesInfo = { devices: [], mouse_device: '', mouse_ready: false, mouse_hint: '' };
+
 async function rubberDuckyRefreshDevices() {
-    /**Fetch and populate HID device list*/
+    /**Fetch and populate HID device list (keyboard targets + mouse gadget status)*/
     try {
         const response = await rdFetch('/api/rubber-ducky/devices');
         const data = await response.json();
@@ -24930,11 +27855,23 @@ async function rubberDuckyRefreshDevices() {
             return;
         }
 
+        _rdDevicesInfo = {
+            devices: data.devices || [],
+            mouse_device: data.mouse_device || '',
+            mouse_ready: !!data.mouse_ready,
+            mouse_hint: data.mouse_hint || '',
+        };
+        rubberDuckyRenderGadgetMouse(data);
+
         const select = document.getElementById('rubber-ducky-device-select');
+        if (!select) return;
+        const keepSelected = select.value;
+        const allDevices = _rdDevicesInfo.devices;
+        const keyboardDevices = allDevices.filter(d => d.role !== 'mouse');
         select.innerHTML = '<option value="">Select a device...</option>';
 
         const hintEl = document.getElementById('rubber-ducky-device-hint');
-        if (data.devices.length === 0) {
+        if (!keyboardDevices.length) {
             select.innerHTML += '<option disabled>No HID keyboard gadget detected</option>';
             if (hintEl) {
                 hintEl.textContent = data.hint || 'No USB HID keyboard gadget found.';
@@ -24944,15 +27881,126 @@ async function rubberDuckyRefreshDevices() {
         }
         if (hintEl) hintEl.classList.add('hidden');
 
-        data.devices.forEach(device => {
+        keyboardDevices.forEach(device => {
             const option = document.createElement('option');
             option.value = device.path;
-            option.textContent = device.name;
+            option.textContent = device.name || `USB HID keyboard gadget (${device.path})`;
             select.appendChild(option);
         });
+        if (keepSelected && keyboardDevices.some(d => d.path === keepSelected)) {
+            select.value = keepSelected;
+        }
     } catch (error) {
         console.error('Error loading devices:', error);
     }
+}
+
+async function rubberDuckyDetectOS() {
+    /**Probe the host OS via HID NumLock LED reflection, then auto-select a
+       matching script. The probe is a hint, not proof: windows_or_linux when
+       the host reflects the NumLock toggle, unknown (likely macOS) when not. */
+    const statusEl = document.getElementById('rubber-ducky-detect-status');
+    const btn = document.getElementById('rubber-ducky-detect-btn');
+    const devSel = document.getElementById('rubber-ducky-device-select');
+    const device = (devSel && devSel.value) || '/dev/hidg0';
+    const setStatus = (msg, cls) => {
+        if (!statusEl) return;
+        statusEl.textContent = msg;
+        statusEl.className = 'text-xs mt-2 ' + (cls || 'text-gray-400');
+    };
+    if (btn) { btn.disabled = true; btn.classList.add('opacity-50', 'cursor-not-allowed'); }
+    setStatus('Probing host (NumLock LED reflection)…', 'text-gray-400');
+    try {
+        const r = await rdFetch('/api/rubber-ducky/detect-os', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ device })
+        });
+        const data = await _rdJson(r);
+        const dhcpOnly = data.success === false &&
+            ['windows', 'linux', 'macos'].includes(data.os);
+        if ((!r.ok || data.success === false) && !dhcpOnly) {
+            throw new Error(data.error || ('unexpected ' + r.status + ' response'));
+        }
+        const picked = rubberDuckyAutoSelectForOS(data);
+        let msg;
+        const ev = (data.evidence && data.evidence[0]) ? ' (' + data.evidence[0] + ')' : '';
+        if (data.os === 'windows') {
+            msg = 'Host OS: Windows' + ev + '.';
+        } else if (data.os === 'linux') {
+            msg = 'Host OS: Linux' + ev + '.';
+        } else if (data.os === 'macos') {
+            msg = 'Host OS: macOS' + ev + '.';
+        } else if (data.os === 'windows_or_linux') {
+            msg = 'Host reflects NumLock LED state → Windows or Linux (DHCP fingerprint inconclusive).';
+        } else if (data.likely_macos) {
+            msg = 'No NumLock LED reflection → likely macOS (or the host swallowed the key).';
+        } else {
+            msg = 'OS signals inconclusive.';
+        }
+        if (picked) msg += ` Auto-selected ${picked}.`;
+        else msg += ' No matching script in the list — selection left unchanged.';
+        if (dhcpOnly) msg += ' (HID probe unavailable; DHCP evidence only.)';
+        const fam = _rdDetectedFamily(data);
+        if (fam) {
+            hak5State.detectedFamily = fam;
+            _rdUpdateDetectedBadge();
+            if (hak5State.loaded) rubberDuckyHak5Render();
+            msg += ` Library: use “show recommended” or the OS filter to list matching payloads.`;
+        }
+        setStatus(msg, 'text-emerald-300');
+    } catch (e) {
+        setStatus('OS detection failed: ' + e.message, 'text-red-300');
+    } finally {
+        if (btn) { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
+    }
+}
+
+function rubberDuckyAutoSelectForOS(detected) {
+    /**Pick a script already in the dropdown whose name matches the detected
+       OS family. Bundled payloads are named windows-…/linux-…/macos-… (with
+       underscores); library installs are source_category_name. Returns the picked name. */
+    const sel = document.getElementById('rubber-ducky-script-select');
+    if (!sel || !detected) return null;
+    const names = [...sel.options].map(o => o.value).filter(Boolean);
+    if (!names.length) return null;
+    const families = {
+        windows: ['windows', 'win32'],
+        linux: ['linux'],
+        macos: ['macos', 'mac_', 'osx', 'darwin'],
+    };
+    const familyOf = (name) => {
+        const low = name.toLowerCase();
+        for (const fam of Object.keys(families)) {
+            if (families[fam].some(tok => low.includes(tok))) return fam;
+        }
+        return null;
+    };
+    const current = sel.value;
+    const currentFam = familyOf(current);
+    let wanted = [];
+    if (detected.os === 'windows' || detected.os === 'linux' || detected.os === 'macos') {
+        if (currentFam === detected.os) return null;
+        wanted = [detected.os];
+    } else if (detected.os === 'windows_or_linux') {
+        // The LED probe cannot split Windows from Linux; keep a matching
+        // script if one is already picked, else prefer Windows payloads.
+        if (currentFam === 'windows' || currentFam === 'linux') return null;
+        wanted = ['windows', 'linux'];
+    } else if (detected.likely_macos) {
+        if (currentFam === 'macos') return null;
+        wanted = ['macos'];
+    } else {
+        return null;
+    }
+    for (const fam of wanted) {
+        const hit = names.find(n => familyOf(n) === fam);
+        if (hit) {
+            sel.value = hit;
+            rubberDuckyOnScriptSelect();
+            return hit;
+        }
+    }
+    return null;
 }
 
 async function rubberDuckyOnScriptSelect() {
@@ -24984,10 +28032,78 @@ async function rubberDuckyOnScriptSelect() {
         }
 
         previewDiv.classList.remove('hidden');
+        if (typeof rubberDuckyPreflightSelected === 'function') rubberDuckyPreflightSelected(true);
     } catch (error) {
         console.error('Error loading preview:', error);
         document.getElementById('rubber-ducky-preview-content').textContent = `Error: ${error.message}`;
     }
+}
+
+function rubberDuckyArmedChanged() {
+    const cb = document.getElementById('rubber-ducky-armed-toggle');
+    duckyState.armed = !!(cb && cb.checked);
+    const summary = document.getElementById('rubber-ducky-risk-summary');
+    if (summary) {
+        summary.className = 'text-[11px] ' + (duckyState.armed ? 'text-red-300 font-semibold' : 'text-gray-400');
+        if (duckyState.armed) {
+            summary.textContent = 'ARMED — high-risk payloads will run without another confirmation. Disarms after the next execution.';
+        }
+    }
+}
+
+function _rdFormatRiskSummary(risk, preflight) {
+    const r = risk || {};
+    const pf = preflight || r.preflight || {};
+    const level = String(r.level || r.risk_level || 'low').toLowerCase();
+    const bits = [`Risk: ${(RD_RISK_LABELS[level] || level).toUpperCase()}`];
+    if (r.requires_arming) bits.push('ARMING REQUIRED');
+    const effects = (pf.side_effects || r.reasons || r.risk_reasons || []);
+    if (effects.length) bits.push(effects.join('; '));
+    return bits.join(' · ');
+}
+
+async function rubberDuckyPreflightSelected(silent) {
+    const sel = document.getElementById('rubber-ducky-script-select');
+    const dev = document.getElementById('rubber-ducky-device-select');
+    const script = sel && sel.value;
+    const summary = document.getElementById('rubber-ducky-risk-summary');
+    if (!script) {
+        if (summary && !silent) summary.textContent = 'Risk: select a script first.';
+        return null;
+    }
+    try {
+        const r = await rdFetch('/api/rubber-ducky/preflight', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ script, device: (dev && dev.value) || '' }),
+        });
+        const data = await _rdJson(r);
+        if (!r.ok || !data.success) {
+            if (summary && !silent) summary.textContent = 'Preflight failed: ' + (data.error || r.status);
+            return null;
+        }
+        const text = _rdFormatRiskSummary(data.risk, data.preflight);
+        if (summary) {
+            const armed = !!(document.getElementById('rubber-ducky-armed-toggle') || {}).checked;
+            summary.textContent = text;
+            summary.title = text;
+            summary.className = 'text-[11px] ' + (data.requires_arming ? (armed ? 'text-red-300 font-semibold' : 'text-amber-300') : 'text-gray-400');
+        }
+        return data;
+    } catch (e) {
+        if (summary && !silent) summary.textContent = 'Preflight failed: ' + e.message;
+        return null;
+    }
+}
+
+function rubberDuckyDisarm() {
+    const cb = document.getElementById('rubber-ducky-armed-toggle');
+    if (cb) cb.checked = false;
+    duckyState.armed = false;
+    const summary = document.getElementById('rubber-ducky-risk-summary');
+    if (summary) {
+        summary.className = 'text-[11px] text-gray-400';
+    }
+    if (typeof rubberDuckyPreflightSelected === 'function') rubberDuckyPreflightSelected(true);
 }
 
 async function rubberDuckyExecute() {
@@ -25013,24 +28129,46 @@ async function rubberDuckyExecute() {
         statusMsg.className = 'rounded-lg border border-blue-700 bg-blue-900/70 px-4 py-3 text-sm text-blue-200';
         statusDiv.classList.remove('hidden');
 
+        const armed = !!(document.getElementById('rubber-ducky-armed-toggle') || {}).checked;
         const response = await rdFetch('/api/rubber-ducky/execute', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 script: scriptName,
-                device: devicePath
+                device: devicePath,
+                armed
             })
         });
 
         const result = await response.json();
 
-        if (result.success) {
+        if (response.status === 409 && result.arming_required) {
+            const risk = result.risk || {};
+            const effects = (result.preflight && result.preflight.side_effects) || risk.reasons || [];
+            const list = effects.map(x => `<li>${escapeHtml(x)}</li>`).join('');
+            statusMsg.innerHTML = `⚠️ <strong>Arming required — nothing was executed.</strong><br>`
+                + `This script is rated <strong>high risk</strong>. Review its side effects, then tick <strong>Armed</strong> and run again:`
+                + (list ? `<ul class="list-disc ml-5 mt-1">${list}</ul>` : '');
+            statusMsg.className = 'rounded-lg border border-amber-700 bg-amber-900/70 px-4 py-3 text-sm text-amber-100';
+            const summary = document.getElementById('rubber-ducky-risk-summary');
+            if (summary) {
+                summary.textContent = _rdFormatRiskSummary(risk, result.preflight);
+                summary.title = summary.textContent;
+                summary.className = 'text-[11px] text-amber-300';
+            }
+        } else if (result.success) {
             statusMsg.innerHTML = `✅ <strong>Script executed successfully!</strong><br>Executed ${result.executed}/${result.total} commands`;
             statusMsg.className = 'rounded-lg border border-green-700 bg-green-900/70 px-4 py-3 text-sm text-green-200';
         } else {
-            statusMsg.innerHTML = `❌ <strong>Execution failed:</strong><br>${result.error || 'Unknown error'}`;
+            statusMsg.innerHTML = `❌ <strong>Execution failed:</strong><br>${escapeHtml(result.error || 'Unknown error')}`;
             statusMsg.className = 'rounded-lg border border-red-700 bg-red-900/70 px-4 py-3 text-sm text-red-200';
         }
+
+        // Arming is per-execution: disarm once the attempt has been sent.
+        if (armed) rubberDuckyDisarm();
+
+        // Refresh run history so the new snapshot shows up without a reload.
+        if (typeof rubberDuckyLoadHistory === 'function') rubberDuckyLoadHistory();
 
         // Re-enable button
         executeBtn.disabled = false;
@@ -25784,6 +28922,130 @@ document.addEventListener('DOMContentLoaded', () => {
     scState.timer = setInterval(scTick, 1000);
 });
 
+// ============================================================================
+// CONTROLS TAB (LCD orientation)
+// ============================================================================
+async function loadControls() {
+    try {
+        const st = await fetchAPI('/api/controls/state');
+        const box = document.getElementById('controls-orientation');
+        if (box) {
+            box.innerHTML = '';
+            (st.orientations || []).forEach(function (o) {
+                const b = document.createElement('button');
+                const active = (o.value === st.screen_reversed);
+                b.textContent = o.label;
+                b.className = 'px-4 py-3 rounded-lg font-semibold transition-colors ' +
+                    (active ? 'bg-Ragnar-600 text-white' : 'bg-slate-800 text-gray-300 hover:bg-slate-700');
+                b.onclick = function () { setOrientation(o.value); };
+                box.appendChild(b);
+            });
+        }
+        const s = document.getElementById('controls-status');
+        if (s) s.textContent = 'Current: ' + (st.orientation_label || '');
+    } catch (e) {
+        /* fetchAPI already logs + handles 401 */
+    }
+}
+
+async function setOrientation(value) {
+    try {
+        await postAPI('/api/controls/orientation', { value: value });
+        showNotification('Orientation updated', 'success');
+        loadControls();
+        loadMpi3501LcdCard();
+    } catch (e) {
+        showNotification('Orientation change failed', 'error');
+    }
+}
+
+// ============================================================================
+// SYSTEM TAB: MPI3501 SPI LCD (fb0) CARD
+// Shares /api/controls/* with the Controls tab; status from /api/lcd/status.
+// ============================================================================
+let _lcdLastStatus = null;
+
+function _lcdSetText(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+}
+
+async function loadMpi3501LcdCard() {
+    const card = document.getElementById('mpi3501-lcd-card');
+    if (!card) return;
+    let st;
+    try {
+        st = await fetchAPI('/api/lcd/status');
+    } catch (e) {
+        return; /* fetchAPI already logs + handles 401 */
+    }
+    _lcdLastStatus = st;
+    card.classList.toggle('hidden', !st || !st.present);
+    if (!st || !st.present) return;
+
+    const badge = document.getElementById('lcd-status-badge');
+    if (badge) {
+        badge.textContent = st.active ? 'active' : 'inactive';
+        badge.className = 'text-xs px-2 py-0.5 rounded ' +
+            (st.active ? 'bg-green-700 text-green-100' : 'bg-red-800 text-red-100');
+    }
+    const size = (st.fb0_size || '').replace(',', '×');
+    _lcdSetText('lcd-info-size', size || 'n/a');
+    _lcdSetText('lcd-info-vtcon', st.vtcon1_bind === '0' ? 'unbound (0)'
+        : (st.vtcon1_bind === '1' ? 'bound (1)' : (st.vtcon1_bind || 'n/a')));
+    _lcdSetText('lcd-info-orientation', (st.orientation_label || '') + ' (' + st.orientation + '°)');
+    _lcdSetText('lcd-info-frames', st.last_frame_age_s == null
+        ? 'No frame drawn yet'
+        : (st.frames + ' frames · last ' + st.last_frame_age_s + 's ago'));
+
+    const box = document.getElementById('lcd-orientation-btns');
+    if (box) {
+        box.innerHTML = '';
+        (st.orientations || []).forEach(function (o) {
+            const b = document.createElement('button');
+            const on = (o.value === st.orientation);
+            b.textContent = o.label + ' ' + o.value + '°';
+            b.className = 'px-2 py-1 rounded text-xs transition-colors ' +
+                (on ? 'bg-Ragnar-600 text-white' : 'bg-slate-800 text-gray-300 hover:bg-slate-700');
+            b.onclick = function () { setLcdOrientation(o.value); };
+            box.appendChild(b);
+        });
+    }
+}
+
+async function setLcdOrientation(value) {
+    try {
+        await postAPI('/api/controls/orientation', { value: value });
+        showNotification('LCD orientation updated', 'success');
+    } catch (e) {
+        showNotification('Orientation change failed', 'error');
+    }
+    loadMpi3501LcdCard();
+}
+
+async function runLcdDiagnose() {
+    const btn = document.getElementById('lcd-diagnose-btn');
+    const out = document.getElementById('lcd-diagnose-report');
+    if (btn) { btn.disabled = true; btn.textContent = 'Diagnosing…'; }
+    if (out) { out.classList.remove('hidden'); out.textContent = 'Checking framebuffer and service…'; }
+    try {
+        await loadMpi3501LcdCard();
+        const st = _lcdLastStatus;
+        if (!st) throw new Error('no status');
+        const lines = (st.checks || []).map(function (c) {
+            return (c.ok ? '[ OK ] ' : '[FAIL] ') + c.name + ' — ' + c.detail;
+        });
+        const failed = (st.checks || []).filter(function (c) { return !c.ok; }).length;
+        lines.push('');
+        lines.push(failed ? (failed + ' check(s) failed.') : 'All checks passed.');
+        if (out) { out.textContent = lines.join('\n'); out.scrollTop = 0; }
+    } catch (e) {
+        if (out) out.textContent = 'Could not read LCD status: ' + (e.message || e);
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Diagnose'; }
+    }
+}
+
 async function fetchAPI(endpoint, options = {}) {
     try {
         const response = await networkAwareFetch(endpoint, options);
@@ -26348,7 +29610,7 @@ function updateConnectivityIndicator(id, active, ssid = null, apMode = false) {
                 cls = 'text-xs text-gray-400 truncate';
             } else {
                 text = 'Not connected';
-                cls = 'text-xs text-gray-500 truncate';
+                cls = 'text-xs text-gray-400 truncate';
             }
             if (_i18nText(ssidDisplay) !== text) ssidDisplay.textContent = text;
             if (ssidDisplay.className !== cls) ssidDisplay.className = cls;
@@ -26377,7 +29639,7 @@ function updateLanIndicator(data) {
         if (dot && dot.className !== targetClass) dot.className = targetClass;
         if (info) {
             if (_i18nText(info) !== 'Not connected') info.textContent = 'Not connected';
-            const cls = 'text-xs text-gray-500 truncate';
+            const cls = 'text-xs text-gray-400 truncate';
             if (info.className !== cls) info.className = cls;
         }
     }
@@ -26816,14 +30078,25 @@ function displayNetworkTable(data) {
     cleanupOldDeepScanStates();
 }
 
+function setDiscoveredCardEmpty(cardId, empty) {
+    const card = document.getElementById(cardId);
+    if (!card) return;
+    card.classList.toggle('disc-card-empty', !!empty);
+    const note = card.querySelector('.disc-empty-note');
+    if (note) note.classList.toggle('hidden', !empty);
+}
+
 function displayCredentialsTable(data) {
     const container = document.getElementById('credentials-table');
     if (!container) return;
     
-    if (!data || Object.keys(data).length === 0) {
+    const credTotal = data ? Object.values(data).reduce((n, c) => n + (Array.isArray(c) ? c.length : 0), 0) : 0;
+    if (!data || Object.keys(data).length === 0 || credTotal === 0) {
         container.innerHTML = '<p class="text-gray-400">No credentials discovered yet</p>';
+        setDiscoveredCardEmpty('disc-credentials-card', true);
         return;
     }
+    setDiscoveredCardEmpty('disc-credentials-card', false);
     
     let html = '<div class="space-y-6">';
     
@@ -26867,6 +30140,7 @@ function displayCredentialsTable(data) {
     
     if (html === '<div class="space-y-6"></div>') {
         container.innerHTML = '<p class="text-gray-400">No credentials discovered yet</p>';
+        setDiscoveredCardEmpty('disc-credentials-card', true);
     } else {
         container.innerHTML = html;
     }
@@ -26878,8 +30152,10 @@ function displayLootTable(data) {
     
     if (!data || data.length === 0) {
         container.innerHTML = '<p class="text-gray-400">No loot data available</p>';
+        setDiscoveredCardEmpty('disc-loot-card', true);
         return;
     }
+    setDiscoveredCardEmpty('disc-loot-card', false);
     
     const previewCount = 6;
     const hasMoreItems = data.length > previewCount;
@@ -27023,10 +30299,11 @@ function displayConfigForm(config) {
         'General': ['manual_mode', 'debug_mode', 'scan_vuln_running', 'scan_vuln_no_ports', 'distro_cve_enrichment', 'enable_attacks', 'blacklistcheck'],
         'Network': ['network_max_failed_pings'],
         'Timing': ['startup_delay', 'web_delay', 'screen_delay', 'scan_interval'],
-        'Display': ['epd_type', 'screen_reversed', 'spi_clock_mhz', 'gc9a01_mascot_color', 'ssd1306_i2c_address', 'lcd1602_i2c_address', 'max7219_spi_port', 'max7219_spi_device', 'max7219_block_orientation', 'display_brightness', 'ups_hat_monitor', 'hg_hat_monitor', 'hg_hat_lowbatt_shutdown', 'hg_hat_lowbatt_percent']
+        'Display': ['epd_type', 'screen_reversed', 'spi_clock_mhz', 'gc9a01_mascot_color', 'ssd1306_i2c_address', 'lcd1602_i2c_address', 'max7219_spi_port', 'max7219_spi_device', 'max7219_block_orientation', 'display_brightness', 'ups_hat_monitor', 'hg_hat_monitor', 'hg_hat_lowbatt_shutdown', 'hg_hat_lowbatt_percent'],
+        'Notifications': ['ntfy_enabled', 'ntfy_server', 'ntfy_topic', 'ntfy_token', 'webhook_enabled', 'webhook_url', 'webhook_flavour']
     };
     
-    const knownBooleans = ['manual_mode', 'debug_mode', 'scan_vuln_running', 'scan_vuln_no_ports', 'distro_cve_enrichment', 'enable_attacks', 'blacklistcheck', 'ups_hat_monitor', 'hg_hat_monitor', 'hg_hat_lowbatt_shutdown', 'wardriving_enabled', 'wardriving_display', 'wardriving_auto_export', 'wardriving_wigle_include_zigbee'];
+    const knownBooleans = ['manual_mode', 'debug_mode', 'scan_vuln_running', 'scan_vuln_no_ports', 'distro_cve_enrichment', 'enable_attacks', 'blacklistcheck', 'ups_hat_monitor', 'hg_hat_monitor', 'hg_hat_lowbatt_shutdown', 'wardriving_enabled', 'wardriving_display', 'wardriving_auto_export', 'wardriving_wigle_include_zigbee', 'ntfy_enabled', 'webhook_enabled'];
     const alwaysShowKeys = new Set(['network_max_failed_pings', 'gc9a01_mascot_color', 'ssd1306_i2c_address', 'lcd1602_i2c_address', 'spi_clock_mhz', 'max7219_spi_port', 'max7219_spi_device', 'max7219_block_orientation', 'display_brightness', 'wardriving_scan_interval', 'wardriving_gps_port', 'wardriving_gps_baudrate']);
     const fallbackValues = {
         network_max_failed_pings: 15,
@@ -30617,7 +33894,7 @@ function formatBytes(bytes) {
 function showNotification(message, type) {
     // Create notification element
     const notification = document.createElement('div');
-    notification.className = `fixed top-4 right-4 z-50 p-4 rounded-lg max-w-sm transform translate-x-full transition-transform duration-300 ${
+    notification.className = `rgw-toast fixed top-4 right-4 z-50 p-4 rounded-lg max-w-sm transform translate-x-full transition-transform duration-300 ${
         type === 'success' ? 'bg-green-600' : 
         type === 'error' ? 'bg-red-600' : 
         'bg-blue-600'
@@ -31947,6 +35224,10 @@ function ulfPlaybookDesc() {
     // Wireless playbooks take a monitor interface, not an IP scope — toggle the inputs.
     const sw = document.getElementById('ulf-scope-wrap'), ww = document.getElementById('ulf-wireless-wrap');
     if (sw && ww) { sw.classList.toggle('hidden', !!p.wireless); ww.classList.toggle('hidden', !p.wireless); }
+    const scInput = document.getElementById('ulf-scope');
+    if (scInput) scInput.placeholder = p.auto_scope
+        ? "Auto: this Pi's LAN subnet (blank = auto)"
+        : '192.168.1.0/24';
     const steps = (p.steps || []).map(s => s.phase + '/' + s.action + (s.active ? '*' : '')).join('  →  ');
     desc.innerHTML = _esc(p.description || '') + '<br><span class="text-gray-600">' + _esc(steps) +
         (p.active_steps ? '   ·   * = active step (runs when active assessment is on)' : '') + '</span>';
@@ -32028,7 +35309,7 @@ function ulfLoadTargetsFile(input) {
 }
 function ulfClearTargetsFile() {
     ulfScopeTargets = null;
-    const sc = document.getElementById('ulf-scope'); if (sc) { sc.disabled = false; sc.placeholder = '192.168.1.0/24'; }
+    const sc = document.getElementById('ulf-scope'); if (sc) { sc.disabled = false; sc.placeholder = 'Auto (local subnet) or 192.168.1.0/24'; }
     const st = document.getElementById('ulf-scope-file-status'); if (st) st.textContent = '';
     const fi = document.getElementById('ulf-scope-file'); if (fi) fi.value = '';
 }
@@ -32054,6 +35335,9 @@ function ulfStartRun() {
         if (channel) body.channel = channel;
     } else if (ulfScopeTargets && ulfScopeTargets.length) {
         body.targets = ulfScopeTargets;
+    } else if (sel && sel.auto_scope) {
+        // Blank (or any entered) scope → the engine uses this Pi's LAN subnet.
+        if (scope) body.scope = scope;
     } else if (scope) {
         body.scope = scope;
     } else {
@@ -32853,15 +36137,108 @@ function toggleSuppressedVulns(hostId) {
 }
 
 // Display grouped vulnerabilities by host
+let threatIntelLastData = null;
+let threatIntelSeverityFilter = null;
+let threatIntelTextFilter = '';
+let threatIntelShowSuppressed = false;
+let threatIntelRerender = false;
+
+function toggleThreatIntelSeverity(sev) {
+    threatIntelSeverityFilter = (threatIntelSeverityFilter === sev) ? null : sev;
+    rerenderThreatIntel();
+}
+function setThreatIntelTextFilter(value) {
+    threatIntelTextFilter = String(value || '').trim().toLowerCase();
+    rerenderThreatIntel();
+}
+function toggleThreatIntelSuppressedAll() {
+    threatIntelShowSuppressed = !threatIntelShowSuppressed;
+    rerenderThreatIntel();
+}
+function rerenderThreatIntel() {
+    if (!threatIntelLastData) return;
+    threatIntelRerender = true;
+    try { displayGroupedVulnerabilities(threatIntelLastData); } finally { threatIntelRerender = false; }
+}
+window.toggleThreatIntelSeverity = toggleThreatIntelSeverity;
+window.setThreatIntelTextFilter = setThreatIntelTextFilter;
+window.toggleThreatIntelSuppressedAll = toggleThreatIntelSuppressedAll;
+
+function threatIntelVulnMatchesText(v, host, q) {
+    const hay = [host.ip, host.hostname, v.service, v.port, v.vulnerability, v.cve]
+        .map(x => String(x == null ? '' : x).toLowerCase()).join(' ');
+    return hay.includes(q);
+}
+
+// Build the filtered host list used for rendering; summary cards keep full totals.
+function buildThreatIntelView(src) {
+    const sev = threatIntelSeverityFilter;
+    const q = threatIntelTextFilter;
+    const showSup = threatIntelShowSuppressed;
+    const hosts = [];
+    (src.grouped_vulnerabilities || []).forEach(h => {
+        const all = Array.isArray(h.vulnerabilities) ? h.vulnerabilities : [];
+        const pool = showSup ? all.map(v => v.suppressed ? Object.assign({}, v, { suppressed: false, was_suppressed: true }) : v) : all;
+        let kept = pool;
+        const hostText = [h.ip, h.hostname].map(x => String(x == null ? '' : x).toLowerCase()).join(' ') + ' ' +
+            (h.affected_services || []).join(' ').toLowerCase() + ' ' + (h.affected_ports || []).join(' ');
+        if (q && !hostText.includes(q)) kept = kept.filter(v => threatIntelVulnMatchesText(v, h, q));
+        if (sev) kept = kept.filter(v => String(v.severity || '').toLowerCase() === sev);
+        const visible = kept.filter(v => !v.suppressed);
+        if ((sev || q) && visible.length === 0) return;
+        if (!(sev || q || showSup)) { hosts.push(h); return; }
+        const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+        visible.forEach(v => { const k = String(v.severity || '').toLowerCase(); if (k in counts) counts[k]++; });
+        const ports = new Set(), services = new Set();
+        visible.forEach(v => { if (v.port != null && v.port !== '') ports.add(v.port); if (v.service) services.add(v.service); });
+        const suppressedKept = kept.filter(v => v.suppressed);
+        hosts.push(Object.assign({}, h, {
+            vulnerabilities: kept,
+            severity_counts: counts,
+            total_vulnerabilities: visible.length,
+            suppressed_count: showSup ? 0 : ((sev || q) ? suppressedKept.length : (h.suppressed_count || 0)),
+            affected_ports: Array.from(ports),
+            affected_services: Array.from(services),
+        }));
+    });
+    return hosts;
+}
+
+function updateThreatIntelSeverityCards(src) {
+    const totals = { critical: 0, high: 0, medium: 0, low: 0 };
+    (src.grouped_vulnerabilities || []).forEach(h => {
+        (h.vulnerabilities || []).forEach(v => {
+            if (v.suppressed && !threatIntelShowSuppressed) return;
+            const k = String(v.severity || '').toLowerCase();
+            if (k in totals) totals[k]++;
+        });
+    });
+    Object.keys(totals).forEach(k => {
+        const el = document.getElementById('ti-sev-' + k);
+        if (el) el.textContent = totals[k];
+    });
+    document.querySelectorAll('.ti-sev-card').forEach(btn => {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-sev') === threatIntelSeverityFilter ? 'true' : 'false');
+    });
+}
+
 function displayGroupedVulnerabilities(data) {
     const container = document.getElementById('grouped-vulnerabilities-container');
+    if (!container) return;
+    if (!threatIntelRerender) threatIntelLastData = data || {};
+    data = threatIntelLastData || {};
+    updateThreatIntelSeverityCards(data);
     
     // Update summary cards
     const threatIntelVulnerableHosts = document.getElementById('threat-intel-vulnerable-hosts-count');
     if (threatIntelVulnerableHosts) {
         threatIntelVulnerableHosts.textContent = data.total_hosts || 0;
     }
-    document.getElementById('total-vulnerabilities-count').textContent = data.total_vulnerabilities || 0;
+    const totalVulnEl = document.getElementById('total-vulnerabilities-count');
+    if (totalVulnEl) totalVulnEl.textContent = data.total_vulnerabilities || 0;
+    const fullHosts = data.grouped_vulnerabilities || [];
+    const viewHosts = buildThreatIntelView(data);
+    const filterActive = !!(threatIntelSeverityFilter || threatIntelTextFilter);
     
     // Calculate severity totals
     let criticalTotal = 0, highTotal = 0;
@@ -32874,7 +36251,7 @@ function displayGroupedVulnerabilities(data) {
     document.getElementById('critical-vuln-count').textContent = criticalTotal;
     document.getElementById('high-vuln-count').textContent = highTotal;
     
-    if (!data.grouped_vulnerabilities || data.grouped_vulnerabilities.length === 0) {
+    if (!fullHosts.length) {
         const emptyMessages = {
             open:     { title: 'No Open Vulnerabilities',      sub: 'No unresolved vulnerabilities match the current filter.' },
             resolved: { title: 'No Resolved Vulnerabilities',  sub: 'None of the discovered vulnerabilities have been marked as resolved yet.' },
@@ -32897,16 +36274,18 @@ function displayGroupedVulnerabilities(data) {
     let html = '';
     const totalSuppressed = data.total_suppressed || 0;
     if (totalSuppressed > 0) {
-        html += `
-            <div class="glass rounded-lg p-4 text-sm text-slate-300" style="border-left:3px solid #22c55e">
-                <span class="font-semibold" style="color:#86efac">${totalSuppressed} finding${totalSuppressed === 1 ? '' : 's'} hidden</span>
-                — already fixed by the distro, not affecting its package, or exploit references that name no CVE.
-                They are tagged, not deleted: open a host's details to review them.
-            </div>
-        `;
+        const n = totalSuppressed;
+        const plural = n === 1 ? '' : 's';
+        html += '<div class="glass rounded-lg p-4 text-sm text-slate-300 flex flex-wrap items-center gap-y-2" style="border-left:3px solid #22c55e">' +
+            (threatIntelShowSuppressed
+                ? '<span><span class="font-semibold" style="color:#86efac">Showing ' + n + ' suppressed finding' + plural + '</span> &mdash; already fixed by the distro, not affecting its package, or exploit references that name no CVE. They are listed with each host\'s findings.</span>' +
+                  '<button type="button" class="ti-suppressed-toggle" onclick="toggleThreatIntelSuppressedAll()" aria-pressed="true">Hide suppressed (' + n + ')</button>'
+                : '<span><span class="font-semibold" style="color:#86efac">' + n + ' finding' + plural + ' hidden</span> &mdash; already fixed by the distro, not affecting its package, or exploit references that name no CVE. They are tagged, not deleted: open a host\'s details to review them.</span>' +
+                  '<button type="button" class="ti-suppressed-toggle" onclick="toggleThreatIntelSuppressedAll()" aria-pressed="false">Show suppressed (' + n + ')</button>') +
+            '</div>';
     }
-    data.grouped_vulnerabilities.forEach((hostData, index) => {
-        const severityCounts = hostData.severity_counts;
+    viewHosts.forEach((hostData, index) => {
+        const severityCounts = hostData.severity_counts || {};
         const vulnCount = hostData.total_vulnerabilities;
         const suppressedCount = hostData.suppressed_count || 0;
         const visibleVulns = hostData.vulnerabilities.filter(v => !v.suppressed);
@@ -32947,7 +36326,7 @@ function displayGroupedVulnerabilities(data) {
                         </div>
                     </div>
                     <button onclick="toggleHostDetails('host-${index}')" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
-                        <span id="host-${index}-toggle">Show Details</span>
+                        <span id="host-${index}-toggle">${filterActive || threatIntelShowSuppressed ? 'Hide Details' : 'Show Details'}</span>
                     </button>
                 </div>
                 
@@ -32985,7 +36364,7 @@ function displayGroupedVulnerabilities(data) {
                 </div>
                 
                 <!-- Detailed Vulnerabilities (Initially Hidden) -->
-                <div id="host-${index}-details" class="hidden mt-4">
+                <div id="host-${index}-details" class="${filterActive || threatIntelShowSuppressed ? '' : 'hidden'} mt-4">
                     <div class="border-t border-slate-700 pt-4">
                         <h4 class="text-lg font-semibold mb-3 text-white">${suppressedCount > 0 ? 'Open Findings' : 'All Vulnerabilities'} (${vulnCount})</h4>
                         <div class="space-y-2 max-h-96 overflow-y-auto scrollbar-thin">
@@ -36963,6 +40342,7 @@ async function loadBle() {
         }
         const st = document.getElementById('ble-status');
         if (st) st.textContent = _bleStatusText(d);
+        if (d.ble_hid) _renderBleHid(d.ble_hid);
     } catch (e) { /* silent */ }
 }
 
@@ -37018,6 +40398,281 @@ async function _bleFailureText(err) {
     }
     const why = err && err.message ? String(err.message) : '';
     return why ? 'Bluetooth did not change: ' + why : 'Bluetooth did not change. Try again.';
+}
+
+// ---- Experimental BLE HID (HOGP) keyboard + mouse ----
+// Opt-in, separate from the mobile link; both share the same radio and the
+// backend refuses to run them together. Every action fails loud (HTTP 400/409/500)
+// and the panel surfaces the backend reason instead of pretending it worked.
+let _bleHidPollTimer = null;
+let _bleHidRunning = false;
+
+function _bleHidStatusText(st) {
+    if (!st.enabled) return 'Off. Enable to advertise an experimental BLE keyboard + mouse.';
+    if (st.running) {
+        return '● On — advertising as ' + (st.name || 'Ragnar-HID')
+            + (st.adapter ? ' on ' + st.adapter : '') + '.';
+    }
+    if (st.error) return 'On, but not advertising: ' + st.error;
+    if (st.starting) return 'Starting — registering with BlueZ…';
+    return 'Enabling…';
+}
+
+function _bleHidSetActionsEnabled(enabled) {
+    ['ble-hid-send-text-btn', 'ble-hid-send-mouse-btn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.disabled = !enabled;
+        el.title = enabled ? '' : 'Enable BLE HID first (advertise keyboard + mouse).';
+    });
+    const parseOnly = !!(document.getElementById('ble-hid-ducky-parse-only') || {}).checked;
+    const runBtn = document.getElementById('ble-hid-ducky-run-btn');
+    if (runBtn) {
+        runBtn.disabled = !(enabled || parseOnly);
+        runBtn.title = (enabled || parseOnly) ? ''
+            : 'Enable BLE HID first (or check Parse only for a dry-run).';
+    }
+}
+
+function bleHidParseOnlyChanged(checkbox) {
+    const on = !!(checkbox && checkbox.checked);
+    const runBtn = document.getElementById('ble-hid-ducky-run-btn');
+    if (runBtn && on) {
+        runBtn.disabled = false;
+        runBtn.title = '';
+    } else if (runBtn) {
+        // Re-evaluate against the latest rendered running state.
+        const runDisabledByState = !_bleHidRunning;
+        runBtn.disabled = runDisabledByState;
+        runBtn.title = runDisabledByState ? 'Enable BLE HID first (or check Parse only for a dry-run).' : '';
+    }
+}
+
+function _renderBleHid(st) {
+    if (!st) return;
+    const cb = document.getElementById('ble-hid-enabled');
+    if (cb) cb.checked = !!st.enabled;
+    const stEl = document.getElementById('ble-hid-status');
+    if (stEl) {
+        stEl.textContent = _bleHidStatusText(st);
+        stEl.className = 'text-sm mt-3 ' + (st.running ? 'text-green-400'
+            : (st.error ? 'text-amber-300' : 'text-gray-400'));
+    }
+    const detail = document.getElementById('ble-hid-detail');
+    if (detail) {
+        const bits = [];
+        if (st.profile) bits.push(st.profile);
+        if (st.adapter) bits.push('adapter ' + st.adapter);
+        if (st.enabled) {
+            bits.push('keyboard ' + (st.keyboard_subscribed ? 'subscribed' : 'waiting for host'));
+            bits.push('mouse ' + (st.mouse_subscribed ? 'subscribed' : 'waiting for host'));
+        }
+        detail.textContent = bits.join(' · ');
+    }
+    const hint = document.getElementById('ble-hid-hint');
+    if (hint) {
+        if (st.hint) {
+            hint.textContent = '⚠ ' + st.hint;
+            hint.classList.remove('hidden');
+        } else {
+            hint.textContent = '';
+            hint.classList.add('hidden');
+        }
+    }
+    _bleHidRunning = !!st.running;
+    _bleHidSetActionsEnabled(_bleHidRunning);
+}
+
+async function loadBleHid() {
+    try {
+        const res = await fetch('/api/ble/hid/status');
+        const d = await res.json();
+        _renderBleHid(d);
+    } catch (e) { /* transient; next poll/refresh fills it in */ }
+}
+
+function _bleHidPollUntilSettled(tries) {
+    tries = (typeof tries === 'number') ? tries : 8;
+    if (tries <= 0) return;
+    if (_bleHidPollTimer) clearTimeout(_bleHidPollTimer);
+    _bleHidPollTimer = setTimeout(async () => {
+        _bleHidPollTimer = null;
+        let d = null;
+        try {
+            const res = await fetch('/api/ble/hid/status');
+            d = await res.json();
+            if (d) _renderBleHid(d);
+        } catch (e) { /* transient; keep trying */ }
+        if (d && d.enabled && !d.running && !d.error) _bleHidPollUntilSettled(tries - 1);
+    }, 1500);
+}
+
+async function toggleBleHid(checkbox) {
+    const enabled = !!checkbox.checked;
+    const stEl = document.getElementById('ble-hid-status');
+    const hint = document.getElementById('ble-hid-hint');
+    if (stEl) {
+        stEl.textContent = enabled ? 'Enabling…' : 'Disabling…';
+        stEl.className = 'text-sm mt-3 text-gray-400';
+    }
+    try {
+        const res = await postAPI('/api/ble/hid/toggle', { enabled });
+        _renderBleHid(Object.assign({ enabled: enabled, running: !!res.running, error: res.error || null }, res));
+        addConsoleMessage('BLE HID ' + (enabled ? 'on' : 'off'), 'success');
+        // Refresh the mobile-link card too: the backend refuses both at once.
+        setTimeout(loadBle, 600);
+        if (enabled && res && !res.running) _bleHidPollUntilSettled();
+    } catch (e) {
+        checkbox.checked = !enabled;
+        const why = (e && e.message) ? e.message : 'unknown error';
+        addConsoleMessage('BLE HID toggle failed: ' + why, 'error');
+        if (stEl) {
+            stEl.textContent = 'BLE HID did not change: ' + why;
+            stEl.className = 'text-sm mt-3 text-amber-300';
+        }
+        if (hint) {
+            hint.textContent = '⚠ ' + why;
+            hint.classList.remove('hidden');
+        }
+        loadBleHid();
+    }
+}
+
+function _bleHidResult(id, message, kind) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = message;
+    el.className = 'mt-2 text-xs ' + (kind === 'ok' ? 'text-green-400'
+        : (kind === 'error' ? 'text-red-300' : 'text-gray-400'));
+    if (id === 'ble-hid-ducky-result') {
+        el.className = 'mt-3 bg-slate-900/60 border border-slate-700 rounded p-3 text-[11px] font-mono whitespace-pre-wrap max-h-64 overflow-y-auto '
+            + (kind === 'ok' ? 'text-green-300' : (kind === 'error' ? 'text-red-300' : 'text-gray-300'));
+    }
+    el.classList.remove('hidden');
+}
+
+async function bleHidSendText() {
+    const input = document.getElementById('ble-hid-keyboard-text');
+    const btn = document.getElementById('ble-hid-send-text-btn');
+    const text = input ? input.value : '';
+    if (!text) {
+        _bleHidResult('ble-hid-keyboard-result', 'Enter a test string first.', 'error');
+        return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        const res = await postAPI('/api/ble/hid/keyboard', { text: text });
+        _bleHidResult('ble-hid-keyboard-result', `✓ Sent ${res.sent != null ? res.sent : text.length} key(s) to the BLE host.`, 'ok');
+    } catch (e) {
+        _bleHidResult('ble-hid-keyboard-result', '✗ Keyboard report failed: ' + (e.message || 'unknown error'), 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function bleHidSendMouse() {
+    const btn = document.getElementById('ble-hid-send-mouse-btn');
+    const val = id => {
+        const el = document.getElementById(id);
+        const n = el ? parseInt(el.value, 10) : 0;
+        return Number.isFinite(n) ? n : 0;
+    };
+    const x = Math.max(-127, Math.min(127, val('ble-hid-mouse-x')));
+    const y = Math.max(-127, Math.min(127, val('ble-hid-mouse-y')));
+    const wheel = Math.max(-127, Math.min(127, val('ble-hid-mouse-wheel')));
+    const buttons = Math.max(0, Math.min(7, val('ble-hid-mouse-buttons')));
+    if (btn) btn.disabled = true;
+    try {
+        await postAPI('/api/ble/hid/mouse', { buttons, x, y, wheel });
+        _bleHidResult('ble-hid-mouse-result', `✓ Mouse report sent (buttons=${buttons}, x=${x}, y=${y}, wheel=${wheel}).`, 'ok');
+    } catch (e) {
+        _bleHidResult('ble-hid-mouse-result', '✗ Mouse report failed: ' + (e.message || 'unknown error'), 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function bleHidDuckyDryRun() {
+    const area = document.getElementById('ble-hid-ducky-content');
+    const btn = document.getElementById('ble-hid-ducky-dryrun-btn');
+    const content = area ? area.value : '';
+    if (!content.trim()) {
+        _bleHidResult('ble-hid-ducky-result', 'Enter DuckyScript source to dry-run.', 'error');
+        return;
+    }
+    if (btn) btn.disabled = true;
+    _bleHidResult('ble-hid-ducky-result', 'Parsing (dry-run, no radio input)…', 'info');
+    try {
+        const res = await postAPI('/api/ble/hid/execute', { content, parse_only: true });
+        const lines = [`✓ Parsed ${res.commands != null ? res.commands : '?'} command(s) — no radio input sent.`];
+        if (res.preview) lines.push('', res.preview);
+        _bleHidResult('ble-hid-ducky-result', lines.join('\n'), 'ok');
+    } catch (e) {
+        _bleHidResult('ble-hid-ducky-result', '✗ Dry-run failed: ' + (e.message || 'unknown error'), 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function bleHidDuckyExecute() {
+    const parseOnly = !!(document.getElementById('ble-hid-ducky-parse-only') || {}).checked;
+    if (parseOnly) {
+        await bleHidDuckyDryRun();
+        return;
+    }
+    const area = document.getElementById('ble-hid-ducky-content');
+    const btn = document.getElementById('ble-hid-ducky-run-btn');
+    const content = area ? area.value : '';
+    if (!content.trim()) {
+        _bleHidResult('ble-hid-ducky-result', 'Enter DuckyScript source to execute.', 'error');
+        return;
+    }
+    const timeoutEl = document.getElementById('ble-hid-ducky-timeout');
+    const timeout = Math.max(1, Math.min(120, parseInt(timeoutEl ? timeoutEl.value : '30', 10) || 30));
+    if (btn) btn.disabled = true;
+    _bleHidResult('ble-hid-ducky-result', 'Starting BLE HID background job…', 'info');
+    try {
+        const res = await postAPI('/api/ble/hid/execute', { content, timeout });
+        if (!res.job_id) throw new Error(res.error || 'No job_id returned');
+        const jobId = res.job_id;
+        const deadline = Date.now() + (timeout + 10) * 1000;
+        const poll = async () => {
+            if (Date.now() > deadline) {
+                _bleHidResult('ble-hid-ducky-result', `✗ BLE HID job ${jobId} is still running past the wait window. It may still be executing on the host.`, 'error');
+                if (btn) btn.disabled = false;
+                return;
+            }
+            let done = false;
+            try {
+                const r = await fetch(`/api/ble/hid/execute/${encodeURIComponent(jobId)}`);
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                const data = await r.json();
+                const job = data.job || {};
+                if (job.status === 'running') {
+                    _bleHidResult('ble-hid-ducky-result', `⏳ BLE HID job ${jobId} running (executed ${(job.result && job.result.executed) || 0})…`, 'info');
+                    setTimeout(poll, 500);
+                    return;
+                }
+                done = true;
+                if (job.status === 'done') {
+                    const ex = job.result || {};
+                    _bleHidResult('ble-hid-ducky-result', `✓ BLE HID job ${jobId} finished: executed ${ex.executed != null ? ex.executed : '?'} command(s)${ex.stopped ? ' (stopped)' : ''}.`, 'ok');
+                } else {
+                    const ex = job.result || {};
+                    _bleHidResult('ble-hid-ducky-result', `✗ BLE HID job ${jobId} failed: ${job.error || ex.error || 'unknown error'} (executed ${ex.executed != null ? ex.executed : 0}).`, 'error');
+                }
+            } catch (e) {
+                done = true;
+                _bleHidResult('ble-hid-ducky-result', `✗ Could not read BLE HID job ${jobId}: ${e.message || 'unknown error'}`, 'error');
+            } finally {
+                if (done && btn) btn.disabled = false;
+            }
+        };
+        poll();
+    } catch (e) {
+        _bleHidResult('ble-hid-ducky-result', '✗ Execute failed: ' + (e.message || 'unknown error'), 'error');
+        if (btn) btn.disabled = false;
+    }
 }
 
 async function setBleAdapter(sel) {
@@ -39559,19 +43214,22 @@ function updateScannerStatus(scanners, nucleiTemplates) {
                 // installed", which would send the user hunting for a package.
                 statusEl.classList.remove('text-gray-400', 'text-green-400', 'text-cyan-400', 'text-yellow-400');
                 if (scanners.zap_running) {
-                    statusEl.textContent = 'Running';
+                    statusEl.textContent = scanners.zap_limited ? 'Running (limited)' : 'Running';
                     statusEl.classList.add('text-cyan-400');
+                    if (scanners.zap_limited) statusEl.title = '4GB-limited ZAP mode: 768MB JVM heap, one request thread, reduced fuzzing. Full mode needs 7.5GB+ RAM.';
                 } else if (available) {
-                    statusEl.textContent = 'Installed';
+                    statusEl.textContent = scanners.zap_limited ? 'Installed (limited)' : 'Installed';
                     statusEl.classList.add('text-green-400');
+                    if (scanners.zap_limited) statusEl.title = '4GB-limited ZAP mode: 768MB JVM heap, one request thread, reduced fuzzing. Full mode needs 7.5GB+ RAM.';
                 } else if (meshZap) {
                     // Can't run locally, but a mesh peer can — scans delegate there.
                     statusEl.textContent = `via ${meshZapViking}`;
                     statusEl.classList.add('text-cyan-400');
                     statusEl.title = `ZAP runs on ${meshZapViking} in the mesh; results come back here`;
                 } else if (scanners.zap_ram_ok === false) {
-                    statusEl.textContent = 'Needs 8GB RAM';
+                    statusEl.textContent = 'Needs 3.5GB RAM';
                     statusEl.classList.add('text-yellow-400');
+                    statusEl.title = scanners.zap_block_reason || '';
                 } else {
                     statusEl.textContent = 'Not installed';
                     statusEl.classList.add('text-gray-400');
@@ -39615,6 +43273,22 @@ function updateScannerStatus(scanners, nucleiTemplates) {
 
     // Update ZAP control panel visibility and status
     updateZapControlPanel(scanners, meshZap, meshZapViking);
+
+    // Reflect the hardware tier this board is running: a 4GB Pi gets the
+    // tuned limited ZAP profile and at most two concurrent sub-scanners.
+    const modeNote = document.getElementById('adv-vuln-mode-note');
+    if (modeNote) {
+        const workers = scanners.parallel_scan_workers || 1;
+        if (scanners.zap_limited || scanners.parallel_scanning_limited) {
+            modeNote.textContent = `4GB-limited mode — ZAP capped at 768MB JVM heap / 1 request thread; full scans run at most ${workers} concurrently.`;
+            modeNote.classList.remove('hidden');
+        } else if (scanners.zap || workers > 1) {
+            modeNote.textContent = `Full mode — ZAP can use up to 2GB JVM heap; full scans run up to ${workers} concurrently.`;
+            modeNote.classList.remove('hidden');
+        } else {
+            modeNote.classList.add('hidden');
+        }
+    }
 
     // Show AJAX spider browser warning if no real browser detected
     const browserWarning = document.getElementById('ajax-spider-browser-warning');
@@ -40532,11 +44206,103 @@ function renderMeshScanFlag(mesh) {
 // OWASP ZAP CONTROL FUNCTIONS
 // ============================================================================
 
+let _zapPreflightCache = null;
+let _zapPreflightFetchedAt = 0;
+let _zapPreflightInFlight = false;
+
+function _zapPreflightRender(pre, error) {
+    /**Render the ZAP preflight/mode strip (4GB-limited vs full, heap, RAM,
+       workers, watchdog, block reason) without injecting server text as HTML.*/
+    const note = document.getElementById('zap-preflight-note');
+    if (!note) return;
+    if (error && !pre) {
+        note.textContent = '⚠ ZAP preflight failed: ' + error;
+        note.className = 'mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed bg-amber-900/30 border-amber-700/60 text-amber-200';
+        note.classList.remove('hidden');
+        return;
+    }
+    if (!pre) {
+        note.classList.add('hidden');
+        return;
+    }
+    const lines = [];
+    const limited = !!pre.limited && !pre.remote_mode;
+    const mode = pre.mode || (pre.remote_mode ? 'remote' : (limited ? 'limited' : 'full'));
+    const heap = pre.heap_mb != null ? `${pre.heap_mb}MB heap` : '';
+    const heapCap = pre.heap_cap_mb != null ? `${pre.heap_cap_mb}MB cap` : '';
+    const workers = pre.parallel_scan_workers || 1;
+    if (mode === 'limited') {
+        lines.push(`ZAP mode: 4GB-limited — ${heap || '768MB heap'} (${heapCap || '768MB cap'}), 1 request thread, reduced fuzzing, no always-on watchdog.`);
+    } else if (mode === 'remote') {
+        lines.push(`ZAP mode: remote daemon — local JVM spawn/RAM gate not used.`);
+    } else {
+        lines.push(`ZAP mode: full — ${heap || 'up to 2GB heap'}${heapCap ? ` (${heapCap})` : ''}, watchdog ${pre.watchdog_active ? 'active' : (pre.watchdog_will_start ? 'will start with daemon' : 'inactive')}.`);
+    }
+    const ramBits = [];
+    if (pre.available_ram_mb != null) ramBits.push(`${pre.available_ram_mb}MB free`);
+    if (pre.total_ram_mb != null) ramBits.push(`${pre.total_ram_mb}MB total`);
+    if (pre.min_available_ram_mb != null) ramBits.push(`needs ≥${pre.min_available_ram_mb}MB free`);
+    ramBits.push(`full scans up to ${workers} concurrent`);
+    lines.push('RAM: ' + ramBits.join(' · ') + '.');
+    if (pre.profile && pre.profile.name) {
+        const p = pre.profile;
+        const profBits = [];
+        if (p.threads_per_host != null) profBits.push(`${p.threads_per_host} thread/host`);
+        if (p.spider_max_children != null) profBits.push(`spider ${p.spider_max_children} children/${p.spider_depth ?? '?'} depth`);
+        if (p.fuzz_max_payloads != null) profBits.push(`fuzz ${p.fuzz_max_payloads}/param`);
+        if (p.max_scan_minutes != null) profBits.push(`max ${p.max_scan_minutes} min`);
+        if (profBits.length) lines.push(`Profile ${p.name}: ` + profBits.join(' · ') + '.');
+    }
+    const blocked = pre.preflight_block_reason || pre.block_reason || '';
+    if (blocked) {
+        lines.push('⚠ ' + blocked);
+    } else if (pre.ok) {
+        lines.push('✓ Ready to start.');
+    }
+    note.textContent = lines.join('\n');
+    note.style.whiteSpace = 'pre-line';
+    note.title = lines.join('\n');
+    note.className = blocked
+        ? 'mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed bg-amber-900/30 border-amber-700/60 text-amber-200'
+        : (mode === 'limited'
+            ? 'mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed bg-cyan-900/25 border-cyan-700/50 text-cyan-100'
+            : 'mb-3 text-xs rounded-lg border px-3 py-2 leading-relaxed bg-slate-800/60 border-slate-700 text-gray-300');
+    note.classList.remove('hidden');
+}
+
+async function zapRefreshPreflight(manual) {
+    /**Dry-run GET /api/zap/preflight: no daemon spawn; throttled unless manual.*/
+    const note = document.getElementById('zap-preflight-note');
+    if (!note) return;
+    if (!manual && Date.now() - _zapPreflightFetchedAt < 8000) return;
+    if (_zapPreflightInFlight) return;
+    _zapPreflightInFlight = true;
+    const btn = document.getElementById('zap-preflight-btn');
+    if (btn && manual) btn.disabled = true;
+    try {
+        const response = await fetch('/api/zap/preflight');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        if (!data.success || !data.preflight) {
+            throw new Error(data.error || 'preflight unavailable');
+        }
+        _zapPreflightCache = data.preflight;
+        _zapPreflightFetchedAt = Date.now();
+        _zapPreflightRender(data.preflight);
+    } catch (err) {
+        if (manual) _zapPreflightRender(null, err.message || String(err));
+    } finally {
+        _zapPreflightInFlight = false;
+        if (btn && manual) btn.disabled = false;
+    }
+}
+
 function updateZapControlPanel(scanners, meshZap, meshZapViking) {
     const panel = document.getElementById('zap-control-panel');
     const daemonStatus = document.getElementById('zap-daemon-status');
     const startBtn = document.getElementById('zap-start-btn');
     const stopBtn = document.getElementById('zap-stop-btn');
+    const preflightNote = document.getElementById('zap-preflight-note');
 
     // ZAP scan-type options are usable if THIS board runs ZAP or a mesh peer
     // can (delegation is transparent). The local daemon panel below still only
@@ -40574,17 +44340,18 @@ function updateZapControlPanel(scanners, meshZap, meshZapViking) {
             daemonControls.title = meshZap
                 ? `ZAP runs on ${meshZapViking} in the mesh; there's no local ZAP daemon here.`
                 : needsRam
-                    ? 'OWASP ZAP needs a server-class Ragnar (8GB RAM). The other scanners on this tab still work.'
+                    ? 'OWASP ZAP needs at least 3.5GB RAM. The other scanners on this tab still work.'
                     : 'OWASP ZAP is not installed on this system.';
         }
-        if (startBtn) startBtn.disabled = true;
+        if (startBtn) { startBtn.disabled = true; startBtn.title = ''; }
         if (stopBtn) stopBtn.disabled = true;
+        if (preflightNote) preflightNote.classList.add('hidden');
         if (daemonStatus) {
             if (meshZap) {
                 daemonStatus.textContent = `via ${meshZapViking}`;
                 daemonStatus.className = 'text-xs px-2 py-1 rounded-full bg-cyan-900 text-cyan-300';
             } else {
-                daemonStatus.textContent = needsRam ? 'Needs 8GB RAM' : 'Not Installed';
+                daemonStatus.textContent = needsRam ? 'Needs 3.5GB RAM' : 'Not Installed';
                 daemonStatus.className = needsRam
                     ? 'text-xs px-2 py-1 rounded-full bg-yellow-900 text-yellow-400'
                     : 'text-xs px-2 py-1 rounded-full bg-gray-700 text-gray-400';
@@ -40599,22 +44366,29 @@ function updateZapControlPanel(scanners, meshZap, meshZapViking) {
         daemonControls.title = '';
     }
 
+    const blockReason = scanners.zap_start_block_reason || scanners.zap_block_reason || '';
     if (scanners.zap_running) {
         if (daemonStatus) {
-            daemonStatus.textContent = 'Running';
+            daemonStatus.textContent = scanners.zap_limited ? 'Running (limited)' : 'Running';
             daemonStatus.className = 'text-xs px-2 py-1 rounded-full bg-green-900 text-green-400';
         }
-        if (startBtn) startBtn.disabled = true;
+        if (startBtn) { startBtn.disabled = true; startBtn.title = ''; }
         if (stopBtn) stopBtn.disabled = false;
     } else {
         if (daemonStatus) {
-            daemonStatus.textContent = 'Stopped';
+            daemonStatus.textContent = scanners.zap_limited ? 'Stopped (limited)' : 'Stopped';
             daemonStatus.className = 'text-xs px-2 py-1 rounded-full bg-slate-700 text-gray-400';
         }
-        if (startBtn) startBtn.disabled = false;
+        const canStart = scanners.zap_can_start !== false;
+        if (startBtn) {
+            startBtn.disabled = !canStart;
+            startBtn.title = canStart ? '' : (blockReason || 'ZAP cannot start right now.');
+        }
         if (stopBtn) stopBtn.disabled = true;
     }
 
+    // Fetch the dry-run preflight strip (mode, heap, free RAM, workers).
+    zapRefreshPreflight(false);
     // Fetch detailed ZAP status if running
     if (scanners.zap_running) {
         fetchZapStatus();
@@ -40652,10 +44426,13 @@ async function startZapDaemon() {
         const data = await response.json();
 
         if (data.success) {
-            showNotification('ZAP daemon started successfully', 'success');
+            showNotification('ZAP daemon started' + (data.status && data.status.limited ? ' (4GB-limited mode)' : '') + ' successfully', 'success');
             await refreshAdvVulnData();
+            zapRefreshPreflight(true);
         } else {
-            showNotification(data.error || 'Failed to start ZAP daemon', 'error');
+            const reason = (data.status && (data.status.start_block_reason || data.status.preflight_block_reason)) || data.error || 'Failed to start ZAP daemon';
+            showNotification(reason, 'error');
+            zapRefreshPreflight(true);
         }
     } catch (error) {
         console.error('Error starting ZAP daemon:', error);
@@ -40677,6 +44454,7 @@ async function stopZapDaemon() {
         if (data.success) {
             showNotification('ZAP daemon stopped', 'success');
             await refreshAdvVulnData();
+            zapRefreshPreflight(true);
         } else {
             showNotification(data.error || 'Failed to stop ZAP daemon', 'error');
         }
@@ -44410,3 +48188,582 @@ if (typeof window !== 'undefined') {
     window.siemTestAll = siemTestAll;
     window.siemTestOne = siemTestOne;
 }
+
+// ============================================================================
+// Offline Wiki, Plain-English Glossary & contextual ? feature help
+// Data: GET /api/docs, GET /api/docs/<slug>, /web/glossary.json (all local).
+// ============================================================================
+(function () {
+    'use strict';
+
+    const state = {
+        docs: null, docsPromise: null, categories: [],
+        glossary: null, glossaryPromise: null,
+        tab: 'guides', query: '', view: 'list', currentSlug: null,
+        lastFocus: null, popBtn: null, docCache: new Map(),
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v == null ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+    const MODES = {
+        passive: ['passive', 'Passive · Read-only'],
+        active: ['active', 'Active · Sends packets'],
+        mixed: ['mixed', 'Mixed · Passive + active'],
+        intrusive: ['intrusive', 'Intrusive · Runs payload'],
+        utility: ['utility', 'Utility'],
+    };
+
+    // Where the ? buttons go: feature id -> heading matcher (first match in DOM order wins).
+    const HELP_TARGETS = [
+        ['watchtower', '#dash-watchtower h3'],
+        ['dashboard', '#dashboard-tab h2'],
+        ['network', '#network-tab h2'],
+        ['ip-range', '#network-tab h2'],
+        ['asset-inventory', '#network-tab h2'],
+        ['signal-intel', '#net-sub-wifi h3'],
+        ['wifi-defense', '#wifidef-tab h2'],
+        ['discovered', '#discovered-tab h2'],
+        ['threat-intel', '#threat-intel-tab h1'],
+        ['traffic', '#traffic-tab h2'],
+        ['adv-scan', '#adv-vuln-tab h2'],
+        ['wardriving', '#wardriving-tab h2'],
+        ['rusense', '#rusense-tab h2'],
+        ['mesh', '#mesh-tab h2'],
+        ['rubber-ducky', '#pentest-tab h3'],
+    ];
+    const HELP_TITLES = {
+        watchtower: 'Watchtower', dashboard: 'Current Status', network: 'Network Discovery',
+        'ip-range': 'IP Range Scan', 'asset-inventory': 'Asset Inventory', 'signal-intel': 'Signal Intelligence',
+        'wifi-defense': 'WiFi Defense', discovered: 'Discovered Credentials', 'threat-intel': 'Vulnerabilities by Host',
+        traffic: 'Traffic Analysis', 'adv-scan': 'Advanced Vulnerability Scanning', wardriving: 'Wardriving',
+        rusense: 'RuSense', mesh: 'Ragnar Mesh', 'rubber-ducky': 'Rubber Ducky Script Executor',
+    };
+
+    // ---------------------------------------------------------------- data
+    async function loadDocs() {
+        if (state.docs) return state.docs;
+        if (!state.docsPromise) {
+            state.docsPromise = fetch('/api/docs', { credentials: 'same-origin' })
+                .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .then((d) => { state.docs = Array.isArray(d.docs) ? d.docs : []; state.categories = d.categories || []; return state.docs; })
+                .catch((e) => { state.docsPromise = null; throw e; });
+        }
+        return state.docsPromise;
+    }
+    async function loadGlossary() {
+        if (state.glossary) return state.glossary;
+        if (!state.glossaryPromise) {
+            state.glossaryPromise = fetch('/web/glossary.json', { credentials: 'same-origin' })
+                .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .then((g) => { state.glossary = { terms: g.terms || [], features: g.features || [], startHere: g.startHere || [] }; return state.glossary; })
+                .catch((e) => { state.glossaryPromise = null; throw e; });
+        }
+        return state.glossaryPromise;
+    }
+    async function loadDoc(slug) {
+        if (state.docCache.has(slug)) return state.docCache.get(slug);
+        const r = await fetch('/api/docs/' + encodeURIComponent(slug), { credentials: 'same-origin' });
+        if (!r.ok) { const err = new Error('HTTP ' + r.status); err.status = r.status; throw err; }
+        const d = await r.json();
+        state.docCache.set(slug, d);
+        return d;
+    }
+    const docBySlug = (slug) => (state.docs || []).find((d) => d.slug === slug);
+
+    // ---------------------------------------------------- markdown renderer
+    function safeUrl(url) {
+        const u = String(url || '').trim();
+        if (/^(https?:|mailto:)/i.test(u)) return u;
+        if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return null; // javascript:, data:, etc.
+        return u; // relative
+    }
+
+    function inline(src) {
+        // Tokenise code spans first so their contents are never re-parsed.
+        const codes = [];
+        let s = String(src).replace(/(`+)([\s\S]*?)\1/g, (m, t, c) => {
+            codes.push('<code>' + esc(c.trim()) + '</code>');
+            return '\u0000' + (codes.length - 1) + '\u0000';
+        });
+        s = esc(s);
+        // images -> alt text (docs may reference remote images; stay offline)
+        s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (m, alt) =>
+            alt ? '<span class="text-slate-400">[' + alt + ']</span>' : '');
+        s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (m, text, href) => {
+            const raw = href.replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+            const md = raw.match(/^(?:\.\/|\.\.\/|docs\/|\.\.\/docs\/)?([A-Za-z0-9._-]+)\.md(#.*)?$/);
+            if (md) return '<a href="#" class="rgw-link" data-rgw-doc="' + esc(md[1]) + '">' + text + '</a>';
+            const safe = safeUrl(raw);
+            if (safe == null) return text;
+            const ext = /^https?:/i.test(safe) ? ' target="_blank" rel="noopener noreferrer"' : '';
+            return '<a href="' + esc(safe) + '"' + ext + '>' + text + '</a>';
+        });
+        s = s.replace(/&lt;(https?:\/\/[^\s&]+)&gt;/g, (m, u) => '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + '</a>');
+        s = s.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '<strong>$2</strong>');
+        s = s.replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?![\w*])/g, '$1<em>$2</em>');
+        s = s.replace(/(^|[^\w_])_(?=\S)([^_]*?\S)_(?![\w_])/g, '$1<em>$2</em>');
+        s = s.replace(/~~(?=\S)([\s\S]*?\S)~~/g, '<del>$1</del>');
+        s = s.replace(/\u0000(\d+)\u0000/g, (m, i) => codes[Number(i)]);
+        return s;
+    }
+
+    function splitRow(line) {
+        let l = line.trim();
+        if (l.startsWith('|')) l = l.slice(1);
+        if (l.endsWith('|') && !l.endsWith('\\|')) l = l.slice(0, -1);
+        return l.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+    }
+
+    function renderMarkdown(md) {
+        const lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
+        const out = [];
+        let i = 0;
+        const isTableSep = (l) => /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?\s*$/.test(l);
+        const isBlockStart = (l, next) =>
+            /^\s*$/.test(l) || /^\s*(```|~~~)/.test(l) || /^\s{0,3}#{1,6}\s/.test(l) ||
+            /^\s{0,3}>/.test(l) || /^\s*([-*+]|\d+[.)])\s+/.test(l) ||
+            /^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(l) ||
+            (l.includes('|') && next != null && isTableSep(next));
+
+        function listBlock(startIndent) {
+            // Build nested lists from indentation.
+            const stack = [];
+            let html = '';
+            const closeTo = (indent) => {
+                while (stack.length && stack[stack.length - 1].indent > indent) {
+                    html += '</li></' + stack.pop().tag + '>';
+                }
+            };
+            while (i < lines.length) {
+                const line = lines[i];
+                const m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+                if (!m) {
+                    if (/^\s*$/.test(line)) {
+                        const nxt = lines[i + 1] || '';
+                        if (/^(\s*)([-*+]|\d+[.)])\s+/.test(nxt) || /^\s{2,}\S/.test(nxt)) { i++; continue; }
+                    } else if (/^\s{2,}\S/.test(line) && stack.length) {
+                        html += ' ' + inline(line.trim());
+                        i++; continue;
+                    }
+                    break;
+                }
+                const indent = m[1].replace(/\t/g, '    ').length;
+                const tag = /\d/.test(m[2]) ? 'ol' : 'ul';
+                if (!stack.length || indent > stack[stack.length - 1].indent + 1) {
+                    html += '<' + tag + '>';
+                    stack.push({ indent, tag });
+                } else {
+                    closeTo(indent);
+                    html += '</li>';
+                }
+                let item = m[3];
+                const task = item.match(/^\[( |x|X)\]\s+(.*)$/);
+                if (task) item = '<input type="checkbox" disabled' + (task[1] === ' ' ? '' : ' checked') + '>' + task[2];
+                html += '<li>' + (task ? item.replace(/^(<input[^>]*>)(.*)$/, (mm, a, b) => a + inline(b)) : inline(item));
+                i++;
+            }
+            while (stack.length) html += '</li></' + stack.pop().tag + '>';
+            return html;
+        }
+
+        while (i < lines.length) {
+            const line = lines[i];
+            const fence = line.match(/^\s*(```|~~~)\s*([\w+-]*)/);
+            if (fence) {
+                const buf = [];
+                i++;
+                while (i < lines.length && !lines[i].trim().startsWith(fence[1])) { buf.push(lines[i]); i++; }
+                i++;
+                out.push('<div class="rgw-code"><button type="button" class="rgw-copy" data-rgw-copy>Copy</button><pre><code' +
+                    (fence[2] ? ' class="language-' + esc(fence[2]) + '"' : '') + '>' + esc(buf.join('\n')) + '</code></pre></div>');
+                continue;
+            }
+            if (/^\s*$/.test(line)) { i++; continue; }
+            const h = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+            if (h) { const n = h[1].length; out.push('<h' + n + '>' + inline(h[2]) + '</h' + n + '>'); i++; continue; }
+            if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+            if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+                const head = splitRow(line);
+                i += 2;
+                const rows = [];
+                while (i < lines.length && lines[i].includes('|') && !/^\s*$/.test(lines[i])) { rows.push(splitRow(lines[i])); i++; }
+                out.push('<div class="rgw-table"><table><thead><tr>' + head.map((c) => '<th>' + inline(c) + '</th>').join('') +
+                    '</tr></thead><tbody>' + rows.map((r) => '<tr>' + head.map((_, k) => '<td>' + inline(r[k] || '') + '</td>').join('') + '</tr>').join('') +
+                    '</tbody></table></div>');
+                continue;
+            }
+            if (/^\s{0,3}>/.test(line)) {
+                const buf = [];
+                while (i < lines.length && (/^\s{0,3}>/.test(lines[i]) || (buf.length && !/^\s*$/.test(lines[i]) && !isBlockStart(lines[i], lines[i + 1])))) {
+                    buf.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+                    i++;
+                }
+                out.push('<blockquote>' + renderMarkdown(buf.join('\n')) + '</blockquote>');
+                continue;
+            }
+            if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) { out.push(listBlock()); continue; }
+            // paragraph (raw HTML is escaped by inline())
+            const buf = [line.trim()];
+            i++;
+            while (i < lines.length && !isBlockStart(lines[i], lines[i + 1])) { buf.push(lines[i].trim()); i++; }
+            const text = buf.join(' ');
+            if (/^<(p|div|img|br|!--)/i.test(text) && !inline(text).replace(/<[^>]+>/g, '').trim() && !/<img/i.test(text)) continue;
+            out.push('<p>' + inline(text) + '</p>');
+        }
+        return out.join('\n');
+    }
+
+    // ------------------------------------------------------------- drawer
+    function isOpen() { const d = $('rgw-drawer'); return d && !d.classList.contains('hidden'); }
+
+    async function openDrawer(opts) {
+        opts = opts || {};
+        closePopover();
+        const drawer = $('rgw-drawer');
+        if (!drawer) return;
+        if (!isOpen()) state.lastFocus = document.activeElement;
+        drawer.classList.remove('hidden');
+        $('rgw-backdrop').classList.remove('hidden');
+        drawer.setAttribute('aria-hidden', 'false');
+        requestAnimationFrame(() => drawer.classList.add('rgw-open'));
+        document.body.style.overflow = 'hidden';
+        if (opts.query != null) { $('rgw-search').value = opts.query; state.query = opts.query; }
+        if (opts.tab) state.tab = opts.tab;
+        state.view = 'list';
+        if (opts.slug) {
+            await render();
+            await showDoc(opts.slug);
+        } else {
+            await render();
+        }
+        if (opts.focusSearch !== false) setTimeout(() => { const s = $('rgw-search'); if (s) s.focus(); }, 60);
+    }
+
+    function closeDrawer() {
+        const drawer = $('rgw-drawer');
+        if (!drawer || !isOpen()) return;
+        drawer.classList.remove('rgw-open');
+        drawer.setAttribute('aria-hidden', 'true');
+        $('rgw-backdrop').classList.add('hidden');
+        document.body.style.overflow = '';
+        setTimeout(() => { if (!drawer.classList.contains('rgw-open')) drawer.classList.add('hidden'); }, 200);
+        if (state.lastFocus && state.lastFocus.focus) { try { state.lastFocus.focus(); } catch (e) {} }
+    }
+
+    function setTabs() {
+        $('rgw-tab-guides').setAttribute('aria-selected', state.tab === 'guides' ? 'true' : 'false');
+        $('rgw-tab-glossary').setAttribute('aria-selected', state.tab === 'glossary' ? 'true' : 'false');
+    }
+
+    function matches(q, fields) {
+        const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+        const hay = fields.join(' ').toLowerCase();
+        return words.every((w) => hay.includes(w));
+    }
+
+    const START_LABELS = { 'README': 'Overview', 'INSTALL': 'Installation', 'scanning-and-attacks': 'Core Loop', 'watchtower': 'Watchtower', 'wifi-defense': 'WiFi Defense' };
+    function startLabel(d) {
+        if (START_LABELS[d.slug]) return START_LABELS[d.slug];
+        const t = String(d.title || '').replace(/[^A-Za-z0-9\s&/+.:-]/g, '').replace(/\s+/g, ' ').trim();
+        return (t.split(/\s+[\u2014\u2013-]\s+/)[0] || t).trim() || d.slug;
+    }
+
+    function docRow(d, pill) {
+        return '<button type="button" class="rgw-row" data-rgw-doc="' + esc(d.slug) + '">' +
+            '<div class="flex items-center gap-2 flex-wrap"><span class="font-semibold text-slate-100">' + esc(d.title) + '</span>' +
+            (pill ? '<span class="rgw-pill rgw-pill-guide">Guide</span>' : '') +
+            (pill ? '<span class="text-[11px] text-slate-400 ml-auto">' + esc(d.category) + '</span>' : '') + '</div>' +
+            (d.summary ? '<div class="text-sm text-slate-400 mt-0.5">' + esc(d.summary) + '</div>' : '') +
+            '</button>';
+    }
+
+    function featureForDoc(slug) {
+        const f = ((state.glossary && state.glossary.features) || []).find((x) => x.doc === slug);
+        return f ? f.title : null;
+    }
+
+    function termRow(t, pill) {
+        const used = t.doc ? featureForDoc(t.doc) : null;
+        return '<div class="rgw-term">' +
+            '<div class="flex items-center gap-2 flex-wrap"><span class="font-semibold text-slate-100">' + esc(t.term) + '</span>' +
+            (pill ? '<span class="rgw-pill rgw-pill-term">Glossary</span>' : '') +
+            (used ? '<span class="rgw-used">Used in: ' + esc(used) + '</span>' : '<span class="rgw-used">' + esc(t.category) + '</span>') +
+            '</div>' +
+            '<div class="text-sm text-slate-300 mt-0.5">' + esc(t.short) + '</div>' +
+            (t.doc ? '<button type="button" class="rgw-link text-xs mt-0.5" data-rgw-doc="' + esc(t.doc) + '">Read guide →</button>' : '') +
+            '</div>';
+    }
+
+    function emptyState(q) {
+        return '<div class="text-center py-10">' +
+            '<p class="text-slate-200 mb-3">No guides or terms match \'<span class="font-semibold">' + esc(q) + '</span>\'</p>' +
+            '<button type="button" class="rgw-pill mb-4" data-rgw-clear>Clear search</button>' +
+            '<div class="flex justify-center gap-2 flex-wrap">' +
+            '<button type="button" class="rgw-pill" data-rgw-suggest="Watchtower">Watchtower</button>' +
+            '<button type="button" class="rgw-pill" data-rgw-suggest="Nuclei">Nuclei</button>' +
+            '<button type="button" class="rgw-pill" data-rgw-suggest="Glossary" data-rgw-glossary>Glossary</button>' +
+            '</div></div>';
+    }
+
+    function letterOf(term) {
+        const c = term.replace(/^[^A-Za-z0-9]+/, '').charAt(0).toUpperCase();
+        return /[A-Z]/.test(c) ? c : (/[0-9]/.test(c) ? '#' : c || '#');
+    }
+
+    function glossaryHtml(terms) {
+        const sorted = terms.slice().sort((a, b) => a.term.localeCompare(b.term, undefined, { sensitivity: 'base' }));
+        const present = new Set(sorted.map((t) => letterOf(t.term)));
+        const letters = ['#'].concat('ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''));
+        let html = '<nav class="rgw-az" aria-label="Jump to letter">' + letters.map((l) =>
+            '<button type="button" data-rgw-letter="' + l + '"' + (present.has(l) ? '' : ' disabled') + '>' + l + '</button>').join('') + '</nav>';
+        let cur = null;
+        for (const t of sorted) {
+            const l = letterOf(t.term);
+            if (l !== cur) { cur = l; html += '<div class="rgw-letter" id="rgw-letter-' + esc(l === '#' ? 'num' : l) + '">' + esc(l) + '</div>'; }
+            html += termRow(t, false);
+        }
+        return html;
+    }
+
+    async function render() {
+        const body = $('rgw-body');
+        setTabs();
+        body.innerHTML = '<p class="text-slate-400 text-sm py-6 text-center">Loading…</p>';
+        try {
+            await Promise.all([loadDocs().catch(() => null), loadGlossary().catch(() => null)]);
+        } catch (e) { /* handled below */ }
+        const docs = state.docs || [];
+        const terms = (state.glossary && state.glossary.terms) || [];
+        $('rgw-tab-guides').textContent = 'Guides' + (docs.length ? ' (' + docs.length + ')' : '');
+        $('rgw-tab-glossary').textContent = 'Glossary' + (terms.length ? ' (' + terms.length + ')' : '');
+        const q = state.query.trim();
+        const count = $('rgw-count');
+
+        if (q) {
+            // Unified search across guides and glossary terms.
+            const dm = docs.filter((d) => matches(q, [d.title, d.summary, d.slug, d.category]));
+            const tm = terms.filter((t) => matches(q, [t.term, t.short, t.category]));
+            count.textContent = (dm.length + tm.length) + ' result' + (dm.length + tm.length === 1 ? '' : 's');
+            if (!dm.length && !tm.length) { body.innerHTML = emptyState(q); return; }
+            let html = '';
+            if (tm.length) html += '<div class="rgw-letter">Glossary</div>' + tm.map((t) => termRow(t, true)).join('');
+            if (dm.length) html += '<div class="rgw-letter">Guides</div>' + dm.map((d) => docRow(d, true)).join('');
+            body.innerHTML = html;
+            return;
+        }
+
+        if (state.tab === 'glossary') {
+            count.textContent = terms.length + ' terms';
+            body.innerHTML = terms.length ? glossaryHtml(terms) : '<p class="text-slate-400 text-sm">Glossary unavailable offline.</p>';
+            return;
+        }
+
+        // Guides: Start Here + collapsible categories
+        count.textContent = docs.length ? docs.length + ' guides' : '';
+        if (!docs.length) {
+            body.innerHTML = '<p class="text-slate-300 text-sm py-6 text-center">Guides unavailable offline. <button type="button" class="rgw-link" data-rgw-retry>Try again</button></p>';
+            return;
+        }
+        let html = '';
+        const start = ((state.glossary && state.glossary.startHere) || []).map(docBySlug).filter(Boolean);
+        if (start.length) {
+            html += '<div class="rgw-letter">Start here</div><div class="flex flex-wrap gap-2 mb-3">' +
+                start.map((d) => '<button type="button" class="rgw-pill rgw-pill-guide rgw-start-pill" data-rgw-doc="' + esc(d.slug) + '" title="' + esc(d.title) + '">' + esc(startLabel(d)) + '</button>').join('') + '</div>';
+        }
+        const cats = (state.categories && state.categories.length) ? state.categories : Array.from(new Set(docs.map((d) => d.category)));
+        cats.forEach((c, idx) => {
+            const items = docs.filter((d) => d.category === c);
+            if (!items.length) return;
+            html += '<details class="rgw-cat"' + (idx === 0 ? ' open' : '') + '><summary><span class="inline-flex items-center gap-2"><span>' + esc(c) + '</span><span class="rgw-cat-count">' + items.length + '</span></span></summary>' +
+                items.map((d) => docRow(d, false)).join('') + '</details>';
+        });
+        const other = docs.filter((d) => !cats.includes(d.category));
+        if (other.length) html += '<details class="rgw-cat"><summary><span>Other</span></summary>' + other.map((d) => docRow(d, false)).join('') + '</details>';
+        body.innerHTML = html;
+    }
+
+    async function showDoc(slug) {
+        const body = $('rgw-body');
+        state.view = 'doc';
+        state.currentSlug = slug;
+        state.tab = 'guides';
+        setTabs();
+        body.innerHTML = '<p class="text-slate-400 text-sm py-6 text-center">Loading guide…</p>';
+        try { await loadDocs().catch(() => null); } catch (e) {}
+        const back = '<button type="button" class="rgw-pill mb-3" data-rgw-back>← Back</button>';
+        try {
+            const d = await loadDoc(slug);
+            const meta = docBySlug(slug);
+            body.innerHTML = back +
+                '<div class="text-xs text-slate-400 mb-2">' + esc(d.category || '') +
+                (meta && meta.updated ? ' · updated ' + esc(String(meta.updated).slice(0, 10)) : '') +
+                ' · ' + esc(slug) + '.md</div>' +
+                '<article class="rgw-md">' + renderMarkdown(d.markdown) + '</article>';
+        } catch (e) {
+            body.innerHTML = back +
+                '<div class="text-center py-10"><p class="text-slate-200 mb-3">Guide unavailable offline (' + esc(slug) + '.md)</p>' +
+                '<button type="button" class="rgw-pill" data-rgw-browse>Browse all guides</button></div>';
+        }
+        body.scrollTop = 0;
+    }
+
+    function backToList() {
+        state.view = 'list';
+        state.currentSlug = null;
+        render();
+    }
+
+    async function copyCode(btn) {
+        const code = btn.parentElement.querySelector('code');
+        const text = code ? code.textContent : '';
+        try {
+            if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+            else {
+                const ta = document.createElement('textarea');
+                ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+            }
+            btn.textContent = 'Copied';
+        } catch (e) { btn.textContent = 'Copy failed'; }
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+    }
+
+    // ------------------------------------------------------------ popover
+    function closePopover() {
+        const pop = $('rgw-pop');
+        if (!pop || pop.classList.contains('hidden')) return;
+        pop.classList.add('hidden');
+        $('rgw-pop-backdrop').classList.add('hidden');
+        if (state.popBtn) { state.popBtn.setAttribute('aria-expanded', 'false'); }
+        state.popBtn = null;
+    }
+
+    async function togglePopover(btn) {
+        if (state.popBtn === btn) { closePopover(); return; }
+        closePopover();
+        let g;
+        try { g = await loadGlossary(); } catch (e) { return; }
+        const f = g.features.find((x) => x.id === btn.getAttribute('data-ragnar-help'));
+        if (!f) return;
+        const [cls, label] = MODES[f.mode] || MODES.utility;
+        const pop = $('rgw-pop');
+        pop.innerHTML =
+            '<div class="flex items-start justify-between gap-2 mb-2">' +
+            '<div class="flex items-center gap-2 flex-wrap min-w-0"><span id="rgw-pop-title" class="font-semibold text-slate-50">' + esc(f.title) + '</span>' +
+            '<span class="rgw-mode rgw-mode-' + cls + '">' + esc(label) + '</span></div>' +
+            '<button type="button" class="text-slate-400 hover:text-white px-1" data-rgw-pop-close aria-label="Close help">✕</button></div>' +
+            '<p class="rgw-pop-text mb-1.5"><span class="rgw-pop-label">What it does:</span> ' + esc(f.what) + '</p>' +
+            '<p class="rgw-pop-text mb-2"><span class="rgw-pop-label">When to use it:</span> ' + esc(f.when) + '</p>' +
+            (Array.isArray(f.details) ? f.details.map((d) => '<p class="rgw-pop-text mb-2">' +
+                (d && d.label ? '<span class="rgw-pop-label">' + esc(d.label) + ':</span> ' : '') +
+                esc(d && d.text != null ? d.text : d) + '</p>').join('') : '') +
+            (f.doc ? '<button type="button" class="rgw-link text-sm font-semibold" data-rgw-open-doc="' + esc(f.doc) + '">Open full guide →</button>' : '');
+        pop.classList.remove('hidden');
+        if (window.innerWidth < 640) $('rgw-pop-backdrop').classList.remove('hidden');
+        else {
+            const r = btn.getBoundingClientRect();
+            const w = pop.offsetWidth || 320;
+            let left = Math.min(Math.max(8, r.left), window.innerWidth - w - 8);
+            let top = r.bottom + 6;
+            if (top + pop.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - pop.offsetHeight - 6);
+            pop.style.left = left + 'px';
+            pop.style.top = top + 'px';
+        }
+        btn.setAttribute('aria-expanded', 'true');
+        state.popBtn = btn;
+    }
+
+    function installHelpButtons() {
+        for (const [id, sel] of HELP_TARGETS) {
+            if (document.querySelector('[data-ragnar-help="' + id + '"]')) continue;
+            const want = HELP_TITLES[id];
+            const heading = Array.from(document.querySelectorAll(sel)).find((h) =>
+                (h.textContent || '').replace(/\s+/g, ' ').trim().includes(want));
+            if (!heading) continue;
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'rgw-help-btn';
+            b.setAttribute('data-ragnar-help', id);
+            b.setAttribute('aria-label', 'Help: ' + want);
+            b.setAttribute('aria-expanded', 'false');
+            b.setAttribute('aria-controls', 'rgw-pop');
+            b.textContent = '?';
+            heading.appendChild(b);
+        }
+    }
+
+    // -------------------------------------------------------------- events
+    function init() {
+        if (!$('rgw-drawer')) return;
+        installHelpButtons();
+        const nav = $('rgw-nav-btn');
+        const mnav = $('rgw-mobile-nav-btn');
+        if (nav) nav.addEventListener('click', () => openDrawer({}));
+        if (mnav) mnav.addEventListener('click', () => { const mm = $('mobile-menu'); if (mm) mm.classList.add('hidden'); openDrawer({}); });
+        $('rgw-close').addEventListener('click', closeDrawer);
+        $('rgw-backdrop').addEventListener('click', closeDrawer);
+        $('rgw-tab-guides').addEventListener('click', () => { state.tab = 'guides'; state.view = 'list'; render(); });
+        $('rgw-tab-glossary').addEventListener('click', () => { state.tab = 'glossary'; state.view = 'list'; render(); });
+        $('rgw-search').addEventListener('input', (e) => {
+            state.query = e.target.value;
+            state.view = 'list';
+            render();
+        });
+
+        $('rgw-body').addEventListener('click', (e) => {
+            const t = e.target.closest('[data-rgw-doc],[data-rgw-back],[data-rgw-clear],[data-rgw-suggest],[data-rgw-browse],[data-rgw-retry],[data-rgw-copy],[data-rgw-letter]');
+            if (!t) return;
+            if (t.hasAttribute('data-rgw-doc')) { e.preventDefault(); showDoc(t.getAttribute('data-rgw-doc')); return; }
+            if (t.hasAttribute('data-rgw-back')) { backToList(); return; }
+            if (t.hasAttribute('data-rgw-browse')) { state.query = ''; $('rgw-search').value = ''; state.tab = 'guides'; backToList(); return; }
+            if (t.hasAttribute('data-rgw-clear')) { state.query = ''; $('rgw-search').value = ''; render(); $('rgw-search').focus(); return; }
+            if (t.hasAttribute('data-rgw-suggest')) {
+                if (t.hasAttribute('data-rgw-glossary')) { state.query = ''; $('rgw-search').value = ''; state.tab = 'glossary'; render(); return; }
+                const v = t.getAttribute('data-rgw-suggest');
+                state.query = v; $('rgw-search').value = v; render(); return;
+            }
+            if (t.hasAttribute('data-rgw-retry')) { state.docs = null; render(); return; }
+            if (t.hasAttribute('data-rgw-copy')) { copyCode(t); return; }
+            if (t.hasAttribute('data-rgw-letter')) {
+                const l = t.getAttribute('data-rgw-letter');
+                const el = $('rgw-letter-' + (l === '#' ? 'num' : l));
+                if (el) $('rgw-body').scrollTop = el.offsetTop - $('rgw-body').offsetTop - 40;
+            }
+        });
+
+        document.addEventListener('click', (e) => {
+            const help = e.target.closest('[data-ragnar-help]');
+            if (help && help.classList.contains('rgw-help-btn')) { e.preventDefault(); e.stopPropagation(); togglePopover(help); return; }
+            const pop = $('rgw-pop');
+            if (pop && !pop.classList.contains('hidden')) {
+                const openDoc = e.target.closest('[data-rgw-open-doc]');
+                if (openDoc) { const slug = openDoc.getAttribute('data-rgw-open-doc'); closePopover(); openDrawer({ slug, focusSearch: false }); return; }
+                if (e.target.closest('[data-rgw-pop-close]') || !pop.contains(e.target)) closePopover();
+            }
+        }, true);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (state.popBtn) { const b = state.popBtn; closePopover(); b.focus(); return; }
+                if (isOpen()) { closeDrawer(); return; }
+            }
+            if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                const a = document.activeElement;
+                const typing = a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable);
+                if (typing || isOpen()) return;
+                e.preventDefault();
+                openDrawer({});
+            }
+        });
+        window.addEventListener('resize', () => { if (state.popBtn) closePopover(); });
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+
+    // Exposed for tests / debugging.
+    window.RagnarWiki = { open: openDrawer, close: closeDrawer, openDoc: (s) => openDrawer({ slug: s, focusSearch: false }), renderMarkdown };
+})();

@@ -56,6 +56,14 @@ try:
 except Exception:  # pragma: no cover - defensive
     ragnar_edition = None
 
+try:
+    # Optional companion module (installed beside this file). It holds the
+    # scope-gated, non-destructive verification helpers; when it is absent the
+    # `verify` action reports that instead of failing the run.
+    import ulfberht_verify
+except Exception:  # pragma: no cover - defensive
+    ulfberht_verify = None
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PLAYBOOKS_DIR = os.path.join(_HERE, "data", "engagement_playbooks")
 RUNS_DIR = os.path.join(_HERE, "data", "engagements")   # persisted engagement history
@@ -245,6 +253,23 @@ BUILTIN_PLAYBOOKS = {
             {"phase": "reporting",   "action": "report"},
         ],
     },
+    "service-verification": {
+        "id": "service-verification",
+        "name": "Service Verification (safe active checks)",
+        "description": ("Discover hosts, then run scope-gated, non-destructive "
+                        "Nuclei active-check templates against each discovered "
+                        "service (http/ssl/network/dns) with per-host caps. "
+                        "Runs only with active testing enabled."),
+        "steps": [
+            {"phase": "discovery",   "action": "nmap",
+             "params": {"ports": "top-100", "service_version": True, "timing": "T4"}},
+            {"phase": "diagnostics", "action": "posture"},
+            {"phase": "assessment",  "action": "verify",
+             "params": {"severity": ["critical", "high", "medium"],
+                        "max_hosts": 10, "max_per_host": 3}, "active": True},
+            {"phase": "reporting",   "action": "report"},
+        ],
+    },
     "wireless-wpa-audit": {
         "id": "wireless-wpa-audit",
         "name": "Wireless WPA/WPS Audit",
@@ -413,6 +438,14 @@ def list_action_catalog():
              "params": {"custom_rules": "[{match,severity,title,ref}]"}},
             {"action": "nuclei", "phase": "assessment (active)",
              "params": {"severity": "[info..critical]", "tags": "[...]"}},
+            {"action": "verify", "phase": "assessment (active)",
+             "params": {"severity": "[info..critical] (default critical,high,medium)",
+                        "max_hosts": "int 1-50 (default 10)",
+                        "max_per_host": "int 1-10 (default 3)",
+                        "port_timeout": "seconds 30-300 (default 120)",
+                        "rate_limit": "int 1-200 (default 20)",
+                        "concurrency": "int 1-32 (default 5)",
+                        "allowlist": "[ip,...] external addresses explicitly authorized"}},
             {"action": "command", "phase": "any",
              "params": {"tool": "any installed security tool (allowlisted)", "args": "[str,...]",
                         "per_host": "bool", "per_target": "bool", "timeout": "seconds 10-3600 (default 900)"}},
@@ -610,11 +643,20 @@ def _set(run, **kw):
         _runs[run["id"]].update(kw)
 
 
-def _finding(run, severity, title, host, detail, ref="", remediation=""):
+def _finding(run, severity, title, host, detail, ref="", remediation="",
+             confidence="", evidence="", how="", references="", cve=""):
+    """Append one finding.
+
+    The first seven arguments are the original shape; the keyword-only extras
+    are optional provenance so a verification verdict can say *how* it was
+    reached. Old call sites and persisted runs without them keep working.
+    """
     with _lock:
         _runs[run["id"]]["findings"].append({
             "severity": severity, "title": title, "host": host,
             "detail": detail, "ref": ref, "remediation": remediation,
+            "confidence": confidence, "evidence": evidence, "how": how,
+            "references": references, "cve": cve,
         })
 
 
@@ -750,6 +792,13 @@ def _parse_nmap_xml(xml_text):
             if st is None or st.get("state") != "open":
                 continue
             svc = p.find("service")
+            # NSE output (e.g. vulners) is the only place discovery learns a
+            # CVE; keep the IDs so verification can target their templates.
+            cves = set()
+            for script in p.findall("script"):
+                for cve in re.findall(r"CVE-\d{4}-\d{4,}",
+                                      script.get("output") or "", re.I):
+                    cves.add(cve.upper())
             ports.append({
                 "port": int(p.get("portid")),
                 "proto": p.get("protocol"),
@@ -759,6 +808,7 @@ def _parse_nmap_xml(xml_text):
                 # nmap sets tunnel="ssl" for TLS-wrapped services (https etc.), so
                 # we don't flag an HTTPS service as "unencrypted HTTP".
                 "tunnel": (svc.get("tunnel") if svc is not None else "") or "",
+                "cves": sorted(cves),
             })
         if addr:
             hosts.append({"ip": addr, "name": name, "ports": ports})
@@ -800,6 +850,7 @@ def _act_nuclei(run, params):
         _log(run, "nuclei not installed; web assessment skipped."); return
     sev = params.get("severity") or ["medium", "high", "critical"]
     tags = params.get("tags") or []
+    seen = set()
     for target in web[:25]:
         cmd = [nuclei, "-u", target, "-silent", "-nc"]
         if sev:
@@ -811,10 +862,175 @@ def _act_nuclei(run, params):
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=900)
             for line in proc.stdout.decode("utf-8", "replace").splitlines():
                 line = line.strip()
-                if line:
+                # One finding per (target, match): retries and template overlap
+                # otherwise inflate the report with the same hit.
+                if line and (target, line) not in seen:
+                    seen.add((target, line))
                     _finding(run, "medium", "Nuclei match", target, line, "nuclei")
         except Exception as e:
             _log(run, f"nuclei failed on {target}: {e}")
+
+
+# ── Scope-gated service verification (non-destructive) ─────────────────────
+# Per-CVE template lookups walk the corpus once, so the resolved path (or the
+# fact that there is none) is cached for the life of the process.
+_NUCLEI_TEMPLATE_CACHE = {}
+
+
+def _clamp_int(value, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _act_verify(run, params):
+    """Active, non-destructive verification of discovered services.
+
+    Safety properties are enforced in ``ulfberht_verify``: every host must sit
+    inside the run's declared scope, the Pi/gateway/loopback are always refused,
+    external addresses need an explicit allowlist entry, and the
+    dos/fuzz/bruteforce/intrusive template tags are always excluded. Every port
+    gets an explicit verdict - a timeout is ``incomplete``, never "clean".
+    """
+    v = ulfberht_verify
+    if v is None:
+        _log(run, "ulfberht_verify module not installed; verification skipped.")
+        return
+    if not run.get("enable_active"):
+        _log(run, "active testing not enabled; verification skipped.")
+        return
+    if run.get("wireless"):
+        _log(run, "wireless engagement - skipping IP verification.")
+        return
+    nuclei = shutil.which("nuclei")
+    if not nuclei:
+        _log(run, "nuclei not installed; verification skipped.")
+        return
+    root = v.template_root()
+    if not root:
+        _log(run, "nuclei templates not found; verification skipped.")
+        return
+    hosts = get_run(run["id"])["hosts"]
+    if not hosts:
+        _log(run, "no discovered hosts to verify.")
+        return
+
+    max_hosts = _clamp_int(params.get("max_hosts"), 10, 1, 50)
+    max_per_host = _clamp_int(params.get("max_per_host"), 3, 1, 10)
+    port_timeout = _clamp_int(params.get("port_timeout"), 120, 30, 300)
+    rate_limit = _clamp_int(params.get("rate_limit"), 20, 1, 200)
+    concurrency = _clamp_int(params.get("concurrency"), 5, 1, 32)
+    allowed_sev = ("info", "low", "medium", "high", "critical")
+    sev = [str(s).lower() for s in (params.get("severity") or ["critical", "high", "medium"])
+           if str(s).lower() in allowed_sev]
+    severity = ",".join(sev) or "critical,high"
+    allowlist = [str(a).strip() for a in (params.get("allowlist") or []) if str(a).strip()]
+
+    excluded = v.excluded_hosts()
+    outdir = os.path.join(_HERE, "data", "exploits")
+    os.makedirs(outdir, exist_ok=True)
+    results = []
+    checked = 0
+    for host in hosts[:max_hosts]:
+        ip = host.get("ip") or ""
+        ok, reason = v.scope_decision(ip, run.get("targets") or [], excluded, allowlist)
+        if not ok:
+            results.append(v.result(ip, 0, "", "skipped", f"out_of_scope:{reason}"))
+            _log(run, f"verify: refused {ip} ({reason}).")
+            continue
+        ports = sorted(host.get("ports") or [], key=lambda p: p.get("port") or 0)
+        for pinfo in ports[:max_per_host]:
+            port = int(pinfo.get("port") or 0)
+            service = pinfo.get("service") or ""
+            # Prefer the single template for a CVE discovery already named.
+            cves = v.triage_cves(
+                pinfo.get("cves") or [], max_per_host,
+                have_template=lambda c: v.template_for_cve(
+                    c, root, _NUCLEI_TEMPLATE_CACHE) is not None)
+            files = [f for f in (v.template_for_cve(c, root, _NUCLEI_TEMPLATE_CACHE)
+                                 for c in cves) if f]
+            dirs = [] if files else v.template_dirs_for(root, port, service)
+            if not files and not dirs:
+                results.append(v.result(ip, port, service, "skipped",
+                                        "no_templates_for_service"))
+                continue
+            url = v.target_url_for(ip, port, service)
+            out_path = os.path.join(
+                outdir, f".nuclei_{run['id']}_{ip.replace('.', '_')}_{port}.jsonl")
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+            cmd = v.build_nuclei_command(nuclei, url, dirs, files, severity,
+                                         rate_limit, concurrency, 6, out_path)
+            _log(run, "verify: " + " ".join(cmd[1:]))
+            timed_out = False
+            try:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=port_timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _log(run, f"verify: nuclei timed out on {ip}:{port} "
+                          "(partial results kept).")
+            except Exception as e:
+                results.append(v.result(ip, port, service, "error", str(e)[:200]))
+                continue
+            recs = []
+            try:
+                with open(out_path, encoding="utf-8", errors="replace") as fh:
+                    recs = v.parse_nuclei_jsonl(fh.read())
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+            if recs:
+                for rec in recs:
+                    tpl = rec.get("template") or ""
+                    results.append(v.result(ip, port, service, "vulnerable",
+                                            rec.get("matched") or url,
+                                            hits=1, templates=[tpl]))
+                    sev_hit = rec.get("severity")
+                    if sev_hit not in allowed_sev:
+                        sev_hit = "info"
+                    cve = rec.get("cve") if rec.get("cve") not in (None, "", "-") else ""
+                    ref = cve or tpl or "nuclei"
+                    _finding(
+                        run, sev_hit,
+                        f"Nuclei: {rec.get('name') or tpl or 'match'}",
+                        ip,
+                        f"{rec.get('matched') or url} ({port}/{service or '?'})\n"
+                        f"Template: {tpl or '?'}",
+                        ref,
+                        _REMEDIATION.get(service or _RISK_PORTS.get(port, ""), ""),
+                        confidence="probable",
+                        evidence=rec.get("matched") or url,
+                        how=f"nuclei active-check template {tpl or '?'} matched a live response",
+                        references=cve,
+                        cve=cve,
+                    )
+            elif timed_out:
+                results.append(v.result(ip, port, service, "incomplete",
+                                        "nuclei_timeout_no_results"))
+            else:
+                results.append(v.result(ip, port, service, "clean",
+                                        "no_template_match"))
+            checked += 1
+
+    written = v.append_ledger(os.path.join(outdir, "verify_results.jsonl"), results)
+    hits = sum(1 for r in results if r["outcome"] == "vulnerable")
+    _log(run, f"verify: checked {checked} service(s); {hits} vulnerable hit(s); "
+              f"{written} new ledger record(s).")
+    refused = [r for r in results if r["outcome"] == "skipped"]
+    if refused:
+        _finding(run, "info", "Service verification scope", run["scope"],
+                 "\n".join(f"{r['host']}"
+                           f"{(':' + str(r['port'])) if r['port'] else ''}: {r['detail']}"
+                           for r in refused[:25]),
+                 "ulfberht_verify")
 
 
 def _expand_args(run, args, target=None):
@@ -951,6 +1167,16 @@ def _act_report(run, params):
                 A(f"- Reference: {f['ref']}")
             if f.get("remediation"):
                 A(f"- **Remediation:** {f['remediation']}")
+            if f.get("confidence"):
+                A(f"- Confidence: {f['confidence']}")
+            if f.get("cve"):
+                A(f"- CVE: {f['cve']}")
+            if f.get("how"):
+                A(f"- How: {f['how']}")
+            if f.get("evidence"):
+                A(f"- Evidence: `{f['evidence']}`")
+            if f.get("references"):
+                A(f"- References: {f['references']}")
             A("")
     else:
         A("_No posture findings. Scope looks clean for the checks run._")
@@ -1067,6 +1293,20 @@ pre{background:#0f172a;color:#e2e8f0;padding:10px;border-radius:6px;overflow:aut
                 A(f"<div class=muted style='margin-top:4px;font-size:12px'>Reference: {e(f['ref'])}</div>")
             if f.get("remediation"):
                 A(f"<div class=rem><b>Remediation:</b> {e(f['remediation'])}</div>")
+            meta = []
+            if f.get("confidence"):
+                meta.append(f"Confidence: {e(f['confidence'])}")
+            if f.get("cve"):
+                meta.append(f"CVE: {e(f['cve'])}")
+            if f.get("how"):
+                meta.append(f"How: {e(f['how'])}")
+            if f.get("evidence"):
+                meta.append(f"Evidence: <code>{e(f['evidence'])}</code>")
+            if f.get("references"):
+                meta.append(f"References: {e(f['references'])}")
+            if meta:
+                A("<div class=muted style='margin-top:4px;font-size:12px'>"
+                  + " &middot; ".join(meta) + "</div>")
             A("</div>")
     else:
         A("<p class=muted>No posture findings. Scope looks clean for the checks run.</p>")
@@ -1085,11 +1325,13 @@ _ACTIONS = {
     "nmap": _act_nmap,
     "posture": _act_posture,
     "nuclei": _act_nuclei,
+    "verify": _act_verify,
     "command": _act_command,
     "report": _act_report,
 }
 _DEFAULT_PHASE = {"nmap": "discovery", "posture": "diagnostics",
-                  "nuclei": "assessment", "command": "assessment", "report": "reporting"}
+                  "nuclei": "assessment", "verify": "assessment",
+                  "command": "assessment", "report": "reporting"}
 
 
 # ── Playbook file management (for the Files tab / upload API) ─────────────────

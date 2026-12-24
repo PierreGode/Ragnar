@@ -71,8 +71,11 @@ from utils import WebUtils
 from logger import Logger
 from threat_intelligence import ThreatIntelligenceFusion
 from lynis_parser import parse_lynis_dat
+from vulnerability_intel import extract_cve_ids
 from actions.lynis_pentest_ssh import LynisPentestSSH
 from actions.connector_utils import CredentialChecker
+from actions import credential_engine
+import wordlist_manager
 from db_manager import get_db, DatabaseManager
 from auth_manager import AuthManager
 try:
@@ -262,10 +265,19 @@ def _start_ble():
         return _start_ble_locked()
 
 
+def _ble_hid_is_running():
+    with _ble_hid_lock:
+        srv = _ble_hid_server
+        return srv is not None and bool(srv.status().get('running'))
+
+
 def _start_ble_locked():
     global _ble_server
     try:
         if not shared_data.config.get('ble_enabled', False):
+            return False
+        if _ble_hid_is_running():
+            logger.error("Refusing to start Mobile-over-Bluetooth while BLE HID is running on the same adapter")
             return False
         import ble_peripheral
         # Retire any previous peripheral BEFORE building a new one. Overwriting
@@ -385,6 +397,15 @@ def ble_status():
             hint = st.get('hint')
             name = st.get('name')
             adapter = st.get('adapter')
+    hid = _ble_hid_status()
+    if hid.get('running') and not (hid.get('keyboard_subscribed') or hid.get('mouse_subscribed')):
+        hid['hint'] = 'BLE HID is advertising but no host has subscribed to keyboard/mouse reports yet. Pair/connect a host and enable notifications/input.'
+    elif hid.get('running'):
+        hid['hint'] = ''
+    elif hid.get('enabled') and not hid.get('running'):
+        hid['hint'] = hid.get('error') or 'BLE HID is enabled but not running.'
+    else:
+        hid['hint'] = ''
     return jsonify({
         'enabled': enabled,
         'running': running,
@@ -404,6 +425,8 @@ def ble_status():
         'adapters': _ble_adapters(),
         # The Bluetooth link: the app's requests over BLE (ble_link.py).
         'link': _ble_link_status(enabled and running),
+        # Experimental BLE HID (separate opt-in mode).
+        'ble_hid': hid,
         # Power warning (under-voltage) — running BLE + a USB radio on a weak
         # PSU can reset the Pi; None when healthy.
         'power': _ble_power(),
@@ -428,6 +451,14 @@ def ble_toggle():
         import ble_link
         shared_data.config['ble_link_code'] = ble_link.new_code()
         _ble_link().forget_clients()
+
+    if enable and _ble_hid_is_running():
+        return jsonify({
+            'enabled': False,
+            'running': False,
+            'starting': False,
+            'error': 'Cannot start Mobile over Bluetooth while BLE HID is running on the same adapter. Disable BLE HID first.'
+        }), 400
 
     shared_data.config['ble_enabled'] = enable
     shared_data.save_config()
@@ -464,6 +495,265 @@ def _ble_apply_toggle(enable, needs_restart):
         return jsonify({'enabled': True, 'running': True, 'starting': False})
     _stop_ble()
     return jsonify({'enabled': False, 'running': False})
+
+
+# ---------------------------------------------------------------------------
+# BLE HID (experimental, opt-in) — separate from the mobile link peripheral.
+# ---------------------------------------------------------------------------
+_ble_hid_server = None
+_ble_hid_lock = threading.Lock()
+_ble_hid_op_lock = threading.RLock()
+_ble_hid_jobs = {}
+_ble_hid_jobs_lock = threading.Lock()
+
+
+def _ble_hid_status():
+    with _ble_hid_lock:
+        srv = _ble_hid_server
+        st = srv.status() if srv is not None else {'running': False, 'starting': False, 'error': None}
+    st = dict(st)
+    st['enabled'] = bool(shared_data.config.get('ble_hid_enabled', False))
+    st['adapter'] = shared_data.config.get('ble_adapter', '') or st.get('adapter')
+    return st
+
+
+def _start_ble_hid_locked():
+    global _ble_hid_server
+    try:
+        import ble_hid
+        # Don't run alongside an active mobile-link peripheral.
+        with _ble_lock:
+            mobile_running = bool(_ble_server is not None
+                                  and _ble_server.status().get('running'))
+        ok, reason = ble_hid.start_gate(shared_data.config,
+                                        mobile_link_running=mobile_running)
+        if not ok:
+            return False, reason
+        adapter = (shared_data.config.get('ble_adapter') or '').strip() or 'hci0'
+        with _ble_hid_lock:
+            if _ble_hid_server is not None:
+                cur = _ble_hid_server.status()
+                if cur.get('running'):
+                    return True, None
+                if cur.get('starting'):
+                    return False, None
+            _ble_hid_server = ble_hid.BleHidPeripheral(hci=adapter, logger=logger,
+                                                       name=f"Ragnar-HID-{adapter}")
+            srv = _ble_hid_server
+        started = srv.start()
+        if started:
+            return True, None
+        st = srv.status()
+        return False, st.get('error') or 'BLE HID failed to start'
+    except Exception as e:
+        logger.error(f"BLE HID failed to start: {e}")
+        return False, str(e)
+
+
+def _stop_ble_hid():
+    global _ble_hid_server
+    with _ble_hid_op_lock:
+        with _ble_hid_lock:
+            old, _ble_hid_server = _ble_hid_server, None
+        if old is not None:
+            try:
+                old.stop()
+            except Exception as e:
+                logger.warning(f"BLE HID stop: {e}")
+
+
+@app.route('/api/ble/hid/status', methods=['GET'])
+def ble_hid_status():
+    st = _ble_hid_status()
+    if st.get('running') and not (st.get('keyboard_subscribed') or st.get('mouse_subscribed')):
+        st['hint'] = 'BLE HID is advertising but no host has subscribed to keyboard/mouse reports yet. Pair/connect a host and enable notifications/input.'
+    elif st.get('running'):
+        st['hint'] = ''
+    elif st.get('enabled') and not st.get('running'):
+        st['hint'] = st.get('error') or 'BLE HID is enabled but not running.'
+    else:
+        st['hint'] = ''
+    return jsonify(st)
+
+
+@app.route('/api/ble/hid/toggle', methods=['POST'])
+def ble_hid_toggle():
+    payload = request.get_json(silent=True) or {}
+    enable = bool(payload.get('enabled', not shared_data.config.get('ble_hid_enabled', False)))
+    shared_data.config['ble_hid_enabled'] = enable
+    shared_data.save_config()
+    with _ble_hid_op_lock:
+        if enable:
+            ok, err = _start_ble_hid_locked()
+            if not ok:
+                # keep config enabled? no - fail loud and revert so state is clear
+                shared_data.config['ble_hid_enabled'] = False
+                shared_data.save_config()
+                _stop_ble_hid()
+                return jsonify({'enabled': False, 'running': False, 'error': err}), 400
+            return jsonify({'enabled': True, 'running': True, 'error': None})
+        _stop_ble_hid()
+        return jsonify({'enabled': False, 'running': False, 'error': None})
+
+
+def _ble_hid_require_running():
+    with _ble_hid_lock:
+        srv = _ble_hid_server
+        st = srv.status() if srv is not None else None
+        if srv is None or not (st and st.get('running')):
+            return None, (jsonify({'error': 'BLE HID is not running (enable experimental BLE HID first).'}), 400)
+        return srv, None
+
+
+@app.route('/api/ble/hid/keyboard', methods=['POST'])
+def ble_hid_keyboard():
+    """Experimental: send a keyboard report or type text over BLE HID."""
+    srv, err = _ble_hid_require_running()
+    if err:
+        return err
+    payload = request.get_json(silent=True) or {}
+    if 'text' in payload:
+        text = str(payload.get('text') or '')
+        if len(text) > 256:
+            return jsonify({'error': 'text too large (max 256 chars for synchronous BLE HID typing)'}), 400
+        try:
+            from python.rubber_ducky import resolve_char
+        except Exception:
+            from rubber_ducky import resolve_char
+        sent = 0
+        for ch in text:
+            keycode, mods = resolve_char(ch)
+            if keycode is None:
+                continue
+            if not srv.send_keyboard(mods, [keycode]):
+                return jsonify({'error': 'keyboard report not sent (host not subscribed/connected?)', 'sent': sent}), 409
+            time.sleep(0.01)
+            srv.send_keyboard(0, [])
+            time.sleep(0.01)
+            sent += 1
+        return jsonify({'success': True, 'sent': sent, 'mode': 'text'})
+    modifiers = int(payload.get('modifiers', 0) or 0) & 0xFF
+    keys = payload.get('keys') or []
+    if not isinstance(keys, list):
+        return jsonify({'error': 'keys must be a list'}), 400
+    keys = [int(k) & 0xFF for k in keys[:6]]
+    ok = srv.send_keyboard(modifiers, keys)
+    if not ok:
+        return jsonify({'error': 'failed to send keyboard report'}), 500
+    return jsonify({'success': True, 'mode': 'report'})
+
+
+@app.route('/api/ble/hid/mouse', methods=['POST'])
+def ble_hid_mouse():
+    """Experimental: send a mouse report over BLE HID."""
+    srv, err = _ble_hid_require_running()
+    if err:
+        return err
+    payload = request.get_json(silent=True) or {}
+    try:
+        buttons = int(payload.get('buttons', 0) or 0) & 0x07
+        x = max(-127, min(127, int(payload.get('x', 0) or 0)))
+        y = max(-127, min(127, int(payload.get('y', 0) or 0)))
+        wheel = max(-127, min(127, int(payload.get('wheel', 0) or 0)))
+    except Exception:
+        return jsonify({'error': 'invalid mouse report fields'}), 400
+    ok = srv.send_mouse(buttons, x, y, wheel)
+    if not ok:
+        return jsonify({'error': 'failed to send mouse report'}), 500
+    return jsonify({'success': True})
+
+
+def _ble_hid_job_cleanup(max_jobs=20):
+    with _ble_hid_jobs_lock:
+        if len(_ble_hid_jobs) <= max_jobs:
+            return
+        items = sorted(_ble_hid_jobs.items(), key=lambda kv: kv[1].get('created_at', 0))
+        for job_id, job in items:
+            if len(_ble_hid_jobs) <= max_jobs:
+                break
+            if job.get('status') in ('done', 'error'):
+                _ble_hid_jobs.pop(job_id, None)
+
+
+@app.route('/api/ble/hid/execute', methods=['POST'])
+def ble_hid_execute():
+    """Experimental: parse/execute DuckyScript content over BLE HID (async)."""
+    payload = request.get_json(silent=True) or {}
+    content = payload.get('content')
+    if not isinstance(content, str) or not content.strip():
+        return jsonify({'error': 'content is required'}), 400
+    if len(content) > 256 * 1024:
+        return jsonify({'error': 'content too large'}), 400
+    try:
+        from python.rubber_ducky import RubberDuckyScript
+    except Exception:
+        from rubber_ducky import RubberDuckyScript
+    duck = RubberDuckyScript()
+    try:
+        ok = duck.parse_ducky_format(content)
+        if not ok:
+            duck2 = RubberDuckyScript()
+            ok2 = duck2.parse_text_format(content)
+            if ok2:
+                duck, ok = duck2, True
+    except Exception as e:
+        return jsonify({'error': f'parse failed: {e}'}), 400
+    if not ok:
+        return jsonify({'error': 'script parse failed', 'errors': duck.errors[:20]}), 400
+
+    parse_only = bool(payload.get('parse_only') or payload.get('dry_run'))
+    preview = duck.get_preview() if hasattr(duck, 'get_preview') else None
+    if parse_only:
+        return jsonify({'success': True, 'parse_only': True, 'commands': len(getattr(duck, 'commands', []) or []), 'preview': preview})
+
+    srv, err = _ble_hid_require_running()
+    if err:
+        return err
+    timeout = int(payload.get('timeout', 30) or 30)
+    timeout = max(1, min(timeout, 120))
+    job_id = secrets.token_hex(8)
+    job = {
+        'id': job_id,
+        'status': 'running',
+        'created_at': time.time(),
+        'started_at': time.time(),
+        'finished_at': None,
+        'result': None,
+        'error': None,
+    }
+    with _ble_hid_jobs_lock:
+        _ble_hid_jobs[job_id] = job
+    _ble_hid_job_cleanup()
+
+    def _run():
+        try:
+            result = duck.execute_on_ble_hid(srv, timeout=timeout)
+            with _ble_hid_jobs_lock:
+                j = _ble_hid_jobs.get(job_id)
+                if j is not None:
+                    j['result'] = result
+                    j['status'] = 'done' if result.get('success') else 'error'
+                    j['error'] = result.get('error')
+                    j['finished_at'] = time.time()
+        except Exception as e:
+            with _ble_hid_jobs_lock:
+                j = _ble_hid_jobs.get(job_id)
+                if j is not None:
+                    j['status'] = 'error'
+                    j['error'] = str(e)
+                    j['finished_at'] = time.time()
+
+    threading.Thread(target=_run, name=f'ble-hid-exec-{job_id}', daemon=True).start()
+    return jsonify({'success': True, 'job_id': job_id, 'status': 'running'}), 202
+
+
+@app.route('/api/ble/hid/execute/<job_id>', methods=['GET'])
+def ble_hid_execute_status(job_id):
+    with _ble_hid_jobs_lock:
+        job = dict(_ble_hid_jobs.get(job_id) or {})
+    if not job:
+        return jsonify({'error': 'job not found'}), 404
+    return jsonify({'success': True, 'job': job})
 
 
 @app.route('/api/ble/link/sim', methods=['POST'])
@@ -11063,6 +11353,37 @@ def serve_static(filename):
     return resp
 
 
+# ============================================================================
+# OFFLINE WIKI (docs/*.md) — read-only
+# ============================================================================
+import docs_service
+
+
+@app.route('/api/docs', methods=['GET'])
+def api_docs_list():
+    """List Ragnar's bundled Markdown guides (slug, title, summary, category)."""
+    try:
+        docs = docs_service.list_docs()
+        return jsonify({'success': True, 'count': len(docs),
+                        'categories': docs_service.CATEGORIES, 'docs': docs})
+    except Exception as exc:
+        logger.error(f"Failed to list docs: {exc}")
+        return jsonify({'success': False, 'error': 'Could not list guides'}), 500
+
+
+@app.route('/api/docs/<slug>', methods=['GET'])
+def api_docs_get(slug):
+    """Return one bundled guide's raw Markdown."""
+    try:
+        doc = docs_service.get_doc(slug)
+    except docs_service.DocError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), exc.status
+    except Exception as exc:
+        logger.error(f"Failed to read doc {slug!r}: {exc}")
+        return jsonify({'success': False, 'error': 'Could not read guide'}), 500
+    return jsonify({'success': True, **doc})
+
+
 @app.route('/api/system/headless')
 def get_system_headless():
     """Expose headless mode flag for UI to hide display-only features."""
@@ -11134,6 +11455,163 @@ def get_status():
     except Exception as e:
         logger.error(f"Error getting status: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+# ---------------------------------------------------------------------------
+# Controls tab: quick LCD orientation
+# The web server runs inside the root ragnar.service process that also drives
+# the MPI3501 panel, so these endpoints update the live render config
+# directly -- no sudo/helper needed.
+# ---------------------------------------------------------------------------
+_CONTROLS_ORIENTATIONS = [
+    {"value": 0,   "label": "Landscape"},
+    {"value": 180, "label": "Landscape (flipped)"},
+    {"value": 90,  "label": "Portrait"},
+    {"value": 270, "label": "Portrait (flipped)"},
+]
+_CONTROLS_ORIENTATION_LABELS = {o["value"]: o["label"] for o in _CONTROLS_ORIENTATIONS}
+
+@app.route('/api/controls/state', methods=['GET'])
+def controls_state():
+    from shared import normalize_rotation
+    rot = normalize_rotation(shared_data.config.get('screen_reversed', 0))
+    return jsonify({
+        'success': True,
+        'screen_reversed': rot,
+        'orientation_label': _CONTROLS_ORIENTATION_LABELS.get(rot, str(rot)),
+        'orientations': _CONTROLS_ORIENTATIONS,
+    })
+
+
+@app.route('/api/controls/orientation', methods=['POST'])
+def controls_orientation():
+    from shared import normalize_rotation
+    data = request.get_json(silent=True) or {}
+    try:
+        val = normalize_rotation(int(data.get('value')))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'value must be 0, 90, 180 or 270'}), 400
+    if val not in _CONTROLS_ORIENTATION_LABELS:
+        return jsonify({'success': False, 'error': 'value must be 0, 90, 180 or 270'}), 400
+    # Live-apply: the renderer re-reads screen_reversed from config every frame
+    # (ragnar_with_eink_fb._sync_orientation), so this takes effect within ~1s
+    # with no restart. Mirror onto shared_data for the screenshot path too.
+    shared_data.config['screen_reversed'] = val
+    try:
+        shared_data.save_config()
+    except Exception as exc:
+        logger.debug(f"[controls] save_config after orientation failed: {exc}")
+    try:
+        shared_data.screen_reversed = val
+    except Exception as exc:
+        logger.debug(f"[controls] set screen_reversed attr failed: {exc}")
+    return jsonify({'success': True, 'screen_reversed': val,
+                    'orientation_label': _CONTROLS_ORIENTATION_LABELS[val]})
+
+
+# ---------------------------------------------------------------------------
+# System tab: MPI3501 SPI LCD (fb0) card. Read-only status + health checks for
+# the 3.5" ili9486 DRM framebuffer driven by ragnar_with_eink_fb.py. Only
+# fixed sysfs paths and fixed argv are read -- no user input reaches a shell.
+# ---------------------------------------------------------------------------
+_LCD_FB_SYS = "/sys/class/graphics/fb0"
+_LCD_FB_DEV = "/dev/fb0"
+_LCD_DRIVER_ENTRY = "ragnar_with_eink_fb.py"
+_LCD_STALE_S = 30
+
+
+def _lcd_read(path, default=None):
+    try:
+        with open(path, "r") as fh:
+            return fh.read().strip()
+    except Exception:
+        return default
+
+
+def _lcd_fbcon_binds():
+    """Return [(vtconN, name, bind)] for every virtual console driver."""
+    out = []
+    base = "/sys/class/vtconsole"
+    try:
+        for name in sorted(os.listdir(base)):
+            label = _lcd_read(os.path.join(base, name, "name"), "") or ""
+            bind = _lcd_read(os.path.join(base, name, "bind"))
+            out.append((name, label, bind))
+    except Exception:
+        pass
+    return out
+
+
+def _lcd_service_state(unit):
+    try:
+        return subprocess.run(["systemctl", "is-active", unit], capture_output=True,
+                              text=True, timeout=3).stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _lcd_status():
+    from shared import normalize_rotation
+    present = os.path.exists(_LCD_FB_DEV)
+    fb_name = _lcd_read(os.path.join(_LCD_FB_SYS, "name")) if present else None
+    size = _lcd_read(os.path.join(_LCD_FB_SYS, "virtual_size")) if present else None
+    try:
+        main_file = os.path.basename(getattr(sys.modules.get("__main__"), "__file__", "") or "")
+    except Exception:
+        main_file = ""
+    driver_running = main_file == _LCD_DRIVER_ENTRY
+    vtcon1 = _lcd_read("/sys/class/vtconsole/vtcon1/bind")
+    fbcon_bound = [n for n, label, b in _lcd_fbcon_binds()
+                   if "frame buffer" in label.lower() and b == "1"]
+    last_blit = getattr(shared_data, "fb_last_blit", None)
+    age = round(time.time() - last_blit, 1) if last_blit else None
+    frames = int(getattr(shared_data, "fb_frames", 0) or 0)
+    rot = normalize_rotation(shared_data.config.get("screen_reversed", 0))
+    service = _lcd_service_state("ragnar.service")
+    kiosk = _lcd_service_state("ragnar-kiosk.service")
+    fresh = age is not None and age <= _LCD_STALE_S
+    active = bool(present and driver_running and fresh)
+    checks = [
+        ("fb0 device present", present,
+         _LCD_FB_DEV if present else "missing - check dtoverlay=piscreen,drm"),
+        ("fb0 driver is ili9486", bool(fb_name and "ili9486" in fb_name.lower()), fb_name or "n/a"),
+        ("fb0 size 480x320", size in ("480,320", "320,480"), size or "n/a"),
+        ("Ragnar fb entrypoint running", driver_running, main_file or "unknown"),
+        ("Frames reaching the glass", fresh,
+         f"{frames} frames, last {age}s ago" if age is not None else "no frame yet"),
+        ("Text console off the panel (fbcon unbound)", not fbcon_bound,
+         "vtcon1 bind=" + str(vtcon1) + (" (bound: " + ", ".join(fbcon_bound) + ")" if fbcon_bound else "")),
+        ("ragnar.service active", service == "active", service),
+        ("Chromium kiosk not owning the glass", kiosk != "active", "ragnar-kiosk.service " + kiosk),
+    ]
+    last_err = getattr(shared_data, "fb_last_error", None)
+    if last_err:
+        checks.append(("Last blit error", False, str(last_err)[:200]))
+    return {
+        "success": True,
+        "present": present,
+        "active": active,
+        "driver": fb_name,
+        "fb0_size": size,
+        "vtcon1_bind": vtcon1,
+        "orientation": rot,
+        "orientation_label": _CONTROLS_ORIENTATION_LABELS.get(rot, str(rot)),
+        "orientations": _CONTROLS_ORIENTATIONS,
+        "service": service,
+        "service_exec": main_file or None,
+        "frames": frames,
+        "last_frame_age_s": age,
+        "checks": [{"name": n, "ok": bool(ok), "detail": d} for n, ok, d in checks],
+    }
+
+
+@app.route('/api/lcd/status', methods=['GET'])
+def lcd_status():
+    try:
+        return jsonify(_lcd_status())
+    except Exception as exc:
+        logger.warning(f"[lcd] status failed: {exc}")
+        return jsonify({"success": False, "present": False, "error": str(exc)}), 500
 
 
 @app.route('/api/config', methods=['GET'])
@@ -11344,6 +11822,10 @@ def _apply_config_update(data):
                 shared_data.config[key] = value
                 # Also set as attribute on shared_data for immediate access
                 setattr(shared_data, key, value)
+
+        # Re-resolve active wordlist paths if the selection keys changed.
+        if any(k in data for k in (wordlist_manager.USERS_CONFIG_KEY, wordlist_manager.PASSWORDS_CONFIG_KEY)):
+            shared_data._refresh_wordlist_paths()
 
         # Idempotent; still run whenever the key is posted so a hand-edited
         # ref_width/ref_height self-heals back to the profile on any save.
@@ -12094,7 +12576,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 1,
                     'memory_warning_threshold': 90,
                     'memory_critical_threshold': 99,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 1,
+                    'credential_rate_limit': 1.0
                 }
             },
             'pi_4_1gb': {
@@ -12110,7 +12594,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 2,
                     'memory_warning_threshold': 75,
                     'memory_critical_threshold': 90,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 2,
+                    'credential_rate_limit': 2.0
                 }
             },
             'pi_4_2gb': {
@@ -12126,7 +12612,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 3,
                     'memory_warning_threshold': 75,
                     'memory_critical_threshold': 90,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 3,
+                    'credential_rate_limit': 3.0
                 }
             },
             'pi_4_4gb': {
@@ -12142,7 +12630,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 4,
                     'memory_warning_threshold': 80,
                     'memory_critical_threshold': 92,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 4,
+                    'credential_rate_limit': 5.0
                 }
             },
             'pi_4_8gb': {
@@ -12158,7 +12648,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 6,
                     'memory_warning_threshold': 80,
                     'memory_critical_threshold': 92,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 6,
+                    'credential_rate_limit': 8.0
                 }
             },
             'pi_5_2gb': {
@@ -12174,7 +12666,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 4,
                     'memory_warning_threshold': 75,
                     'memory_critical_threshold': 90,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 4,
+                    'credential_rate_limit': 5.0
                 }
             },
             'pi_5_4gb': {
@@ -12190,7 +12684,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 6,
                     'memory_warning_threshold': 80,
                     'memory_critical_threshold': 92,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 6,
+                    'credential_rate_limit': 8.0
                 }
             },
             'pi_5_8gb': {
@@ -12206,7 +12702,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 8,
                     'memory_warning_threshold': 82,
                     'memory_critical_threshold': 93,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 8,
+                    'credential_rate_limit': 10.0
                 }
             },
             'pi_5_16gb': {
@@ -12222,7 +12720,9 @@ def get_hardware_profiles():
                     'max_concurrent_scans': 10,
                     'memory_warning_threshold': 85,
                     'memory_critical_threshold': 94,
-                    'enable_resource_monitoring': True
+                    'enable_resource_monitoring': True,
+                    'credential_workers': 8,
+                    'credential_rate_limit': 12.0
                 }
             }
         }
@@ -12367,6 +12867,194 @@ def apply_hardware_profile():
     except Exception as e:
         logger.error(f"Error applying hardware profile: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+# ============================================================================
+# WORDLIST MANAGER + CREDENTIAL PROGRESS API (operator-supplied data only)
+# ============================================================================
+
+def _wordlist_error_response(exc):
+    return jsonify({'success': False, 'error': str(exc)}), getattr(exc, 'status', 400)
+
+
+@app.route('/api/wordlists', methods=['GET'])
+def api_wordlists():
+    """List wordlists with size/line metadata and the active selection."""
+    try:
+        payload = wordlist_manager.list_wordlists(shared_data)
+        payload['success'] = True
+        payload['credential_settings'] = credential_engine.describe_settings(shared_data)
+        return jsonify(payload)
+    except Exception as e:
+        logger.error(f"Failed to list wordlists: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/preview', methods=['GET'])
+def api_wordlist_preview():
+    """Preview the first N lines of a wordlist."""
+    try:
+        name = request.args.get('name', '')
+        limit = request.args.get('limit', wordlist_manager.PREVIEW_DEFAULT_LIMIT)
+        payload = wordlist_manager.read_wordlist_preview(shared_data, name, limit)
+        payload['success'] = True
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to preview wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/upload', methods=['POST'])
+def api_wordlist_upload():
+    """Upload a plain UTF-8 .txt wordlist (multipart file or JSON content)."""
+    try:
+        if request.files.get('file'):
+            upload = request.files['file']
+            raw = upload.stream.read(wordlist_manager.MAX_WORDLIST_BYTES + 1)
+            filename = upload.filename or ''
+            explicit_name = (request.form.get('name') or '').strip() or None
+            overwrite = str(request.form.get('overwrite', '')).strip().lower() in (
+                '1', 'true', 'yes', 'on'
+            )
+            meta = wordlist_manager.save_uploaded_wordlist(
+                shared_data, raw, filename=filename, name=explicit_name,
+                overwrite=overwrite,
+            )
+        else:
+            data = request.get_json(silent=True) or {}
+            content = data.get('content')
+            if content is None:
+                return jsonify({'success': False, 'error': 'No file or content provided'}), 400
+            raw = content.encode('utf-8') if isinstance(content, str) else bytes(content)
+            meta = wordlist_manager.save_uploaded_wordlist(
+                shared_data, raw, name=data.get('name'),
+                overwrite=bool(data.get('overwrite', False)),
+            )
+        logger.info(f"Stored wordlist '{meta.get('name')}' ({meta.get('line_count')} lines)")
+        payload = wordlist_manager.list_wordlists(shared_data)
+        payload.update({'success': True, 'file': meta})
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to upload wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/select', methods=['POST'])
+def api_wordlist_select():
+    """Select the active 'users' or 'passwords' wordlist."""
+    try:
+        data = request.get_json(silent=True) or {}
+        payload = wordlist_manager.select_wordlist(shared_data, data.get('role'), data.get('name'))
+        shared_data.save_config()
+        try:
+            socketio.emit('config_updated', shared_data.config)
+        except Exception:
+            pass
+        payload['success'] = True
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to select wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/delete', methods=['POST'])
+def api_wordlist_delete():
+    """Delete an inactive wordlist (active selections are protected)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        payload = wordlist_manager.delete_wordlist(shared_data, data.get('name'))
+        payload['success'] = True
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to delete wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/wordlists/mutate', methods=['POST'])
+def api_wordlist_mutate():
+    """Derive a new password wordlist using explicit operator-chosen rules."""
+    try:
+        data = request.get_json(silent=True) or {}
+        meta = wordlist_manager.mutate_wordlist(
+            shared_data, data.get('source'), data.get('name'),
+            data.get('rules') or {}, bool(data.get('overwrite', False)),
+        )
+        payload = wordlist_manager.list_wordlists(shared_data)
+        payload.update({'success': True, 'file': meta})
+        return jsonify(payload)
+    except wordlist_manager.WordlistError as e:
+        return _wordlist_error_response(e)
+    except Exception as e:
+        logger.error(f"Failed to mutate wordlist: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/credentials/progress', methods=['GET'])
+def api_credential_progress():
+    """Show persisted per-host credential-attempt progress."""
+    try:
+        db = getattr(shared_data, 'db', None)
+        rows = []
+        if db is not None and hasattr(db, 'get_all_credential_progress'):
+            rows = db.get_all_credential_progress(
+                protocol=request.args.get('protocol') or None,
+                ip=request.args.get('ip') or None,
+                status=request.args.get('status') or None,
+                limit=request.args.get('limit', 200),
+            )
+        now = time.time()
+        progress = []
+        for row in rows:
+            item = dict(row)
+            try:
+                total = int(item.get('total_attempts') or 0)
+            except (TypeError, ValueError):
+                total = 0
+            try:
+                done = int(item.get('next_index') or item.get('attempts_done') or 0)
+            except (TypeError, ValueError):
+                done = 0
+            item['percent'] = round((done / total) * 100, 1) if total else 0.0
+            try:
+                item['paused_remaining'] = max(
+                    0.0, round(float(item.get('paused_until') or 0) - now, 1)
+                )
+            except (TypeError, ValueError):
+                item['paused_remaining'] = 0.0
+            progress.append(item)
+        return jsonify({
+            'success': True,
+            'progress': progress,
+            'settings': credential_engine.describe_settings(shared_data),
+            'active_wordlists': wordlist_manager.get_active_names(shared_data),
+        })
+    except Exception as e:
+        logger.error(f"Failed to load credential progress: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/credentials/progress/reset', methods=['POST'])
+def api_credential_progress_reset():
+    """Clear persisted credential-attempt progress (all, or one host/protocol)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        cleared = credential_engine.reset_credential_progress(
+            shared_data,
+            protocol=data.get('protocol') or None,
+            ip=data.get('ip') or None,
+        )
+        return jsonify({'success': True, 'cleared': cleared})
+    except Exception as e:
+        logger.error(f"Failed to reset credential progress: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 def load_persistent_network_data():
@@ -13538,7 +14226,8 @@ def get_vulnerability_intel():
                                 'port': port,
                                 'service': service_name,
                                 'version': version_info.strip() if version_info else '',
-                                'scripts': []
+                                'scripts': [],
+                                'cves': []
                             }
 
                             # Look for script output after this port
@@ -13549,6 +14238,9 @@ def get_vulnerability_intel():
 
                             if port_section_match:
                                 port_section = port_section_match.group(0)
+                                # CVE findings are surfaced separately from the
+                                # (already filtered) script output.
+                                service_data['cves'] = extract_cve_ids(port_section)
 
                                 # Extract script outputs (lines starting with |)
                                 script_lines = re.findall(r'^\|(.+)$', port_section, re.MULTILINE)
@@ -13617,8 +14309,8 @@ def get_vulnerability_intel():
                                         })
                                         stats['script_outputs'] += 1
 
-                            # Only add service if it has interesting data (version info or script output)
-                            if service_data['version'] or service_data['scripts']:
+                            # Only add service if it has interesting data (version info, script output or CVE findings)
+                            if service_data['version'] or service_data['scripts'] or service_data['cves']:
                                 services.append(service_data)
                                 stats['services_with_intel'] += 1
 
@@ -13718,7 +14410,8 @@ def get_vulnerability_intel():
                         'port': 'system',
                         'service': 'lynis pentest',
                         'version': f"Hardening index: {hardening_index} @ {timestamp_raw}" if hardening_index else timestamp_raw,
-                        'scripts': scripts
+                        'scripts': scripts,
+                        'cves': extract_cve_ids(content)
                     }
 
                     stats['services_with_intel'] += 1
@@ -23081,18 +23774,45 @@ def rubber_ducky_list_scripts():
 
 @app.route('/api/rubber-ducky/devices', methods=['GET'])
 def rubber_ducky_list_devices():
-    """List available HID keyboard gadget devices"""
+    """List available HID keyboard gadget devices (+ companion mouse status)."""
     try:
-        from python.rubber_ducky import list_hid_devices, hid_gadget_ready
+        from python.rubber_ducky import (list_hid_devices, hid_gadget_ready,
+                                         RubberDuckyScript)
         devices = list_hid_devices()
+        # The companion boot-mouse gadget node (if any) is not a keyboard
+        # injection target, but the UI needs to report whether MOUSE_*
+        # commands have hardware. Never opens or writes the node here.
+        mouse_path = ''
+        try:
+            mouse_path = RubberDuckyScript()._resolve_mouse_device(
+                devices[0]['path'] if devices else '/dev/hidg0') or ''
+        except Exception:
+            mouse_path = ''
+        mouse_ready = bool(mouse_path and os.path.exists(mouse_path))
+        resolved_mouse = os.path.realpath(mouse_path) if mouse_path else ''
+        for dev in devices:
+            try:
+                is_mouse = bool(resolved_mouse
+                                and os.path.realpath(dev['path']) == resolved_mouse)
+            except Exception:
+                is_mouse = False
+            dev['role'] = 'mouse' if is_mouse else 'keyboard'
+        hint = ('No USB HID keyboard gadget found. Configure the HID gadget '
+                '(reinstall or update Ragnar) and plug the device into the '
+                'target host via USB.') if not devices else ''
+        mouse_hint = '' if mouse_ready else (
+            'No mouse HID gadget found — MOUSE_* script commands need a '
+            'companion boot-mouse gadget (enable the HID gadget / hid.usb1, '
+            'or set RAGNAR_HID_MOUSE_DEVICE).')
         return jsonify({
             'success': True,
             'devices': devices,
             'count': len(devices),
             'gadget_ready': hid_gadget_ready(),
-            'hint': ('No USB HID keyboard gadget found. Configure the HID gadget '
-                     '(reinstall or update Ragnar) and plug the device into the '
-                     'target host via USB.') if not devices else ''
+            'hint': hint,
+            'mouse_device': mouse_path,
+            'mouse_ready': mouse_ready,
+            'mouse_hint': mouse_hint,
         })
     except Exception as e:
         logger.error(f"Error listing HID devices: {e}")
@@ -23164,7 +23884,8 @@ def rubber_ducky_execute():
         if not script_name or not device_path:
             return jsonify({'error': 'Script and device required'}), 400
 
-        from python.rubber_ducky import RubberDuckyScript, list_scripts
+        from python.rubber_ducky import (RubberDuckyScript, list_scripts,
+                                         installed_script_risk)
 
         # Validate device path (security check): only the HID keyboard gadget
         # node may be written to, never an arbitrary file.
@@ -23186,6 +23907,26 @@ def rubber_ducky_execute():
         with open(script_path, 'r') as f:
             content = f.read()
 
+        # High-risk payloads require explicit arming for this request. The
+        # caller has already seen the preflight side-effect summary; without
+        # it we return 409 with the preflight so the UI can confirm.
+        try:
+            risk = installed_script_risk(script_name, content)
+        except Exception as e:
+            logger.warning(f"Risk assessment failed for {script_name}: {e}")
+            risk = {'level': 'low', 'high_risk': False, 'requires_arming': False,
+                    'flags': [], 'reasons': [], 'preflight': {}}
+        armed = bool(data.get('armed')) or bool(data.get('arm_high_risk'))
+        if risk.get('requires_arming') and not armed:
+            return jsonify({
+                'success': False,
+                'error': 'High-risk payload requires explicit arming (armed: true).',
+                'code': 'arming_required',
+                'arming_required': True,
+                'risk': risk,
+                'preflight': risk.get('preflight', {}),
+            }), 409
+
         # Parse based on file extension
         duck = RubberDuckyScript()
         if script_path.endswith('.ducky'):
@@ -23203,13 +23944,138 @@ def rubber_ducky_execute():
         # Execute (sync for now, could be async later)
         result = duck.execute_on_device(device_path, timeout=30)
 
-        logger.info(f"Rubber Ducky execution on {device_path}: {result}")
+        # Freeze exactly what ran (source + outcome) into the run history, so
+        # later edits cannot rewrite what a past execution did. Best-effort:
+        # a history failure must never mask the execution result.
+        try:
+            from python.rubber_ducky import record_run_snapshot
+            params_used = data.get('parameters') or data.get('params') or {}
+            result = {**result,
+                      'snapshot': record_run_snapshot(
+                          script_name, content, device_path, result,
+                          armed=armed, risk=risk,
+                          parameters=params_used if isinstance(params_used, dict) else {})}
+        except Exception as e:
+            logger.warning(f"Rubber Ducky run-history snapshot failed: {e}")
+
+        logger.info(f"Rubber Ducky execution on {device_path} (armed={armed}, "
+                    f"risk={risk.get('level')}): {result}")
 
         return jsonify(result)
 
     except Exception as e:
         logger.error(f"Error executing script: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/check', methods=['POST'])
+def rubber_ducky_check():
+    """Dry-run check: parse + simulate editor source without any hardware."""
+    try:
+        data = request.get_json(silent=True) or {}
+        from python.rubber_ducky import check_script_source
+        return jsonify(check_script_source(data.get('source')))
+    except Exception as e:
+        logger.error(f"Error checking script: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/script', methods=['GET'])
+def rubber_ducky_script_get():
+    """Load one workspace script (with its revision) into the editor."""
+    try:
+        name = request.args.get('name') or ''
+        if not name:
+            return jsonify({'success': False, 'error': 'Script name required'}), 400
+        from python.rubber_ducky import read_workspace_script
+        result = read_workspace_script(name)
+        return jsonify(result), int(result.get('status', 200))
+    except Exception as e:
+        logger.error(f"Error loading script: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/save', methods=['POST'])
+def rubber_ducky_save():
+    """Save from the payload workspace editor.
+
+    Workspace clients send ``{name, source, revision}`` and get
+    revision-checked atomic saves. Older cached clients send ``{name,
+    content}`` with no revision key at all; keep those working with the
+    previous unconditional (now atomic) save instead of breaking the editor
+    until every browser refreshes.
+    """
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        name = data.get('name') or ''
+        if not name:
+            return jsonify({'success': False, 'error': 'Script name required'}), 400
+        source = data.get('source', data.get('content'))
+        if 'revision' in data:
+            from python.rubber_ducky import save_workspace_script
+            result = save_workspace_script(
+                name, source, revision=data.get('revision'))
+        else:
+            from python.rubber_ducky import save_script
+            result = save_script(name, source or '')
+            result['status'] = 200 if result.get('success') else 400
+        return jsonify(result), int(result.get('status', 200))
+    except Exception as e:
+        logger.error(f"Error saving script: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/script', methods=['DELETE'])
+def rubber_ducky_delete():
+    """Revision-checked delete from the payload workspace editor."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        name = data.get('name') or request.args.get('name') or ''
+        revision = data.get('revision') or request.args.get('revision')
+        if not name:
+            return jsonify({'success': False, 'error': 'Script name required'}), 400
+        from python.rubber_ducky import delete_workspace_script
+        result = delete_workspace_script(name, revision=revision)
+        return jsonify(result), int(result.get('status', 200))
+    except Exception as e:
+        logger.error(f"Error deleting script: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/history', methods=['GET'])
+def rubber_ducky_history():
+    """Recent run snapshots (exact source + outcome per execution)."""
+    try:
+        from python.rubber_ducky import list_run_history
+        return jsonify(list_run_history(request.args.get('limit', 20)))
+    except Exception as e:
+        logger.error(f"Error listing run history: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/history/export', methods=['GET'])
+def rubber_ducky_history_export():
+    """Download run history as an audit JSON/CSV attachment."""
+    try:
+        from python.rubber_ducky import export_run_history
+        fmt = (request.args.get('format') or request.args.get('fmt') or 'json').lower()
+        limit = request.args.get('limit', 100)
+        exported = export_run_history(fmt=fmt, limit=limit)
+        if not exported.get('success'):
+            return jsonify(exported), 400
+        resp = Response(exported['content'], mimetype=exported['mimetype'])
+        resp.headers['Content-Disposition'] = (
+            f"attachment; filename=\"{exported['filename']}\"")
+        return resp
+    except Exception as e:
+        logger.error(f"Error exporting run history: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 def _rubber_ducky_gadget(cmd):
@@ -23286,8 +24152,10 @@ def rubber_ducky_library_install():
         if guard:
             return guard
         from python.rubber_ducky import install_payload
-        name = (request.get_json() or {}).get('name')
-        result = install_payload(name)
+        data = request.get_json(silent=True) or {}
+        name = data.get('name')
+        result = install_payload(name, params=data.get('params'),
+                                 companions=data.get('companions'))
         return jsonify(result), (200 if result.get('success') else 400)
     except Exception as e:
         logger.error(f"Error installing payload: {e}")
@@ -23313,28 +24181,313 @@ def rubber_ducky_ragnar_scripts_install():
         if guard:
             return guard
         from python.rubber_ducky import install_ragnar_script
-        name = (request.get_json(silent=True) or {}).get('name')
-        result = install_ragnar_script(name)
+        data = request.get_json(silent=True) or {}
+        name = data.get('name')
+        result = install_ragnar_script(name, params=data.get('params'),
+                                       companions=data.get('companions'))
         return jsonify(result), (200 if result.get('success') else 400)
     except Exception as e:
         logger.error(f"Error installing RagnarScripts payload: {e}")
         return jsonify({'error': str(e)}), 500
 
 
-@app.route('/api/rubber-ducky/save', methods=['POST'])
-def rubber_ducky_save():
-    """Create or overwrite a script in the editable scripts folder."""
+@app.route('/api/rubber-ducky/hak5', methods=['GET'])
+def rubber_ducky_hak5():
+    """List the cloned Hak5 payload library (payloads/library/<cat>/<name>/)."""
+    try:
+        from python.rubber_ducky import list_hak5_payloads
+        return jsonify(list_hak5_payloads())
+    except Exception as e:
+        logger.error(f"Error listing Hak5 payloads: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/hak5/install', methods=['POST'])
+def rubber_ducky_hak5_install():
+    """Install one Hak5 payload into files/rubber-ducky/ as hak5_<name>.ducky."""
     try:
         guard = _ducky_mesh_write_guard()
         if guard:
             return guard
-        from python.rubber_ducky import save_script
-        data = request.get_json() or {}
-        result = save_script(data.get('name'), data.get('content', ''))
+        from python.rubber_ducky import install_hak5_payload
+        data = request.get_json(silent=True) or {}
+        rel = data.get('rel')
+        result = install_hak5_payload(rel, params=data.get('params'),
+                                      companions=data.get('companions'))
         return jsonify(result), (200 if result.get('success') else 400)
     except Exception as e:
-        logger.error(f"Error saving script: {e}")
+        logger.error(f"Error installing Hak5 payload: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources', methods=['GET'])
+@app.route('/api/rubber-ducky/payloads', methods=['GET'])
+def rubber_ducky_payload_sources():
+    """List every registered DuckyScript payload library (Hak5 + community clones)."""
+    try:
+        from python.rubber_ducky import list_payload_sources, payload_source_registry
+        data = list_payload_sources()
+        data['success'] = True
+        try:
+            reg = payload_source_registry()
+            for key in ('curated', 'forge_templates', 'trust_levels', 'layouts'):
+                data[key] = reg.get(key, [])
+        except Exception as e:
+            logger.warning(f"Payload registry metadata unavailable: {e}")
+        return jsonify(data)
+    except Exception as e:
+        logger.error(f"Error listing payload libraries: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/install', methods=['POST'])
+@app.route('/api/rubber-ducky/payloads/install', methods=['POST'])
+def rubber_ducky_payload_sources_install():
+    """Install one payload from any registered library into files/rubber-ducky/."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        from python.rubber_ducky import install_payload_from_source
+        data = request.get_json(silent=True) or {}
+        result = install_payload_from_source(
+            data.get('source'), data.get('rel'),
+            params=data.get('params'), companions=data.get('companions'))
+        if result.get('success'):
+            logger.info(f"Installed payload {result.get('name')} from {result.get('source')}")
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error installing payload: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/payload', methods=['GET'])
+def rubber_ducky_payload_sources_payload():
+    """Return one library payload's script text + metadata for preview/dry-run."""
+    try:
+        from python.rubber_ducky import get_payload_source_details
+        source = request.args.get('source')
+        rel = request.args.get('rel')
+        result = get_payload_source_details(source, rel)
+        status = 200 if result.get('success') else (
+            404 if 'not found' in str(result.get('error', '')).lower()
+            or 'Not in ' in str(result.get('error', '')) else 400)
+        return jsonify(result), status
+    except Exception as e:
+        logger.error(f"Error loading payload details: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/sync', methods=['POST'])
+@app.route('/api/rubber-ducky/sources/sync', methods=['POST'])
+def rubber_ducky_payload_sources_sync():
+    """Clone missing / git-pull existing payload libraries (best-effort)."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        from python.rubber_ducky import sync_payload_sources
+        data = request.get_json(silent=True) or {}
+        source = data.get('source') or None
+        auto = bool(data.get('auto'))
+        timeout = data.get('timeout', 45)
+        try:
+            timeout = max(5, min(int(timeout), 120))
+        except (TypeError, ValueError):
+            timeout = 45
+        result = sync_payload_sources(source=source, timeout=timeout, auto=auto)
+        if not result.get('ok') and source and result.get('error'):
+            return jsonify(result), 400
+        return jsonify(result)
+    except Exception as e:
+        logger.warning(f"Payload library sync error: {e}")
+        return jsonify({'ok': False, 'error': str(e), 'results': []}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/registry',
+           methods=['GET', 'POST', 'DELETE'])
+def rubber_ducky_payload_sources_registry():
+    """Read, upsert or remove data-driven custom payload sources."""
+    try:
+        from python.rubber_ducky import (payload_source_registry,
+                                         upsert_payload_source,
+                                         remove_payload_source)
+        if request.method == 'GET':
+            return jsonify(payload_source_registry())
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        if request.method == 'DELETE':
+            sid = data.get('id') or request.args.get('id')
+            result = remove_payload_source(sid)
+            return jsonify(result), (200 if result.get('success') else 400)
+        result = upsert_payload_source(data)
+        if not result.get('success'):
+            return jsonify(result), 400
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Error updating payload registry: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/registry/<source_id>', methods=['DELETE'])
+def rubber_ducky_payload_sources_registry_delete(source_id=None):
+    """Remove a custom payload source from the registry."""
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        from python.rubber_ducky import remove_payload_source
+        data = request.get_json(silent=True) or {}
+        sid = source_id or data.get('id') or request.args.get('id')
+        result = remove_payload_source(sid)
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error removing payload source: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/render', methods=['POST'])
+def rubber_ducky_payload_sources_render():
+    """Validate/render a parameterised payload without touching hardware."""
+    try:
+        from python.rubber_ducky import (render_payload_source,
+                                         get_payload_source_details,
+                                         _compat_for_text)
+        data = request.get_json(silent=True) or {}
+        source_text = data.get('source')
+        metadata = data.get('metadata') if isinstance(data.get('metadata'), dict) else None
+        detail = None
+        if source_text is None:
+            detail = get_payload_source_details(data.get('source_id') or data.get('source'),
+                                               data.get('rel'))
+            if not detail.get('success'):
+                return jsonify(detail), 404
+            source_text = detail.get('content', '')
+            metadata = metadata or detail
+        result = render_payload_source(source_text, data.get('params') or {}, metadata)
+        if result.get('success') and isinstance(result.get('rendered'), str):
+            result['compat'] = _compat_for_text(result['rendered']).get('compat')
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Error rendering payload params: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/payload-sources/search', methods=['GET'])
+def rubber_ducky_payload_sources_search():
+    """Full-text search across payload labels/descriptions/script bodies."""
+    try:
+        from python.rubber_ducky import search_payload_bodies
+        result = search_payload_bodies(
+            request.args.get('q', ''), source=request.args.get('source') or None,
+            limit=request.args.get('limit', 200))
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error searching payload bodies: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/pins', methods=['GET', 'POST', 'DELETE'])
+def rubber_ducky_pins():
+    """List, pin or unpin payload content hashes."""
+    try:
+        from python.rubber_ducky import (list_payload_pins, pin_payload_hash,
+                                         unpin_payload_hash)
+        if request.method == 'GET':
+            return jsonify(list_payload_pins())
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        sid = data.get('source') or request.args.get('source')
+        rel = data.get('rel') or request.args.get('rel')
+        action = str(data.get('action') or request.args.get('action') or '').lower()
+        if request.method == 'DELETE' or action == 'unpin':
+            result = unpin_payload_hash(sid, rel)
+        else:
+            result = pin_payload_hash(sid, rel)
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error updating payload pins: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/engagement', methods=['GET', 'POST'])
+def rubber_ducky_engagement():
+    """Read or update the active engagement/authorization profile."""
+    try:
+        from python.rubber_ducky import get_engagement_profile, save_engagement_profile
+        if request.method == 'GET':
+            return jsonify({'success': True, 'profile': get_engagement_profile()})
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        data = request.get_json(silent=True) or {}
+        result = save_engagement_profile(data.get('profile') if isinstance(
+            data.get('profile'), dict) else data)
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error updating engagement profile: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/preflight', methods=['POST'])
+def rubber_ducky_preflight():
+    """Side-effect / risk preflight summary for a script before execution."""
+    try:
+        from python.rubber_ducky import preflight_script
+        data = request.get_json(silent=True) or {}
+        metadata = data.get('metadata') if isinstance(data.get('metadata'), dict) else None
+        result = preflight_script(
+            script_name=data.get('script') or data.get('name'),
+            source=data.get('source'), device=data.get('device') or '',
+            metadata=metadata)
+        if not result.get('success'):
+            status = 404 if 'not found' in str(result.get('error', '')).lower() else 400
+            return jsonify(result), status
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Error computing payload preflight: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/rubber-ducky/detect-os', methods=['POST'])
+def rubber_ducky_detect_os():
+    """Probe the plugged-in host's OS class via HID NumLock LED reflection.
+
+    Sends a NUMLOCK press (and a restore press) to the selected unit's HID
+    gadget and reads the LED output report back. Windows/Linux reflect the
+    toggle; macOS ignores NumLock. Result is a hint for payload selection —
+    ``windows_or_linux`` vs ``unknown`` (``likely_macos``) — never proof.
+    """
+    try:
+        guard = _ducky_mesh_write_guard()
+        if guard:
+            return guard
+        from python.rubber_ducky import detect_host_os
+        data = request.get_json(silent=True) or {}
+        device = data.get('device') or '/dev/hidg0'
+        try:
+            timeout = float(data.get('timeout', 0.6))
+        except (TypeError, ValueError):
+            timeout = 0.6
+        timeout = max(0.1, min(timeout, 3.0))
+        result = detect_host_os(device, timeout=timeout)
+        if result.get('success'):
+            dhcp = result.get('dhcp') or {}
+            logger.info(
+                f"OS probe on {device}: os={result.get('os')} "
+                f"confidence={result.get('confidence')} "
+                f"likely_macos={result.get('likely_macos')} reports={result.get('reports')} "
+                f"dhcp_os={dhcp.get('os')} dhcp_mac={dhcp.get('mac')}")
+        else:
+            logger.warning(f"OS probe on {device} failed: {result.get('error')}")
+        return jsonify(result), (200 if result.get('success') else 400)
+    except Exception as e:
+        logger.error(f"Error detecting host OS: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 
 # Reverse shell generator + catch listener (Pentest-tab tool)
@@ -30314,6 +31467,25 @@ def get_zap_status():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@app.route('/api/zap/preflight')
+def get_zap_preflight():
+    """Dry-run ZAP readiness/mode check (no daemon spawn)."""
+    try:
+        scanner = get_advanced_vuln_scanner()
+        if not scanner:
+            return jsonify({
+                'success': False,
+                'error': 'Advanced scanner not available'
+            }), 503
+        return jsonify({
+            'success': True,
+            'preflight': scanner.get_zap_preflight()
+        })
+    except Exception as e:
+        logger.error(f"Error getting ZAP preflight: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 @app.route('/api/zap/logs')
 def get_zap_logs():
     """Get ZAP-related log entries from the advanced_vuln_scanner log file.
@@ -33173,6 +34345,36 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
                     logger.info(f"RagnarScripts sync skipped: {st.get('error')}")
             except Exception as _rs_err:
                 logger.warning(f"RagnarScripts boot sync error: {_rs_err}")
+            # Pull the small community DuckyScript libraries + any already
+            # cloned payload sources in the background (never fatal; big Hak5
+            # / Flipper clones only happen on an explicit dashboard Pull).
+            try:
+                from python.rubber_ducky import sync_payload_sources
+                ps = sync_payload_sources(auto=True, timeout=20)
+                for r in ps.get('results', []):
+                    if r.get('ok'):
+                        logger.info(f"Payload library {r.get('action')} ok: {r.get('source')}")
+                    elif not r.get('throttled'):
+                        logger.info(f"Payload library {r.get('source')} skipped: {r.get('error')}")
+            except Exception as _ps_err:
+                logger.warning(f"Payload libraries boot sync error: {_ps_err}")
+            # Passive DHCP fingerprint observer for host OS detection
+            # (usb0/usb1 gadget interfaces). Best-effort: needs CAP_NET_RAW
+            # (the service runs as root); a failure just disables phase-2
+            # evidence, the LED probe still works.
+            try:
+                from python.rubber_ducky import get_dhcp_observer
+                obs = get_dhcp_observer()
+                if obs.start():
+                    ifaces = obs.active_interfaces
+                    if ifaces:
+                        logger.info(f"DHCP fingerprint observer listening on gadget interfaces: {', '.join(ifaces)}")
+                    else:
+                        logger.info("DHCP fingerprint observer waiting for gadget interface hotplug (usb0/usb1)")
+                else:
+                    logger.info(f"DHCP fingerprint observer unavailable: {obs.start_error}")
+            except Exception as _dhcp_err:
+                logger.warning(f"DHCP fingerprint observer start error: {_dhcp_err}")
         socketio.start_background_task(_boot_ragnar_scripts)
 
         # Synchronize counts in the background so the web server binds

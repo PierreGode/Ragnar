@@ -97,9 +97,9 @@ Source: adv-scan.md
 <!-- proof: docs/adv-scan.md | SQLMap** — automated SQL-injection detection -->
 
 ### Where do I run OWASP ZAP?
-In the **Adv Scan** tab, on a board with 8GB+ RAM.
+In the **Adv Scan** tab. From 3.5GB RAM it runs in a tuned limited mode; 8GB+ gives full mode.
 Source: adv-scan.md
-<!-- proof: docs/adv-scan.md | OWASP ZAP** *(8GB+ RAM)* -->
+<!-- proof: docs/adv-scan.md | OWASP ZAP** *(3.5GB+ RAM — tuned limited mode; 8GB+ full)* -->
 
 ### Where is the Vault?
 In the **Files** tab. Its buttons are in the tab header, and once unlocked a Vault folder appears in Directories.
@@ -256,9 +256,9 @@ Source: adv-scan.md
 <!-- proof: docs/adv-scan.md | runs deeper web-application and vulnerability scanners -->
 
 ### How much RAM does ZAP need?
-ZAP needs **8GB+ RAM** and greys out below that.
+ZAP runs in a tuned limited mode from **3.5GB RAM** (a 4GB Pi 4 qualifies). Below 3.5GB it greys out; 8GB+ gives full mode.
 Source: adv-scan.md
-<!-- proof: docs/adv-scan.md | stays gated at **8GB+ RAM** -->
+<!-- proof: docs/adv-scan.md | OWASP ZAP runs in limited mode from **3.5GB RAM** -->
 
 ### How much RAM does Nuclei need?
 Nuclei is gated at **900MB RAM**.
@@ -271,9 +271,9 @@ Source: adv-scan.md
 <!-- proof: docs/adv-scan.md | OOM a 512MB Pi Zero 2 W -->
 
 ### Does ZAP run on a Pi Zero?
-No. ZAP needs 8GB+ RAM. A capable mesh unit can take the scan instead.
+No. ZAP needs at least 3.5GB RAM, so a Pi Zero stays below the gate. A capable mesh unit can take the scan instead.
 Source: adv-scan.md
-<!-- proof: docs/adv-scan.md | stays gated at **8GB+ RAM** -->
+<!-- proof: docs/adv-scan.md | Below 3.5GB it greys out -->
 
 ### Does Nuclei run on a Raspberry Pi 3?
 Yes. A 1GB Pi 3 runs it fine.
@@ -296,9 +296,9 @@ Source: adv-scan.md
 <!-- proof: docs/adv-scan.md | the card shows a -->
 
 ### What does parallel scanning need?
-8GB+ RAM.
+From 3.5GB RAM on 2+ cores it runs up to two workers (a 4GB Pi 4 qualifies). 8GB+ gives full parallel mode; below 3.5GB or on a Pi Zero it stays off.
 Source: adv-scan.md
-<!-- proof: docs/adv-scan.md | **Parallel scanning** is likewise an 8GB+ feature -->
+<!-- proof: docs/adv-scan.md | **Parallel scanning** runs with up to two workers from -->
 
 ## Chat assistant
 
@@ -1018,12 +1018,12 @@ Source: KILL_SWITCH.md
 ### How do I reboot Ragnar?
 Not from chat. Click **Reboot System** in **Config → System**.
 Source: web/index_modern.html
-<!-- proof: web/index_modern.html | rebootSystem() -->
+<!-- proof: web/index_modern.html | confirmDangerClick(this, 'rebootSystem') -->
 
 ### How do I shut down Ragnar?
 Not from chat. Click **Shutdown System** in **Config → System**.
 Source: web/index_modern.html
-<!-- proof: web/index_modern.html | shutdownSystem() -->
+<!-- proof: web/index_modern.html | confirmDangerClick(this, 'shutdownSystem') -->
 
 ### How do I restart the Ragnar service?
 Not from chat. Click **Restart Service** in **Config → System**.

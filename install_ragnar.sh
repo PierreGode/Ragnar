@@ -2125,6 +2125,17 @@ configure_usb_gadget() {
         echo "blacklist g_ether" > /etc/modprobe.d/ragnar-no-g_ether.conf
     fi
 
+    # Opt-in RNDIS gadget function (Phase 2 host OS detection). OFF by default:
+    # macOS/Linux bind the ECM function above; Windows needs RNDIS. With both
+    # present the host binds whichever driver it has. Also enables a dedicated
+    # DHCP-only dnsmasq on the gadget interfaces (see below) so the host's
+    # DHCPDISCOVER can be fingerprinted. Enable with RAGNAR_RNDIS_GADGET=1.
+    if [ "${RAGNAR_RNDIS_GADGET:-0}" = "1" ]; then
+        log "INFO" "RNDIS USB gadget (host OS detection phase 2) enabled"
+        mkdir -p /etc/ragnar
+        touch /etc/ragnar/rndis_gadget.enabled
+    fi
+
     # Modify config.txt
     # echo "dtoverlay=dwc2" >> /boot/firmware/config.txt
 
@@ -2176,6 +2187,19 @@ if [ -f /etc/ragnar/hid_gadget.enabled ]; then
     ln -s functions/hid.usb0 configs/c.1/
 fi
 
+# RNDIS network function — only when opted in (host OS detection phase 2).
+# Windows hosts bind this; macOS/Linux keep using ECM above. Instance usb1 so
+# the ECM netdev keeps the usb0 name existing setups rely on.
+if [ -f /etc/ragnar/rndis_gadget.enabled ]; then
+    if [ ! -d functions/rndis.usb1 ]; then
+        mkdir -p functions/rndis.usb1
+    fi
+    if [ -L configs/c.1/rndis.usb1 ]; then
+        rm configs/c.1/rndis.usb1
+    fi
+    ln -s functions/rndis.usb1 configs/c.1/
+fi
+
 max_retries=10
 retry_count=0
 
@@ -2192,6 +2216,15 @@ if ! ip addr show usb0 | grep -q "172.20.2.1"; then
     ifconfig usb0 172.20.2.1 netmask 255.255.255.0
 else
     echo "Interface usb0 already configured."
+fi
+
+# RNDIS usb1 address (dedicated subnet; its DHCP range is separate from ECM).
+if [ -f /etc/ragnar/rndis_gadget.enabled ] && [ -d /sys/class/net/usb1 ]; then
+    if ! ip addr show usb1 | grep -q "172.20.3.1"; then
+        ifconfig usb1 172.20.3.1 netmask 255.255.255.0 up
+    else
+        echo "Interface usb1 already configured."
+    fi
 fi
 EOF
 
@@ -2212,6 +2245,47 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 EOF
+
+    # Gadget DHCP (only with the RNDIS opt-in): a dedicated dnsmasq instance
+    # bound to the gadget interfaces, DHCP-only (port=0 disables its DNS so it
+    # never clashes with the system/AP dnsmasq on UDP 53). ECM usb0 serves
+    # 172.20.2.0/24; RNDIS usb1 gets its own 172.20.3.0/24 subnet so dnsmasq
+    # has an address on usb1 to match its range.
+    if [ -f /etc/ragnar/rndis_gadget.enabled ]; then
+        mkdir -p /etc/ragnar
+        cat > /etc/ragnar/dnsmasq-gadget.conf << 'GADGETDHCP'
+# Ragnar gadget DHCP (host OS detection phase 2) — dedicated instance below.
+bind-interfaces
+interface=usb0
+interface=usb1
+dhcp-range=172.20.2.50,172.20.2.200,255.255.255.0,12h
+dhcp-range=172.20.3.50,172.20.3.200,255.255.255.0,12h
+# Do not advertise the Pi as the host's default router or DNS server.
+# Without this, a Mac plugged into the USB gadget prefers 172.20.2.1
+# over the home router and loses internet.
+dhcp-option=3
+dhcp-option=6
+dhcp-leasefile=/var/lib/misc/dnsmasq-gadget.leases
+log-dhcp
+GADGETDHCP
+        cat > /etc/systemd/system/ragnar-gadget-dhcp.service << 'GADGETSVC'
+[Unit]
+Description=Ragnar gadget DHCP (usb0/usb1, host OS detection)
+After=network.target usb-gadget.service
+Requires=usb-gadget.service
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/ragnar/dnsmasq-gadget.conf --port=0
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+GADGETSVC
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl enable ragnar-gadget-dhcp.service >/dev/null 2>&1 || true
+        systemctl start ragnar-gadget-dhcp.service >/dev/null 2>&1 || true
+    fi
 
     # Configure network interface
     cat >> /etc/network/interfaces << EOF
