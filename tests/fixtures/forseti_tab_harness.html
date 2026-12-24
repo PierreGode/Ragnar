@@ -1,0 +1,143 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Forseti tab harness</title>
+<link rel="stylesheet" href="forseti.css">
+<style>body { background: #0f172a; margin: 0; padding: 12px; }</style></head>
+<body>
+<div id="forseti-root"></div>
+<pre id="result">RUNNING</pre>
+<script src="snapshot.js"></script>
+<script>
+// /api/* answered here, every request recorded.
+window.__calls = [];
+window.fetch = async (url, opts) => {
+    opts = opts || {};
+    const method = (opts.method || 'GET').toUpperCase(), body = opts.body ? JSON.parse(opts.body) : null;
+    window.__calls.push({ url, method, body });
+    const J = (o, code) => new Response(JSON.stringify(o), { status: code || 200, headers: { 'Content-Type': 'application/json' } });
+    if (url.startsWith('/api/forseti/status')) return J({ success: true, installed: true, version: '0.1.0a5', db: 'x', db_exists: true,
+        services: { 'forseti-monitor': 'active', 'forseti-events': 'active' }, hackrf_connected: true });
+    if (url.startsWith('/api/forseti/snapshot')) return J({ success: true, snapshot: window.__SNAP });
+    if (url.startsWith('/api/net/watchtower')) return J({ success: true, alerts: [] });
+    if (url.startsWith('/api/forseti/library') && method === 'GET') return J({ success: true, items: [] });
+    if (url.startsWith('/api/forseti/library')) return J({ success: true, item: { id: 'x' } });
+    if (url.startsWith('/api/forseti/focus')) return J({ success: true, focus: { channel: body.channel, until: Date.now() / 1000 + 300, remaining_s: 300 } });
+    if (url.startsWith('/api/forseti/enroll')) return J({ success: true, message: 'enrolled' });
+    return J({ success: false, error: 'unexpected ' + url }, 404);
+};
+</script>
+<script src="forseti_tab.js"></script>
+<script>
+(async () => {
+    const fails = [], ok = (c, m) => { if (!c) fails.push('FAIL ' + m); };
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const root = document.getElementById('forseti-root');
+    // headless Chromium won't open a window narrower than ~485 px: ?w= narrows the tab itself
+    const wantW = +new URLSearchParams(location.search).get('w');
+    if (wantW) root.style.width = wantW + 'px';
+    const card = (k) => root.querySelector(`[data-sel="${k}"]`);
+    const A = '02:00:00:00:00:01', P = '02:00:00:00:00:02', X = '02:00:00:00:00:03', D = '02:00:00:00:00:04';
+    const lastCall = (path) => window.__calls.filter((c) => c.url.startsWith(path)).pop();
+
+    await ForsetiTab.show();
+    await sleep(200);
+    const S = ForsetiTab._state;
+    ok(root.querySelectorAll('.fz-card').length === 5, 'five radio cards');
+    ok(!root.querySelector('img'), 'an SSID is never parsed as HTML');
+    ok(root.textContent.includes('<img src=x onerror=alert(1)>'), 'the hostile SSID is shown as text');
+    ok(card(A + '|1') && card(A + '|1').textContent.includes('confirmed twin'), 'the copy is the confirmed twin');
+    ok(card(A + '|6') && card(A + '|6').textContent.includes('copied'), 'the registered crystal is marked copied');
+    ok(card(P + '|1') && !/twin|copied/.test(card(P + '|1').textContent), 'the other BSSID is neither');
+    ok(S.sel === A + '|1', 'the twin is selected first');
+    const det = document.getElementById('fz-detail').textContent;
+    ok(det.includes('Shares its crystal with') && det.includes('pager-own'), 'twin and attack device share a crystal');
+    ok(det.includes('one BSSID, two radios'), 'one BSSID at two offsets is called out');
+    ok(!det.includes('Forseti now'), 'verdicts are dated, never called "now"');
+    ok(document.querySelectorAll('#fz-detail .fz-verdict').length === 1 && det.includes('1 confirmed'), 'one verdict, counted');
+    ok((S._tops || []).length === 5, 'five lines in the crystal field');
+    const fc = document.getElementById('fz-field');
+    ok(fc.width > 100 && fc.height > 50, 'field canvas sized');
+
+    // Measure: a focus on the selected radio's channel
+    root.querySelector('[data-act="measure"]').click();
+    await sleep(150);
+    const f = lastCall('/api/forseti/focus');
+    ok(f && f.method === 'POST' && f.body.channel === 1 && f.body.minutes === 5, 'measure focuses channel 1 for 5 min');
+
+    // A twin is never offered as yours: no register or unregister, not named after your network
+    ok(!root.querySelector('#fz-detail [data-act="enroll"]') && !root.querySelector('#fz-detail [data-act="forget"]'), 'no register/unregister on a twin');
+    ok(document.getElementById('fz-detail').textContent.includes('not the radio you registered'), 'the twin is called out against the registration');
+    ok(!card(A + '|1').textContent.includes('yours') && card(A + '|1').textContent.includes('home-ap'), 'twin card: its SSID, no yours badge');
+    ok(card(A + '|6').textContent.includes('home') && card(A + '|6').textContent.includes('yours'), 'registered card keeps your name');
+    ok(!document.querySelector('[data-act="enroll"]') || !/again/.test(document.getElementById('fz-detail').textContent), 'no register-again on a twin');
+
+    // Old verdicts (before the window) are history: they don't make a twin or a "possible"
+    ok(!/twin|possible/.test(card(X + '|11').textContent), 'an old likely verdict does not badge a radio');
+    const dc = card(D + '|8');
+    ok(dc && dc.textContent.includes('yours') && !/possible|twin|copied/.test(dc.textContent), 'drifted router: still yours, old possible ignored');
+    ok(dc.style.getPropertyValue('--c') === card(A + '|6').style.getPropertyValue('--c'), 'drifted router keeps the registered colour, not red');
+    ok(dc.textContent.includes('2 captures') && !dc.textContent.includes('—'), 'a card says how many captures instead of a dash');
+    dc.click();
+    await sleep(60);
+    const dd = document.getElementById('fz-detail');
+    ok(dd.textContent.includes('has moved') && !dd.textContent.includes('not the radio you registered'), 'drift is explained, not called a copy');
+    ok(dd.textContent.includes('more than the 250 ppb'), 'past the registration tolerance, the note says so');
+    ok(dd.querySelector('[data-act="enroll"]') && dd.querySelector('[data-act="enroll"]').textContent.includes('Register again') && dd.querySelector('[data-act="forget"]'), 'a drifted router can be registered again');
+    ok(dd.textContent.includes('needs 3 captures, has 2') && dd.textContent.includes('20 beacons in 2 captures'), 'missing stats say why');
+    ok(dd.textContent.includes('not yet corrected for the receiver'), 'uncorrected beacons are flagged');
+    ok(dd.textContent.includes('No alerts on the data shown here') && dd.textContent.includes('1 earlier alert') && !dd.querySelector('.fz-verdict'), 'old alerts summarised, not shown as current');
+    dd.querySelector('[data-act="v-more"]').click();
+    await sleep(40);
+    ok(dd.querySelector('.fz-verdict.old') && dd.textContent.includes('earlier'), 'old alerts can be opened, marked earlier');
+    dd.querySelector('[data-act="enroll"]').click();
+    await sleep(40);
+    ok(document.getElementById('fz-dialog').textContent.includes('Register router again') && document.getElementById('fz-enroll-name').value === 'router', 'register again keeps the name');
+    document.querySelector('#fz-dialog [data-act="modal-close"]').click();
+    await sleep(40);
+    card(A + '|6').click();
+    await sleep(40);
+    ok(!/Register again|has moved/.test(document.getElementById('fz-detail').textContent), 'a radio 10 ppb from its registration gets no drift note');
+    card(X + '|11').click();
+    await sleep(50);
+    root.querySelector('[data-act="enroll"]').click();
+    await sleep(50);
+    ok(!document.querySelector('#fz-dialog img') && document.getElementById('fz-dialog').textContent.includes('<img'), 'dialog escapes names');
+    const go = document.getElementById('fz-enroll-go');
+    ok(go && !go.disabled, 'a steady radio can be registered');
+    document.getElementById('fz-enroll-name').value = 'lab AP';
+    go.click();
+    await sleep(150);
+    const en = lastCall('/api/forseti/enroll');
+    ok(en && en.body.bssid === X && en.body.name === 'lab AP', 'register posts bssid and name');
+    await sleep(1600);
+
+    // Save and compare
+    root.querySelector('[data-act="save"]').click();
+    await sleep(50);
+    document.getElementById('fz-save-note').value = 'bench';
+    document.getElementById('fz-save-go').click();
+    await sleep(150);
+    const sv = window.__calls.filter((c) => c.url.startsWith('/api/forseti/library') && c.method === 'POST').pop();
+    ok(sv && sv.method === 'POST' && sv.body.bssid === X && sv.body.channel === 11 && sv.body.note === 'bench', 'save posts the radio');
+    root.querySelector('[data-act="compare"]').click();
+    card(A + '|6').click();
+    await sleep(50);
+    root.querySelector('[data-act="compare"]').click();
+    await sleep(100);
+    const cmp = document.getElementById('fz-compare');
+    ok(!cmp.hidden && cmp.textContent.includes('different crystals'), 'compare shows two different crystals');
+    ok(!document.getElementById('fz-tray').hidden, 'compare tray shown');
+
+    // nothing sticks out sideways, at any width
+    await sleep(300);
+    const W = Math.round(root.getBoundingClientRect().right), wide = [];
+    root.querySelectorAll('*').forEach((e) => { const b = e.getBoundingClientRect(); if (b.width && b.right > W + 1 && !e.closest('.fz-tablewrap')) wide.push(e.className || e.tagName); });
+    ok(document.documentElement.scrollWidth <= document.documentElement.clientWidth && !wide.length, 'no horizontal overflow at ' + Math.round(root.getBoundingClientRect().width) + ' px: ' + wide.slice(0, 5).join(', '));
+    const big = root.querySelector('.fz-stat.big .v');
+    ok(big && big.scrollWidth <= big.clientWidth + 1, 'the crystal offset fits its tile');
+
+    ForsetiTab.hide();
+    ok(S.timers.length === 0 && !S.raf, 'hide stops polling and drawing');
+    document.getElementById('result').textContent = fails.length ? fails.join('\n') : 'ALL PASS';
+})().catch((e) => { document.getElementById('result').textContent = 'FAIL exception ' + (e && e.stack || e); });
+</script>
+</body></html>

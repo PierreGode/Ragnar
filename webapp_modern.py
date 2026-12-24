@@ -64,6 +64,7 @@ import cyd_node
 import cyd_serial_bridge
 import cyd_sensor
 import cyd_waterfall
+import forseti_tab
 import meshtastic_node
 from safe_vault import SafeVault, SafeError, SafeLockedError
 from wifi_interfaces import gather_wifi_interfaces, gather_ethernet_interfaces, is_ethernet_available, get_active_ethernet_interface
@@ -2843,6 +2844,90 @@ def watchtower_monitor_loop():
             if not shared_data.config.get('watchtower_enabled', False):
                 break
             _time.sleep(5)
+
+
+# ---------------------------------------------------------------------------
+# Network -> Forseti tab (forseti_tab.py): crystals measured by the forseti-rf
+# package, drawn in the browser. Ragnar only runs the `forseti` command.
+# ---------------------------------------------------------------------------
+
+
+def _forseti_fail(exc, code=400):
+    return jsonify({'success': False, 'error': str(exc)}), code
+
+
+@app.route('/api/forseti/status', methods=['GET'])
+def forseti_status():
+    try:
+        return jsonify({'success': True, **forseti_tab.status(shared_data.config)})
+    except Exception as exc:
+        logger.debug(f"[forseti] status failed: {exc}")
+        return _forseti_fail(exc, 500)
+
+
+@app.route('/api/forseti/snapshot', methods=['GET'])
+def forseti_snapshot():
+    try:
+        hours = float(request.args.get('hours', 24))
+        beacon_minutes = float(request.args.get('beacon_minutes', 60))
+    except (TypeError, ValueError):
+        return _forseti_fail('hours and beacon_minutes must be numbers')
+    try:
+        snap = forseti_tab.snapshot(shared_data.config, hours, beacon_minutes,
+                                    fresh=request.args.get('fresh') == '1')
+        return jsonify({'success': True, 'snapshot': snap})
+    except forseti_tab.ForsetiError as exc:
+        return _forseti_fail(exc, 503)
+
+
+@app.route('/api/forseti/focus', methods=['POST'])
+def forseti_focus():
+    body = request.get_json(silent=True) or {}
+    try:
+        out = forseti_tab.focus(shared_data.config, body.get('channel'), body.get('minutes', 5),
+                                clear=bool(body.get('clear')))
+        return jsonify({'success': True, **out})
+    except forseti_tab.ForsetiError as exc:
+        return _forseti_fail(exc)
+
+
+@app.route('/api/forseti/enroll', methods=['POST'])
+def forseti_enroll():
+    body = request.get_json(silent=True) or {}
+    try:
+        msg = forseti_tab.enroll(shared_data.config, body.get('bssid'), body.get('name'))
+        return jsonify({'success': True, 'message': msg})
+    except forseti_tab.ForsetiError as exc:
+        return _forseti_fail(exc)
+
+
+@app.route('/api/forseti/forget', methods=['POST'])
+def forseti_forget():
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify({'success': True, 'message': forseti_tab.forget(shared_data.config, body.get('bssid'))})
+    except forseti_tab.ForsetiError as exc:
+        return _forseti_fail(exc)
+
+
+@app.route('/api/forseti/library', methods=['GET', 'POST'])
+def forseti_library():
+    path = forseti_tab.library_path(shared_data.datadir)
+    if request.method == 'GET':
+        return jsonify({'success': True, 'items': forseti_tab.library_load(path)})
+    body = request.get_json(silent=True) or {}
+    try:
+        snap = forseti_tab.snapshot(shared_data.config)
+        entry = forseti_tab.library_add(path, snap, body.get('bssid'), body.get('channel'), body.get('note', ''))
+        return jsonify({'success': True, 'item': entry})
+    except forseti_tab.ForsetiError as exc:
+        return _forseti_fail(exc)
+
+
+@app.route('/api/forseti/library/<entry_id>', methods=['DELETE'])
+def forseti_library_delete(entry_id):
+    ok = forseti_tab.library_delete(forseti_tab.library_path(shared_data.datadir), str(entry_id)[:32])
+    return jsonify({'success': ok}), (200 if ok else 404)
 
 
 @app.route('/api/net/watchtower', methods=['GET'])

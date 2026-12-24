@@ -10,6 +10,7 @@
     
     <!-- Tailwind CSS (local build) -->
     <link rel="stylesheet" href="/css/tailwind.css">
+    <link rel="stylesheet" href="/css/forseti.css?v=20261224-forseti-tab11">
     <!-- Warm the RuSense island's stylesheet during page load so opening the
          RuSense tab renders styled instantly (no unstyled "terminal" flash). -->
     <link rel="preload" href="/web/rusense/assets/app.css" as="style">
@@ -1555,6 +1556,7 @@
                 <button id="net-subtab-diagnostics" onclick="showNetworkSubtab('diagnostics')" class="net-subtab px-4 py-2 rounded-lg text-sm font-semibold transition-colors text-slate-400 hover:bg-slate-700 hover:text-white">Diagnostics</button>
                 <button id="net-subtab-interfaces" onclick="showNetworkSubtab('interfaces')" class="net-subtab px-4 py-2 rounded-lg text-sm font-semibold transition-colors text-slate-400 hover:bg-slate-700 hover:text-white">Interfaces</button>
                 <button id="net-subtab-wifi" onclick="showNetworkSubtab('wifi')" class="net-subtab px-4 py-2 rounded-lg text-sm font-semibold transition-colors text-slate-400 hover:bg-slate-700 hover:text-white">Signal Intelligence</button>
+                <button id="net-subtab-forseti" onclick="showNetworkSubtab('forseti')" class="net-subtab px-4 py-2 rounded-lg text-sm font-semibold transition-colors text-slate-400 hover:bg-slate-700 hover:text-white">Forseti</button>
             </div>
 
             <div id="net-sub-hosts" class="net-subview">
@@ -3633,6 +3635,9 @@
             </div><!-- /#net-sub-interfaces -->
 
             <!-- ============================ Signal Intelligence ============================ -->
+            <!-- ===================== Forseti: crystal fingerprints (web/scripts/forseti_tab.js) ===================== -->
+            <div id="net-sub-forseti" class="net-subview hidden"><div id="forseti-root"></div></div>
+
             <div id="net-sub-wifi" class="net-subview hidden">
                 <div class="glass rounded-xl p-6 mb-5">
                     <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-2">
@@ -10303,7 +10308,8 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261223-http-watch-v25"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261224-forseti-tab11"></script>
+    <script src="/web/scripts/forseti_tab.js?v=20261224-forseti-tab11"></script>
 
 
 
