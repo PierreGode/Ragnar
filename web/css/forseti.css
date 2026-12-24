@@ -271,6 +271,7 @@
 .fz-toast.err { border-color: rgba(251, 113, 133, .5); color: #fecdd3; }
 
 @media (max-width: 640px) {
+  .fz-card .fz-sub { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
   .fz-hero { padding: 1rem; }
   .fz-brand h2 { font-size: 1.25rem; }
   #fz-field { height: 230px; }
