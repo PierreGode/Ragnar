@@ -35,7 +35,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import (Any, Callable, Dict, FrozenSet, Iterable, List,
-                    Optional, Sequence, Tuple)
+                    Optional, Sequence, Set, Tuple)
 
 __version__ = "0.1.0-dev"
 MODULE = "httpwatch"

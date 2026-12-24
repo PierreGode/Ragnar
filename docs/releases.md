@@ -4,6 +4,17 @@
 
 ### 2026-12-24
 
+#### fix: round GC9A01 wardrive screen crash, DNS Doctor ASN "100" on resolver timeout, httpwatch typing import
+*branch `fix/display-dns-bugs`*
+
+- **Round GC9A01 display: the wardrive screen crashed.** `display.py`'s `_render_wd_gc9a01` used `font_side` and `mask`, but both are assigned only in the sibling `_render` function, so neither existed in the wardrive scope. Every wardrive-screen refresh on the 1.28" round GC9A01 raised `NameError` and drew nothing. Both are now built in the wardrive function (14px font, circular clip mask), as `_render` does. Dashboard rendering on the same panel was never affected.
+- **DNS Doctor / ASN lookup could report ASN "100".** `network_diagnostics._cymru_asn` took the first run of digits from `dig`'s output, so a resolver-timeout diagnostic (`;; communications error to 100.100.100.100#53`) parsed as ASN 100 and corrupted ASN comparisons. It now reads only a real quoted TXT answer and only when `dig` exits zero.
+- **`python/httpwatch.py`:** `Set` was used in two type annotations but not imported from `typing`. Harmless while annotations are not evaluated, but `typing.get_type_hints()` on those classes raised `NameError`. Added to the import.
+- **Tests:**
+  - `tests/test_display_no_unbound_names.py` walks `display.py`'s symbol table and fails if any nested render closure uses a name nothing defines — the class of bug both display crashes were. It flags each of the two fixed names when reverted.
+  - `tests/test_cymru_asn_parse.py` covers the ASN parser: a real TXT answer, a resolver timeout (non-zero exit), a diagnostic that lands on stdout, an empty answer, first-answer-wins and caching. The two timeout cases fail on the old parser.
+  - The display suites (lcd colour, female frames, picker), the LAN-guard and email-domain tests, and the httpwatch self-test (4928/4928) all still pass.
+
 #### fix: saving the OpenAI key no longer erases the Pushover and Slack keys; the test suite passes on main
 *branch `fix/main-tests-and-modes`*
 

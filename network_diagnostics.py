@@ -4641,8 +4641,16 @@ def _cymru_asn(ip):
     if len(octets) == 4 and all(o.isdigit() for o in octets):
         q = '.'.join(reversed(octets)) + '.origin.asn.cymru.com'
         res = _run(['dig', '+short', '+tries=1', '+time=3', 'TXT', q], timeout=8)
-        m = re.search(r'"?\s*(\d+)', res['out'])   # "ASN | prefix | CC | reg | date"
-        asn = m.group(1) if m else None
+        # Only parse a real TXT answer: a +short answer is a quoted string
+        # ("ASN | prefix | CC | reg | date"). On a resolver timeout dig prints
+        # a diagnostic like ';; communications error to 100.100.100.100#53'
+        # and exits non-zero; the old first-digits regex read that as ASN 100.
+        if res['rc'] == 0:
+            for line in res['out'].splitlines():
+                m = re.match(r'"\s*(\d+)', line.strip())
+                if m:
+                    asn = m.group(1)
+                    break
     _cymru_asn_cache[ip] = asn
     return asn
 
