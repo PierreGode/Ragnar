@@ -6245,7 +6245,7 @@
                 </div>
                 
                 <!-- Intel Statistics -->
-                <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
                     <div class="bg-slate-800 bg-opacity-50 rounded-lg p-4">
                         <div class="text-sm text-gray-400 mb-1">Total Scanned</div>
                         <div id="intel-stat-scanned" class="text-2xl font-bold text-white">0</div>
@@ -6263,6 +6263,33 @@
                         <div id="intel-stat-scripts" class="text-2xl font-bold text-blue-400">0</div>
                     </div>
                 </div>
+
+                <!-- Search / filter / expand controls -->
+                <div class="flex flex-col sm:flex-row gap-3 mb-4">
+                    <div class="relative flex-1">
+                        <svg class="w-4 h-4 text-gray-400 pointer-events-none" style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M17 11A6 6 0 1 0 5 11a6 6 0 0 0 12 0z"></path>
+                        </svg>
+                        <input id="intel-ip-search" type="text" placeholder="Filter by IP or hostname..." oninput="onIntelSearch(this.value)"
+                            class="w-full bg-slate-800 border border-slate-600 rounded-lg py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-Ragnar-500" style="padding-left:0.75rem;padding-right:2.5rem;">
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <label class="text-sm text-gray-400 whitespace-nowrap">Service:</label>
+                        <select id="intel-service-filter" onchange="filterIntelByService(this.value)"
+                            class="bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-Ragnar-500">
+                            <option value="all">All</option>
+                        </select>
+                    </div>
+                    <div class="flex items-center gap-1 bg-slate-800 border border-slate-600 rounded-lg p-1">
+                        <button type="button" onclick="setVulnHostExpanded(true)" class="px-3 py-1 rounded text-sm transition-colors text-gray-400 hover:text-white" title="Expand all hosts">
+                            Expand all
+                        </button>
+                        <button type="button" onclick="setVulnHostExpanded(false)" class="px-3 py-1 rounded text-sm transition-colors text-gray-400 hover:text-white" title="Collapse all hosts">
+                            Collapse all
+                        </button>
+                    </div>
+                </div>
+                <div id="intel-last-updated" class="text-xs text-gray-500 mb-4">Last updated: —</div>
                 
                 <!-- Vulnerability Intel Container -->
                 <div id="vulnerability-intel-container">
@@ -10796,7 +10823,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261224-vuln-cves"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261224-intel-ux"></script>
 
 
 

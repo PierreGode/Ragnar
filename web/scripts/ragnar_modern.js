@@ -1536,12 +1536,12 @@ function showTab(tabName) {
     document.querySelectorAll('.tab-content').forEach(tab => {
         tab.classList.add('hidden');
     });
-    
+
     document.querySelectorAll('.nav-btn, [data-tab]').forEach(btn => {
         btn.classList.remove('bg-Ragnar-600');
         btn.classList.add('text-gray-300', 'hover:text-white', 'hover:bg-gray-700');
     });
-    
+
     const selectedTab = document.getElementById(`${tabName}-tab`);
     if (selectedTab) {
         selectedTab.classList.remove('hidden');
@@ -1559,7 +1559,7 @@ function showTab(tabName) {
     }
     if (typeof syncNavDropdownActive === 'function') syncNavDropdownActive(tabName);
     if (typeof closeNavDropdowns === 'function') closeNavDropdowns();
-    
+
     loadTabData(tabName);
 
     if (tabName === 'dashboard' || tabName === 'pentest') {
@@ -14318,7 +14318,7 @@ function setupAutoRefresh() {
             // Don't auto-refresh vulnerability intel to prevent card reset
         }
     }, 20000); // Every 20 seconds
-    
+
     // OPTIMIZATION: Reduce console log polling frequency (was 5s, now 10s)
     // Console logs are not critical and 5s polling adds unnecessary load on Pi Zero
     autoRefreshIntervals.console = setInterval(() => {
@@ -14326,7 +14326,7 @@ function setupAutoRefresh() {
             loadConsoleLogs();
         }
     }, 10000); // Every 10 seconds when on dashboard (reduced from 5s)
-    
+
     // OPTIMIZATION: Reduce dashboard refresh frequency (was 15s, now 20s)
     // Background sync runs every 15s, so 20s refresh is sufficient
     autoRefreshIntervals.dashboard = setInterval(() => {
@@ -14334,12 +14334,12 @@ function setupAutoRefresh() {
             loadDashboardData();
         }
     }, 20000); // Every 20 seconds when on dashboard (reduced from 15s)
-    
+
     // Set up periodic update checking
     autoRefreshIntervals.updates = setInterval(() => {
         checkForUpdatesQuiet();
     }, 300000); // Every 5 minutes
-    
+
     // OPTIMIZATION: Defer initial update check (was 5s, now 30s)
     // Not critical for initial dashboard load
     setTimeout(() => {
@@ -14409,7 +14409,7 @@ function initializeNavDropdowns() {
 function initializeMobileMenu() {
     const menuBtn = document.getElementById('mobile-menu-btn');
     const mobileMenu = document.getElementById('mobile-menu');
-    
+
     if (menuBtn && mobileMenu) {
         menuBtn.addEventListener('click', () => {
             mobileMenu.classList.toggle('hidden');
@@ -14497,13 +14497,13 @@ async function loadInitialData() {
                 syncManualModeUI(Boolean(quickData.manual_mode));
             }
         }
-        
+
         // OPTIMIZATION: Defer WiFi + LAN status to after dashboard is visible
         setTimeout(() => {
             refreshWifiStatus().catch(err => console.warn('WiFi status load failed:', err));
             refreshEthernetStatus().catch(err => console.warn('LAN status load failed:', err));
         }, 200);
-        
+
         // OPTIMIZATION: Defer console logs to much later (lowest priority)
         setTimeout(() => {
             loadConsoleLogs().then(() => {
@@ -14514,11 +14514,11 @@ async function loadInitialData() {
                 addConsoleMessage('Error loading console logs', 'warning');
             });
         }, 1000);
-        
+
         // OPTIMIZATION: Completely defer tab preloading until user interacts or 10s passes
         // This prevents overwhelming the Pi Zero during initial page load
         let preloadTriggered = false;
-        
+
         // Trigger preload on first user interaction (hover, click, scroll)
         const triggerPreload = () => {
             if (!preloadTriggered) {
@@ -14527,13 +14527,13 @@ async function loadInitialData() {
                 setTimeout(() => preloadAllTabs(), 100);
             }
         };
-        
+
         // Listen for user interactions
         document.addEventListener('mousemove', triggerPreload, { once: true });
         document.addEventListener('click', triggerPreload, { once: true });
         document.addEventListener('scroll', triggerPreload, { once: true });
         document.addEventListener('touchstart', triggerPreload, { once: true });
-        
+
         // Fallback: preload after 10 seconds if no user interaction
         setTimeout(() => {
             if (!preloadTriggered) {
@@ -14542,7 +14542,7 @@ async function loadInitialData() {
                 preloadAllTabs();
             }
         }, 10000);
-        
+
     } catch (error) {
         console.error('Error loading initial data:', error);
         addConsoleMessage('Error loading critical dashboard data', 'error');
@@ -14552,17 +14552,17 @@ async function loadInitialData() {
 // OPTIMIZATION: Lazy preload tabs only when needed, with longer delays to reduce Pi Zero load
 async function preloadAllTabs() {
     console.log('Starting background preload of all tabs...');
-    
+
     try {
         // Preload in batches with longer delays to avoid overwhelming Pi Zero
-        
+
         // Batch 1: Network tab (most frequently accessed after dashboard)
         await loadNetworkData().catch(err => console.warn('Network preload failed:', err));
         preloadedTabs.add('network');
-        
+
         // Longer delay between batches (500ms instead of 200ms)
         await new Promise(resolve => setTimeout(resolve, 500));
-        
+
         // Batch 2: Discovered tab (credentials, loot, attacks, vulnerabilities)
         await Promise.all([
             loadCredentialsData().catch(err => console.warn('Credentials preload failed:', err)),
@@ -14571,27 +14571,27 @@ async function preloadAllTabs() {
             loadVulnerabilityIntel().catch(err => console.warn('Vulnerability intel preload failed:', err))
         ]);
         preloadedTabs.add('discovered');
-        
+
         await new Promise(resolve => setTimeout(resolve, 500));
-        
+
         // Batch 3: Threat Intel tab
         await loadThreatIntelData().catch(err => console.warn('Threat intel preload failed:', err));
         preloadedTabs.add('threat-intel');
-        
+
         await new Promise(resolve => setTimeout(resolve, 500));
-        
+
         // Batch 4: Connect tab
         await loadConnectData().catch(err => console.warn('Connect preload failed:', err));
         preloadedTabs.add('connect');
-        
+
         await new Promise(resolve => setTimeout(resolve, 500));
-        
+
         // Batch 5: E-Paper tab
         await loadEpaperDisplay().catch(err => console.warn('E-Paper preload failed:', err));
         preloadedTabs.add('epaper');
-        
+
         await new Promise(resolve => setTimeout(resolve, 500));
-        
+
         // Batch 6: Files and Config (lower priority)
         await Promise.all([
             loadFilesData().catch(err => console.warn('Files preload failed:', err)),
@@ -14599,7 +14599,7 @@ async function preloadAllTabs() {
         ]);
         preloadedTabs.add('files');
         preloadedTabs.add('config');
-        
+
         // Batch 7: Traffic Analysis and Advanced Vulnerability scanning (server mode only)
         if (serverModeEnabled) {
             await new Promise(resolve => setTimeout(resolve, 500));
@@ -14615,7 +14615,7 @@ async function preloadAllTabs() {
 
         console.log('Background tab preload completed');
         addConsoleMessage('All tabs preloaded and ready', 'success');
-        
+
     } catch (error) {
         console.error('Error during tab preloading:', error);
     }
@@ -14626,7 +14626,7 @@ async function loadTabData(tabName) {
     // System and netkb always load (they use polling/intervals)
     // Network and threat-intel always refresh for up-to-date data
     const alreadyPreloaded = preloadedTabs.has(tabName);
-    
+
     switch(tabName) {
         case 'terminal':
             initTerminal();
@@ -14745,22 +14745,22 @@ async function loadDashboardData() {
             'target-count', 'target-total-count', 'target-inactive-count',
             'port-count', 'vuln-count', 'cred-count', 'level-count', 'scanned-network-count', 'points-count'
         ];
-        
+
         // Add subtle pulse animation to show loading
         statsElements.forEach(id => {
             const el = document.getElementById(id);
             if (el) el.classList.add('animate-pulse');
         });
-        
+
         // OPTIMIZATION: Use combined quick endpoint for faster loading
         const data = await fetchAPI('/api/dashboard/quick');
-        
+
         // Remove pulse animation
         statsElements.forEach(id => {
             const el = document.getElementById(id);
             if (el) el.classList.remove('animate-pulse');
         });
-        
+
         if (data) {
             // Update status block immediately
             updateDashboardStatus(data);
@@ -14773,7 +14773,7 @@ async function loadDashboardData() {
                 updateDashboardStats(data);
             }
         }
-        
+
         // Load AI insights if configured
         await loadAIInsights();
     } catch (error) {
@@ -15150,10 +15150,10 @@ async function updateNetworkStatusBanner() {
         if (configResponse && configResponse.success) {
             const maxFailedPings = configResponse.config.network_max_failed_pings || 15;
             const offlineMinutes = Math.round((maxFailedPings * 60) / 60); // 60 second ARP scans
-            
+
             const failedPingsEl = document.getElementById('network-status-failed-pings');
             const offlineTimeEl = document.getElementById('network-status-offline-time');
-            
+
             if (failedPingsEl) {
                 failedPingsEl.textContent = maxFailedPings;
             }
@@ -15243,7 +15243,7 @@ async function loadStableNetworkData() {
         const { network } = getSelectedDashboardNetworkKey() || {};
         const query = network ? `/api/network/stable?network=${encodeURIComponent(network)}` : '/api/network/stable';
         const data = await fetchAPI(query);
-        
+
         if (data.success) {
             displayStableNetworkTable(data);
             setHostPresenceBanner(!!data.presence_live);
@@ -15285,9 +15285,9 @@ async function clearDiscoveredHosts() {
 function displayStableNetworkTable(data) {
     const tableBody = document.getElementById('network-hosts-table');
     const hostCountSpan = document.getElementById('host-count');
-    
+
     if (!tableBody) return;
-    
+
     // Save all existing deep scan button states before clearing table
     const existingRows = tableBody.querySelectorAll('tr[data-ip]');
     existingRows.forEach(row => {
@@ -15296,9 +15296,9 @@ function displayStableNetworkTable(data) {
             saveDeepScanButtonState(ip);
         }
     });
-    
+
     tableBody.innerHTML = '';
-    
+
     if (!data.hosts || data.hosts.length === 0) {
         tableBody.innerHTML = `
             <tr>
@@ -15310,10 +15310,10 @@ function displayStableNetworkTable(data) {
         if (hostCountSpan) hostCountSpan.textContent = '0 hosts';
         return;
     }
-    
+
     // Use DocumentFragment for better performance
     const fragment = document.createDocumentFragment();
-    
+
     data.hosts.forEach((host) => {
         const row = document.createElement('tr');
         const ignored = isHostIgnored(host.ip, host.mac);
@@ -15322,27 +15322,27 @@ function displayStableNetworkTable(data) {
 
         // Status indicator
         const statusIcon = hostStatusBadge(host.status);
-        
+
         // Format MAC address
-        let macDisplay = host.mac === 'Unknown' ? 
-            '<span class="text-gray-500">Unknown</span>' : 
+        let macDisplay = host.mac === 'Unknown' ?
+            '<span class="text-gray-500">Unknown</span>' :
             `<span class="font-mono text-xs">${host.mac}</span>`;
-        
+
         // Format ports
-        let portsDisplay = host.ports === 'Unknown' || host.ports === 'Scanning...' ? 
-            '<span class="text-gray-500">Unknown</span>' : 
+        let portsDisplay = host.ports === 'Unknown' || host.ports === 'Scanning...' ?
+            '<span class="text-gray-500">Unknown</span>' :
             `<span class="text-xs">${host.ports}</span>`;
-        
+
         // Format vulnerabilities
-        let vulnDisplay = host.vulnerabilities === '0' ? 
-            '<span class="text-gray-500">None</span>' : 
+        let vulnDisplay = host.vulnerabilities === '0' ?
+            '<span class="text-gray-500">None</span>' :
             `<span class="text-orange-400">${host.vulnerabilities}</span>`;
-        
+
         // Format last scan
-        let lastScanDisplay = host.last_scan === 'Never' || host.last_scan === 'Unknown' ? 
-            '<span class="text-gray-500">Never</span>' : 
+        let lastScanDisplay = host.last_scan === 'Never' || host.last_scan === 'Unknown' ?
+            '<span class="text-gray-500">Never</span>' :
             `<span class="text-xs">${formatTimeAgo(host.last_scan)}</span>`;
-        
+
         row.innerHTML = `
             <td class="py-3 px-4" data-host-status="${host.status}">${statusIcon}</td>
             <td class="py-3 px-4 font-mono text-sm">${host.ip}</td>
@@ -15374,24 +15374,24 @@ function displayStableNetworkTable(data) {
                 </div>
             </td>
         `;
-        
+
         // Set data-ip attribute for state management
         row.setAttribute('data-ip', host.ip);
-        
+
         fragment.appendChild(row);
-        
+
         // Restore deep scan button state after adding to fragment
         // (will be applied after fragment is appended to DOM)
     });
-    
+
     // Append all rows at once for better performance
     tableBody.appendChild(fragment);
-    
+
     // Now restore button states after DOM is updated
     data.hosts.forEach(host => {
         restoreDeepScanButtonState(host.ip);
     });
-    
+
     // Update host count
     updateStableHostCount();
 
@@ -15477,28 +15477,28 @@ function formatTimeAgo(timeString) {
         if (!timeString || timeString === 'Never' || timeString === 'Unknown') {
             return 'Never';
         }
-        
+
         // If it's already a relative time string, return as is
         if (timeString.includes('ago') || timeString.includes('Recently')) {
             return timeString;
         }
-        
+
         const date = new Date(timeString);
         if (isNaN(date.getTime())) {
             return timeString; // Return original if can't parse
         }
-        
+
         const now = new Date();
         const diffMs = now - date;
         const diffMins = Math.floor(diffMs / (1000 * 60));
         const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
         const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-        
+
         if (diffMins < 1) return 'Just now';
         if (diffMins < 60) return `${diffMins}m ago`;
         if (diffHours < 24) return `${diffHours}h ago`;
         if (diffDays < 7) return `${diffDays}d ago`;
-        
+
         return date.toLocaleDateString();
     } catch (error) {
         return timeString;
@@ -15520,7 +15520,7 @@ let deepScanButtonStates = new Map(); // Map<IP, {status, text, classes, disable
 function saveDeepScanButtonState(ip) {
     const buttonId = `deep-scan-btn-${ip.replace(/\./g, '-')}`;
     const button = document.getElementById(buttonId);
-    
+
     if (button) {
         const state = {
             status: button.dataset.scanStatus || 'idle',
@@ -15538,7 +15538,7 @@ function restoreDeepScanButtonState(ip) {
     const buttonId = `deep-scan-btn-${ip.replace(/\./g, '-')}`;
     const button = document.getElementById(buttonId);
     const state = deepScanButtonStates.get(ip);
-    
+
     if (button && state) {
         button.textContent = state.text;
         button.className = state.classes;
@@ -15577,27 +15577,27 @@ function cleanupOldDeepScanStates() {
 async function startRealtimeScan() {
     const startBtn = document.getElementById('start-network-scan');
     const stopBtn = document.getElementById('stop-network-scan');
-    
+
     try {
         startBtn.disabled = true;
         startBtn.innerHTML = '⏳ Starting...';
-        
+
         const response = await networkAwareFetch('/api/scan/start-realtime', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
             }
         });
-        
+
         if (response.ok) {
             currentScanState.isScanning = true;
             currentScanState.startTime = new Date();
             stopBtn.disabled = false;
             startBtn.innerHTML = '⏳ Scanning...';
-            
+
             // Show progress section
             document.getElementById('scan-progress').classList.remove('hidden');
-            
+
             addConsoleMessage('Real-time network scan started', 'info');
         } else {
             throw new Error('Failed to start scan');
@@ -15611,14 +15611,14 @@ async function startRealtimeScan() {
 
 async function stopRealtimeScan() {
     const stopBtn = document.getElementById('stop-network-scan');
-    
+
     try {
         stopBtn.disabled = true;
         stopBtn.innerHTML = '⏳ Stopping...';
-        
+
         // Emit stop scan event via WebSocket
         socket.emit('stop_scan');
-        
+
         addConsoleMessage('Stopping network scan...', 'info');
     } catch (error) {
         console.error('Error stopping scan:', error);
@@ -15631,12 +15631,12 @@ async function stopRealtimeScan() {
 function resetScanButtons() {
     const startBtn = document.getElementById('start-network-scan');
     const stopBtn = document.getElementById('stop-network-scan');
-    
+
     startBtn.disabled = false;
     startBtn.innerHTML = '<span class="group-disabled:hidden">🔍</span> Start Full Scan';
     stopBtn.disabled = true;
     stopBtn.innerHTML = '⏹️ Stop Scan';
-    
+
     currentScanState.isScanning = false;
     document.getElementById('scan-progress').classList.add('hidden');
 }
@@ -15645,7 +15645,7 @@ function resetScanButtons() {
 function handleScanStarted(data) {
     currentScanState.totalHosts = data.total_hosts || 0;
     currentScanState.scannedHosts = 0;
-    
+
     updateScanProgress();
     addConsoleMessage(`Started scanning ${currentScanState.totalHosts} hosts`, 'info');
 }
@@ -15653,7 +15653,7 @@ function handleScanStarted(data) {
 function handleScanProgress(data) {
     currentScanState.scannedHosts = data.completed || 0;
     currentScanState.currentTarget = data.current_target || '';
-    
+
     updateScanProgress();
 }
 
@@ -15712,7 +15712,7 @@ function handleScanHostUpdate(data) {
 function handleScanCompleted(data) {
     addConsoleMessage(`Network scan completed. Found ${data.hosts_discovered || 0} hosts, ${data.vulnerabilities_found || 0} vulnerabilities`, 'success');
     resetScanButtons();
-    
+
     // Refresh all relevant tabs
     if (currentTab === 'network') {
         loadNetworkData();
@@ -15963,7 +15963,7 @@ async function triggerDeepScan(ip, options = {}) {
         console.log('   Received IP parameter:', ip);
         console.log('   IP type:', typeof ip);
         console.log('   IP length:', ip ? ip.length : 'null/undefined');
-        
+
         if (!ip) {
             console.error('❌ IP parameter is empty in triggerDeepScan!');
             addConsoleMessage('Error: No IP address provided for deep scan', 'error');
@@ -15974,7 +15974,7 @@ async function triggerDeepScan(ip, options = {}) {
         const portstart = Number.isInteger(options.portstart) ? options.portstart : undefined;
         const portend = Number.isInteger(options.portend) ? options.portend : undefined;
         const modeDescription = mode === 'top3000' ? 'top 3000 ports' : 'all 65535 ports';
-        
+
         // Update button immediately to show scan is starting
         const buttonId = `deep-scan-btn-${ip.replace(/\./g, '-')}`;
         const button = document.getElementById(buttonId);
@@ -15987,9 +15987,9 @@ async function triggerDeepScan(ip, options = {}) {
             // Save the updated state
             saveDeepScanButtonState(ip);
         }
-        
+
         addConsoleMessage(`Starting deep scan on ${ip} (${modeDescription})...`, 'info');
-        
+
         console.log('📤 Sending POST request to /api/scan/deep');
         const requestBody = { ip: ip };
         if (mode) {
@@ -16002,7 +16002,7 @@ async function triggerDeepScan(ip, options = {}) {
             requestBody.portend = portend;
         }
         console.log('   Request body:', JSON.stringify(requestBody));
-        
+
         const response = await networkAwareFetch('/api/scan/deep', {
             method: 'POST',
             headers: {
@@ -16010,12 +16010,12 @@ async function triggerDeepScan(ip, options = {}) {
             },
             body: JSON.stringify(requestBody)
         });
-        
+
         console.log('📥 Response received, status:', response.status);
-        
+
         const data = await response.json();
         console.log('📋 Response data:', data);
-        
+
         if (data.status === 'success') {
             addConsoleMessage(`Deep scan initiated for ${ip} - scanning ${modeDescription}`, 'success');
             return true;
@@ -16035,7 +16035,7 @@ async function triggerDeepScan(ip, options = {}) {
     } catch (error) {
         console.error('Error triggering deep scan:', error);
         addConsoleMessage(`Error starting deep scan: ${error.message}`, 'error');
-        
+
         // Reset button on error
         const buttonId = `deep-scan-btn-${ip.replace(/\./g, '-')}`;
         const button = document.getElementById(buttonId);
@@ -16053,11 +16053,11 @@ async function triggerDeepScan(ip, options = {}) {
 
 function handleLynisUpdate(data) {
     const { type, ip, message, stage, details } = data;
-    
+
     // Get Lynis UI elements
     const lynisButton = document.getElementById('manual-lynis-btn');
     const lynisStatus = document.getElementById('lynis-audit-status');
-    
+
     switch (type) {
         case 'lynis_started':
             addConsoleMessage(`🔐 ${message}`, 'info');
@@ -16072,7 +16072,7 @@ function handleLynisUpdate(data) {
                 lynisStatus.className = 'text-sm text-blue-600 mt-2';
             }
             break;
-            
+
         case 'lynis_progress':
             // Update button with progress messages
             if (lynisButton) {
@@ -16102,17 +16102,17 @@ function handleLynisUpdate(data) {
                 addConsoleMessage(`   ${message}`, 'info');
             }
             break;
-            
+
         case 'lynis_completed':
             addConsoleMessage(`✅ ${message}`, 'success');
-            
+
             // Update button to show completion
             if (lynisButton) {
                 lynisButton.classList.remove('bg-blue-600', 'cursor-wait');
                 lynisButton.classList.add('bg-green-600');
                 lynisButton.textContent = '✅ Audit complete';
                 lynisButton.disabled = true;
-                
+
                 // Reset button after 3 seconds
                 setTimeout(() => {
                     if (lynisButton) {
@@ -16128,17 +16128,17 @@ function handleLynisUpdate(data) {
                 lynisStatus.className = 'text-sm text-green-600 mt-2';
             }
             break;
-            
+
         case 'lynis_error':
             addConsoleMessage(`❌ ${message}`, 'error');
-            
+
             // Update button to show error
             if (lynisButton) {
                 lynisButton.classList.remove('bg-blue-600', 'cursor-wait');
                 lynisButton.classList.add('bg-red-600');
                 lynisButton.textContent = '❌ Audit failed';
                 lynisButton.disabled = true;
-                
+
                 // Reset button after 3 seconds
                 setTimeout(() => {
                     if (lynisButton) {
@@ -16159,13 +16159,13 @@ function handleLynisUpdate(data) {
 
 function handleDeepScanUpdate(data) {
     const { type, ip, message } = data;
-    
+
     // Get the button for this IP
     const buttonId = `deep-scan-btn-${ip.replace(/\./g, '-')}`;
     const button = document.getElementById(buttonId);
     const customStatusEl = document.getElementById('custom-deep-scan-status');
     const updateCustomStatus = customStatusEl && customStatusEl.dataset.currentIp === ip;
-    
+
     switch (type) {
         case 'deep_scan_started':
             addConsoleMessage(`🔍 ${message}`, 'info');
@@ -16182,7 +16182,7 @@ function handleDeepScanUpdate(data) {
                 customStatusEl.textContent = message;
             }
             break;
-        
+
         case 'deep_scan_progress':
             // Update button with short progress messages
             if (button) {
@@ -16205,19 +16205,19 @@ function handleDeepScanUpdate(data) {
                 customStatusEl.textContent = message;
             }
             break;
-            
+
         case 'deep_scan_completed':
             const portCount = data.open_ports ? data.open_ports.length : 0;
             const duration = data.scan_duration ? data.scan_duration.toFixed(2) : 'unknown';
             addConsoleMessage(`✅ Deep scan of ${ip} complete: ${portCount} ports found in ${duration}s`, 'success');
-            
+
             // Show detailed port information
             if (data.open_ports && data.open_ports.length > 0) {
                 const portList = data.open_ports.slice(0, 10).join(', ');
                 const moreText = data.open_ports.length > 10 ? ` (+${data.open_ports.length - 10} more)` : '';
                 addConsoleMessage(`   Open ports: ${portList}${moreText}`, 'info');
             }
-            
+
             // Update button to show completion
             if (button) {
                 button.classList.remove('bg-blue-600', 'cursor-wait');
@@ -16227,7 +16227,7 @@ function handleDeepScanUpdate(data) {
                 button.dataset.scanStatus = 'completed';
                 // Save the updated state
                 saveDeepScanButtonState(ip);
-                
+
                 // Reset button after 3 seconds
                 setTimeout(() => {
                     if (document.getElementById(buttonId)) {
@@ -16246,16 +16246,16 @@ function handleDeepScanUpdate(data) {
                 customStatusEl.textContent = `Scan complete for ${ip}: ${portCount} open ports found.`;
                 customStatusEl.dataset.currentIp = '';
             }
-            
+
             // Refresh network table to show updated port information
             if (currentTab === 'network') {
                 loadNetworkData();
             }
             break;
-            
+
         case 'deep_scan_error':
             addConsoleMessage(`❌ Deep scan error for ${ip}: ${message}`, 'error');
-            
+
             // Update button to show error
             if (button) {
                 button.classList.remove('bg-blue-600', 'cursor-wait');
@@ -16265,7 +16265,7 @@ function handleDeepScanUpdate(data) {
                 button.dataset.scanStatus = 'error';
                 // Save the updated state
                 saveDeepScanButtonState(ip);
-                
+
                 // Reset button after 3 seconds
                 setTimeout(() => {
                     if (document.getElementById(buttonId)) {
@@ -16285,7 +16285,7 @@ function handleDeepScanUpdate(data) {
                 customStatusEl.dataset.currentIp = '';
             }
             break;
-            
+
         default:
             addConsoleMessage(`Deep scan update: ${message}`, 'info');
             if (updateCustomStatus && message) {
@@ -16305,30 +16305,30 @@ let isEnhancedRealTimeScanning = false;
 async function startEnhancedRealTimeScan() {
     const startBtn = document.getElementById('start-network-scan');
     const stopBtn = document.getElementById('stop-network-scan');
-    
+
     if (!startBtn || !stopBtn) return;
-    
+
     try {
         addConsoleMessage('Starting enhanced real-time network scanning (ARP + Nmap)...', 'info');
         startBtn.disabled = true;
         stopBtn.disabled = false;
         isEnhancedRealTimeScanning = true;
-        
+
         // Show progress section
         document.getElementById('scan-progress').classList.remove('hidden');
-        
+
         // Start immediate scan
         await performCombinedNetworkScan();
-        
+
         // Set up interval for continuous scanning
         enhancedNetworkScanInterval = setInterval(async () => {
             if (isEnhancedRealTimeScanning) {
                 await performCombinedNetworkScan();
             }
         }, 15000); // Scan every 15 seconds (ARP background scanning is every 10 seconds)
-        
+
         addConsoleMessage('Enhanced real-time network scanning started', 'info');
-        
+
     } catch (error) {
         console.error('Error starting enhanced real-time scan:', error);
         addConsoleMessage('Failed to start network scan: ' + error.message, 'error');
@@ -16339,14 +16339,14 @@ async function startEnhancedRealTimeScan() {
 async function stopEnhancedRealTimeScan() {
     const stopBtn = document.getElementById('stop-network-scan');
     const startBtn = document.getElementById('start-network-scan');
-    
+
     if (enhancedNetworkScanInterval) {
         clearInterval(enhancedNetworkScanInterval);
         enhancedNetworkScanInterval = null;
     }
-    
+
     isEnhancedRealTimeScanning = false;
-    
+
     if (stopBtn && startBtn) {
         addConsoleMessage('Stopping enhanced network scan...', 'info');
         resetEnhancedScanButtons();
@@ -16356,7 +16356,7 @@ async function stopEnhancedRealTimeScan() {
 function resetEnhancedScanButtons() {
     const startBtn = document.getElementById('start-network-scan');
     const stopBtn = document.getElementById('stop-network-scan');
-    
+
     if (startBtn && stopBtn) {
         startBtn.disabled = false;
         stopBtn.disabled = true;
@@ -16368,7 +16368,7 @@ function resetEnhancedScanButtons() {
 async function performCombinedNetworkScan() {
     try {
         const data = await fetchAPI('/api/scan/combined-network');
-        
+
         if (data.success) {
             updateNetworkTableWithScanData(data);
             addConsoleMessage(`Network scan found ${data.count} hosts (ARP: ${data.arp_count}, Nmap: ${data.nmap_count})`, 'success');
@@ -16384,11 +16384,11 @@ async function performCombinedNetworkScan() {
 function updateNetworkTableWithScanData(data) {
     const tableBody = document.getElementById('network-hosts-table');
     const hostCountSpan = document.getElementById('host-count');
-    
+
     if (!tableBody) return;
-    
+
     tableBody.innerHTML = '';
-    
+
     if (!data.hosts || Object.keys(data.hosts).length === 0) {
         tableBody.innerHTML = `
             <tr>
@@ -16400,35 +16400,35 @@ function updateNetworkTableWithScanData(data) {
         if (hostCountSpan) hostCountSpan.textContent = '0 hosts';
         return;
     }
-    
+
     // Convert hosts object to array for easier processing
     const hostArray = Object.values(data.hosts);
-    
+
     // Use DocumentFragment for better performance
     const fragment = document.createDocumentFragment();
-    
+
     hostArray.forEach(host => {
         const row = document.createElement('tr');
         row.className = 'border-b border-slate-700 hover:bg-slate-700/50 transition-colors';
-        
+
         // Determine status indicator
-        const statusIcon = host.status === 'up' ? 
+        const statusIcon = host.status === 'up' ?
             '<span class="flex items-center"><div class="w-2 h-2 bg-green-500 rounded-full mr-2"></div>Online</span>' :
             '<span class="flex items-center"><div class="w-2 h-2 bg-red-500 rounded-full mr-2"></div>Offline</span>';
-        
+
         // Format MAC address with vendor info
         let macDisplay = host.mac || 'Unknown';
         if (host.vendor) {
             macDisplay += `<br><span class="text-xs text-gray-400">${host.vendor}</span>`;
         }
-        
+
         // Get source indicator
         const sourceIcon = {
             'arp': '<span class="text-xs px-2 py-1 bg-blue-600 rounded">ARP</span>',
             'nmap': '<span class="text-xs px-2 py-1 bg-purple-600 rounded">NMAP</span>',
             'arp+nmap': '<span class="text-xs px-2 py-1 bg-green-600 rounded">ARP+NMAP</span>'
         }[host.source] || '';
-        
+
         row.innerHTML = `
             <td class="py-3 px-4">${statusIcon}</td>
             <td class="py-3 px-4 font-mono text-sm">${host.ip}</td>
@@ -16444,17 +16444,17 @@ function updateNetworkTableWithScanData(data) {
             <td class="py-3 px-4">
                 <div class="flex space-x-2">
                     ${sourceIcon}
-                    <button onclick="scanSingleHostEnhanced('${host.ip}')" 
+                    <button onclick="scanSingleHostEnhanced('${host.ip}')"
                             class="text-xs px-2 py-1 bg-Ragnar-600 hover:bg-Ragnar-700 rounded transition-colors">
                         Scan
                     </button>
                 </div>
             </td>
         `;
-        
+
         tableBody.appendChild(row);
     });
-    
+
     // Update host count
     if (hostCountSpan) {
         hostCountSpan.textContent = `${hostArray.length} hosts`;
@@ -16464,12 +16464,12 @@ function updateNetworkTableWithScanData(data) {
 async function scanSingleHostEnhanced(ip) {
     try {
         addConsoleMessage(`Scanning host ${ip}...`, 'info');
-        
-        const data = await postAPI('/api/scan/host', { 
+
+        const data = await postAPI('/api/scan/host', {
             ip: ip,
             scan_type: 'full'
         });
-        
+
         if (data.success) {
             addConsoleMessage(`Host ${ip} scan completed`, 'success');
             // Refresh the network table to show updated data
@@ -17046,7 +17046,7 @@ function renderHostRow(normalized) {
     const hostname = normalized.hostname ? escapeHtml(normalized.hostname) : 'Unknown';
     const mac = normalized.mac ? escapeHtml(normalized.mac) : 'Unknown';
     const ip = escapeHtml(normalized.ip);
-    
+
     // Add a visual status dot indicator
     const isActive = normalized.statusClass.includes('green');
     const isInactive = normalized.statusClass.includes('red');
@@ -17211,12 +17211,12 @@ function updateHostInTable(hostData) {
 
     const selector = `tr[data-ip="${escapeSelector(normalized.ip)}"]`;
     let row = tableBody.querySelector(selector);
-    
+
     // Save deep scan button state before updating row
     if (row) {
         saveDeepScanButtonState(normalized.ip);
     }
-    
+
     if (!row) {
         row = document.createElement('tr');
         row.setAttribute('data-ip', normalized.ip);
@@ -17225,10 +17225,10 @@ function updateHostInTable(hostData) {
     }
 
     row.innerHTML = renderHostRow(normalized);
-    
+
     // Restore deep scan button state after updating row
     restoreDeepScanButtonState(normalized.ip);
-    
+
     updateHostCountDisplay();
 }
 
@@ -17241,7 +17241,7 @@ async function scanSingleHost(ip) {
             },
             body: JSON.stringify({ ip: ip })
         });
-        
+
         if (response.ok) {
             addConsoleMessage(`Started scan of ${ip}`, 'info');
         } else {
@@ -17347,7 +17347,7 @@ async function loadAttackLogs(options = {}) {
 
 function filterAttackLogs(status) {
     currentAttackFilter = status;
-    
+
     // Update filter button styles
     document.querySelectorAll('.attack-filter-btn').forEach(btn => {
         if (btn.getAttribute('data-filter') === status) {
@@ -17356,7 +17356,7 @@ function filterAttackLogs(status) {
             btn.classList.remove('ring-2', 'ring-white');
         }
     });
-    
+
     // Re-display with filter
     if (attackLogsCache) {
         displayAttackLogs(attackLogsCache);
@@ -17613,10 +17613,87 @@ function toggleAttackHost(safeId) {
 // VULNERABILITY INTELLIGENCE FUNCTIONS
 // ============================================================================
 
+// Filter state for the Service Intelligence list (search + service filter).
+let intelCache = null;
+let intelIPSearch = '';
+let intelServiceFilter = 'all';
+
+function onIntelSearch(val) {
+    intelIPSearch = val.trim().toLowerCase();
+    displayVulnerabilityIntel(intelCache);
+}
+
+function filterIntelByService(sel) {
+    intelServiceFilter = sel;
+    displayVulnerabilityIntel(intelCache);
+}
+
+// Expand or collapse every host card at once.
+function setVulnHostExpanded(expanded) {
+    document.querySelectorAll('[id^="vuln-host-"]').forEach(el => {
+        if (expanded) el.classList.remove('hidden');
+        else el.classList.add('hidden');
+    });
+    document.querySelectorAll('[id^="vuln-chevron-"]').forEach(el => {
+        if (expanded) el.classList.add('rotate-180');
+        else el.classList.remove('rotate-180');
+    });
+}
+
+function renderIntelScriptOutput(script, idxKey) {
+    const out = (script && script.output) ? script.output : '';
+    const lines = out.split('\n');
+    const limit = 60;
+    if (lines.length <= limit) {
+        return `<pre class="text-xs text-gray-300 font-mono whitespace-pre-wrap overflow-x-auto max-h-96 overflow-y-auto scrollbar-thin">${escapeHtml(out)}</pre>`;
+    }
+    const short = lines.slice(0, limit).join('\n');
+    const safe = String(idxKey).replace(/[^a-zA-Z0-9_-]/g, '-');
+    const id = `intel-out-${safe}`;
+    return `
+        <pre id="${id}-short" class="text-xs text-gray-300 font-mono whitespace-pre-wrap overflow-x-auto max-h-64 overflow-y-auto scrollbar-thin">${escapeHtml(short)}\n… (${lines.length - limit} more lines)</pre>
+        <pre id="${id}-full" class="hidden text-xs text-gray-300 font-mono whitespace-pre-wrap overflow-x-auto max-h-96 overflow-y-auto scrollbar-thin">${escapeHtml(out)}</pre>
+        <button type="button" class="mt-2 text-xs text-cyan-400 hover:text-cyan-300" onclick="toggleIntelScriptOutput('${id}', this)">Show full output</button>
+    `;
+}
+
+function toggleIntelScriptOutput(id, btn) {
+    const shortEl = document.getElementById(id + '-short');
+    const fullEl = document.getElementById(id + '-full');
+    if (!shortEl || !fullEl) return;
+    const showingFull = !fullEl.classList.contains('hidden');
+    if (showingFull) {
+        fullEl.classList.add('hidden');
+        shortEl.classList.remove('hidden');
+        btn.textContent = 'Show full output';
+    } else {
+        shortEl.classList.add('hidden');
+        fullEl.classList.remove('hidden');
+        btn.textContent = 'Show less';
+    }
+}
+
+// Rebuild the service filter dropdown from the loaded scans.
+function populateIntelServiceFilter(scans) {
+    const sel = document.getElementById('intel-service-filter');
+    if (!sel) return;
+    const names = new Set();
+    (scans || []).forEach(sc => (sc.services || []).forEach(svc => {
+        if (svc.service) names.add(svc.service);
+    }));
+    sel.innerHTML = '<option value="all">All</option>';
+    names.forEach(n => {
+        const opt = document.createElement('option');
+        opt.value = n;
+        opt.textContent = n;
+        sel.appendChild(opt);
+    });
+}
+
 async function loadVulnerabilityIntel() {
     try {
         const container = document.getElementById('vulnerability-intel-container');
-        
+
         // Show loading state
         container.innerHTML = `
             <div class="text-center text-gray-400 py-8">
@@ -17626,9 +17703,9 @@ async function loadVulnerabilityIntel() {
                 <p>Loading service intelligence...</p>
             </div>
         `;
-        
+
         const data = await fetchAPI('/api/vulnerability-intel');
-        
+
         if (!data) {
             container.innerHTML = `
                 <div class="text-center text-red-400 py-8">
@@ -17637,14 +17714,25 @@ async function loadVulnerabilityIntel() {
             `;
             return;
         }
-        
+
         // Update statistics
         document.getElementById('intel-stat-scanned').textContent = data.statistics.total_scanned || 0;
         document.getElementById('intel-stat-interesting').textContent = data.statistics.interesting_hosts || 0;
         document.getElementById('intel-stat-services').textContent = data.statistics.services_with_intel || 0;
         document.getElementById('intel-stat-scripts').textContent = data.statistics.script_outputs || 0;
-        
-        displayVulnerabilityIntel(data.scans);
+
+        // Cache the scans so the search/service filters can re-render
+        // without a refetch.
+        intelCache = data.scans || [];
+        populateIntelServiceFilter(intelCache);
+
+        // Last updated timestamp from the API.
+        const lu = document.getElementById('intel-last-updated');
+        if (lu && data.generated_at) {
+            lu.innerHTML = 'Last updated: ' + formatFriendlyScanDate(data.generated_at);
+        }
+
+        displayVulnerabilityIntel(intelCache);
     } catch (error) {
         console.error('Error loading vulnerability intelligence:', error);
         const container = document.getElementById('vulnerability-intel-container');
@@ -17686,8 +17774,20 @@ function formatFriendlyScanDate(raw) {
 
 function displayVulnerabilityIntel(scans) {
     const container = document.getElementById('vulnerability-intel-container');
-    
-    if (!scans || scans.length === 0) {
+
+    // Apply the IP/hostname search and the service filter.
+    let visible = (scans || []).filter(s => {
+        if (intelIPSearch) {
+            const hay = ((s.ip || '') + ' ' + (s.hostname || '')).toLowerCase();
+            if (!hay.includes(intelIPSearch)) return false;
+        }
+        return true;
+    });
+    visible = visible
+        .map(s => ({ ...s, services: (s.services || []).filter(svc => intelServiceFilter === 'all' || svc.service === intelServiceFilter || svc.port === intelServiceFilter) }))
+        .filter(s => (s.services || []).length > 0);
+
+    if (!visible.length) {
         container.innerHTML = `
             <div class="text-center text-gray-400 py-8">
                 <svg class="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -17699,14 +17799,14 @@ function displayVulnerabilityIntel(scans) {
         `;
         return;
     }
-    
+
     let html = '<div class="space-y-4">';
-    
-    scans.forEach(scan => {
+
+    visible.forEach(scan => {
         const serviceCount = scan.total_services || 0;
         const scriptCount = scan.services.reduce((sum, svc) => sum + (svc.scripts?.length || 0), 0);
         const cveCount = scan.services.reduce((sum, svc) => sum + ((svc.cves && svc.cves.length) || 0), 0);
-        
+
         html += `
             <div class="bg-slate-800 bg-opacity-50 rounded-lg border border-slate-700 overflow-hidden">
                 <div class="px-4 py-3 bg-slate-900 bg-opacity-50 flex items-center justify-between cursor-pointer hover:bg-opacity-70 transition-colors" onclick="toggleVulnHost('${scan.ip}')">
@@ -17741,7 +17841,7 @@ function displayVulnerabilityIntel(scans) {
                         </svg>
                     </div>
                 </div>
-                
+
                 <div id="vuln-host-${scan.ip.replace(/\./g, '-')}" class="hidden px-4 py-3 border-t border-slate-700">
                     <div class="space-y-3">
                         ${scan.services
@@ -17749,33 +17849,33 @@ function displayVulnerabilityIntel(scans) {
                                 // Sort so Lynis pentest (system info) appears before ports
                                 const aIsSystem = a.port === 'system' || a.service === 'lynis pentest';
                                 const bIsSystem = b.port === 'system' || b.service === 'lynis pentest';
-                                
+
                                 if (aIsSystem && !bIsSystem) return -1;  // System first
                                 if (!aIsSystem && bIsSystem) return 1;   // System first
-                                
+
                                 // For non-system services, sort by port number
                                 if (!aIsSystem && !bIsSystem) {
                                     const portA = parseInt(a.port) || 99999;
                                     const portB = parseInt(b.port) || 99999;
                                     return portA - portB;
                                 }
-                                
+
                                 return 0;  // Keep original order for same type
                             })
                             .map(service => {
                             const hasScripts = service.scripts && service.scripts.length > 0;
                             const isSystemInfo = service.port === 'system' || service.service === 'lynis pentest';
-                            
+
                             return `
                                 <div class="${isSystemInfo ? 'bg-blue-900 bg-opacity-30 border border-blue-500/30' : 'bg-slate-700 bg-opacity-50'} rounded-lg p-4">
                                     <div class="flex items-start justify-between mb-2">
                                         <div class="flex-1">
                                             <div class="flex items-center space-x-2 mb-1">
-                                                ${isSystemInfo ? 
+                                                ${isSystemInfo ?
                                                     `<svg class="w-4 h-4 text-blue-400 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path>
                                                     </svg>
-                                                    <span class="font-semibold text-blue-200">🖥️ System Audit</span>` : 
+                                                    <span class="font-semibold text-blue-200">🖥️ System Audit</span>` :
                                                     `<span class="font-semibold text-white">${escapeHtml(service.port)}</span>`
                                                 }
                                                 <span class="text-sm ${isSystemInfo ? 'text-blue-300' : 'text-gray-400'}">${escapeHtml(service.service)}</span>
@@ -17794,15 +17894,15 @@ function displayVulnerabilityIntel(scans) {
                                             ` : ''}
                                         </div>
                                     </div>
-                                    
+
                                     ${hasScripts ? `
                                         <div class="mt-3 space-y-2">
-                                            ${service.scripts.map(script => `
+                                            ${service.scripts.map((script, scriptIdx) => `
                                                 <div class="bg-slate-900 bg-opacity-50 rounded p-3">
                                                     <div class="text-sm font-semibold text-purple-400 mb-2">
                                                         📜 ${escapeHtml(script.name)}
                                                     </div>
-                                                    <pre class="text-xs text-gray-300 font-mono whitespace-pre-wrap overflow-x-auto max-h-96 scrollbar-thin">${escapeHtml(script.output)}</pre>
+                                                    ${renderIntelScriptOutput(script, `${scan.ip}-${service.port}-${script.name}-${scriptIdx}`)}
                                                 </div>
                                             `).join('')}
                                         </div>
@@ -17815,7 +17915,7 @@ function displayVulnerabilityIntel(scans) {
             </div>
         `;
     });
-    
+
     html += '</div>';
     container.innerHTML = html;
 }
@@ -17825,7 +17925,7 @@ function toggleVulnHost(ip) {
     const chevronId = `vuln-chevron-${ip.replace(/\./g, '-')}`;
     const container = document.getElementById(containerId);
     const chevron = document.getElementById(chevronId);
-    
+
     if (container.classList.contains('hidden')) {
         container.classList.remove('hidden');
         chevron.classList.add('rotate-180');
@@ -17841,7 +17941,7 @@ async function refreshVulnerabilityIntel() {
 }
 
 // ============================================================================
-// CREDENTIALS AND LOOT FUNCTIONS  
+// CREDENTIALS AND LOOT FUNCTIONS
 // ============================================================================
 
 function escapeHtml(text) {
@@ -20098,10 +20198,10 @@ async function handleHeadlessMode() {
     try {
         const response = await fetch('/api/system/headless');
         const data = await response.json();
-        
+
         const isHeadless = data.headless === true || data.is_headless === true;
         headlessMode = isHeadless;
-        
+
         if (isHeadless) {
             console.log('[Headless] Headless mode detected - hiding Display UI elements');
             applyHeadlessVisibility(true);
@@ -20109,10 +20209,10 @@ async function handleHeadlessMode() {
             console.log('[Headless] Display mode detected - Display UI elements visible');
             applyHeadlessVisibility(false);
         }
-        
+
         // Update Pwnagotchi toggle availability based on headless mode
         updatePwnToggleAvailability(isHeadless);
-        
+
     } catch (error) {
         // If endpoint doesn't exist or fails, assume not headless (default behavior)
         console.log('[Headless] Detection failed, assuming display mode:', error.message);
@@ -20128,16 +20228,16 @@ async function handleHeadlessMode() {
 function applyHeadlessVisibility(isHeadless) {
     // Find all elements that require a display
     const displayElements = document.querySelectorAll('.requires-display');
-    
+
     if (isHeadless) {
         // Hide all display-related elements
         displayElements.forEach(el => {
             el.style.display = 'none';
             el.setAttribute('data-hidden-by-headless', 'true');
         });
-        
+
         console.log(`[Headless] Hidden ${displayElements.length} Display UI elements`);
-        
+
         // If user is currently on Display tab, redirect to dashboard
         if (currentTab === 'epaper') {
             console.log('[Headless] Redirecting from Display tab to dashboard');
@@ -20151,7 +20251,7 @@ function applyHeadlessVisibility(isHeadless) {
                 el.removeAttribute('data-hidden-by-headless');
             }
         });
-        
+
         console.log(`[Headless] Restored ${displayElements.length} Display UI elements`);
     }
     if (window._updateNavMode) window._updateNavMode();
@@ -20166,15 +20266,15 @@ async function loadHardwareProfiles() {
         const profiles = await fetchAPI('/api/config/hardware-profiles');
         const select = document.getElementById('hardware-profile-select');
         const applyBtn = document.getElementById('apply-profile-btn');
-        
+
         if (!select) return;
-        
+
         // Clear existing options
         select.innerHTML = '<option value="">Select a hardware profile...</option>';
-        
+
         // Store profiles data for later use
         window.hardwareProfiles = profiles;
-        
+
         // Populate dropdown options
         for (const [profileId, profile] of Object.entries(profiles)) {
             const option = document.createElement('option');
@@ -20182,12 +20282,12 @@ async function loadHardwareProfiles() {
             option.textContent = `${profile.name} (${profile.ram}MB RAM)`;
             select.appendChild(option);
         }
-        
+
         // Add change event listener to show profile details
         select.addEventListener('change', function() {
             const selectedProfileId = this.value;
             const applyBtn = document.getElementById('apply-profile-btn');
-            
+
             if (selectedProfileId && profiles[selectedProfileId]) {
                 showProfileDetails(profiles[selectedProfileId]);
                 applyBtn.disabled = false;
@@ -20196,11 +20296,11 @@ async function loadHardwareProfiles() {
                 applyBtn.disabled = true;
             }
         });
-        
+
     } catch (error) {
         console.error('Error loading hardware profiles:', error);
         addConsoleMessage('Failed to load hardware profiles', 'error');
-        
+
         const select = document.getElementById('hardware-profile-select');
         if (select) {
             select.innerHTML = '<option value="">Error loading profiles</option>';
@@ -20211,13 +20311,13 @@ async function loadHardwareProfiles() {
 function showProfileDetails(profile) {
     const detailsDiv = document.getElementById('profile-details');
     if (!detailsDiv) return;
-    
+
     document.getElementById('profile-description').textContent = profile.description || 'No description available';
     document.getElementById('profile-ram').textContent = `${profile.ram}MB`;
     document.getElementById('profile-threads').textContent = profile.settings.scanner_max_threads || 'N/A';
     document.getElementById('profile-concurrent').textContent = profile.settings.orchestrator_max_concurrent || 'N/A';
     document.getElementById('profile-speed').textContent = profile.settings.nmap_scan_aggressivity || 'N/A';
-    
+
     detailsDiv.classList.remove('hidden');
 }
 
@@ -20231,12 +20331,12 @@ function hideProfileDetails() {
 async function applySelectedProfile() {
     const select = document.getElementById('hardware-profile-select');
     const selectedProfileId = select.value;
-    
+
     if (!selectedProfileId) {
         addConsoleMessage('Please select a hardware profile first', 'warning');
         return;
     }
-    
+
     await confirmApplyProfile(selectedProfileId, window.hardwareProfiles[selectedProfileId]);
 }
 
@@ -20245,9 +20345,9 @@ async function detectAndApplyHardware() {
         addConsoleMessage('Detecting hardware...', 'info');
         const infoDiv = document.getElementById('hardware-detection-info');
         infoDiv.innerHTML = '<span class="text-Ragnar-400">🔍 Detecting hardware...</span>';
-        
+
         const hardware = await fetchAPI('/api/config/detect-hardware');
-        
+
         // Display detection results
         infoDiv.innerHTML = `
             <div class="space-y-2">
@@ -20269,19 +20369,19 @@ async function detectAndApplyHardware() {
                 </div>
             </div>
         `;
-        
+
         addConsoleMessage(`Detected: ${hardware.model} with ${hardware.ram_gb}GB RAM`, 'success');
-        
+
         // Auto-apply the recommended profile
         if (hardware.recommended_profile) {
             addConsoleMessage(`Applying recommended profile: ${hardware.recommended_profile}`, 'info');
             await applyHardwareProfile(hardware.recommended_profile);
         }
-        
+
     } catch (error) {
         console.error('Error detecting hardware:', error);
         addConsoleMessage('Failed to detect hardware', 'error');
-        document.getElementById('hardware-detection-info').innerHTML = 
+        document.getElementById('hardware-detection-info').innerHTML =
             '<span class="text-red-400">❌ Failed to detect hardware. Try manual selection.</span>';
     }
 }
@@ -20295,20 +20395,20 @@ async function confirmApplyProfile(profileId, profile) {
 async function applyHardwareProfile(profileId) {
     try {
         addConsoleMessage(`Applying hardware profile: ${profileId}...`, 'info');
-        
+
         const result = await postAPI('/api/config/apply-profile', { profile_id: profileId });
-        
+
         if (result.success) {
             addConsoleMessage(`✅ Profile applied: ${result.profile.name}`, 'success');
             addConsoleMessage('⚠️ Service restart required for changes to take effect', 'warning');
-            
+
             // Update current profile display
             displayCurrentProfile({
                 hardware_profile: profileId,
                 hardware_profile_name: result.profile.name,
                 hardware_profile_applied: result.profile.hardware_profile_applied || new Date().toISOString()
             });
-            
+
             // Show restart prompt
             if (confirm('Hardware profile applied successfully!\n\nRestart the Ragnar service now to apply changes?')) {
                 await restartService();
@@ -20316,7 +20416,7 @@ async function applyHardwareProfile(profileId) {
         } else {
             addConsoleMessage('❌ Failed to apply profile', 'error');
         }
-        
+
     } catch (error) {
         console.error('Error applying hardware profile:', error);
         addConsoleMessage(`Failed to apply hardware profile: ${error.message}`, 'error');
@@ -20327,11 +20427,11 @@ function displayCurrentProfile(config) {
     const statusDiv = document.getElementById('current-profile-status');
     const nameSpan = document.getElementById('current-profile-name');
     const appliedSpan = document.getElementById('current-profile-applied');
-    
+
     if (config.hardware_profile && config.hardware_profile_name) {
         statusDiv.classList.remove('hidden');
         nameSpan.textContent = config.hardware_profile_name;
-        
+
         if (config.hardware_profile_applied) {
             const appliedDate = new Date(config.hardware_profile_applied);
             appliedSpan.textContent = `Applied: ${appliedDate.toLocaleString()}`;
@@ -20818,13 +20918,13 @@ async function verifyServiceRestart(expectedCommit) {
 async function checkForUpdatesQuiet() {
     try {
         const data = await fetchAPI('/api/system/check-updates');
-        
+
         if (data.updates_available && data.commits_behind > 0) {
             // Show update notification in console if not on config tab
             if (currentTab !== 'config') {
                 addConsoleMessage(`🔄 System update available: ${data.commits_behind} commits behind`, 'warning');
             }
-            
+
             // Add visual indicator to config tab
             const configTabBtn = document.querySelector('[data-tab="config"]');
             if (configTabBtn && !configTabBtn.querySelector('.update-indicator')) {
@@ -20841,7 +20941,7 @@ async function checkForUpdatesQuiet() {
                 indicator.remove();
             }
         }
-        
+
     } catch (error) {
         // Silently fail for background checks
         console.debug('Background update check failed:', error);
@@ -20944,18 +21044,18 @@ async function restartService() {
     if (!confirm('This will restart the Ragnar service. The web interface may be temporarily unavailable. Continue?')) {
         return;
     }
-    
+
     try {
         addConsoleMessage('Restarting Ragnar service...', 'info');
         updateElement('service-status', 'Restarting...');
         document.getElementById('service-status').className = 'text-sm px-2 py-1 rounded bg-yellow-700 text-yellow-300';
-        
+
         const data = await postAPI('/api/system/restart-service', {});
-        
+
         if (data.success) {
             addConsoleMessage('Service restart initiated', 'success');
             addConsoleMessage('Service will be back online shortly...', 'info');
-            
+
             // Update status after delay
             setTimeout(() => {
                 updateElement('service-status', 'Running');
@@ -20967,7 +21067,7 @@ async function restartService() {
             updateElement('service-status', 'Error');
             document.getElementById('service-status').className = 'text-sm px-2 py-1 rounded bg-red-700 text-red-300';
         }
-        
+
     } catch (error) {
         console.error('Error restarting service:', error);
         addConsoleMessage('Failed to restart service', 'error');
@@ -21403,22 +21503,22 @@ async function rebootSystem() {
     if (!_dangerInlineConfirmed && !confirm('This will reboot the entire system. The device will be offline for several minutes. Continue?')) {
         return;
     }
-    
+
     try {
         addConsoleMessage('Initiating system reboot...', 'warning');
-        
+
         const data = await postAPI('/api/system/reboot', {});
-        
+
         if (data.success) {
             addConsoleMessage('System reboot initiated', 'success');
             addConsoleMessage('Device will be offline for several minutes...', 'warning');
-            
+
             // Update connection status
             updateConnectionStatus(false);
         } else {
             addConsoleMessage(`Reboot failed: ${data.error || 'Unknown error'}`, 'error');
         }
-        
+
     } catch (error) {
         console.error('Error rebooting system:', error);
         addConsoleMessage('Failed to initiate system reboot', 'error');
@@ -21429,14 +21529,14 @@ async function shutdownSystem() {
     if (!_dangerInlineConfirmed && !confirm('⚠️ This will SHUT DOWN the system completely.\n\nYou will need physical access to power the device back on.\n\nContinue?')) {
         return;
     }
-    
+
     try {
         addConsoleMessage('Initiating system shutdown...', 'warning');
         updateElement('service-status', 'Shutting down...');
         document.getElementById('service-status').className = 'text-sm px-2 py-1 rounded bg-red-700 text-red-300';
-        
+
         const data = await postAPI('/api/system/shutdown', {});
-        
+
         if (data.success) {
             addConsoleMessage('System shutdown initiated', 'success');
             addConsoleMessage('Device will power off shortly...', 'warning');
@@ -21446,7 +21546,7 @@ async function shutdownSystem() {
             updateElement('service-status', 'Running');
             document.getElementById('service-status').className = 'text-sm px-2 py-1 rounded bg-green-700 text-green-300';
         }
-        
+
     } catch (error) {
         console.error('Error shutting down system:', error);
         addConsoleMessage('Failed to initiate system shutdown', 'error');
@@ -21461,20 +21561,20 @@ async function resetVulnerabilities() {
     if (!_dangerInlineConfirmed && !confirm('⚠️ Reset All Vulnerabilities?\n\nThis will permanently delete:\n• All discovered vulnerabilities\n• Vulnerability scan results\n• Network intelligence vulnerability data\n\nThis action cannot be undone. Continue?')) {
         return;
     }
-    
+
     try {
         addConsoleMessage('Resetting vulnerabilities...', 'warning');
-        
+
         const data = await postAPI('/api/data/reset-vulnerabilities', {});
-        
+
         if (data.success) {
             addConsoleMessage(`Vulnerabilities reset: ${data.deleted_count || 0} entries removed`, 'success');
-            
+
             // Update vulnerability count display
             updateElement('vuln-count', '0');
             updateElement('config-vuln-count', '0 stored');
             updateElement('vulnerability-count', '0');
-            
+
             // Refresh current tab if we're on network or discovered tabs
             if (currentTab === 'network' || currentTab === 'discovered' || currentTab === 'threat-intel') {
                 setTimeout(() => {
@@ -21484,7 +21584,7 @@ async function resetVulnerabilities() {
         } else {
             addConsoleMessage(`Reset failed: ${data.error || 'Unknown error'}`, 'error');
         }
-        
+
     } catch (error) {
         console.error('Error resetting vulnerabilities:', error);
         addConsoleMessage('Failed to reset vulnerabilities', 'error');
@@ -21495,15 +21595,15 @@ async function resetThreatIntelligence() {
     if (!_dangerInlineConfirmed && !confirm('⚠️ Reset Threat Intelligence?\n\nThis will permanently delete:\n• All threat intelligence findings\n• Enriched threat data\n• Threat cache\n\nThis action cannot be undone. Continue?')) {
         return;
     }
-    
+
     try {
         addConsoleMessage('Resetting threat intelligence...', 'warning');
-        
+
         const data = await postAPI('/api/data/reset-threat-intel', {});
-        
+
         if (data.success) {
             addConsoleMessage('Threat intelligence data reset successfully', 'success');
-            
+
             // Refresh threat intel tab if active
             if (currentTab === 'threat-intel') {
                 setTimeout(() => {
@@ -21513,7 +21613,7 @@ async function resetThreatIntelligence() {
         } else {
             addConsoleMessage(`Reset failed: ${data.error || 'Unknown error'}`, 'error');
         }
-        
+
     } catch (error) {
         console.error('Error resetting threat intelligence:', error);
         addConsoleMessage('Failed to reset threat intelligence', 'error');
@@ -21559,13 +21659,13 @@ async function startAPMode() {
     if (!confirm('Start AP Mode?\n\nThis will:\n• Disconnect from current Wi-Fi\n• Start "Ragnar" access point\n• Enable 3-minute smart cycling\n• Allow Wi-Fi configuration via AP\n\nContinue?')) {
         return;
     }
-    
+
     try {
         addConsoleMessage('Starting AP Mode...', 'info');
         updateWifiStatus('Starting AP Mode...', 'connecting');
-        
+
         const data = await postAPI('/api/wifi/ap/enable', {});
-        
+
         if (data.success) {
             setApModeNotice('');
             addConsoleMessage(`AP Mode started: ${data.ap_config.ssid}`, 'success');
@@ -21573,7 +21673,7 @@ async function startAPMode() {
                 `AP Mode Active: "${data.ap_config.ssid}" | ${data.ap_config.timeout}s timeout | Smart cycling enabled`,
                 'ap-mode'
             );
-            
+
             // Auto-refresh Wi-Fi status
             setTimeout(refreshWifiStatus, 2000);
         } else {
@@ -21583,7 +21683,7 @@ async function startAPMode() {
             setApModeNotice(reason === data.error ? reason : `AP Mode was not started: ${reason}`);
             setTimeout(refreshWifiStatus, 2000);
         }
-        
+
     } catch (error) {
         console.error('Error starting AP mode:', error);
         addConsoleMessage('Error starting AP Mode', 'error');
@@ -21606,17 +21706,17 @@ async function refreshWifiStatus() {
         } else if (Array.isArray(data.interfaces)) {
             setWifiInterfaceMetadata(data.interfaces);
         }
-        
+
         const statusIndicator = document.getElementById('wifi-status-indicator');
         const wifiInfo = document.getElementById('wifi-info');
         const connectedList = document.getElementById('wifi-connected-list');
-        
+
         if (!statusIndicator || !wifiInfo) {
             console.error('Wi-Fi status elements not found in DOM');
             console.log('Looking for elements: wifi-status-indicator and wifi-info');
             return;
         }
-        
+
         console.log('Wi-Fi status elements found, updating...');
 
         if (!activeInterface && data.interface) {
@@ -21638,7 +21738,7 @@ async function refreshWifiStatus() {
         } else {
             setApModeNotice(wifiApBlocker || data.ap_error || '');
         }
-        
+
         if (data.ap_mode_active) {
             const apMessage = `AP Mode Active: "${data.ap_ssid || 'Ragnar'}" | Connect to configure Wi-Fi`;
             console.log('Setting AP mode status:', apMessage);
@@ -21711,16 +21811,16 @@ async function refreshWifiStatus() {
 
         renderDashboardMultiInterfaceSummary(multiState, data);
         renderConnectTabMultiInterface(multiState);
-        
+
         console.log('Wi-Fi status updated successfully');
-            
+
     } catch (error) {
         console.error('Error refreshing Wi-Fi status:', error);
         updateWifiStatus('Error checking Wi-Fi status', 'error');
-        
+
         const statusIndicator = document.getElementById('wifi-status-indicator');
         const wifiInfo = document.getElementById('wifi-info');
-        
+
         if (statusIndicator) {
             statusIndicator.textContent = 'Error';
             statusIndicator.className = 'text-sm px-2 py-1 rounded bg-red-700 text-red-300';
@@ -22521,13 +22621,13 @@ async function loadWifiInterfaces() {
     try {
         const data = await fetchAPI('/api/wifi/interfaces');
         const interfaceSelect = document.getElementById('wifi-interface-select');
-        
+
         if (!interfaceSelect) return;
         const savedInterface = localStorage.getItem(WIFI_INTERFACE_STORAGE_KEY);
         let selectionApplied = false;
         let firstConnectedInterface = null;
         let defaultInterface = null;
-        
+
         if (data && Array.isArray(data.interfaces) && data.interfaces.length > 0) {
             setWifiInterfaceMetadata(data.interfaces);
             interfaceSelect.innerHTML = '';
@@ -22591,7 +22691,7 @@ async function loadWifiInterfaces() {
 async function scanWifiNetworks() {
     const scanBtn = document.getElementById('scan-wifi-btn');
     const networksList = document.getElementById('wifi-networks-list');
-    
+
     if (!networksList) return;
     const interfaceName = getActiveWifiInterface();
     const hasNetworkEntries = (payload) => {
@@ -22611,7 +22711,7 @@ async function scanWifiNetworks() {
         return payload;
     };
     let displayedFromScan = false;
-    
+
     try {
         // Disable button and show scanning message
         if (scanBtn) {
@@ -22623,7 +22723,7 @@ async function scanWifiNetworks() {
                 Scanning...
             `;
         }
-        
+
         networksList.innerHTML = `
             <div class="text-center text-gray-400 py-8">
                 <svg class="w-8 h-8 inline animate-spin mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -22632,7 +22732,7 @@ async function scanWifiNetworks() {
                 <p>Scanning for Wi-Fi networks...</p>
             </div>
         `;
-        
+
         // Trigger scan
         const scanPayload = interfaceName ? { interface: interfaceName } : {};
         let scanResponse = null;
@@ -22645,21 +22745,21 @@ async function scanWifiNetworks() {
             displayWifiNetworks(scanResponse, { forceInterface: interfaceName, skipInterfaceCheck: true });
             displayedFromScan = true;
         }
-        
+
         // Wait a bit for scan to complete
         await new Promise(resolve => setTimeout(resolve, 3000));
-        
+
         // Get networks
         const query = interfaceName ? `/api/wifi/networks?interface=${encodeURIComponent(interfaceName)}` : '/api/wifi/networks';
         const data = applyInterfaceContext(await fetchAPI(query));
-        
+
         console.log('Wi-Fi networks data:', data);
-        
+
         if (!displayedFromScan || hasNetworkEntries(data)) {
             displayWifiNetworks(data, { forceInterface: interfaceName, skipInterfaceCheck: true });
             displayedFromScan = true;
         }
-        
+
     } catch (error) {
         console.error('Error scanning Wi-Fi networks:', error);
         networksList.innerHTML = `
@@ -22773,7 +22873,7 @@ function displayWifiNetworks(data, options = {}) {
         // This ensures we catch both Ragnar's known networks AND NetworkManager system profiles
         const isKnown = network.known || network.has_system_profile || knownNetworks.includes(ssid);
         const isCurrent = network.in_use || false;
-        
+
         // Determine signal icon
         let signalIcon = '';
         if (signal >= 70) {
@@ -22789,14 +22889,14 @@ function displayWifiNetworks(data, options = {}) {
                 <path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5z"></path>
             </svg>`;
         }
-        
+
         // Security icon
         const securityIcon = isSecure ? `
             <svg class="w-4 h-4 text-gray-400" fill="currentColor" viewBox="0 0 20 20">
                 <path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"></path>
             </svg>
         ` : '';
-        
+
         // Badge for known/current network
         let badge = '';
         if (isCurrent) {
@@ -22804,7 +22904,7 @@ function displayWifiNetworks(data, options = {}) {
         } else if (isKnown) {
             badge = '<span class="text-xs px-2 py-1 rounded bg-blue-600 text-white ml-2">Saved</span>';
         }
-        
+
         // Edit button for saved networks (pencil icon)
         const editBtn = isKnown ? `
             <button onclick="event.stopPropagation(); openWifiConnectModal('${ssid.replace(/'/g, "\\'")}', ${isKnown}, ${isSecure}, true)"
@@ -22862,21 +22962,21 @@ function openWifiConnectModal(ssid, isKnown, isSecure, editMode) {
     const passwordInput = document.getElementById('wifi-connect-password');
     const statusDiv = document.getElementById('wifi-connect-status');
     const submitBtn = document.getElementById('wifi-connect-submit-btn');
-    
+
     if (!modal || !ssidInput) return;
-    
+
     // Store selected network
     selectedWifiNetwork = { ssid, isKnown, isSecure, editMode: !!editMode };
-    
+
     // Set SSID
     ssidInput.value = ssid;
-    
+
     // Clear password
     if (passwordInput) {
         passwordInput.value = '';
         passwordInput.placeholder = editMode ? 'Enter new password' : 'Enter Wi-Fi password';
     }
-    
+
     // Show/hide password section:
     // - Hide for open (unsecured) networks
     // - Hide for known networks UNLESS in edit mode
@@ -22890,17 +22990,17 @@ function openWifiConnectModal(ssid, isKnown, isSecure, editMode) {
             passwordSection.style.display = 'block';
         }
     }
-    
+
     // Update button text for edit mode
     if (submitBtn) {
         submitBtn.textContent = editMode ? 'Update & Connect' : 'Connect';
     }
-    
+
     // Hide status
     if (statusDiv) {
         statusDiv.classList.add('hidden');
     }
-    
+
     // Show modal
     modal.classList.remove('hidden');
     modal.classList.add('flex');
@@ -22936,9 +23036,9 @@ async function forgetWifiNetwork(ssid) {
 function togglePasswordVisibility() {
     const passwordInput = document.getElementById('wifi-connect-password');
     const eyeIcon = document.getElementById('password-eye-icon');
-    
+
     if (!passwordInput) return;
-    
+
     if (passwordInput.type === 'password') {
         passwordInput.type = 'text';
         if (eyeIcon) {
@@ -22959,13 +23059,13 @@ function togglePasswordVisibility() {
 
 async function connectToWifiNetwork() {
     if (!selectedWifiNetwork) return;
-    
+
     const passwordInput = document.getElementById('wifi-connect-password');
     const passwordSection = document.getElementById('wifi-password-section');
     const saveCheckbox = document.getElementById('wifi-save-network');
     const statusDiv = document.getElementById('wifi-connect-status');
     const submitBtn = document.getElementById('wifi-connect-submit-btn');
-    
+
     const ssid = selectedWifiNetwork.ssid;
     const isKnown = selectedWifiNetwork.isKnown;
     const isSecure = selectedWifiNetwork.isSecure;
@@ -22973,7 +23073,7 @@ async function connectToWifiNetwork() {
     const needsPassword = isSecure && (!isKnown || editMode);
     const password = needsPassword ? (passwordInput ? passwordInput.value : '') : null;
     const saveNetwork = saveCheckbox ? saveCheckbox.checked : true;
-    
+
     // Validate password for secured networks that need one
     if (needsPassword && !password) {
         if (statusDiv) {
@@ -22982,7 +23082,7 @@ async function connectToWifiNetwork() {
         }
         return;
     }
-    
+
     try {
         // Disable submit button
         if (submitBtn) {
@@ -22994,7 +23094,7 @@ async function connectToWifiNetwork() {
                 Connecting...
             `;
         }
-        
+
         // Show connecting status
         if (statusDiv) {
             statusDiv.classList.remove('hidden');
@@ -23007,7 +23107,7 @@ async function connectToWifiNetwork() {
                 </div>
             `;
         }
-        
+
         // Connect to network
         const data = await postAPI('/api/wifi/connect', {
             ssid: ssid,
@@ -23015,7 +23115,7 @@ async function connectToWifiNetwork() {
             save: saveNetwork,
             interface: getActiveWifiInterface()
         });
-        
+
         if (data.success) {
             // Success
             if (statusDiv) {
@@ -23028,15 +23128,15 @@ async function connectToWifiNetwork() {
                     </div>
                 `;
             }
-            
+
             addConsoleMessage(`Connected to Wi-Fi: ${ssid}`, 'success');
-            
+
             // Close modal after 2 seconds
             setTimeout(() => {
                 closeWifiConnectModal();
                 refreshWifiStatus();
             }, 2000);
-            
+
         } else {
             // Failed
             if (statusDiv) {
@@ -23049,9 +23149,9 @@ async function connectToWifiNetwork() {
                     </div>
                 `;
             }
-            
+
             addConsoleMessage(`Failed to connect to Wi-Fi: ${ssid}`, 'error');
-            
+
             // If this was a known network, show password field for retry
             if (isKnown && !editMode && isSecure && passwordSection) {
                 passwordSection.style.display = 'block';
@@ -23065,10 +23165,10 @@ async function connectToWifiNetwork() {
                 }
             }
         }
-        
+
     } catch (error) {
         console.error('Error connecting to Wi-Fi:', error);
-        
+
         if (statusDiv) {
             statusDiv.classList.remove('hidden');
             statusDiv.innerHTML = `
@@ -23077,9 +23177,9 @@ async function connectToWifiNetwork() {
                 </div>
             `;
         }
-        
+
         addConsoleMessage(`Error connecting to Wi-Fi: ${error.message}`, 'error');
-        
+
         // Show password field on connection error for known networks
         if (isKnown && !editMode && isSecure && passwordSection) {
             passwordSection.style.display = 'block';
@@ -23092,7 +23192,7 @@ async function connectToWifiNetwork() {
                 selectedWifiNetwork.editMode = true;
             }
         }
-        
+
     } finally {
         // Re-enable submit button
         if (submitBtn) {
@@ -23156,9 +23256,9 @@ function updateBluetoothStatus(data) {
     const powerText = document.getElementById('bluetooth-power-text');
     const discoverableBtn = document.getElementById('bluetooth-discoverable-btn');
     const discoverableText = document.getElementById('bluetooth-discoverable-text');
-    
+
     if (!statusIndicator || !infoDiv || !powerBtn || !powerText) return;
-    
+
     if (data.error) {
         statusIndicator.className = 'text-sm px-2 py-1 rounded bg-red-700 text-red-300';
         statusIndicator.textContent = 'Error';
@@ -23167,13 +23267,13 @@ function updateBluetoothStatus(data) {
         if (discoverableText) discoverableText.textContent = 'Make Discoverable';
         return;
     }
-    
+
     if (data.enabled) {
         statusIndicator.className = 'text-sm px-2 py-1 rounded bg-green-700 text-green-300';
         statusIndicator.textContent = 'Enabled';
         powerText.textContent = 'Disable Bluetooth';
         powerBtn.className = 'w-full bg-red-600 hover:bg-red-700 text-white py-2 px-4 rounded transition-colors';
-        
+
         let infoText = 'Bluetooth is enabled';
         if (data.address) {
             infoText += ` | Address: ${data.address}`;
@@ -23182,7 +23282,7 @@ function updateBluetoothStatus(data) {
             infoText += ` | Name: ${data.name}`;
         }
         infoDiv.textContent = infoText;
-        
+
         if (discoverableBtn && discoverableText) {
             if (data.discoverable) {
                 discoverableText.textContent = 'Hide Device';
@@ -23199,7 +23299,7 @@ function updateBluetoothStatus(data) {
         infoDiv.textContent = 'Bluetooth is disabled';
         powerText.textContent = 'Enable Bluetooth';
         powerBtn.className = 'w-full bg-green-600 hover:bg-green-700 text-white py-2 px-4 rounded transition-colors';
-        
+
         if (discoverableBtn && discoverableText) {
             discoverableText.textContent = 'Make Discoverable';
             discoverableBtn.className = 'w-full bg-gray-600 hover:bg-gray-700 text-white py-2 px-4 rounded transition-colors';
@@ -23211,20 +23311,20 @@ function updateBluetoothStatus(data) {
 async function toggleBluetoothPower() {
     const powerBtn = document.getElementById('bluetooth-power-btn');
     const powerText = document.getElementById('bluetooth-power-text');
-    
+
     if (!powerBtn || !powerText) return;
-    
+
     const originalText = powerText.textContent;
     const originalSource = _i18nText(powerText);
     powerText.textContent = 'Processing...';
     powerBtn.disabled = true;
-    
+
     try {
         const isEnabled = originalSource === 'Disable Bluetooth';
         const endpoint = isEnabled ? '/api/bluetooth/disable' : '/api/bluetooth/enable';
-        
+
         const response = await postAPI(endpoint, {});
-        
+
         if (response.success) {
             addConsoleMessage(`Bluetooth ${isEnabled ? 'disabled' : 'enabled'} successfully`, 'success');
             setTimeout(refreshBluetoothStatus, 1000);
@@ -23246,20 +23346,20 @@ async function toggleBluetoothPower() {
 async function toggleBluetoothDiscoverable() {
     const discoverableBtn = document.getElementById('bluetooth-discoverable-btn');
     const discoverableText = document.getElementById('bluetooth-discoverable-text');
-    
+
     if (!discoverableBtn || !discoverableText) return;
-    
+
     const originalText = discoverableText.textContent;
     const originalSource = _i18nText(discoverableText);
     discoverableText.textContent = 'Processing...';
     discoverableBtn.disabled = true;
-    
+
     try {
         const isDiscoverable = originalSource === 'Hide Device';
         const endpoint = isDiscoverable ? '/api/bluetooth/discoverable/off' : '/api/bluetooth/discoverable/on';
-        
+
         const response = await postAPI(endpoint, {});
-        
+
         if (response.success) {
             addConsoleMessage(`Bluetooth ${isDiscoverable ? 'hidden' : 'made discoverable'}`, 'success');
             setTimeout(refreshBluetoothStatus, 1000);
@@ -23282,26 +23382,26 @@ async function startBluetoothScan() {
     const scanBtn = document.getElementById('bluetooth-scan-btn');
     const scanText = document.getElementById('bluetooth-scan-text');
     const scanStatus = document.getElementById('bluetooth-scan-status');
-    
+
     if (!scanBtn || !scanText || !scanStatus) return;
-    
+
     if (isBluetoothScanning) {
         stopBluetoothScan();
         return;
     }
-    
+
     isBluetoothScanning = true;
     scanText.textContent = 'Stop Scan';
     scanBtn.className = 'w-full bg-red-600 hover:bg-red-700 text-white py-2 px-4 rounded transition-colors mb-2';
     scanStatus.className = 'text-sm px-2 py-1 rounded bg-blue-700 text-blue-300';
     scanStatus.textContent = 'Scanning...';
-    
+
     try {
         const response = await postAPI('/api/bluetooth/scan/start', {});
-        
+
         if (response.success) {
             addConsoleMessage('Started Bluetooth device scan', 'info');
-            
+
             // Immediately fetch and display devices
             try {
                 const initialDevices = await fetchAPI('/api/bluetooth/devices');
@@ -23309,7 +23409,7 @@ async function startBluetoothScan() {
             } catch (error) {
                 console.error('Error getting initial Bluetooth devices:', error);
             }
-            
+
             // Start periodic refresh to get discovered devices
             bluetoothScanInterval = setInterval(async () => {
                 try {
@@ -23319,7 +23419,7 @@ async function startBluetoothScan() {
                     console.error('Error getting Bluetooth devices:', error);
                 }
             }, 2000);
-            
+
         } else {
             throw new Error(response.error || 'Failed to start Bluetooth scan');
         }
@@ -23334,36 +23434,36 @@ function stopBluetoothScan() {
     const scanBtn = document.getElementById('bluetooth-scan-btn');
     const scanText = document.getElementById('bluetooth-scan-text');
     const scanStatus = document.getElementById('bluetooth-scan-status');
-    
+
     isBluetoothScanning = false;
-    
+
     if (bluetoothScanInterval) {
         clearInterval(bluetoothScanInterval);
         bluetoothScanInterval = null;
     }
-    
+
     if (scanBtn && scanText && scanStatus) {
         scanText.textContent = 'Start Scan';
         scanBtn.className = 'w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2 px-4 rounded transition-colors mb-2';
         scanStatus.className = 'text-sm px-2 py-1 rounded bg-gray-700 text-gray-300';
         scanStatus.textContent = 'Ready';
     }
-    
+
     // Stop the scan on the server
     postAPI('/api/bluetooth/scan/stop', {}).catch(error => {
     }).catch(error => {
         console.error('Error stopping Bluetooth scan:', error);
     });
-    
+
     addConsoleMessage('Stopped Bluetooth device scan', 'info');
 }
 
 function displayBluetoothDevices(devices) {
     const devicesList = document.getElementById('bluetooth-devices-list');
     if (!devicesList) return;
-    
+
     currentBluetoothDevices = devices;
-    
+
     if (!devices || devices.length === 0) {
         devicesList.innerHTML = `
             <div class="text-center text-gray-400 py-8">
@@ -23372,7 +23472,7 @@ function displayBluetoothDevices(devices) {
         `;
         return;
     }
-    
+
     devicesList.innerHTML = devices.map(device => `
         <div class="glass rounded-lg p-3 hover:bg-slate-700 transition-colors cursor-pointer"
              onclick="showBluetoothDeviceDetails('${device.address}')">
@@ -23417,7 +23517,7 @@ function getRSSIClass(rssi) {
 function showBluetoothDeviceDetails(address) {
     const device = currentBluetoothDevices.find(d => d.address === address);
     if (!device) return;
-    
+
     const modal = document.getElementById('bluetooth-device-modal');
     const nameInput = document.getElementById('bt-device-name');
     const macInput = document.getElementById('bt-device-mac');
@@ -23425,14 +23525,14 @@ function showBluetoothDeviceDetails(address) {
     const classInput = document.getElementById('bt-device-class');
     const servicesDiv = document.getElementById('bt-device-services');
     const pairBtn = document.getElementById('bt-pair-btn');
-    
+
     if (!modal || !nameInput || !macInput) return;
-    
+
     nameInput.value = device.name || 'Unknown Device';
     macInput.value = device.address;
     if (rssiInput) rssiInput.value = device.rssi ? `${device.rssi} dBm` : 'Unknown';
     if (classInput) classInput.value = device.device_class || 'Unknown';
-    
+
     if (servicesDiv) {
         if (device.services && device.services.length > 0) {
             servicesDiv.innerHTML = device.services.map(service => `
@@ -23442,7 +23542,7 @@ function showBluetoothDeviceDetails(address) {
             servicesDiv.innerHTML = '<div class="text-gray-400">No services detected</div>';
         }
     }
-    
+
     if (pairBtn) {
         if (device.paired) {
             pairBtn.innerHTML = `
@@ -23463,7 +23563,7 @@ function showBluetoothDeviceDetails(address) {
         }
         pairBtn.setAttribute('data-device-address', device.address);
     }
-    
+
     modal.classList.remove('hidden');
     modal.classList.add('flex');
 }
@@ -23471,12 +23571,12 @@ function showBluetoothDeviceDetails(address) {
 function closeBluetoothDeviceModal() {
     const modal = document.getElementById('bluetooth-device-modal');
     const statusDiv = document.getElementById('bt-device-status');
-    
+
     if (modal) {
         modal.classList.add('hidden');
         modal.classList.remove('flex');
     }
-    
+
     if (statusDiv) {
         statusDiv.classList.add('hidden');
         statusDiv.innerHTML = '';
@@ -23486,19 +23586,19 @@ function closeBluetoothDeviceModal() {
 async function pairBluetoothDevice() {
     const pairBtn = document.getElementById('bt-pair-btn');
     const statusDiv = document.getElementById('bt-device-status');
-    
+
     if (!pairBtn) return;
-    
+
     const address = pairBtn.getAttribute('data-device-address');
     if (!address) return;
-    
+
     const device = currentBluetoothDevices.find(d => d.address === address);
     if (!device) return;
-    
+
     const originalHTML = pairBtn.innerHTML;
     pairBtn.innerHTML = 'Processing...';
     pairBtn.disabled = true;
-    
+
     if (statusDiv) {
         statusDiv.classList.remove('hidden');
         statusDiv.innerHTML = `
@@ -23507,7 +23607,7 @@ async function pairBluetoothDevice() {
             </div>
         `;
     }
-    
+
     try {
         const endpoint = device.paired ? '/api/bluetooth/unpair' : '/api/bluetooth/pair';
         const response = await fetchAPI(endpoint, {
@@ -23519,11 +23619,11 @@ async function pairBluetoothDevice() {
                 address: address
             })
         });
-        
+
         if (response.success) {
             const action = device.paired ? 'unpaired' : 'paired';
             addConsoleMessage(`Device ${device.name || address} ${action} successfully`, 'success');
-            
+
             if (statusDiv) {
                 statusDiv.innerHTML = `
                     <div class="bg-green-600 rounded p-3 text-sm">
@@ -23531,7 +23631,7 @@ async function pairBluetoothDevice() {
                     </div>
                 `;
             }
-            
+
             // Refresh the device list
             setTimeout(() => {
                 if (isBluetoothScanning) {
@@ -23543,14 +23643,14 @@ async function pairBluetoothDevice() {
                 }
                 closeBluetoothDeviceModal();
             }, 2000);
-            
+
         } else {
             throw new Error(response.error || `Failed to ${device.paired ? 'unpair' : 'pair'} device`);
         }
     } catch (error) {
         console.error('Error pairing/unpairing device:', error);
         addConsoleMessage(`Error: ${error.message}`, 'error');
-        
+
         if (statusDiv) {
             statusDiv.innerHTML = `
                 <div class="bg-red-600 rounded p-3 text-sm">
@@ -23570,19 +23670,19 @@ async function enumerateBluetoothServices() {
     const enumerateBtn = document.getElementById('bt-enumerate-btn');
     const statusDiv = document.getElementById('bt-device-status');
     const servicesDiv = document.getElementById('bt-device-services');
-    
+
     if (!enumerateBtn) return;
-    
+
     const address = document.getElementById('bt-pair-btn')?.getAttribute('data-device-address');
     if (!address) return;
-    
+
     const device = currentBluetoothDevices.find(d => d.address === address);
     if (!device) return;
-    
+
     const originalHTML = enumerateBtn.innerHTML;
     enumerateBtn.innerHTML = 'Enumerating...';
     enumerateBtn.disabled = true;
-    
+
     if (statusDiv) {
         statusDiv.classList.remove('hidden');
         statusDiv.innerHTML = `
@@ -23591,15 +23691,15 @@ async function enumerateBluetoothServices() {
             </div>
         `;
     }
-    
+
     try {
         const response = await postAPI('/api/bluetooth/enumerate', {
             address: address
         });
-        
+
         if (response.success && response.services) {
             addConsoleMessage(`Found ${response.services.length} services on ${device.name || address}`, 'success');
-            
+
             if (servicesDiv) {
                 if (response.services.length > 0) {
                     servicesDiv.innerHTML = response.services.map(service => `
@@ -23613,7 +23713,7 @@ async function enumerateBluetoothServices() {
                     servicesDiv.innerHTML = '<div class="text-gray-400">No services found</div>';
                 }
             }
-            
+
             if (statusDiv) {
                 statusDiv.innerHTML = `
                     <div class="bg-green-600 rounded p-3 text-sm">
@@ -23621,14 +23721,14 @@ async function enumerateBluetoothServices() {
                     </div>
                 `;
             }
-            
+
         } else {
             throw new Error(response.error || 'Failed to enumerate services');
         }
     } catch (error) {
         console.error('Error enumerating services:', error);
         addConsoleMessage(`Error enumerating services: ${error.message}`, 'error');
-        
+
         if (statusDiv) {
             statusDiv.innerHTML = `
                 <div class="bg-red-600 rounded p-3 text-sm">
@@ -23665,20 +23765,20 @@ async function startBeaconTracking() {
     const btn = document.getElementById('beacon-track-btn');
     const resultsDiv = document.getElementById('beacon-results');
     const durationInput = document.getElementById('beacon-duration');
-    
+
     if (!btn || !resultsDiv || !durationInput) return;
-    
+
     const duration = parseInt(durationInput.value) || 60;
     const originalText = btn.textContent;
-    
+
     btn.disabled = true;
     btn.textContent = 'Tracking...';
     resultsDiv.classList.remove('hidden');
     resultsDiv.textContent = `Tracking beacons for ${duration} seconds...`;
-    
+
     try {
         const response = await postAPI('/api/bluetooth/pentest/beacon-track', { duration });
-        
+
         if (response.success) {
             const beaconCount = response.beacons_found || 0;
             resultsDiv.innerHTML = `
@@ -23704,30 +23804,30 @@ async function startDataExfiltration() {
     const btn = document.getElementById('exfil-btn');
     const resultsDiv = document.getElementById('exfil-results');
     const targetInput = document.getElementById('exfil-target');
-    
+
     if (!btn || !resultsDiv || !targetInput) return;
-    
+
     const target = targetInput.value.trim();
     if (!target || !target.match(/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/)) {
         resultsDiv.classList.remove('hidden');
         resultsDiv.innerHTML = '<div class="text-red-400">✗ Invalid MAC address format</div>';
         return;
     }
-    
+
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Exfiltrating...';
     resultsDiv.classList.remove('hidden');
     resultsDiv.textContent = `Extracting data from ${target}...`;
-    
+
     try {
         const response = await postAPI('/api/bluetooth/pentest/exfiltrate', { target });
-        
+
         if (response.device_info) {
             const serviceCount = response.services?.length || 0;
             const fileCount = response.files?.length || 0;
             const contactCount = response.contacts?.length || 0;
-            
+
             resultsDiv.innerHTML = `
                 <div class="text-green-400">✓ Exfiltration complete</div>
                 <div class="mt-1 text-xs">
@@ -23753,28 +23853,28 @@ async function startBlueBorneScan() {
     const btn = document.getElementById('blueborne-btn');
     const resultsDiv = document.getElementById('blueborne-results');
     const targetInput = document.getElementById('blueborne-target');
-    
+
     if (!btn || !resultsDiv || !targetInput) return;
-    
+
     const target = targetInput.value.trim();
     if (!target || !target.match(/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/)) {
         resultsDiv.classList.remove('hidden');
         resultsDiv.innerHTML = '<div class="text-red-400">✗ Invalid MAC address format</div>';
         return;
     }
-    
+
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Scanning...';
     resultsDiv.classList.remove('hidden');
     resultsDiv.textContent = `Scanning ${target} for BlueBorne...`;
-    
+
     try {
         const response = await postAPI('/api/bluetooth/pentest/blueborne-scan', { target });
-        
+
         const vulnCount = response.vulnerabilities?.length || 0;
         const isVulnerable = response.vulnerable || false;
-        
+
         resultsDiv.innerHTML = `
             <div class="${isVulnerable ? 'text-red-400' : 'text-green-400'}">
                 ${isVulnerable ? '⚠ Potentially vulnerable' : '✓ No vulnerabilities detected'}
@@ -23867,35 +23967,35 @@ async function startMovementTracking() {
     const resultsDiv = document.getElementById('track-results');
     const targetInput = document.getElementById('track-target');
     const durationInput = document.getElementById('track-duration');
-    
+
     if (!btn || !resultsDiv || !targetInput || !durationInput) return;
-    
+
     const target = targetInput.value.trim();
     const duration = parseInt(durationInput.value) || 300;
-    
+
     if (!target || !target.match(/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/)) {
         resultsDiv.classList.remove('hidden');
         resultsDiv.innerHTML = '<div class="text-red-400">✗ Invalid MAC address format</div>';
         return;
     }
-    
+
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Tracking...';
     resultsDiv.classList.remove('hidden');
     resultsDiv.textContent = `Tracking ${target} for ${duration}s...`;
-    
+
     try {
         const response = await postAPI('/api/bluetooth/pentest/track-movement', { target, duration });
-        
+
         if (response.readings && response.readings.length > 0) {
             const avgRssi = response.readings.reduce((sum, r) => sum + r.rssi, 0) / response.readings.length;
             const avgDistance = response.readings.reduce((sum, r) => sum + r.distance_estimate, 0) / response.readings.length;
-            
+
             resultsDiv.innerHTML = `
                 <div class="text-green-400">✓ Tracking complete</div>
                 <div class="mt-1 text-xs">
-                    Readings: ${response.readings.length} | Avg RSSI: ${avgRssi.toFixed(1)} dBm | 
+                    Readings: ${response.readings.length} | Avg RSSI: ${avgRssi.toFixed(1)} dBm |
                     Avg Distance: ${avgDistance.toFixed(2)}m
                 </div>
             `;
@@ -23922,14 +24022,14 @@ function updatePentestSummary(testType, data) {
         timestamp: new Date().toISOString(),
         data: data
     };
-    
+
     const summaryDiv = document.getElementById('pentest-summary');
     const contentDiv = document.getElementById('pentest-summary-content');
-    
+
     if (!summaryDiv || !contentDiv) return;
-    
+
     summaryDiv.classList.remove('hidden');
-    
+
     const summaryLines = [];
     if (pentestResults.beacon_tracking) {
         summaryLines.push(`Beacon Tracking: ${pentestResults.beacon_tracking.data.beacons_found || 0} beacons found`);
@@ -23966,7 +24066,7 @@ function updatePentestSummary(testType, data) {
 async function downloadPentestReport() {
     try {
         const response = await fetchAPI('/api/bluetooth/pentest/report');
-        
+
         if (response && response.timestamp) {
             const blob = new Blob([JSON.stringify(response, null, 2)], { type: 'application/json' });
             const url = window.URL.createObjectURL(blob);
@@ -23977,7 +24077,7 @@ async function downloadPentestReport() {
             a.click();
             window.URL.revokeObjectURL(url);
             document.body.removeChild(a);
-            
+
             addConsoleMessage('Pentest report downloaded', 'success');
         } else {
             throw new Error('No report data available');
@@ -24404,7 +24504,7 @@ function hydrateManualAttackMatrix(serverMatrix) {
         const ports = (incomingPorts.length ? incomingPorts : fallbackPorts).map(port => String(port));
 
         if (ports.length) {
-            matrix[key] = { label, ports }; 
+            matrix[key] = { label, ports };
         }
     });
 
@@ -24488,12 +24588,12 @@ async function loadManualModeData() {
         const currentPort = document.getElementById('manual-port-dropdown')?.value || '';
         const currentAction = document.getElementById('manual-action-dropdown')?.value || '';
         const currentVulnIp = document.getElementById('vuln-ip-dropdown')?.value || 'all';
-        
+
         const data = await fetchAPI('/api/manual/targets');
 
         window.manualAttackMatrix = hydrateManualAttackMatrix(data.attack_matrix);
         window.manualActionPreference = currentAction;
-        
+
         // Populate IP dropdown
         const ipDropdown = document.getElementById('manual-ip-dropdown');
         if (ipDropdown) {
@@ -24510,7 +24610,7 @@ async function loadManualModeData() {
                 });
             }
         }
-        
+
         // Populate vulnerability scan IP dropdown
         const vulnIpDropdown = document.getElementById('vuln-ip-dropdown');
         if (vulnIpDropdown) {
@@ -24536,17 +24636,17 @@ async function loadManualModeData() {
                 });
             }
         }
-        
+
         // Populate action dropdown with available attack types
         const actionDropdown = document.getElementById('manual-action-dropdown');
         if (actionDropdown) {
             actionDropdown.innerHTML = '<option value="">Select Action</option>';
             actionDropdown.disabled = true;
         }
-        
+
         // Store targets data for updateManualPorts function
         window.manualTargetsData = data.targets || [];
-        
+
         // Restore port selection if IP was selected
         if (currentIp) {
             updateManualPorts();
@@ -24561,7 +24661,7 @@ async function loadManualModeData() {
         } else {
             updateManualActions();
         }
-        
+
     } catch (error) {
         console.error('Error loading Pentest Mode data:', error);
         addConsoleMessage('Failed to load Pentest Mode data', 'error');
@@ -24581,12 +24681,12 @@ async function loadPentestData() {
 function updateManualPorts() {
     const ipDropdown = document.getElementById('manual-ip-dropdown');
     const portDropdown = document.getElementById('manual-port-dropdown');
-    
+
     if (!ipDropdown || !portDropdown) return;
-    
+
     const selectedIp = ipDropdown.value;
     portDropdown.innerHTML = '<option value="">Select Port</option>';
-    
+
     if (selectedIp && window.manualTargetsData) {
         // Find the target with the selected IP
         const target = window.manualTargetsData.find(t => t.ip === selectedIp);
@@ -24750,7 +24850,7 @@ async function executeManualAttack() {
         }
         launchBtn.textContent = label || (busy ? 'Launching...' : 'Execute Attack');
     };
-    
+
     if (!ip || !port || !action) {
         addConsoleMessage('Please select IP, Port, and Action for manual attack', 'error');
         setManualAttackStatus('Please select a target IP, port, and action before launching.', 'error');
@@ -24767,20 +24867,20 @@ async function executeManualAttack() {
         appendManualAttackLog('Manual attack blocked due to incompatible port selection.', 'error');
         return;
     }
-    
+
     const attackLabel = `${action.toUpperCase()} on ${ip}:${port}`;
-    
+
     try {
         addConsoleMessage(`Executing manual attack: ${attackLabel}`, 'info');
         setManualAttackStatus(`Dispatching ${attackLabel}. This may take up to a minute depending on module output.`, 'info');
         setButtonState(true, 'Launching...');
-        
+
         const data = await postAPI('/api/manual/execute-attack', {
             ip: ip,
             port: port,
             action: action
         });
-        
+
         if (data.success) {
             const dispatchMessage = data.message || 'Manual attack accepted';
             addConsoleMessage(dispatchMessage, 'info');
@@ -24792,9 +24892,9 @@ async function executeManualAttack() {
             setManualAttackStatus(`Manual attack failed: ${failureMessage}`, 'error');
             appendManualAttackLog(`Attack failed: ${failureMessage}`, 'error');
         }
-        
+
         setTimeout(() => setButtonState(false), 1200);
-        
+
     } catch (error) {
         console.error('Error executing manual attack:', error);
         addConsoleMessage('Failed to execute manual attack due to network error', 'error');
@@ -24900,7 +25000,7 @@ async function stopOrchestrator() {
 
 async function triggerNetworkScan() {
     const statusEl = document.getElementById('system-control-status');
-    
+
     try {
         // Show status and start progress
         if (statusEl) {
@@ -24908,17 +25008,17 @@ async function triggerNetworkScan() {
             statusEl.textContent = 'Initiating network discovery scan...';
             statusEl.className = 'text-sm text-blue-600 mt-4';
         }
-        
+
         addConsoleMessage('Triggering network scan...', 'info');
-        
+
         const data = await postAPI('/api/manual/scan/network', {});
-        
+
         if (data.success) {
             addConsoleMessage('Network scan triggered successfully', 'success');
             if (statusEl) {
                 statusEl.textContent = 'Network scan started - Check Network tab for progress';
                 statusEl.className = 'text-sm text-green-600 mt-4';
-                
+
                 // Hide status after 4 seconds
                 setTimeout(() => {
                     if (statusEl) {
@@ -24933,7 +25033,7 @@ async function triggerNetworkScan() {
                 statusEl.className = 'text-sm text-red-600 mt-4';
             }
         }
-        
+
     } catch (error) {
         console.error('Error triggering network scan:', error);
         addConsoleMessage('Failed to trigger network scan', 'error');
@@ -24946,7 +25046,7 @@ async function triggerNetworkScan() {
 
 async function triggerVulnScan() {
     const statusEl = document.getElementById('system-control-status');
-    
+
     try {
         const vulnIpDropdown = document.getElementById('vuln-ip-dropdown');
         const selectedIp = vulnIpDropdown ? vulnIpDropdown.value : 'all';
@@ -24963,13 +25063,13 @@ async function triggerVulnScan() {
         addConsoleMessage(`Triggering vulnerability scan for ${scanLabel}...`, 'info');
 
         const data = await postAPI('/api/manual/scan/vulnerability', { ip: isAllTargets ? 'all' : selectedIp });
-        
+
         if (data.success) {
             addConsoleMessage('Vulnerability scan triggered successfully', 'success');
             if (statusEl) {
                 statusEl.textContent = `Vulnerability scan initiated for ${scanLabel} - Check Threat Intel tab in a few minutes`;
                 statusEl.className = 'text-sm text-green-600 mt-4';
-                
+
                 // Hide status after 4 seconds
                 setTimeout(() => {
                     if (statusEl) {
@@ -24984,7 +25084,7 @@ async function triggerVulnScan() {
                 statusEl.className = 'text-sm text-red-600 mt-4';
             }
         }
-        
+
     } catch (error) {
         console.error('Error triggering vulnerability scan:', error);
         addConsoleMessage('Failed to trigger vulnerability scan', 'error');
@@ -25041,7 +25141,7 @@ async function runManualLynisPentest() {
         liveStatus.textContent = 'Initializing Lynis audit...';
         liveStatus.className = 'text-sm text-blue-600 mt-2';
     }
-    
+
     if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.textContent = 'Starting audit...';
@@ -25071,16 +25171,16 @@ async function runManualLynisPentest() {
         setStatus(successMessage, 'success');
         addConsoleMessage(successMessage, 'success');
         passInput.value = '';
-        
+
         // Live status will be updated via WebSocket events
         // Don't reset the button here - let WebSocket handler do it
         return;
-        
+
     } catch (error) {
         console.error('Error running manual Lynis pentest:', error);
         setStatus(`Failed to start Lynis pentest: ${error.message}`, 'error');
         addConsoleMessage(`Manual Lynis error: ${error.message}`, 'error');
-        
+
         // Reset UI on error
         if (submitBtn) {
             submitBtn.disabled = false;
@@ -29108,11 +29208,11 @@ function updateDashboardStatus(data) {
     // Update status - use the actual e-paper display text
     updateElement('Ragnar-status', data.ragnar_status || 'IDLE');
     updateElement('Ragnar-says', (data.ragnar_says || 'Hacking away...'));
-    
+
     // Update mode and handle manual controls
     const automationEnabled = typeof data.automation_enabled === 'boolean' ? data.automation_enabled : !Boolean(data.manual_mode);
     const isManualMode = Boolean(data.manual_mode);
-    
+
     let modeLabel = 'Auto';
     let modeClass = 'text-green-400 font-semibold';
     if (!automationEnabled) {
@@ -29124,15 +29224,15 @@ function updateDashboardStatus(data) {
     }
 
     updateElement('Ragnar-mode', modeLabel);
-    
+
     const modeElement = document.getElementById('Ragnar-mode');
     if (modeElement) {
         modeElement.className = modeClass;
     }
-    
+
     syncManualModeUI(isManualMode);
     updateAutomationToggleButton(automationEnabled);
-    
+
     // Update connectivity status with WiFi SSID
     updateConnectivityIndicator('wifi-status', data.wifi_connected, data.current_ssid, data.ap_mode_active);
     updateConnectivityIndicator('bluetooth-status', data.bluetooth_active);
@@ -29596,7 +29696,7 @@ function updateConnectivityIndicator(id, active, ssid = null, apMode = false) {
             element.className = targetClass;
         }
     }
-    
+
     // Update WiFi SSID display if this is the WiFi indicator
     if (id === 'wifi-status') {
         const ssidDisplay = document.getElementById('wifi-ssid-display');
@@ -30067,13 +30167,13 @@ function displayNetworkTable(data) {
         row.className = 'border-b border-slate-700 hover:bg-slate-700/50 transition-colors';
         row.innerHTML = renderHostRow(normalized);
         tableBody.appendChild(row);
-        
+
         // Restore deep scan button state after adding to DOM
         restoreDeepScanButtonState(normalized.ip);
     });
 
     updateHostCountDisplay();
-    
+
     // Cleanup old button states for removed hosts
     cleanupOldDeepScanStates();
 }
@@ -30089,7 +30189,7 @@ function setDiscoveredCardEmpty(cardId, empty) {
 function displayCredentialsTable(data) {
     const container = document.getElementById('credentials-table');
     if (!container) return;
-    
+
     const credTotal = data ? Object.values(data).reduce((n, c) => n + (Array.isArray(c) ? c.length : 0), 0) : 0;
     if (!data || Object.keys(data).length === 0 || credTotal === 0) {
         container.innerHTML = '<p class="text-gray-400">No credentials discovered yet</p>';
@@ -30097,9 +30197,9 @@ function displayCredentialsTable(data) {
         return;
     }
     setDiscoveredCardEmpty('disc-credentials-card', false);
-    
+
     let html = '<div class="space-y-6">';
-    
+
     Object.entries(data).forEach(([service, creds]) => {
         if (creds && creds.length > 0) {
             html += `
@@ -30116,7 +30216,7 @@ function displayCredentialsTable(data) {
                             </thead>
                             <tbody class="divide-y divide-gray-700">
             `;
-            
+
             creds.forEach(cred => {
                 html += `
                     <tr class="hover:bg-gray-700 transition-colors">
@@ -30126,7 +30226,7 @@ function displayCredentialsTable(data) {
                     </tr>
                 `;
             });
-            
+
             html += `
                             </tbody>
                         </table>
@@ -30135,9 +30235,9 @@ function displayCredentialsTable(data) {
             `;
         }
     });
-    
+
     html += '</div>';
-    
+
     if (html === '<div class="space-y-6"></div>') {
         container.innerHTML = '<p class="text-gray-400">No credentials discovered yet</p>';
         setDiscoveredCardEmpty('disc-credentials-card', true);
@@ -30149,19 +30249,19 @@ function displayCredentialsTable(data) {
 function displayLootTable(data) {
     const container = document.getElementById('loot-table');
     if (!container) return;
-    
+
     if (!data || data.length === 0) {
         container.innerHTML = '<p class="text-gray-400">No loot data available</p>';
         setDiscoveredCardEmpty('disc-loot-card', true);
         return;
     }
     setDiscoveredCardEmpty('disc-loot-card', false);
-    
+
     const previewCount = 6;
     const hasMoreItems = data.length > previewCount;
     const previewItems = data.slice(0, previewCount);
     const hiddenItems = hasMoreItems ? data.slice(previewCount) : [];
-    
+
     function createLootItemHTML(item) {
         const filename = escapeHtml(item.filename || 'Unknown File');
         const size = escapeHtml(item.size || 'N/A');
@@ -30171,7 +30271,7 @@ function displayLootTable(data) {
         const buttonClasses = `bg-gray-800 rounded-lg p-4 text-left hover:bg-gray-700 transition-colors w-full ${encodedPath ? '' : 'opacity-60 cursor-not-allowed'}`;
         const clickAttr = encodedPath ? `onclick="openLootFile('${encodedPath}')"` : 'disabled aria-disabled="true"';
         const actionHint = encodedPath ? '<p class="text-xs text-Ragnar-400 mt-3">Open in Files →</p>' : '';
-        
+
         return `
             <button type="button" class="${buttonClasses}" ${clickAttr}>
                 <div class="flex items-center justify-between mb-2">
@@ -30186,21 +30286,21 @@ function displayLootTable(data) {
             </button>
         `;
     }
-    
+
     let html = `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" id="loot-preview-items">`;
-    
+
     // Add preview items
     previewItems.forEach(item => {
         html += createLootItemHTML(item);
     });
-    
+
     html += '</div>';
-    
+
     // Add expandable section for remaining items
     if (hasMoreItems) {
         html += `
             <div class="mt-4">
-                <button onclick="toggleLootExpansion()" 
+                <button onclick="toggleLootExpansion()"
                         class="flex items-center justify-center w-full py-3 px-4 bg-gray-800 hover:bg-gray-700 rounded-lg transition-colors text-gray-300 hover:text-white">
                     <span id="loot-expand-text">Show ${hiddenItems.length} more items</span>
                     <svg id="loot-expand-arrow" class="w-4 h-4 ml-2 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -30210,18 +30310,18 @@ function displayLootTable(data) {
                 <div id="loot-hidden-items" class="hidden mt-4">
                     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         `;
-        
+
         hiddenItems.forEach(item => {
             html += createLootItemHTML(item);
         });
-        
+
         html += `
                     </div>
                 </div>
             </div>
         `;
     }
-    
+
     container.innerHTML = html;
 }
 
@@ -30229,11 +30329,11 @@ function toggleLootExpansion() {
     const hiddenItems = document.getElementById('loot-hidden-items');
     const expandText = document.getElementById('loot-expand-text');
     const expandArrow = document.getElementById('loot-expand-arrow');
-    
+
     if (!hiddenItems || !expandText || !expandArrow) return;
-    
+
     const isHidden = hiddenItems.classList.contains('hidden');
-    
+
     if (isHidden) {
         // Show hidden items
         hiddenItems.classList.remove('hidden');
@@ -30291,9 +30391,9 @@ function openLootFile(encodedPath) {
 
 function displayConfigForm(config) {
     const container = document.getElementById('config-form');
-    
+
     let html = '<div class="space-y-6"><form id="config-update-form">';
-    
+
     // Group config by sections
     const sections = {
         'General': ['manual_mode', 'debug_mode', 'scan_vuln_running', 'scan_vuln_no_ports', 'distro_cve_enrichment', 'enable_attacks', 'blacklistcheck'],
@@ -30302,7 +30402,7 @@ function displayConfigForm(config) {
         'Display': ['epd_type', 'screen_reversed', 'spi_clock_mhz', 'gc9a01_mascot_color', 'ssd1306_i2c_address', 'lcd1602_i2c_address', 'max7219_spi_port', 'max7219_spi_device', 'max7219_block_orientation', 'display_brightness', 'ups_hat_monitor', 'hg_hat_monitor', 'hg_hat_lowbatt_shutdown', 'hg_hat_lowbatt_percent'],
         'Notifications': ['ntfy_enabled', 'ntfy_server', 'ntfy_topic', 'ntfy_token', 'webhook_enabled', 'webhook_url', 'webhook_flavour']
     };
-    
+
     const knownBooleans = ['manual_mode', 'debug_mode', 'scan_vuln_running', 'scan_vuln_no_ports', 'distro_cve_enrichment', 'enable_attacks', 'blacklistcheck', 'ups_hat_monitor', 'hg_hat_monitor', 'hg_hat_lowbatt_shutdown', 'wardriving_enabled', 'wardriving_display', 'wardriving_auto_export', 'wardriving_wigle_include_zigbee', 'ntfy_enabled', 'webhook_enabled'];
     const alwaysShowKeys = new Set(['network_max_failed_pings', 'gc9a01_mascot_color', 'ssd1306_i2c_address', 'lcd1602_i2c_address', 'spi_clock_mhz', 'max7219_spi_port', 'max7219_spi_device', 'max7219_block_orientation', 'display_brightness', 'wardriving_scan_interval', 'wardriving_gps_port', 'wardriving_gps_baudrate']);
     const fallbackValues = {
@@ -30330,27 +30430,27 @@ function displayConfigForm(config) {
                 <h3 class="text-lg font-bold mb-4 text-Ragnar-400">${sectionName}</h3>
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         `;
-        
+
         keys.forEach(key => {
             const hasKey = Object.prototype.hasOwnProperty.call(config, key);
             // Check if config has the key, or provide defaults for known boolean settings
             let value = config[key];
-            
+
             // If key is missing and it's a known boolean, default to true (except manual_mode)
             if (!hasKey && knownBooleans.includes(key)) {
                 value = (key === 'manual_mode') ? false : true;
             }
-            
+
             if (!hasKey && alwaysShowKeys.has(key)) {
                 value = fallbackValues[key];
             }
-            
+
             if (hasKey || knownBooleans.includes(key) || alwaysShowKeys.has(key)) {
                 const selectOptions = displaySelectOptions[key];
                 const type = typeof value === 'boolean' ? 'checkbox' : 'text';
                 const label = getConfigLabel(key);
                 const description = escapeHtml(getConfigDescription(key));
-                
+
                 if (Array.isArray(selectOptions)) {
                     let selectedValue = typeof value === 'boolean' ? String(value) : (value ?? '');
                     // For epd_type, map driver name to size key so the dropdown matches.
@@ -30382,7 +30482,7 @@ function displayConfigForm(config) {
                     // Determine if this checkbox should be disabled based on dependencies
                     const disabledAttr = (key === 'scan_vuln_no_ports' && !config.scan_vuln_running) ? 'disabled' : '';
                     const disabledClass = disabledAttr ? 'opacity-50 cursor-not-allowed' : '';
-                    
+
                     const handlerAttr = checkboxHandlers[key] ? `onchange="${checkboxHandlers[key]}"` : '';
                     html += `
                         <label class="flex items-center space-x-3 p-3 rounded-lg hover:bg-slate-700 hover:bg-opacity-50 transition-colors cursor-pointer ${disabledClass}">
@@ -30507,18 +30607,18 @@ function displayConfigForm(config) {
                 }
             }
         });
-        
+
         html += '</div></div>';
     }
-    
+
     html += `
         <button type="submit" class="w-full bg-Ragnar-600 hover:bg-Ragnar-700 text-white font-bold py-3 px-6 rounded-lg transition-colors">
             Save Configuration
         </button>
     </form></div>`;
-    
+
     container.innerHTML = html;
-    
+
     // Add form submit handler
     document.getElementById('config-update-form').addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -30600,10 +30700,10 @@ function displayConfigForm(config) {
 function handleVulnScanToggle(checkbox) {
     const scanVulnNoPortsCheckbox = document.querySelector('input[name="scan_vuln_no_ports"]');
     const scanVulnNoPortsLabel = scanVulnNoPortsCheckbox ? scanVulnNoPortsCheckbox.closest('label') : null;
-    
+
     if (scanVulnNoPortsCheckbox) {
         scanVulnNoPortsCheckbox.disabled = !checkbox.checked;
-        
+
         if (scanVulnNoPortsLabel) {
             if (checkbox.checked) {
                 scanVulnNoPortsLabel.classList.remove('opacity-50', 'cursor-not-allowed');
@@ -30648,13 +30748,13 @@ function handleEnableAttacksToggle(checkbox) {
 async function saveConfig(form) {
     const formData = new FormData(form);
     const config = {};
-    
+
     // First, get all checkboxes and set them to false by default
     const checkboxes = form.querySelectorAll('input[type="checkbox"]');
     checkboxes.forEach(checkbox => {
         config[checkbox.name] = false;
     });
-    
+
     // Then get all form values, including checked checkboxes
     for (const [key, value] of formData.entries()) {
         const input = form.elements[key];
@@ -30668,14 +30768,14 @@ async function saveConfig(form) {
             config[key] = value;
         }
     }
-    
+
     // Handle unchecked checkboxes explicitly
     checkboxes.forEach(checkbox => {
         config[checkbox.name] = checkbox.checked;
     });
-    
+
     console.log('Saving config:', config); // Debug logging
-    
+
     try {
         const result = await postAPI('/api/config', config);
         addConsoleMessage('Configuration saved successfully', 'success');
@@ -30701,7 +30801,7 @@ async function saveConfig(form) {
                 syncManualModeUI(Boolean(config.manual_mode));
             }, 100);
         }
-        
+
     } catch (error) {
         console.error('Config save error:', error);
         addConsoleMessage('Failed to save configuration', 'error');
@@ -31019,7 +31119,7 @@ async function saveAIToken() {
     const statusDiv = document.getElementById('ai-config-status');
     const statusMessage = document.getElementById('ai-config-status-message');
     const token = tokenInput.value.trim();
-    
+
     if (!token) {
         statusDiv.className = 'p-3 rounded-lg text-sm bg-yellow-900/30 border border-yellow-700';
         statusMessage.textContent = '⚠ Please enter an API token.';
@@ -31027,11 +31127,11 @@ async function saveAIToken() {
         setTimeout(() => statusDiv.classList.add('hidden'), 3000);
         return;
     }
-    
+
     try {
         // Save token to .bashrc as environment variable
         const result = await postAPI('/api/ai/token', { token: token });
-        
+
         if (result.success) {
             statusDiv.className = 'p-3 rounded-lg text-sm bg-green-900/30 border border-green-700';
             let message = result.message || '✓ API token saved to .bashrc successfully. AI features are now ready to use.';
@@ -31040,18 +31140,18 @@ async function saveAIToken() {
             }
             statusMessage.textContent = message;
             statusDiv.classList.remove('hidden');
-            
+
             addConsoleMessage('OpenAI API token saved to environment variable', 'success');
-            
+
             // Reload AI configuration to show token preview
             const config = await fetchAPI('/api/config');
             await loadAIConfiguration(config);
-            
+
             // Hide status after 8 seconds (longer to show additional info)
             setTimeout(() => {
                 statusDiv.classList.add('hidden');
             }, 8000);
-            
+
             // Refresh dashboard to update AI insights
             if (currentTab === 'dashboard') {
                 setTimeout(() => refreshDashboard(), 500);
@@ -31059,7 +31159,7 @@ async function saveAIToken() {
         } else {
             throw new Error(result.message || 'Failed to save token');
         }
-        
+
     } catch (error) {
         console.error('Failed to save AI token:', error);
         statusDiv.className = 'p-3 rounded-lg text-sm bg-red-900/30 border border-red-700';
@@ -31256,32 +31356,32 @@ function showPushoverStatus(msg, color, timeout) {
 async function loadEpaperDisplay() {
     try {
         const data = await fetchAPI('/api/epaper-display');
-        
+
         // Update status text
         updateElement('epaper-status-1', data.status_text || 'Unknown');
         updateElement('epaper-status-2', data.status_text2 || 'Unknown');
-        
+
         // Update timestamp
         if (data.timestamp) {
             const date = new Date(data.timestamp * 1000);
             updateElement('epaper-timestamp', date.toLocaleString());
         }
-        
+
         // Update display image
         const imgElement = document.getElementById('epaper-display-image');
         const loadingElement = document.getElementById('epaper-loading');
         const connectionElement = document.getElementById('epaper-connection');
-        
+
         if (data.image) {
             imgElement.src = data.image;
             imgElement.style.display = 'block';
             loadingElement.style.display = 'none';
-            
+
             // Update resolution info
             if (data.width && data.height) {
                 updateElement('epaper-resolution', `${data.width} x ${data.height}`);
             }
-            
+
             // Update connection status
             connectionElement.textContent = 'Live';
             connectionElement.className = 'text-green-400 font-medium';
@@ -31296,16 +31396,16 @@ async function loadEpaperDisplay() {
                     <p>${data.message || 'No display image available'}</p>
                 </div>
             `;
-            
+
             // Update connection status
             connectionElement.textContent = 'Offline';
             connectionElement.className = 'text-red-400 font-medium';
         }
-        
+
     } catch (error) {
         console.error('Error loading display:', error);
         addConsoleMessage('Failed to load display', 'error');
-        
+
         // Update connection status
         const connectionElement = document.getElementById('epaper-connection');
         connectionElement.textContent = 'Error';
@@ -31322,7 +31422,7 @@ function refreshEpaperDisplay() {
 let epaperSizeMode = 'large'; // default to large size
 function toggleEpaperSize() {
     const imgElement = document.getElementById('epaper-display-image');
-    
+
     if (epaperSizeMode === 'large') {
         // Switch to extra large
         imgElement.style.maxHeight = '1200px';
@@ -31636,7 +31736,7 @@ function loadFiles(path = '/', highlightFile = null) {
     // The Vault is not a real filesystem path — browse it via the /api/safe API.
     if (path === SAFE_VDIR) { loadSafeIntoBrowser(); return; }
     const desiredHighlight = highlightFile || (pendingFileHighlight && pendingFileHighlight.directory === path ? pendingFileHighlight.file : null);
-    
+
     networkAwareFetch(`/api/files/list?path=${encodeURIComponent(path)}`)
         .then(response => response.json())
         .then(files => {
@@ -31695,7 +31795,7 @@ function displayFiles(files, path, highlightFile = null) {
             </div>
         `;
     }
-    
+
     // Apply search filter (only to files, not directories)
     if (currentFileSearch) {
         files = files.filter(f => f.is_directory || f.name.toLowerCase().includes(currentFileSearch));
@@ -31723,7 +31823,7 @@ function displayFiles(files, path, highlightFile = null) {
             `<svg class="w-5 h-5 mr-3 flex-shrink-0 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
             </svg>`;
-        
+
         const size = file.is_directory ? '' : formatBytes(file.size);
         const date = file.modified ? new Date(file.modified * 1000).toLocaleDateString() : '';
         const fileKey = encodeURIComponent(file.name);
@@ -31766,7 +31866,7 @@ function displayFiles(files, path, highlightFile = null) {
             </div>
         `;
     });
-    
+
     html += '</div>';
     fileList.innerHTML = html;
 
@@ -31790,7 +31890,7 @@ function displayFiles(files, path, highlightFile = null) {
 function displayDirectoryTree() {
     const treeContainer = document.getElementById('directory-tree');
     if (!treeContainer) return;
-    
+
     const directories = [
         { name: 'Data Stolen', path: '/data_stolen', icon: '🗃️' },
         { name: 'Scan Results', path: '/scan_results', icon: '📊' },
@@ -31801,7 +31901,7 @@ function displayDirectoryTree() {
         { name: 'Uploads', path: '/uploads', icon: '📤' },
         { name: 'Camera', path: '/camera', icon: '📷' }
     ];
-    
+
     let html = '<div class="space-y-1">';
     directories.forEach(dir => {
         html += `
@@ -31898,9 +31998,9 @@ function updateCurrentPath(path) {
 
 function downloadFile(filePath) {
     if (fileOperationInProgress) return;
-    
+
     const downloadUrl = resolveNetworkAwareEndpoint(`/api/files/download?path=${encodeURIComponent(filePath)}`);
-    
+
     // Create a temporary link to trigger download
     const link = document.createElement('a');
     link.href = downloadUrl;
@@ -31908,7 +32008,7 @@ function downloadFile(filePath) {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    
+
     showFileSuccess(`Downloading ${filePath.split('/').pop()}`);
 }
 
@@ -32172,7 +32272,7 @@ document.getElementById('file-preview-modal')?.addEventListener('click', functio
 
 function deleteFile(filePath) {
     if (fileOperationInProgress) return;
-    
+
     const fileName = filePath.split('/').pop();
     showFileConfirmModal(
         'Delete File',
@@ -33735,10 +33835,10 @@ function clearFiles() {
         `,
         () => {
             const selectedType = document.querySelector('input[name="clearType"]:checked')?.value || 'light';
-            
+
             fileOperationInProgress = true;
             showFileLoading('Clearing files...');
-            
+
             networkAwareFetch('/api/files/clear', {
                 method: 'POST',
                 headers: {
@@ -33846,7 +33946,7 @@ function showFileConfirmModal(title, content, onConfirm) {
     const modalTitle = document.getElementById('modal-title');
     const modalContent = document.getElementById('modal-content');
     const confirmBtn = document.getElementById('modal-confirm');
-    
+
     if (!modal || !modalTitle || !modalContent || !confirmBtn) return;
 
     // The dialog is authored inside #files-tab. When triggered from another tab
@@ -33857,11 +33957,11 @@ function showFileConfirmModal(title, content, onConfirm) {
 
     modalTitle.textContent = title;
     modalContent.innerHTML = content;
-    
+
     // Remove existing listeners
     const newConfirmBtn = confirmBtn.cloneNode(true);
     confirmBtn.parentNode.replaceChild(newConfirmBtn, confirmBtn);
-    
+
     // Add new listener. Dismiss the dialog immediately on confirm — the work in
     // onConfirm runs async (fetch + .then), so waiting on it would leave the modal
     // up until the request returns. Some callbacks also call closeFileModal() in
@@ -33870,7 +33970,7 @@ function showFileConfirmModal(title, content, onConfirm) {
         closeFileModal();
         onConfirm();
     });
-    
+
     modal.classList.remove('hidden');
     modal.classList.add('flex');
 }
@@ -33895,19 +33995,19 @@ function showNotification(message, type) {
     // Create notification element
     const notification = document.createElement('div');
     notification.className = `rgw-toast fixed top-4 right-4 z-50 p-4 rounded-lg max-w-sm transform translate-x-full transition-transform duration-300 ${
-        type === 'success' ? 'bg-green-600' : 
-        type === 'error' ? 'bg-red-600' : 
+        type === 'success' ? 'bg-green-600' :
+        type === 'error' ? 'bg-red-600' :
         'bg-blue-600'
     } text-white`;
     notification.textContent = message;
-    
+
     document.body.appendChild(notification);
-    
+
     // Animate in
     setTimeout(() => {
         notification.style.transform = 'translateX(0)';
     }, 100);
-    
+
     // Remove after 3 seconds
     setTimeout(() => {
         notification.style.transform = 'translateX(100%)';
@@ -34534,19 +34634,19 @@ function updateSystemOverview(data) {
     const cpuUsage = document.getElementById('cpu-usage');
     const cpuDetails = document.getElementById('cpu-details');
     const cpuProgress = document.getElementById('cpu-progress');
-    
+
     if (cpuUsage) cpuUsage.textContent = `${data.cpu.percent}%`;
     if (cpuDetails) {
         const mhz = data.cpu.frequency && data.cpu.frequency.current;
         cpuDetails.textContent = `${data.cpu.count} cores` + (mhz ? ` · ${(mhz / 1000).toFixed(1)} GHz` : '');
     }
     _sysBar(cpuProgress, data.cpu.percent);
-    
+
     // Memory
     const memoryUsage = document.getElementById('memory-usage');
     const memoryDetails = document.getElementById('memory-details');
     const memoryProgress = document.getElementById('memory-progress');
-    
+
     if (memoryUsage) memoryUsage.textContent = `${data.memory.percent}%`;
     if (memoryDetails) memoryDetails.textContent = `${data.memory.used_formatted} / ${data.memory.total_formatted}`;
     _sysBar(memoryProgress, data.memory.percent);
@@ -34562,16 +34662,16 @@ function updateSystemOverview(data) {
         if (swapDetails) swapDetails.textContent = `${data.swap.used_formatted} / ${data.swap.total_formatted}`;
         _sysBar(swapProgress, swapPercent);
     }
-    
+
     // Disk
     const diskUsage = document.getElementById('disk-usage');
     const diskDetails = document.getElementById('disk-details');
     const diskProgress = document.getElementById('disk-progress');
-    
+
     if (diskUsage) diskUsage.textContent = `${data.disk.percent}%`;
     if (diskDetails) diskDetails.textContent = `${data.disk.used_formatted} / ${data.disk.total_formatted}`;
     _sysBar(diskProgress, data.disk.percent);
-    
+
     // Battery (PiSugar, Waveshare UPS HAT or HackerGadgets HAT - only shown when connected)
     const batteryCard = document.getElementById('battery-card');
     if (batteryCard) {
@@ -34620,17 +34720,17 @@ function _sysBar(el, pct) {
 function updateProcessList(processes) {
     const processList = document.getElementById('process-list');
     if (!processList) return;
-    
+
     if (processes.length === 0) {
         processList.innerHTML = '<p class="text-gray-400 text-center py-4">No process data available</p>';
         return;
     }
-    
+
     let html = '';
     processes.slice(0, 10).forEach(proc => {
         const cpuPercent = (proc.cpu_percent || 0).toFixed(1);
         const memoryPercent = (proc.memory_percent || 0).toFixed(1);
-        
+
         html += `
             <div class="flex items-center justify-between gap-3 p-2 bg-slate-800 rounded text-sm">
                 <div class="flex-1 min-w-0 truncate" title="PID ${escapeHtml(String(proc.pid))}">
@@ -34644,24 +34744,24 @@ function updateProcessList(processes) {
             </div>
         `;
     });
-    
+
     processList.innerHTML = html;
 }
 
 function updateNetworkInterfaces(interfaces) {
     const networkInterfaces = document.getElementById('network-interfaces');
     if (!networkInterfaces) return;
-    
+
     if (interfaces.length === 0) {
         networkInterfaces.innerHTML = '<p class="text-gray-400 text-center py-4">No network interfaces found</p>';
         return;
     }
-    
+
     let html = '';
     interfaces.forEach(iface => {
         const statusColor = iface.is_up ? 'text-green-400' : 'text-red-400';
         const statusText = iface.is_up ? 'UP' : 'DOWN';
-        
+
         html += `
             <div class="border border-gray-700 rounded p-3">
                 <div class="flex items-center justify-between mb-2">
@@ -34679,16 +34779,16 @@ function updateNetworkInterfaces(interfaces) {
             </div>
         `;
     });
-    
+
     networkInterfaces.innerHTML = html;
 }
 
 function updateNetworkStats(data) {
     const networkStats = document.getElementById('network-stats');
     if (!networkStats) return;
-    
+
     let html = '';
-    
+
     // Connection summary
     html += `
         <div class="bg-slate-800 rounded p-3 min-w-0">
@@ -34696,7 +34796,7 @@ function updateNetworkStats(data) {
             <div class="text-2xl font-bold text-blue-400">${data.total_connections}</div>
         </div>
     `;
-    
+
     // Interface statistics
     Object.entries(data.interfaces).slice(0, 4).forEach(([name, stats]) => {
         html += `
@@ -34719,7 +34819,7 @@ function updateNetworkStats(data) {
             </div>
         `;
     });
-    
+
     networkStats.innerHTML = html;
 }
 
@@ -34779,7 +34879,7 @@ function updateTemperatureDisplay(temperatures) {
 
 function sortProcesses(sortBy) {
     currentProcessSort = sortBy;
-    
+
     // Update button states
     document.querySelectorAll('.process-sort-btn').forEach(btn => {
         if (btn.dataset.sort === sortBy) {
@@ -34790,7 +34890,7 @@ function sortProcesses(sortBy) {
             btn.classList.add('bg-gray-600');
         }
     });
-    
+
     // Fetch processes with new sort order
     networkAwareFetch(`/api/system/processes?sort=${sortBy}`)
         .then(response => response.json())
@@ -35539,7 +35639,7 @@ function updateNetkbStatistics(stats) {
     const vulnerabilities = document.getElementById('netkb-vulnerabilities');
     const services = document.getElementById('netkb-services');
     const hosts = document.getElementById('netkb-hosts');
-    
+
     if (totalEntries) totalEntries.textContent = stats.total_entries || 0;
     if (vulnerabilities) vulnerabilities.textContent = stats.vulnerabilities || 0;
     if (services) services.textContent = stats.services || 0;
@@ -35549,18 +35649,18 @@ function updateNetkbStatistics(stats) {
 function displayNetkbData(entries) {
     const tableBody = document.getElementById('netkb-table-body');
     if (!tableBody) return;
-    
+
     if (entries.length === 0) {
         tableBody.innerHTML = '<tr><td colspan="7" class="text-center text-gray-400 py-8">No NetKB entries found</td></tr>';
         return;
     }
-    
+
     let html = '';
     entries.forEach(entry => {
         const severityColor = getSeverityColor(entry.severity);
         const typeIcon = getTypeIcon(entry.type);
         const discoveredDate = new Date(entry.discovered * 1000).toLocaleDateString();
-        
+
         html += `
             <tr class="border-b border-gray-800 hover:bg-slate-800 cursor-pointer" onclick="showNetkbEntryDetail('${entry.id}')">
                 <td class="p-3">
@@ -35583,12 +35683,12 @@ function displayNetkbData(entries) {
                 <td class="p-3 text-sm text-gray-400">${discoveredDate}</td>
                 <td class="p-3">
                     <div class="flex space-x-2">
-                        <button onclick="event.stopPropagation(); showNetkbEntryDetail('${entry.id}')" 
+                        <button onclick="event.stopPropagation(); showNetkbEntryDetail('${entry.id}')"
                                 class="text-blue-400 hover:text-blue-300 text-xs">
                             View
                         </button>
-                        ${entry.type === 'vulnerability' ? 
-                            `<button onclick="event.stopPropagation(); researchVulnerability('${entry.cve || entry.id}')" 
+                        ${entry.type === 'vulnerability' ?
+                            `<button onclick="event.stopPropagation(); researchVulnerability('${entry.cve || entry.id}')"
                                      class="text-orange-400 hover:text-orange-300 text-xs">
                                 Research
                             </button>` : ''
@@ -35598,7 +35698,7 @@ function displayNetkbData(entries) {
             </tr>
         `;
     });
-    
+
     tableBody.innerHTML = html;
 }
 
@@ -35630,7 +35730,7 @@ function getTypeIcon(type) {
 
 function filterNetkbData(filterType) {
     currentNetkbFilter = filterType;
-    
+
     // Update button states
     document.querySelectorAll('.netkb-filter-btn').forEach(btn => {
         if (btn.dataset.filter === filterType) {
@@ -35641,13 +35741,13 @@ function filterNetkbData(filterType) {
             btn.classList.add('bg-gray-600');
         }
     });
-    
+
     // Filter and display data
     let filteredData = netkbData;
     if (filterType !== 'all') {
         filteredData = netkbData.filter(entry => entry.type === filterType);
     }
-    
+
     displayNetkbData(filteredData);
 }
 
@@ -35659,7 +35759,7 @@ function searchNetkbData(searchTerm) {
                entry.description.toLowerCase().includes(searchLower) ||
                entry.type.toLowerCase().includes(searchLower);
     });
-    
+
     displayNetkbData(filtered);
 }
 
@@ -35674,18 +35774,18 @@ function clearNetkbSearch() {
 function showNetkbEntryDetail(entryId) {
     const entry = netkbData.find(e => e.id === entryId);
     if (!entry) return;
-    
+
     const modal = document.getElementById('netkb-detail-modal');
     const title = document.getElementById('netkb-detail-title');
     const content = document.getElementById('netkb-detail-content');
-    
+
     if (!modal || !title || !content) return;
-    
+
     title.textContent = `${entry.type.toUpperCase()}: ${entry.host}`;
-    
+
     const discoveredDate = new Date(entry.discovered * 1000).toLocaleString();
     const severityColor = getSeverityColor(entry.severity);
-    
+
     content.innerHTML = `
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div class="space-y-3">
@@ -35727,7 +35827,7 @@ function showNetkbEntryDetail(entryId) {
                 ` : ''}
             </div>
         </div>
-        
+
         <div class="mt-6 p-4 bg-slate-800 rounded-lg">
             <h4 class="font-medium mb-2">Recommendations</h4>
             <ul class="text-sm text-gray-300 space-y-1">
@@ -35739,7 +35839,7 @@ function showNetkbEntryDetail(entryId) {
             </ul>
         </div>
     `;
-    
+
     // Show/hide exploit button based on entry type
     const exploitBtn = document.getElementById('netkb-exploit-btn');
     if (exploitBtn) {
@@ -35750,13 +35850,13 @@ function showNetkbEntryDetail(entryId) {
             exploitBtn.classList.add('hidden');
         }
     }
-    
+
     // Update research button
     const researchBtn = document.getElementById('netkb-research-btn');
     if (researchBtn) {
         researchBtn.onclick = () => researchEntry(entry);
     }
-    
+
     modal.classList.remove('hidden');
     modal.classList.add('flex');
 }
@@ -35790,7 +35890,7 @@ function exportNetkbEntry() {
 function researchEntry(entry) {
     let searchUrl = 'https://www.google.com/search?q=';
     let searchTerm = '';
-    
+
     if (entry.cve) {
         searchTerm = entry.cve;
     } else if (entry.service) {
@@ -35798,7 +35898,7 @@ function researchEntry(entry) {
     } else {
         searchTerm = `${entry.host} ${entry.description}`;
     }
-    
+
     window.open(searchUrl + encodeURIComponent(searchTerm), '_blank');
     showNetkbInfo(`Researching: ${searchTerm}`);
 }
@@ -36228,7 +36328,7 @@ function displayGroupedVulnerabilities(data) {
     if (!threatIntelRerender) threatIntelLastData = data || {};
     data = threatIntelLastData || {};
     updateThreatIntelSeverityCards(data);
-    
+
     // Update summary cards
     const threatIntelVulnerableHosts = document.getElementById('threat-intel-vulnerable-hosts-count');
     if (threatIntelVulnerableHosts) {
@@ -36239,7 +36339,7 @@ function displayGroupedVulnerabilities(data) {
     const fullHosts = data.grouped_vulnerabilities || [];
     const viewHosts = buildThreatIntelView(data);
     const filterActive = !!(threatIntelSeverityFilter || threatIntelTextFilter);
-    
+
     // Calculate severity totals
     let criticalTotal = 0, highTotal = 0;
     if (data.grouped_vulnerabilities) {
@@ -36250,7 +36350,7 @@ function displayGroupedVulnerabilities(data) {
     }
     document.getElementById('critical-vuln-count').textContent = criticalTotal;
     document.getElementById('high-vuln-count').textContent = highTotal;
-    
+
     if (!fullHosts.length) {
         const emptyMessages = {
             open:     { title: 'No Open Vulnerabilities',      sub: 'No unresolved vulnerabilities match the current filter.' },
@@ -36269,7 +36369,7 @@ function displayGroupedVulnerabilities(data) {
         `;
         return;
     }
-    
+
     // Build HTML for each host group
     let html = '';
     const totalSuppressed = data.total_suppressed || 0;
@@ -36290,7 +36390,7 @@ function displayGroupedVulnerabilities(data) {
         const suppressedCount = hostData.suppressed_count || 0;
         const visibleVulns = hostData.vulnerabilities.filter(v => !v.suppressed);
         const suppressedVulns = hostData.vulnerabilities.filter(v => v.suppressed);
-        
+
         // Determine risk level color
         let riskColor = 'blue';
         let riskLabel = 'Low Risk';
@@ -36306,7 +36406,7 @@ function displayGroupedVulnerabilities(data) {
             riskColor = 'yellow';
             riskLabel = 'Medium Risk';
         }
-        
+
         html += `
             <div class="glass rounded-lg p-6">
                 <!-- Host Header -->
@@ -36329,7 +36429,7 @@ function displayGroupedVulnerabilities(data) {
                         <span id="host-${index}-toggle">${filterActive || threatIntelShowSuppressed ? 'Hide Details' : 'Show Details'}</span>
                     </button>
                 </div>
-                
+
                 <!-- Quick Stats -->
                 <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
                     <div class="bg-slate-800/50 rounded-lg p-3">
@@ -36349,12 +36449,12 @@ function displayGroupedVulnerabilities(data) {
                         <div class="text-xs text-slate-400">Low</div>
                     </div>
                 </div>
-                
+
                 <!-- Affected Services -->
                 <div class="mb-4">
                     <div class="text-sm text-slate-400 mb-2">Affected Services</div>
                     <div class="flex flex-wrap gap-2">
-                        ${hostData.affected_services.map(service => 
+                        ${hostData.affected_services.map(service =>
                             `<span class="bg-slate-700 px-3 py-1 rounded-full text-sm">${service}</span>`
                         ).join('')}
                     </div>
@@ -36362,7 +36462,7 @@ function displayGroupedVulnerabilities(data) {
                         Ports: ${hostData.affected_ports.join(', ')}
                     </div>
                 </div>
-                
+
                 <!-- Detailed Vulnerabilities (Initially Hidden) -->
                 <div id="host-${index}-details" class="${filterActive || threatIntelShowSuppressed ? '' : 'hidden'} mt-4">
                     <div class="border-t border-slate-700 pt-4">
@@ -36385,7 +36485,7 @@ function displayGroupedVulnerabilities(data) {
             </div>
         `;
     });
-    
+
     container.innerHTML = html;
 }
 
@@ -36393,7 +36493,7 @@ function displayGroupedVulnerabilities(data) {
 function toggleHostDetails(hostId) {
     const detailsDiv = document.getElementById(`${hostId}-details`);
     const toggleBtn = document.getElementById(`${hostId}-toggle`);
-    
+
     if (detailsDiv.classList.contains('hidden')) {
         detailsDiv.classList.remove('hidden');
         toggleBtn.textContent = 'Hide Details';
@@ -36407,74 +36507,74 @@ function toggleHostDetails(hostId) {
 function showVulnerabilityDetails(vuln) {
     const modal = document.getElementById('vulnerability-detail-modal');
     const content = document.getElementById('vuln-detail-content');
-    
+
     const severityColors = {
         'critical': 'text-red-400',
         'high': 'text-orange-400',
         'medium': 'text-yellow-400',
         'low': 'text-blue-400'
     };
-    
+
     // Extract CVE IDs from vulnerability text and create links
     function formatVulnerabilityWithLinks(vulnText) {
         // Match CVE patterns (CVE-YYYY-NNNNN)
         const cvePattern = /(CVE-\d{4}-\d{4,7})/gi;
         const cves = vulnText.match(cvePattern);
-        
+
         if (!cves || cves.length === 0) {
             return `<div class="text-white font-mono text-sm break-all">${vulnText}</div>`;
         }
-        
+
         // Create links section
         let linksHtml = '<div class="mt-3 pt-3 border-t border-slate-700">';
         linksHtml += '<div class="text-sm text-slate-400 mb-2">CVE References:</div>';
         linksHtml += '<div class="flex flex-wrap gap-2">';
-        
+
         const uniqueCVEs = [...new Set(cves)]; // Remove duplicates
         uniqueCVEs.forEach(cve => {
             const nvdUrl = `https://nvd.nist.gov/vuln/detail/${cve}`;
             const mitreUrl = `https://cve.mitre.org/cgi-bin/cvename.cgi?name=${cve}`;
-            
+
             linksHtml += `
                 <div class="bg-slate-700/50 rounded px-3 py-2 flex items-center space-x-2">
                     <span class="text-Ragnar-400 font-mono text-sm">${cve}</span>
-                    <a href="${nvdUrl}" target="_blank" rel="noopener noreferrer" 
-                       class="text-blue-400 hover:text-blue-300 transition-colors" 
+                    <a href="${nvdUrl}" target="_blank" rel="noopener noreferrer"
+                       class="text-blue-400 hover:text-blue-300 transition-colors"
                        title="View on NIST NVD">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" 
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                   d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path>
                         </svg>
                     </a>
-                    <a href="${mitreUrl}" target="_blank" rel="noopener noreferrer" 
-                       class="text-green-400 hover:text-green-300 transition-colors" 
+                    <a href="${mitreUrl}" target="_blank" rel="noopener noreferrer"
+                       class="text-green-400 hover:text-green-300 transition-colors"
                        title="View on MITRE">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" 
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                   d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                         </svg>
                     </a>
                 </div>
             `;
         });
-        
+
         linksHtml += '</div></div>';
-        
+
         return `<div class="text-white font-mono text-sm break-all">${vulnText}</div>${linksHtml}`;
     }
-    
+
     content.innerHTML = `
         <div class="space-y-4">
             <div class="bg-slate-800/50 rounded-lg p-4">
                 <div class="text-sm text-slate-400 mb-1">Severity</div>
                 <div class="${severityColors[vuln.severity]} text-2xl font-bold uppercase">${vuln.severity}</div>
             </div>
-            
+
             <div class="bg-slate-800/50 rounded-lg p-4">
                 <div class="text-sm text-slate-400 mb-1">Vulnerability</div>
                 ${formatVulnerabilityWithLinks(vuln.vulnerability)}
             </div>
-            
+
             <div class="grid grid-cols-2 gap-4">
                 <div class="bg-slate-800/50 rounded-lg p-4">
                     <div class="text-sm text-slate-400 mb-1">Service</div>
@@ -36485,12 +36585,12 @@ function showVulnerabilityDetails(vuln) {
                     <div class="text-white">${vuln.port}</div>
                 </div>
             </div>
-            
+
             <div class="bg-slate-800/50 rounded-lg p-4">
                 <div class="text-sm text-slate-400 mb-1">Discovered</div>
                 <div class="text-white">${new Date(vuln.discovered).toLocaleString()}</div>
             </div>
-            
+
             <div class="bg-slate-800/50 rounded-lg p-4">
                 <div class="text-sm text-slate-400 mb-1">Status</div>
                 <div class="text-white capitalize">${vuln.status}</div>
@@ -36514,7 +36614,7 @@ function showVulnerabilityDetails(vuln) {
             </div>` : ''}
         </div>
     `;
-    
+
     modal.classList.remove('hidden');
     modal.classList.add('flex');
 }
@@ -36549,14 +36649,14 @@ function displayFallbackVulnerabilities(data) {
             grouped[vuln.host].vulnerabilities.push(vuln);
         });
     }
-    
+
     // Convert to array and format
     const groupedArray = Object.values(grouped).map(host => ({
         ...host,
         affected_ports: Array.from(host.affected_ports),
         affected_services: Array.from(host.affected_services)
     }));
-    
+
     displayGroupedVulnerabilities({
         total_hosts: groupedArray.length,
         total_vulnerabilities: data.vulnerabilities?.length || 0,
@@ -36577,20 +36677,20 @@ async function triggerManualVulnScan() {
                 target: 'all'
             })
         });
-        
+
         if (response.action === 'vulnerability_scan_triggered') {
             addConsoleMessage(`✅ ${response.message}`, 'success');
             addConsoleMessage(`📋 Scanning ${response.discovered_hosts} discovered hosts`, 'info');
-            
+
             // Show detailed next steps
             if (response.next_steps) {
                 response.next_steps.forEach(step => {
                     addConsoleMessage(`   • ${step}`, 'info');
                 });
             }
-            
+
             showNotification(`Vulnerability scan started on ${response.discovered_hosts} hosts. Check back in a few minutes!`, 'success');
-            
+
             // Refresh threat intel data in 30 seconds to check for results
             setTimeout(() => {
                 if (currentTab === 'threat-intel') {
@@ -36598,7 +36698,7 @@ async function triggerManualVulnScan() {
                     addConsoleMessage('🔄 Checking for new threat intelligence findings...', 'info');
                 }
             }, 30000);
-            
+
             // And again in 2 minutes
             setTimeout(() => {
                 if (currentTab === 'threat-intel') {
@@ -36703,7 +36803,7 @@ function updateEnrichedFindingsTable(findings) {
             <td class="py-3 px-4 text-slate-300">${escapeHtml(finding.attribution || 'Unknown')}</td>
             <td class="py-3 px-4 text-slate-400">${formatTimestamp(finding.last_updated)}</td>
             <td class="py-3 px-4">
-                <button onclick="downloadThreatReport('${finding.target}')" 
+                <button onclick="downloadThreatReport('${finding.target}')"
                         class="text-blue-400 hover:text-blue-300 text-sm">
                     Report
                 </button>
@@ -36766,7 +36866,7 @@ function getRiskScoreClass(score) {
 async function enrichTarget() {
     const targetInput = document.getElementById('enrichment-target');
     const target = targetInput.value.trim();
-    
+
     if (!target) {
         showNotification('Please enter a target (IP, domain, or hash)', 'error');
         return;
@@ -36774,7 +36874,7 @@ async function enrichTarget() {
 
     try {
         showNotification(`Enriching target: ${target}...`, 'info');
-        
+
         const response = await networkAwareFetch('/api/threat-intelligence/enrich-target', {
             method: 'POST',
             headers: {
@@ -36804,7 +36904,7 @@ async function enrichTarget() {
 async function downloadThreatReport(target) {
     try {
         showNotification(`Analyzing ${target} for threat intelligence...`, 'info');
-        
+
         const response = await networkAwareFetch('/api/threat-intelligence/download-report', {
             method: 'POST',
             headers: {
@@ -36818,17 +36918,17 @@ async function downloadThreatReport(target) {
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            
+
             // Generate filename with current date
             const now = new Date();
             const dateStr = now.toISOString().slice(0, 19).replace(/:/g, '-');
             a.download = `Threat_Intelligence_Report_${target.replace(/[^a-zA-Z0-9.-]/g, '_')}_${dateStr}.txt`;
-            
+
             document.body.appendChild(a);
             a.click();
             window.URL.revokeObjectURL(url);
             document.body.removeChild(a);
-            
+
             showNotification(`Threat intelligence report downloaded for ${target}`, 'success');
         } else {
             const error = await response.json();
@@ -36847,7 +36947,7 @@ async function downloadThreatReport(target) {
 // Format timestamp for display
 function formatTimestamp(timestamp) {
     if (!timestamp) return 'N/A';
-    
+
     try {
         const date = new Date(timestamp);
         return date.toLocaleString();
@@ -36867,18 +36967,18 @@ function escapeHtml(text) {
 // Format AI text with proper line breaks and structure
 function formatAIText(text) {
     if (!text || typeof text !== 'string') return '';
-    
+
     // Escape HTML to prevent XSS
     const escaped = escapeHtml(text);
-    
+
     // Split into lines for processing
     const lines = escaped.split('\n');
     const output = [];
     let inList = false;
-    
+
     for (let i = 0; i < lines.length; i++) {
         let line = lines[i].trim();
-        
+
         if (!line) {
             // Close any open list
             if (inList) {
@@ -36889,7 +36989,7 @@ function formatAIText(text) {
             output.push('<div class="mb-3"></div>');
             continue;
         }
-        
+
         // Convert **Bold Headers** to styled headers
         if (line.match(/^\*\*(.+?)\*\*:?$/)) {
             if (inList) {
@@ -36900,7 +37000,7 @@ function formatAIText(text) {
             output.push(`<div class="font-bold text-sky-300 mt-4 mb-2">${headerText}</div>`);
             continue;
         }
-        
+
         // Handle bullet points (-, *, •)
         if (line.match(/^[\-\*\•]\s+(.+)$/)) {
             if (!inList) {
@@ -36911,7 +37011,7 @@ function formatAIText(text) {
             output.push(`<li>${content}</li>`);
             continue;
         }
-        
+
         // Handle numbered lists (1., 2., 3. or 1. **Title**)
         if (line.match(/^\d+\.\s+/)) {
             if (!inList) {
@@ -36924,25 +37024,25 @@ function formatAIText(text) {
             output.push(`<li class="mb-1">${content}</li>`);
             continue;
         }
-        
+
         // Close list if we hit regular text
         if (inList) {
             output.push('</ul>');
             inList = false;
         }
-        
+
         // Handle inline **bold** text in regular paragraphs
         line = line.replace(/\*\*(.+?)\*\*/g, '<strong class="text-sky-200">$1</strong>');
-        
+
         // Regular paragraph
         output.push(`<p class="mb-2 text-gray-300">${line}</p>`);
     }
-    
+
     // Close any unclosed list
     if (inList) {
         output.push('</ul>');
     }
-    
+
     return output.join('');
 }
 
@@ -37004,10 +37104,10 @@ async function loadAIInsights(force = false) {
         // First check AI status
     const statusResponse = await networkAwareFetch('/api/ai/status');
         const status = await statusResponse.json();
-        
+
         const aiSection = document.getElementById('ai-insights-section');
         const aiNotConfigured = document.getElementById('ai-not-configured');
-        
+
         if (!status.enabled || !status.configured) {
             // Show configuration message
             if (aiSection) aiSection.style.display = 'none';
@@ -37023,7 +37123,7 @@ async function loadAIInsights(force = false) {
         if (aiSection) aiSection.style.display = 'block';
         if (aiNotConfigured) aiNotConfigured.style.display = 'none';
         updateRagnarChatAvailability(true, status);
-        
+
         // Update model name — adapt the heading and the footer to whichever
         // model is actually configured (self-hosted tag or OpenAI). When the
         // self-hosted endpoint has dropped and we're running on the cloud
@@ -37042,7 +37142,7 @@ async function loadAIInsights(force = false) {
                 ? 'text-amber-400 font-semibold'
                 : 'text-purple-400 font-semibold';
         }
-        
+
         // Fetch insights. The server computes them in the BACKGROUND and answers
         // immediately, so this request is quick — a short timeout is right, and a
         // real timeout now means a genuine connectivity problem, not slow AI.
@@ -37343,26 +37443,26 @@ function displayAIInsights(insights) {
             else networkSummary.innerHTML = _aiFieldFailed(insights, 'network_summary')
                 ? _aiUnavailableHtml() : formatAIText('Analyzing network...');
         }
-        
+
         // Update vulnerability analysis with summary/details split
         const vulnSection = document.getElementById('ai-vuln-section');
         const vulnSummary = document.getElementById('ai-vuln-summary');
         const vulnDetails = document.getElementById('ai-vuln-details');
         const vulnToggle = document.getElementById('ai-vuln-toggle');
-        
+
         if (vulnSummary && vulnDetails) {
             if (insights.vulnerability_analysis) {
                 const { summary, details } = splitAIContent(insights.vulnerability_analysis);
                 vulnSummary.innerHTML = formatAIText(summary);
                 vulnDetails.innerHTML = formatAIText(details);
-                
+
                 // Show toggle button if there are details
                 if (vulnToggle && details.trim()) {
                     vulnToggle.style.display = 'flex';
                 } else if (vulnToggle) {
                     vulnToggle.style.display = 'none';
                 }
-                
+
                 if (vulnSection) vulnSection.style.display = 'block';
             } else {
                 if (_aiFieldFailed(insights, 'vulnerability_analysis')) vulnSummary.innerHTML = _aiUnavailableHtml();
@@ -37372,26 +37472,26 @@ function displayAIInsights(insights) {
                 if (vulnSection) vulnSection.style.display = 'block';
             }
         }
-        
+
         // Update weakness analysis with summary/details split
         const weaknessSection = document.getElementById('ai-weakness-section');
         const weaknessSummary = document.getElementById('ai-weakness-summary');
         const weaknessDetails = document.getElementById('ai-weakness-details');
         const weaknessToggle = document.getElementById('ai-weakness-toggle');
-        
+
         if (weaknessSummary && weaknessDetails) {
             if (insights.weakness_analysis) {
                 const { summary, details } = splitAIContent(insights.weakness_analysis);
                 weaknessSummary.innerHTML = formatAIText(summary);
                 weaknessDetails.innerHTML = formatAIText(details);
-                
+
                 // Show toggle button if there are details
                 if (weaknessToggle && details.trim()) {
                     weaknessToggle.style.display = 'flex';
                 } else if (weaknessToggle) {
                     weaknessToggle.style.display = 'none';
                 }
-                
+
                 if (weaknessSection) weaknessSection.style.display = 'block';
             } else {
                 if (_aiFieldFailed(insights, 'weakness_analysis')) weaknessSummary.innerHTML = _aiUnavailableHtml();
@@ -37401,7 +37501,7 @@ function displayAIInsights(insights) {
                 if (weaknessSection) weaknessSection.style.display = 'block';
             }
         }
-        
+
         // Passive monitoring & Wi-Fi Defense posture (Watchtower-fed)
         const postureSection = document.getElementById('ai-posture-section');
         const postureSummary = document.getElementById('ai-posture-summary');
@@ -37467,10 +37567,10 @@ function splitAIContent(content) {
     if (!content || typeof content !== 'string') {
         return { summary: '', details: '' };
     }
-    
+
     // Split by double newlines or major headers to find logical sections
     const sections = content.split(/\n\n+/);
-    
+
     if (sections.length <= 1) {
         // If no clear sections, just show first 200 chars as summary
         if (content.length <= 200) {
@@ -37481,11 +37581,11 @@ function splitAIContent(content) {
             details: content
         };
     }
-    
+
     // First section is summary, rest is details
     const summary = sections[0];
     const details = sections.slice(1).join('\n\n');
-    
+
     return { summary, details };
 }
 
@@ -37494,15 +37594,15 @@ function toggleAISection(section) {
     const detailsId = `ai-${section}-details`;
     const toggleTextId = `ai-${section}-toggle-text`;
     const toggleIconId = `ai-${section}-toggle-icon`;
-    
+
     const details = document.getElementById(detailsId);
     const toggleText = document.getElementById(toggleTextId);
     const toggleIcon = document.getElementById(toggleIconId);
-    
+
     if (!details) return;
-    
+
     const isHidden = details.style.display === 'none';
-    
+
     if (isHidden) {
         // Expand
         details.style.display = 'block';
@@ -37541,16 +37641,16 @@ async function checkServerCapabilities() {
     try {
         const response = await fetch('/api/server/capabilities');
         const data = await response.json();
-        
+
         console.log('[ServerMode] Capability check response:', data);
-        
+
         if (data.success && data.features) {
             serverModeEnabled = data.features.server_mode;
-            
+
             // Show/hide server mode features in navigation
             const serverModeElements = document.querySelectorAll('.server-mode-feature');
             console.log(`[ServerMode] Found ${serverModeElements.length} server-mode UI elements`);
-            
+
             serverModeElements.forEach(el => {
                 if (serverModeEnabled) {
                     el.classList.remove('hidden');
@@ -37574,7 +37674,7 @@ async function checkServerCapabilities() {
             // Show/hide wardriving feature based on config
             const wdEnabled = data.features?.wardriving_enabled || false;
             applyWardrivingEnabledState(wdEnabled);
-            
+
             if (serverModeEnabled) {
                 console.log('[ServerMode] ✅ Server mode enabled - unlocking advanced features');
                 console.log('[ServerMode] Capabilities:', data.capabilities);
@@ -37586,7 +37686,7 @@ async function checkServerCapabilities() {
                 console.log('[ServerMode]   - Is Pi Zero:', data.capabilities?.is_pi_zero);
                 console.log('[ServerMode]   - Full capabilities:', data.capabilities);
             }
-            
+
             // Re-evaluate the nav mode (desktop bar wraps / hamburger). This is
             // driven purely by window width, but re-running is harmless and keeps
             // things in sync if buttons appeared while resizing.
@@ -37947,15 +38047,15 @@ async function loadTrafficConnections() {
     try {
         const response = await fetch('/api/traffic/connections?limit=20');
         const data = await response.json();
-        
+
         const container = document.getElementById('traffic-connections-list');
         if (!container) return;
-        
+
         if (!data.success || !data.connections?.length) {
             container.innerHTML = '<p class="text-gray-400 text-center py-8">No active connections</p>';
             return;
         }
-        
+
         container.innerHTML = data.connections.map((conn, index) => {
             const duration = conn.duration_seconds ? formatDuration(conn.duration_seconds) : 'N/A';
             const connData = encodeURIComponent(JSON.stringify(conn));
@@ -37977,7 +38077,7 @@ async function loadTrafficConnections() {
                 </div>
             `;
         }).join('');
-        
+
     } catch (error) {
         console.error('Error loading traffic connections:', error);
     }
@@ -38578,11 +38678,11 @@ async function toggleTrafficCapture() {
             body: JSON.stringify({})
         });
         const data = await response.json();
-        
+
         if (data.success) {
             trafficCaptureRunning = !trafficCaptureRunning;
             updateTrafficCaptureButton();
-            
+
             if (trafficCaptureRunning) {
                 // Start refresh interval
                 trafficRefreshInterval = setInterval(refreshTrafficData, 3000);
@@ -38607,7 +38707,7 @@ async function toggleTrafficCapture() {
 function updateTrafficCaptureButton() {
     const btn = document.getElementById('traffic-toggle-btn');
     if (!btn) return;
-    
+
     if (trafficCaptureRunning) {
         btn.innerHTML = `
             <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">

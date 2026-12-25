@@ -14491,7 +14491,8 @@ def get_vulnerability_intel():
 
             return jsonify({
                 'scans': final_scans,
-                'statistics': stats
+                'statistics': stats,
+                'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             })
 
         except Exception as e:
