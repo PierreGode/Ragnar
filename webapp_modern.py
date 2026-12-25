@@ -9645,7 +9645,6 @@ def sync_all_counts():
                 logger.info(f"SYNC: Updated scanned networks count: {scanned_networks}")
             except Exception as e:
                 logger.error(f"SYNC: Could not update scanned networks count: {e}")
-                import traceback
                 logger.error(f"SYNC: Scanned networks error traceback: {traceback.format_exc()}")
                 if not hasattr(shared_data, 'scanned_networks_count'):
                     shared_data.scanned_networks_count = 0

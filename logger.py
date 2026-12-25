@@ -101,23 +101,28 @@ class Logger:
         for handler in self.logger.handlers:
             handler.setLevel(level)
     
-    def debug(self, message):
-        self.logger.debug(message)
+    # Each method takes the standard logging arguments too: lazy %-style
+    # args (logger.error("render error: %s", exc)) and keywords such as
+    # exc_info=True. With a bare (self, message) signature those calls raised
+    # TypeError, and most sit in except blocks, so the TypeError escaped the
+    # handler and ended the loop it was guarding.
+    def debug(self, message, *args, **kwargs):
+        self.logger.debug(message, *args, **kwargs)
     
-    def info(self, message):
-        self.logger.info(message)
+    def info(self, message, *args, **kwargs):
+        self.logger.info(message, *args, **kwargs)
     
-    def warning(self, message):
-        self.logger.warning(message)
+    def warning(self, message, *args, **kwargs):
+        self.logger.warning(message, *args, **kwargs)
     
-    def error(self, message):
-        self.logger.error(message)
+    def error(self, message, *args, **kwargs):
+        self.logger.error(message, *args, **kwargs)
     
-    def critical(self, message):
-        self.logger.critical(message)
+    def critical(self, message, *args, **kwargs):
+        self.logger.critical(message, *args, **kwargs)
     
-    def success(self, message):
-        self.logger.success('\n' + message) # Add newline for better readability
+    def success(self, message, *args, **kwargs):
+        self.logger.success('\n' + str(message), *args, **kwargs) # Add newline for better readability
     
     def disable_logging(self):
         logging.disable(logging.CRITICAL)

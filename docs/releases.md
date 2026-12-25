@@ -2,6 +2,20 @@
 
 ## Releases
 
+### 2026-12-25
+
+#### fix: round GC9A01 dashboard never drew, log calls that raised inside error handlers, Nikto text fallback reported 0 findings
+*branch `fix/logger-args-and-unbound-locals`*
+
+- **Round GC9A01 display: the dashboard never drew.** Since the mesh Viking name was added to the header (2026-08-04), `_render` read `font_title` while also assigning it, so every dashboard frame raised `UnboundLocalError`. The fitted font now has its own name.
+- **Log calls with arguments raised `TypeError`.** Ragnar's `Logger` accepted a message only, but nine calls pass arguments (`logger.error("... %s", exc)`). `Logger` now takes the standard logging arguments. What those calls broke:
+  - GC9A01 and SSD1306: one render error ended the display thread until Ragnar restarted.
+  - Wi-Fi monitor: with a second Wi-Fi radio, the step that stops the setup AP after rejoining a known network was skipped. So was dropping an idle AP to search for a known network when scanning had stopped working.
+  - SIEM: the warning that a target had errored was never logged.
+- **Count sync:** a late `import traceback` inside `sync_all_counts` made its earlier SQLite error handler raise, so one failed database read aborted the rest of the sync.
+- **Nikto plain-text fallback reported 0 findings.** Used when Nikto's JSON cannot be parsed, it built findings without the required port, so the first one ended the parse. Findings now carry the port from Nikto's header, and header lines such as "Target IP" are no longer treated as findings.
+- **Tests:** `tests/test_no_unbound_locals.py` scans Ragnar's Python code for names read before assignment, `tests/test_logger_passthrough.py` covers the logger, and `tests/test_nikto_text_fallback.py` the parser. Each fails with its fix reverted. The GC9A01 fix has not been checked on a physical panel.
+
 ### 2026-12-24
 
 #### fix: round GC9A01 wardrive screen crash, DNS Doctor ASN "100" on resolver timeout, httpwatch typing import
