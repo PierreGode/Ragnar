@@ -150,6 +150,18 @@ strings, malformed org-specific TLVs (OVS **CVE-2022-4337** / **CVE-2022-4338**)
 flood and a forged neighbour land as **high**. Reserved TLV types, duplicates and data
 after End-of-LLDPDU land as **medium**. Vulnerable-family screening notes stay in the card.
 
+[`rdma_watch`](nettools.md#rdma-watch) (RDMA Watch) appends its **MEDIUM** and higher
+findings to `/var/log/ragnar/rdma_watch.jsonl` (deduplicated per code + source; the
+destination and the engine's confidence ride in `detail`). RDMA, NVMe target, SMC-R, RTRS and
+FCoE CVE packet shapes land at the code's own severity (of the 96 CVE codes, 31 are
+**critical**, 56 **high** and 9 **medium**) with the kernel versions that carry the fix; RDMA abuse (memory-key guessing, handshake floods, forged disconnects, a rogue FCoE switch,
+a stolen FCoE port name) as **medium** or **high**; an NVMe target, iSER, SRP, NFS over RDMA
+or RTRS session accepted with no authentication as **medium**. The note that RoCEv1 is in use
+stays in the card. Live scans only: a replayed pcap does not write the feed. The opt-in
+`rdmawatch@<iface>` daemon (`scripts/rdmawatch@.service`, one interface or a set) writes the
+module's own JSON-lines to `/var/log/ragnar/rdmawatch.jsonl` (ISO-8601 `ts`, `title`, `src` /
+`dst`, MAC addresses for FCoE), which Watchtower tails as the `rdmawatch` source.
+
 [`ftp_watch`](nettools.md#ftp-watch) (FTP Watch) appends its **HIGH/CRITICAL** ProFTPD
 findings to `/var/log/ragnar/ftp_watch.jsonl` (deduplicated per code + server) — a
 pre-authentication or anonymous **mod_copy** copy the server accepted or completed

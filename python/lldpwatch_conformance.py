@@ -1053,6 +1053,17 @@ def s_screening(c: Checker) -> None:
         # and the RV models the advisory names as NOT affected
         b"Cisco RV042G Dual Gigabit WAN VPN Router",
         b"Cisco RV082 Dual WAN VPN Router",
+        # Cumulus keys on the TWO-WORD product name. "cumulus" alone is an
+        # ordinary English word and a common cloud/storage product name, and
+        # NVOS is a DIFFERENT NVIDIA NOS whose 5817-bulletin CVE
+        # (CVE-2026-24185) is an SSH config flaw, not an LLDP one.
+        b"NVIDIA NVOS 25.02.2000 Linux 5.10.0 x86_64",
+        b"cumulus cloud storage appliance v2",
+        b"Mellanox Onyx 3.9.1024",
+        # The string MEASURED off the real lldpd daemon in the sealed netns.
+        # Cumulus ships lldpd, so a stock lldpd advert must screen as lldpd
+        # (LLDP-022) and must NOT be dragged into the Cumulus family.
+        b"Ubuntu 24.04.5 LTS Linux 6.18.44-fc-v5705 #1 SMP PREEMPT_DYNAMIC @0 x86_64",
         b"",
     ]
     for d in neutral:
@@ -1306,6 +1317,64 @@ def s_screening(c: Checker) -> None:
 # ==========================================================================
 # 10. Class C: flood, learn/enforce, suppressor
 # ==========================================================================
+
+    c.sect("cumulus-cve-2026-24184")
+    # Family placement. Cumulus ships an lldpd-derived stack but advertises
+    # its own name, so LLDP-022's `\blldpd\b` can never match it -- the same
+    # miss that justified the Ruckus entry. These two assertions pin that the
+    # families stay DISTINCT in both directions.
+    cum_raw = F.VENDOR_BUILDERS["LLDP-035"]()
+    c.eq(codes_for(cum_raw), ["LLDP-035"], "Cumulus advert screens as LLDP-035 alone")
+    c.ok(
+        "LLDP-022" not in codes_for(cum_raw),
+        "Cumulus does NOT also fire the lldpd family (advert says Cumulus)",
+    )
+    c.ok(
+        "LLDP-035" not in codes_for(F.vendor_lldpd()),
+        "a stock lldpd advert does NOT fire the Cumulus family",
+    )
+    cum = fam_of("cumulus")
+    c.eq(list(cum.cves), ["CVE-2026-24184"], "Cumulus family carries CVE-2026-24184")
+    for word in ("CWE-120", "5.16", "5.11.5", "adjacent", "7.5", "8.8"):
+        c.ok(word in cum.note, "Cumulus note records %r" % word)
+    c.ok(
+        "not attributable to upstream lldpd" in cum.note.lower(),
+        "Cumulus note scopes the upstream-attribution negative to what was checked",
+    )
+    # VERSION ORDERING. lldpd builds System Description as
+    # "<lsb_release -s -d> <sysname> <release> <version> <machine>", measured
+    # off the real daemon. version_tuple() reads the FIRST version in the
+    # blob, so that order is what makes an operator floor compare the CUMULUS
+    # release and not the KERNEL release. If the fixture's two versions were
+    # ever swapped, a floor would silently grade the wrong number -- so assert
+    # the parse lands on the product version, which is the LOWER of the two.
+    cum_rec = first(c, W.Engine().handle_frame(cum_raw), "cumulus screen", "LLDP-035")
+    cum_advert = cum_rec.get("advert") or ""
+    c.eq(
+        W.version_tuple(cum_advert),
+        (5, 9, 1),
+        "version_tuple reads the Cumulus release, not the kernel release",
+    )
+    c.ok(
+        cum_advert.index("Cumulus Linux") < cum_advert.index("Linux 5.10"),
+        "fixture keeps the real lldpd order: product release before kernel release",
+    )
+    floored = codes_for(cum_raw, W.Config.load({"version_floors": {"cumulus": "5.16"}}))
+    c.ok("LLDP-025" in floored, "an operator floor of 5.16 flags Cumulus 5.9.1")
+    # A fixed LTS build is BELOW the GA floor but is NOT vulnerable. The floor
+    # mechanism is single-valued per family and cannot express three fix
+    # boundaries, so this is a DOCUMENTED mis-grade, asserted here so the
+    # limitation stays visible rather than being discovered in the field.
+    lts = F.frame(
+        F.mandatory()
+        + [F.t_sys_desc(b"Cumulus Linux 5.11.5 Linux 6.1.0-cl-1-amd64 x86_64"), F.t_end()],
+        pad=False,
+    )
+    c.ok(
+        "LLDP-025" in codes_for(lts, W.Config.load({"version_floors": {"cumulus": "5.16"}})),
+        "fixed LTS 5.11.5 is mis-graded by a GA floor (known, documented)",
+    )
+    c.eq(codes_for(lts), ["LLDP-035"], "without a floor the LTS build is a NOTE only")
 
 
 def s_abuse(c: Checker) -> None:
@@ -1571,10 +1640,10 @@ def s_registry(c: Checker) -> None:
     groups = {}
     for _, (_, _, g) in W.FINDINGS.items():
         groups[g] = groups.get(g, 0) + 1
-    c.eq(groups.get("screening"), 15, "15 screening codes")
+    c.eq(groups.get("screening"), 16, "16 screening codes")
     c.eq(groups.get("structural"), 21, "21 structural codes")
     c.eq(groups.get("abuse"), 4, "4 abuse codes")
-    c.eq(len(W.FINDINGS), 40, "40 codes in total")
+    c.eq(len(W.FINDINGS), 41, "41 codes in total")
     c.ok("posture" not in groups, "no posture/disclosure group exists")
 
     c.sect("coverage")

@@ -113,6 +113,7 @@ when it is one (see HTTP-086 under [HTTP Watch](#http-watch)). The status of eac
 | [RDP Watch](#rdp-watch) | Diagnostics · L5 | `GET /api/net/rdp-watch` |
 | [Live Flow Telemetry](#live-flow-telemetry) | Diagnostics · L4 | `GET /api/net/flows` |
 | [LAN Throughput (iperf3)](#lan-throughput-iperf3) | Diagnostics · L4 | `POST /api/net/iperf3`, `/iperf3-server` |
+| [RDMA Watch](#rdma-watch) | Diagnostics · L4 | `GET /api/net/rdma-watch` |
 | [IGMP Watch](#igmp-watch) | Diagnostics · L3 | `GET /api/net/igmp-watch`, `POST /api/net/igmp-baseline` |
 | [OSPF Security Scanner](#ospf-security-scanner) | Diagnostics · L3 | `GET /api/net/ospf-watch`, `POST /api/net/ospf-baseline` |
 | [EIGRP Watch](#eigrp-watch) | Diagnostics · L3 | `GET /api/net/eigrp-watch`, `POST /api/net/eigrp-baseline` |
@@ -183,7 +184,7 @@ capture path.
 
 ### Detector Self-Test
 A one-click **Run self-test** that validates the IGMP, **IPv6 first-hop**, **NDP**, **RA Guard**,
-**NTP**, **ICMP**, **SNMP**, **TLS-cert**, **STP**, **DTP**, **CDP**, **LLDP**, **VTP**, **SMB**, **Relay/Coercion**, **SSH** (regreSSHion/Terrapin), **Telnet**, **RPC/NetLogon** (Zerologon/DCSync/WinRM), **LACP** (LAG hijack), **Link OAM** (802.3ah loopback blackhole), **CFM / Y.1731** (protection-switch forgery), **BFD** (failover manipulation), **PTP** (grandmaster takeover), **SR-MPLS** (label/segment injection), **IPsec/IKE** (D(HE)at / weak-DH / SWEET32 / Aggressive-Mode), **DNS Watch** (KeyTrap / NSEC3 / NXNSAttack / MaginotDNS cache-poisoning / SAD DNS), **Modbus & LoRaWAN Watch** (PLC writes / Force Listen Only / UMAS / libmodbus framing; LoRaWAN GWMP backhaul census / impersonation / downlink injection / replay), **RADIUS Watch** (BlastRADIUS / FreeRADIUS CVEs / RADIUS-EAP auth posture), **EIGRP**, **IS-IS**, **RIP** (RIP/RIPng injection/hijack/malformation), **PIM / MSDP** (multicast RP-hijack / Register & SA injection / DR hijack / flood), **FHRP**, OSPF and BGP detectors — plus the cross-protocol **D(HE)at** (CVE-2002-20001) coverage that also names finite-field-DH exposure in TLS and SSH — the vendor CVE guards (**Cisco**, **Juniper**, **Arista**, **Comware**, **MikroTik**, **Aruba** and **Dell** — Dell Guard is a standalone daemon, so the panel runs its offline classifier self-test) — plus the **BGP speaker** (codec/framer/FSM/RIB), the Pathwatch v6 passive tiers (**BGPsec** posture/downgrade, **SR-Policy/BGP-LS**, dual-stack **tap**) and
+**NTP**, **ICMP**, **SNMP**, **TLS-cert**, **STP**, **DTP**, **CDP**, **LLDP**, **RDMA**, **VTP**, **SMB**, **Relay/Coercion**, **SSH** (regreSSHion/Terrapin), **Telnet**, **RPC/NetLogon** (Zerologon/DCSync/WinRM), **LACP** (LAG hijack), **Link OAM** (802.3ah loopback blackhole), **CFM / Y.1731** (protection-switch forgery), **BFD** (failover manipulation), **PTP** (grandmaster takeover), **SR-MPLS** (label/segment injection), **IPsec/IKE** (D(HE)at / weak-DH / SWEET32 / Aggressive-Mode), **DNS Watch** (KeyTrap / NSEC3 / NXNSAttack / MaginotDNS cache-poisoning / SAD DNS), **Modbus & LoRaWAN Watch** (PLC writes / Force Listen Only / UMAS / libmodbus framing; LoRaWAN GWMP backhaul census / impersonation / downlink injection / replay), **RADIUS Watch** (BlastRADIUS / FreeRADIUS CVEs / RADIUS-EAP auth posture), **EIGRP**, **IS-IS**, **RIP** (RIP/RIPng injection/hijack/malformation), **PIM / MSDP** (multicast RP-hijack / Register & SA injection / DR hijack / flood), **FHRP**, OSPF and BGP detectors — plus the cross-protocol **D(HE)at** (CVE-2002-20001) coverage that also names finite-field-DH exposure in TLS and SSH — the vendor CVE guards (**Cisco**, **Juniper**, **Arista**, **Comware**, **MikroTik**, **Aruba** and **Dell** — Dell Guard is a standalone daemon, so the panel runs its offline classifier self-test) — plus the **BGP speaker** (codec/framer/FSM/RIB), the Pathwatch v6 passive tiers (**BGPsec** posture/downgrade, **SR-Policy/BGP-LS**, dual-stack **tap**) and
 **path-asymmetry / OWD** engine — by running each classifier against crafted attack
 captures (no root, no external network) and reports per-suite pass/fail. With Scapy
 installed it also runs the end-to-end packet-crafting leg for the capture-based
@@ -2001,6 +2002,77 @@ other end at.
 
 - Endpoints: `POST /api/net/iperf3` `{server,duration,reverse,udp}`,
   `POST /api/net/iperf3-server` `{action:start|stop}` · binary: `iperf3`
+
+### RDMA Watch
+A **passive** monitor for storage and GPU networks. It is **detection-only** and never
+transmits. It reads the fabric protocols that ride Ethernet: **RoCEv2** (UDP 4791, IPv4 and
+IPv6), **RoCEv1** (EtherType `0x8915`, no IP header), **iWARP** on any TCP port, **NVMe over
+TCP** (4420 / 8009) and **FCoE** (`0x8906`) with its FIP setup protocol (`0x8914`), under up to
+two VLAN tags, and on top of them NVMe-oF, NFS over RDMA, iSER, SRP, SMB Direct, RDS,
+**SMC-R** and **RTRS / RNBD** remote disks. It sits at L4 because RDMA is a transport; its
+RoCEv1 and FCoE readers also reach down to L2 (the visibility matrix shows that reach card).
+The engine is the vendored `python/rdmawatch.py` (v0.4.0, standard library only); its own
+documentation, every code and its limits are in **[rdmawatch.md](rdmawatch.md)**.
+
+**110 codes, 112 CVEs.** `RDMA-0xx` posture: an NVMe target, iSER login, SRP login, NFS over
+RDMA (AUTH_SYS) or RTRS connection accepted with no authentication, and RoCEv1 in use (no IP
+access list can see it). `RDMA-1xx`: the packet shapes of the Linux kernel's Soft-RoCE,
+Soft-iWARP, NVMe target, SMB Direct (ksmbd), SMC-R, RTRS / RNBD and FCoE CVEs — bounds that
+wrap past 2^64 (**CVE-2026-98365**, **CVE-2026-99858**), packets shorter than their opcode's
+headers, an SMB Direct size past what the server accepts (**CVE-2025-39943**). `RDMA-2xx`
+abuse: repeated remote-access errors (memory-key guessing), a flood of refused handshakes, a
+host that keeps sending after its own disconnect request, a handshake that names another
+source address, a forged FCoE clear-link, a second FCoE switch over an existing one, one FCoE
+port name on two adapters, and an FC address its MAC was not granted. `RDMA-3xx`: NVMe over
+TCP and the NVMe target CVEs on any transport — write data outside the range the target asked
+for (**CVE-2023-52454**, **CVE-2026-23112**, **CVE-2026-52989**), a second connect after
+header digests were negotiated, digest mismatches — plus the FreeBSD NVMe target.
+
+Each finding carries the engine's **confidence** and the upstream kernel versions with the
+fix (distributions backport under their own numbers, so check the vendor's advisory):
+`confirmed-shape` (the packet has the exact form the CVE needs), `behavioural` (a count or a
+timing, which can have an innocent cause), `bad-checksum` (the form matches, but the RoCE
+ICRC or FC CRC is wrong, so most receivers drop it) and `observed` (posture). A finding
+reports the traffic seen; the CVE's fixed-in versions tell you what to check on the target.
+
+**Verdicts** follow that grading: `no-traffic` < `clean` < `exposure` (posture only) <
+`suspicious` (behavioural or bad-checksum findings only) < **`attack`** (a confirmed shape;
+pages in the [Network Integrity Monitor](#-network-integrity-monitor)). MEDIUM and above feed
+[Watchtower](watchtower.md) from live scans. The card collapses repeats into one row per
+code, source and destination, with a count; a posture finding names the server once. It also
+lists the protocols seen with their counts, and says when the window stopped early or the
+kernel dropped packets.
+
+**Capture.** One `tcpdump` window with the engine's own filter (RoCE, FCoE / FIP, the
+NVMe / iWARP ports, the MPA and SMC magic on any TCP port, IPv6 with extension headers, under
+one or two VLAN tags), full snaplen so NVMe over TCP and iWARP reassemble, both directions
+(some rules compare a request with its answer) and promiscuous, so point it at a **mirror
+port or tap on the storage / GPU network**. Storage links are fast, so a window also stops
+at **20,000 packets or 32 MiB**, whichever comes first, and a file that overshot the budget
+between two checks is cut back to it (the engine reads the pcap whole; its reader stops
+cleanly at the last complete record). For continuous cover, the opt-in
+`rdmawatch@<iface>` service (`scripts/rdmawatch@.service`, one interface or a set,
+`CAP_NET_RAW` only) runs the engine on its own packet socket, which trims bulk RoCE payload in
+the kernel, and writes `/var/log/ragnar/rdmawatch.jsonl` for Watchtower. Create
+`/var/log/ragnar` before enabling it; tuning goes in
+`/etc/ragnar/rdmawatch/rdmawatch.conf` (`scripts/rdmawatch.conf.example`).
+
+- Endpoint: `GET /api/net/rdma-watch` `{interface, seconds}` (5–65 s, default 30) ·
+  binary: `tcpdump`
+- CLI: `python3 network_diagnostics.py rdma-watch [--iface I] [--seconds N] [--pcap FILE]
+  [--json]` (`--pcap` replays a file and does not write the Watchtower feed)
+- Self-test: suite `rdma` (21 scenarios). It checks the registry (110 codes, 112 CVEs, a
+  fixed-in entry for each), that the engine is receive-only, that every code fires from the
+  module's own sample traffic and maps to the right verdict (exactly, on the 68 samples where
+  only that code fires), the card's rows (one per code, source and destination, strongest
+  confidence kept, highest severity first), that 69 legal look-alikes and clean sessions
+  stay quiet, and pcap legs through `do_rdma_watch` (IPv4 RoCEv2, IPv6 NVMe over TCP, QinQ,
+  FCoE on a VLAN with MAC addresses, posture, clean, empty, a non-pcap file, a frame that
+  makes the engine raise, a capture that lost one TCP segment, padded bare ACKs inside iWARP
+  and NVMe over TCP streams). With `tcpdump` present it replays
+  a capture through the engine's filter and checks that every finding survives. The module's
+  own 4297-check self-test (`python3 python/rdmawatch.py --self-test`) and its tshark
+  cross-check (`python/rdmawatch_xcheck.py`, 111 fields) run from the shell.
 
 ### Speed Test
 Download/upload/latency bandwidth test. Supports both the Ookla `speedtest` CLI
@@ -4251,7 +4323,7 @@ is where the threat sits: one crafted, unauthenticated frame from a host on the 
 crashes or reloads the neighbour's LLDP parser. This is separate from
 [Switch Discovery](#switch-discovery-lldp--cdpv1v2--edp--fdp), which reads neighbours from `lldpctl`.
 
-**CVE backbone: 30 LLDP parser CVEs across thirteen implementation families.** The one with real reach is **CVE-2026-22627**, an oversized Organizationally Specific / OUI TLV giving unauthenticated adjacent **code execution** on FortiSwitchAX; everything else is a crash, reload or leak.
+**CVE backbone: 31 LLDP parser CVEs across fourteen implementation families.** The one with real reach is **CVE-2026-22627**, an oversized Organizationally Specific / OUI TLV giving unauthenticated adjacent **code execution** on FortiSwitchAX; everything else is a crash, reload or leak.
 
 | Family | CVEs |
 |--------|------|
@@ -4267,11 +4339,12 @@ crashes or reloads the neighbour's LLDP parser. This is separate from
 | QNAP QSW-M switches (QSS) | **CVE-2021-28801** |
 | Palo Alto PAN-OS | **CVE-2025-0116** |
 | SonicWall SWS | **CVE-2021-20024** |
+| NVIDIA Cumulus Linux (lldpd-derived daemon, v4) | **CVE-2026-24184** (crafted-frame buffer overflow in the LLDP daemon, adjacent; 7.5 NVIDIA / 8.8 NVD; NVIDIA bulletin 5817 lists the affected GA and LTS lines) |
 
 Juniper's `l2cpd` also drives STP/RSTP/MSTP, MVRP, ERP and LACP, so an LLDP crash there
 reinitialises spanning tree and flaps aggregation.
 
-There are 40 finding codes (`LLDP-nnn`) in four classes (v3 added the DCBX class). There is
+There are 41 finding codes (`LLDP-nnn`) in four classes (v3 added the DCBX class). There is
 **no disclosure-posture class**: a neighbour advertising its name and version over LLDP is how
 the protocol works.
 
@@ -4293,9 +4366,14 @@ the protocol works.
   - `LLDP-054`: no End TLV.
 
   All-zero Ethernet padding and a trailing 4-octet FCS stay silent.
-- **Class B: screening (15 codes, `LLDP-020`..`034`).** The cleartext System Name /
+- **Class B: screening (16 codes, `LLDP-020`..`035`).** The cleartext System Name /
   Description is matched against the family table above. `LLDP-031`..`034` add the TRENDnet,
-  QNAP QSS, Cisco SB220 and Cisco RV families. These are **notes, never a
+  QNAP QSS, Cisco SB220 and Cisco RV families, and `LLDP-035` (v4) NVIDIA **Cumulus Linux**:
+  it ships an lldpd-derived daemon but advertises "Cumulus Linux", so the lldpd rule
+  (`LLDP-022`) never matched it. The match needs the two-word product name, so NVOS, Onyx and
+  a stock lldpd advert stay out of it. A Cumulus `version_floors` entry compares the Cumulus
+  release (it precedes the kernel version in the advert); one floor cannot express the GA and
+  LTS fix lines, so a fixed 5.11.5 LTS build is flagged by a 5.16 GA floor. These are **notes, never a
   vulnerability verdict**: an advertised version string cannot show patch state, because
   vendors backport fixes without changing it.
 - **Class C: abuse.** `LLDP-048` trips on a frame-rate or distinct-source flood. It is the
@@ -4338,9 +4416,9 @@ deliberately not named here: CVE-2023-41910 (lldpd's **CDP** decoder) and CVE-20
   `GET/POST /api/net/lldp-baseline` `{action: trust|reset}` · binary: `tcpdump`
 - CLI: `python3 network_diagnostics.py lldp-watch [--iface I] [--seconds N] [--pcap FILE]
   [--json]` (`--pcap` replays a file; the baseline is not used or saved)
-- Self-test: suite `lldp` (50 scenarios). It covers every malformed fixture per code (DCBX
+- Self-test: suite `lldp` (51 scenarios). It covers every malformed fixture per code (DCBX
   included), the benign FP set, screening, flood, the forged-neighbour baseline, dual-stack,
-  and the module's own **2568-check conformance** and **338-check scapy cross-check** tiers,
+  and the module's own **2630-check conformance** and **340-check scapy cross-check** tiers,
   run out-of-process — plus, with `tshark` present, the **130-check DCBX Wireshark-dissector
   cross-check**.
 - Vendored engine (Solarflere): `python/lldpwatch.py`, `lldpwatch_frames.py`,

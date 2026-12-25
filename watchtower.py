@@ -130,6 +130,9 @@ DEFAULT_SOURCES = {
     # Continuous linuxguard@<iface> daemon (python/linuxguard.py, scripts/linuxguard@.service).
     'linuxguard': {'label': 'Linux Guard daemon (kernel network stack)',
                    'paths': ['/var/log/ragnar/linuxguard.jsonl']},
+    # Continuous rdmawatch@<iface> daemon (python/rdmawatch.py, scripts/rdmawatch@.service).
+    'rdmawatch': {'label': 'RDMA Watch daemon (RoCE / iWARP / NVMe over TCP / FCoE)',
+                  'paths': ['/var/log/ragnar/rdmawatch.jsonl']},
     # In-app L5-L7 passive observers (ssh_watch / telnet_watch do_*_watch) emit
     # their non-info findings here so the unified pane tails them too.
     'ssh_watch':     {'label': 'SSH Watch (regreSSHion / Terrapin)',
@@ -215,6 +218,10 @@ DEFAULT_SOURCES = {
     # do_lldp_watch. Version-screening notes stay in the card.
     'lldp_watch':    {'label': 'LLDP Watch (malformed TLV / flood / forged neighbour)',
                       'paths': ['/var/log/ragnar/lldp_watch.jsonl']},
+    # RDMA / NVMe over TCP / FCoE (do_rdma_watch): RoCE, iWARP, NVMe-oF, SMC-R, RTRS
+    # and FCoE CVE packet shapes, RDMA abuse and unauthenticated storage sessions.
+    'rdma_watch':    {'label': 'RDMA Watch (RoCE / iWARP / NVMe over TCP / FCoE)',
+                      'paths': ['/var/log/ragnar/rdma_watch.jsonl']},
     # MPLS / SR-MPLS / SRv6 label & segment manipulation (do_sr_mpls_watch): a label
     # or SRH on a customer-facing port (label-injection / VRF-hopping), reserved /
     # implicit-null labels forwarded, TTL-expired frames forwarded, SRv6 path
@@ -596,6 +603,28 @@ def _self_test():
     ck('linux_guard in-app: summary title, MEDIUM->medium',
        lng['severity'] == 'medium' and lng['title'].startswith('SYN-ACK echoes')
        and lng['src'] == '10.77.0.2')
+    # rdmawatch daemon record (module JSON as-is): ISO-8601 Z timestamp, upper-case
+    # severity, title, src/dst (IPv6 here; FCoE findings carry MACs).
+    rdd = normalize({'module': 'rdmawatch', 'version': '0.4.0-dev', 'code': 'RDMA-301',
+                     'severity': 'HIGH', 'class': 'ATTACK',
+                     'cve': 'CVE-2022-50717 CVE-2026-22998',
+                     'title': 'NVMe/TCP data for a command that is not a pending write',
+                     'ts': '2026-12-25T08:07:09Z', 'src': 'fd00:9::2', 'dst': 'fd00:9::1',
+                     'confidence': 'confirmed-shape',
+                     'evidence': {'detail': 'tag 7', 'transport': 'NVMe/TCP'}}, 'rdmawatch')
+    # in-app rdma_watch record (_guard_emit_jsonl): summary title, dst inside detail.
+    rdi = normalize({'module': 'rdma_watch', 'code': 'RDMA-205', 'severity': 'HIGH',
+                     'class': 'ATTACK', 'src': '0e:fc:00:64:00:20', 'cves': [],
+                     'summary': 'FCoE clear-link message that does not fit the switch (ATTACK)',
+                     'detail': {'dst': '0e:fc:00:00:00:01', 'confidence': 'behavioural'}},
+                    'rdma_watch')
+    ck('rdmawatch daemon: HIGH->high, ISO-Z ts, title, src->dst',
+       rdd['severity'] == 'high' and rdd['codes'] == ['RDMA-301']
+       and rdd['title'].startswith('NVMe/TCP data') and rdd['src'] == 'fd00:9::2'
+       and rdd['target'] == 'fd00:9::1' and rdd['ts'] == 1798186029.0)
+    ck('rdma_watch in-app: summary title, MAC source, HIGH->high',
+       rdi['severity'] == 'high' and rdi['title'].startswith('FCoE clear-link')
+       and rdi['src'] == '0e:fc:00:64:00:20' and rdi['codes'] == ['RDMA-205'])
 
     snmp = normalize({'module': 'snmpwatch', 'severity': 'CRITICAL',
                       'src': '10.0.0.7', 'dst': '10.0.0.1', 'reason': 'SNMP write'},

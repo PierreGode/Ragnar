@@ -2056,7 +2056,7 @@
                         <button id="net-layer-btn-l7" data-layer="l7" onclick="showNetLayer('l7')" class="net-layer-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap text-slate-400 hover:bg-slate-700 hover:text-white">L7 Application <span class="opacity-60 font-normal">35</span></button>
                         <button id="net-layer-btn-l6" data-layer="l6" onclick="showNetLayer('l6')" class="net-layer-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap text-slate-400 hover:bg-slate-700 hover:text-white">L6 Presentation <span class="opacity-60 font-normal">2</span></button>
                         <button id="net-layer-btn-l5" data-layer="l5" onclick="showNetLayer('l5')" class="net-layer-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap text-slate-400 hover:bg-slate-700 hover:text-white">L5 Session <span class="opacity-60 font-normal">3</span></button>
-                        <button id="net-layer-btn-l4" data-layer="l4" onclick="showNetLayer('l4')" class="net-layer-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap text-slate-400 hover:bg-slate-700 hover:text-white">L4 Transport <span class="opacity-60 font-normal">2</span></button>
+                        <button id="net-layer-btn-l4" data-layer="l4" onclick="showNetLayer('l4')" class="net-layer-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap text-slate-400 hover:bg-slate-700 hover:text-white">L4 Transport <span class="opacity-60 font-normal">3</span></button>
                         <button id="net-layer-btn-l3" data-layer="l3" onclick="showNetLayer('l3')" class="net-layer-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap text-slate-400 hover:bg-slate-700 hover:text-white">L3 Network <span class="opacity-60 font-normal">16</span></button>
                         <button id="net-layer-btn-l2" data-layer="l2" onclick="showNetLayer('l2')" class="net-layer-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap text-slate-400 hover:bg-slate-700 hover:text-white">L2 Data Link <span class="opacity-60 font-normal">18</span></button>
                         <button id="net-layer-btn-l1" data-layer="l1" onclick="showNetLayer('l1')" class="net-layer-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap text-slate-400 hover:bg-slate-700 hover:text-white">L1 Physical <span class="opacity-60 font-normal">1</span></button>
@@ -2070,8 +2070,8 @@
                         <!-- Visibility matrix reference (overview) -->
                         <details class="glass rounded-xl p-3 sm:p-4 md:col-span-2" ontoggle="netMatrixLoad(this)">
                             <summary class="cursor-pointer select-none text-sm font-semibold text-gray-300 hover:text-white">Module visibility matrix <span class="text-xs font-normal text-gray-500">— reference guide · every module by OSI layer × vantage tier</span></summary>
-                            <a href="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" target="_blank" rel="noopener" title="Open the full matrix">
-                                <img data-src="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" alt="Ragnar module visibility matrix: every module by OSI layer and vantage tier" class="block w-full h-auto rounded-lg mt-3">
+                            <a href="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" target="_blank" rel="noopener" title="Open the full matrix">
+                                <img data-src="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" alt="Ragnar module visibility matrix: every module by OSI layer and vantage tier" class="block w-full h-auto rounded-lg mt-3">
                             </a>
                             <p class="text-xs text-gray-500 mt-2">A clean verdict is only as wide as the tap: check a module's vantage tier before reading silence as safety. Each layer button above shows its own band of this matrix. Card letters are the vantage tier: <strong>A</strong> VLAN-wide · <strong>B</strong> link-local · <strong>C</strong> on-path unicast · <strong>D</strong> configured peer · <strong>E</strong> active / local · <strong>RF</strong> over-the-air. Tap the image to open it full-size.</p>
                         </details>
@@ -2203,8 +2203,8 @@
                         <!-- Visibility matrix reference (l7) -->
                         <details class="glass rounded-xl p-3 sm:p-4 md:col-span-2" ontoggle="netMatrixLoad(this)">
                             <summary class="cursor-pointer select-none text-sm font-semibold text-gray-300 hover:text-white">Visibility matrix · L7 Application <span class="text-xs font-normal text-gray-500">— what a tap must see for each module here</span></summary>
-                            <a href="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" target="_blank" rel="noopener" title="Open the full matrix">
-                                <img data-src="/web/images/osi/matrix_l7.jpg?v=20261221-cert-watch-v4-matrix" alt="Module visibility matrix, L7 Application band" class="block w-full h-auto rounded-lg mt-3">
+                            <a href="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" target="_blank" rel="noopener" title="Open the full matrix">
+                                <img data-src="/web/images/osi/matrix_l7.jpg?v=20261225-rdma-watch-matrix" alt="Module visibility matrix, L7 Application band" class="block w-full h-auto rounded-lg mt-3">
                             </a>
                             <p class="text-xs text-gray-500 mt-2">Card letters are the vantage tier: <strong>A</strong> VLAN-wide · <strong>B</strong> link-local · <strong>C</strong> on-path unicast · <strong>D</strong> configured peer · <strong>E</strong> active / local · <strong>RF</strong> over-the-air. Tap the image for the full matrix (all layers).</p>
                         </details>
@@ -2828,8 +2828,8 @@
                         <!-- Visibility matrix reference (l6) -->
                         <details class="glass rounded-xl p-3 sm:p-4 md:col-span-2" ontoggle="netMatrixLoad(this)">
                             <summary class="cursor-pointer select-none text-sm font-semibold text-gray-300 hover:text-white">Visibility matrix · L6 Presentation <span class="text-xs font-normal text-gray-500">— what a tap must see for each module here</span></summary>
-                            <a href="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" target="_blank" rel="noopener" title="Open the full matrix">
-                                <img data-src="/web/images/osi/matrix_l6.jpg?v=20261221-cert-watch-v4-matrix" alt="Module visibility matrix, L6 Presentation band" class="block w-full h-auto rounded-lg mt-3">
+                            <a href="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" target="_blank" rel="noopener" title="Open the full matrix">
+                                <img data-src="/web/images/osi/matrix_l6.jpg?v=20261225-rdma-watch-matrix" alt="Module visibility matrix, L6 Presentation band" class="block w-full h-auto rounded-lg mt-3">
                             </a>
                             <p class="text-xs text-gray-500 mt-2">Card letters are the vantage tier: <strong>A</strong> VLAN-wide · <strong>B</strong> link-local · <strong>C</strong> on-path unicast · <strong>D</strong> configured peer · <strong>E</strong> active / local · <strong>RF</strong> over-the-air. Tap the image for the full matrix (all layers).</p>
                         </details>
@@ -2880,8 +2880,8 @@
                         <!-- Visibility matrix reference (l5) -->
                         <details class="glass rounded-xl p-3 sm:p-4 md:col-span-2" ontoggle="netMatrixLoad(this)">
                             <summary class="cursor-pointer select-none text-sm font-semibold text-gray-300 hover:text-white">Visibility matrix · L5 Session <span class="text-xs font-normal text-gray-500">— what a tap must see for each module here</span></summary>
-                            <a href="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" target="_blank" rel="noopener" title="Open the full matrix">
-                                <img data-src="/web/images/osi/matrix_l5.jpg?v=20261221-cert-watch-v4-matrix" alt="Module visibility matrix, L5 Session band" class="block w-full h-auto rounded-lg mt-3">
+                            <a href="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" target="_blank" rel="noopener" title="Open the full matrix">
+                                <img data-src="/web/images/osi/matrix_l5.jpg?v=20261225-rdma-watch-matrix" alt="Module visibility matrix, L5 Session band" class="block w-full h-auto rounded-lg mt-3">
                             </a>
                             <p class="text-xs text-gray-500 mt-2">Card letters are the vantage tier: <strong>A</strong> VLAN-wide · <strong>B</strong> link-local · <strong>C</strong> on-path unicast · <strong>D</strong> configured peer · <strong>E</strong> active / local · <strong>RF</strong> over-the-air. Tap the image for the full matrix (all layers).</p>
                         </details>
@@ -2934,13 +2934,13 @@
                 </div>
 
                 <!-- ===== L4 Transport ===== -->
-                <div id="net-layer-l4" class="net-layer hidden" data-desc="Flows and throughput. TCP/UDP carry every L7 module; there is no dedicated L4-anomaly detector.">
+                <div id="net-layer-l4" class="net-layer hidden" data-desc="Flows and throughput, and the RDMA / storage transports: RoCE, iWARP, NVMe over TCP and FCoE (RDMA Watch).">
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
                         <!-- Visibility matrix reference (l4) -->
                         <details class="glass rounded-xl p-3 sm:p-4 md:col-span-2" ontoggle="netMatrixLoad(this)">
                             <summary class="cursor-pointer select-none text-sm font-semibold text-gray-300 hover:text-white">Visibility matrix · L4 Transport <span class="text-xs font-normal text-gray-500">— what a tap must see for each module here</span></summary>
-                            <a href="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" target="_blank" rel="noopener" title="Open the full matrix">
-                                <img data-src="/web/images/osi/matrix_l4.jpg?v=20261221-cert-watch-v4-matrix" alt="Module visibility matrix, L4 Transport band" class="block w-full h-auto rounded-lg mt-3">
+                            <a href="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" target="_blank" rel="noopener" title="Open the full matrix">
+                                <img data-src="/web/images/osi/matrix_l4.jpg?v=20261225-rdma-watch-matrix" alt="Module visibility matrix, L4 Transport band" class="block w-full h-auto rounded-lg mt-3">
                             </a>
                             <p class="text-xs text-gray-500 mt-2">Card letters are the vantage tier: <strong>A</strong> VLAN-wide · <strong>B</strong> link-local · <strong>C</strong> on-path unicast · <strong>D</strong> configured peer · <strong>E</strong> active / local · <strong>RF</strong> over-the-air. Tap the image for the full matrix (all layers).</p>
                         </details>
@@ -2955,6 +2955,20 @@
                                 <button onclick="runFlows()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Snapshot</button>
                             </div>
                             <div id="flows-results" class="hidden mt-3 overflow-x-auto text-sm"></div>
+                        </div>
+                        <!-- RDMA Watch (RoCE / iWARP / NVMe over TCP / FCoE: CVE shapes, abuse, weak setup) -->
+                        <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
+                            <h3 class="text-lg font-semibold mb-1">RDMA Watch <span class="text-xs font-normal text-gray-500">(RoCE · iWARP · NVMe over TCP · FCoE · passive)</span></h3>
+                            <p class="text-xs text-amber-300/90 mb-2">Passive monitor for storage and GPU networks — <strong>detection-only</strong>, never transmits. Reads <strong>RoCEv2</strong> (UDP 4791, IPv4 and IPv6), <strong>RoCEv1</strong> (EtherType 0x8915), <strong>iWARP</strong> on any TCP port, <strong>NVMe over TCP</strong> (4420 / 8009) and <strong>FCoE</strong> with its FIP setup protocol, under up to two VLAN tags — and on top of them NVMe-oF, NFS over RDMA, iSER, SRP, SMB Direct, RDS, <strong>SMC-R</strong> and <strong>RTRS / RNBD</strong> remote disks. Matches the packet shapes of <strong>112 CVEs</strong> in the Linux kernel's RDMA (Soft-RoCE, Soft-iWARP), NVMe target, SMB Direct, SMC-R, RTRS and FCoE code and the FreeBSD NVMe target; RDMA <strong>abuse</strong> (memory-key guessing, handshake floods, forged disconnects, a rogue FCoE switch, a stolen FCoE port name); and <strong>weak setup</strong> — an NVMe target, iSER, SRP, NFS over RDMA or RTRS session accepted with no authentication, and RoCEv1 in use.</p>
+                            <p class="text-sm text-gray-400 mb-3">One short passive capture — use a mirror port or tap that sees both directions of the storage traffic, since some rules compare a request with its answer. Each finding carries the engine's confidence: <strong>confirmed-shape</strong> (the exact packet form the CVE needs → attack), <strong>behavioural</strong> (a count or timing that can have an innocent cause → suspicious), <strong>bad-checksum</strong> (the shape, with a RoCE / FC checksum most receivers drop → suspicious) and <strong>observed</strong> (posture → exposure), plus the kernel versions that carry the fix. A window stops at 20,000 packets or 32 MiB; the <span class="font-mono">rdmawatch@&lt;iface&gt;</span> service watches continuously and Watchtower tails its findings.</p>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <select id="rdmaw-iface" title="Interface for the RDMA capture — the mirror port or tap on the storage / GPU network" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
+                                    <option value="">Auto (wired first)</option>
+                                </select>
+                                <input id="rdmaw-secs" type="number" min="5" max="65" value="30" title="capture seconds" class="w-20 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm">
+                                <button onclick="runRdmaWatch()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Scan RDMA</button>
+                            </div>
+                            <div id="rdmaw-results" class="hidden mt-3 overflow-x-auto text-sm"></div>
                         </div>
                         <h3 class="md:col-span-2 text-xs font-semibold uppercase tracking-wider text-gray-400">Active tools</h3>
                         <!-- iperf3 LAN Throughput -->
@@ -2986,8 +3000,8 @@
                         <!-- Visibility matrix reference (l3) -->
                         <details class="glass rounded-xl p-3 sm:p-4 md:col-span-2" ontoggle="netMatrixLoad(this)">
                             <summary class="cursor-pointer select-none text-sm font-semibold text-gray-300 hover:text-white">Visibility matrix · L3 Network <span class="text-xs font-normal text-gray-500">— what a tap must see for each module here</span></summary>
-                            <a href="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" target="_blank" rel="noopener" title="Open the full matrix">
-                                <img data-src="/web/images/osi/matrix_l3.jpg?v=20261221-cert-watch-v4-matrix" alt="Module visibility matrix, L3 Network band" class="block w-full h-auto rounded-lg mt-3">
+                            <a href="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" target="_blank" rel="noopener" title="Open the full matrix">
+                                <img data-src="/web/images/osi/matrix_l3.jpg?v=20261225-rdma-watch-matrix" alt="Module visibility matrix, L3 Network band" class="block w-full h-auto rounded-lg mt-3">
                             </a>
                             <p class="text-xs text-gray-500 mt-2">Card letters are the vantage tier: <strong>A</strong> VLAN-wide · <strong>B</strong> link-local · <strong>C</strong> on-path unicast · <strong>D</strong> configured peer · <strong>E</strong> active / local · <strong>RF</strong> over-the-air. Tap the image for the full matrix (all layers).</p>
                         </details>
@@ -3230,8 +3244,8 @@
                         <!-- Visibility matrix reference (l2) -->
                         <details class="glass rounded-xl p-3 sm:p-4 md:col-span-2" ontoggle="netMatrixLoad(this)">
                             <summary class="cursor-pointer select-none text-sm font-semibold text-gray-300 hover:text-white">Visibility matrix · L2 Data Link <span class="text-xs font-normal text-gray-500">— what a tap must see for each module here</span></summary>
-                            <a href="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" target="_blank" rel="noopener" title="Open the full matrix">
-                                <img data-src="/web/images/osi/matrix_l2.jpg?v=20261221-cert-watch-v4-matrix" alt="Module visibility matrix, L2 Data Link band" class="block w-full h-auto rounded-lg mt-3">
+                            <a href="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" target="_blank" rel="noopener" title="Open the full matrix">
+                                <img data-src="/web/images/osi/matrix_l2.jpg?v=20261225-rdma-watch-matrix" alt="Module visibility matrix, L2 Data Link band" class="block w-full h-auto rounded-lg mt-3">
                             </a>
                             <p class="text-xs text-gray-500 mt-2">Card letters are the vantage tier: <strong>A</strong> VLAN-wide · <strong>B</strong> link-local · <strong>C</strong> on-path unicast · <strong>D</strong> configured peer · <strong>E</strong> active / local · <strong>RF</strong> over-the-air. Tap the image for the full matrix (all layers).</p>
                         </details>
@@ -3349,7 +3363,7 @@
                         <!-- LLDP Watch (802.1AB malformed-TLV CVE shapes / screening / flood) -->
                         <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
                             <h3 class="text-lg font-semibold mb-1">LLDP Watch <span class="text-xs font-normal text-gray-500">(IEEE 802.1AB · malformed TLV / CVE screening / flood · passive)</span></h3>
-                            <p class="text-xs text-amber-300/90 mb-2">Passive LLDP security monitor — <strong>detection-only</strong>, never sends an LLDP frame. LLDP is the multi-vendor cousin of CDP, and its parsers have a long CVE record: one crafted, unauthenticated frame from a host on the same port crashes or reloads the neighbour — <strong>lldpd</strong> (<code>CVE-2015-8011</code> oversized Management Address overflow, <code>CVE-2015-8012</code>, <code>CVE-2020-27827</code>; Ruckus inherits them), <strong>Cisco</strong> NX-OS / FXOS / IOS-XE (<code>CVE-2018-0395</code>, <code>CVE-2021-34703</code>, <code>CVE-2023-20089</code>, <code>CVE-2024-20294</code>, <code>CVE-2026-20010</code>), <strong>Juniper l2cpd</strong> (<code>CVE-2018-0007</code>, <code>CVE-2020-1641</code>, <code>CVE-2021-0277</code>, <code>CVE-2023-36849</code>, <code>CVE-2024-21618</code> — l2cpd also runs STP and LACP, so a crash flaps both), <strong>Open vSwitch</strong> (<code>CVE-2022-4337</code>, <code>CVE-2022-4338</code>), <strong>Aruba</strong> (<code>CVE-2020-7121</code>, <code>CVE-2021-34618</code>), <strong>FortiSwitch</strong> (<code>CVE-2021-26111</code>), <strong>PAN-OS</strong> (<code>CVE-2025-0116</code>) and <strong>SonicWall SWS</strong> (<code>CVE-2021-20024</code>).</p>
+                            <p class="text-xs text-amber-300/90 mb-2">Passive LLDP security monitor — <strong>detection-only</strong>, never sends an LLDP frame. LLDP is the multi-vendor cousin of CDP, and its parsers have a long CVE record: one crafted, unauthenticated frame from a host on the same port crashes or reloads the neighbour — <strong>lldpd</strong> (<code>CVE-2015-8011</code> oversized Management Address overflow, <code>CVE-2015-8012</code>, <code>CVE-2020-27827</code>; Ruckus inherits them), <strong>Cisco</strong> NX-OS / FXOS / IOS-XE (<code>CVE-2018-0395</code>, <code>CVE-2021-34703</code>, <code>CVE-2023-20089</code>, <code>CVE-2024-20294</code>, <code>CVE-2026-20010</code>), <strong>Juniper l2cpd</strong> (<code>CVE-2018-0007</code>, <code>CVE-2020-1641</code>, <code>CVE-2021-0277</code>, <code>CVE-2023-36849</code>, <code>CVE-2024-21618</code> — l2cpd also runs STP and LACP, so a crash flaps both), <strong>Open vSwitch</strong> (<code>CVE-2022-4337</code>, <code>CVE-2022-4338</code>), <strong>Aruba</strong> (<code>CVE-2020-7121</code>, <code>CVE-2021-34618</code>), <strong>FortiSwitch</strong> (<code>CVE-2021-26111</code>), <strong>PAN-OS</strong> (<code>CVE-2025-0116</code>), <strong>SonicWall SWS</strong> (<code>CVE-2021-20024</code>) and <strong>NVIDIA Cumulus Linux</strong> (<code>CVE-2026-24184</code>, an lldpd-derived daemon that advertises itself as Cumulus).</p>
                             <p class="text-sm text-gray-400 mb-3">Catches the <strong>malformed frame</strong>, whatever vendor it targets: a TLV length past the end of the frame, an oversized or family-mismatched Management Address (IPv4 <em>and</em> IPv6), a Chassis/Port ID whose subtype disagrees with its length, a wrong-size org-specific TLV, reserved TLV types, missing/out-of-order mandatory TLVs, and non-zero data after End-of-LLDPDU (Ethernet padding and FCS stay silent). Neighbours advertising a vulnerable family are listed as a <em>screening note</em> — a version string can't show patch state. Also flags an <strong>LLDP flood</strong> (the only signal for the memory-leak CVEs) and, once you click “Trust current” (kept in <span class="font-mono">data/lldp_watch.json</span>), a <strong>forged neighbour</strong>. Only the directly attached link is visible; 802.1Q/QinQ-tagged LLDP is captured too.</p>
                             <div class="flex flex-wrap items-center gap-2">
                                 <select id="lldpw-iface" title="Interface for the LLDP capture — the switch-facing NIC" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
@@ -3538,8 +3552,8 @@
                         <!-- Visibility matrix reference (l1) -->
                         <details class="glass rounded-xl p-3 sm:p-4 md:col-span-2" ontoggle="netMatrixLoad(this)">
                             <summary class="cursor-pointer select-none text-sm font-semibold text-gray-300 hover:text-white">Visibility matrix · L1 Physical <span class="text-xs font-normal text-gray-500">— what a tap must see for each module here</span></summary>
-                            <a href="/web/images/osi/matrix_full.jpg?v=20261221-cert-watch-v4-matrix" target="_blank" rel="noopener" title="Open the full matrix">
-                                <img data-src="/web/images/osi/matrix_l1.jpg?v=20261221-cert-watch-v4-matrix" alt="Module visibility matrix, L1 Physical band" class="block w-full h-auto rounded-lg mt-3">
+                            <a href="/web/images/osi/matrix_full.jpg?v=20261225-rdma-watch-matrix" target="_blank" rel="noopener" title="Open the full matrix">
+                                <img data-src="/web/images/osi/matrix_l1.jpg?v=20261225-rdma-watch-matrix" alt="Module visibility matrix, L1 Physical band" class="block w-full h-auto rounded-lg mt-3">
                             </a>
                             <p class="text-xs text-gray-500 mt-2">Card letters are the vantage tier: <strong>A</strong> VLAN-wide · <strong>B</strong> link-local · <strong>C</strong> on-path unicast · <strong>D</strong> configured peer · <strong>E</strong> active / local · <strong>RF</strong> over-the-air. Tap the image for the full matrix (all layers).</p>
                         </details>
@@ -10308,7 +10322,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261225-cert-watch-v8"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261225-rdma-watch"></script>
     <script src="/web/scripts/forseti_tab.js?v=20261224-forseti-tab11"></script>
 
 

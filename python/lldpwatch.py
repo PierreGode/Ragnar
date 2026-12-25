@@ -242,6 +242,7 @@ FINDINGS: Dict[str, Tuple[str, str, str]] = {
     "LLDP-032": ("SCREEN_QNAP_QSS", "notice", "screening"),
     "LLDP-033": ("SCREEN_CISCO_SB220_LLDP", "notice", "screening"),
     "LLDP-034": ("SCREEN_CISCO_RV_LLDP", "notice", "screening"),
+    "LLDP-035": ("SCREEN_CUMULUS_LLDPD", "notice", "screening"),
     # --- Class A: structural / attack-in-flight ---------------------------
     "LLDP-040": ("TLV_LENGTH_OVERRUN", "critical", "structural"),
     "LLDP-041": ("TLV_LENGTH_ILLEGAL", "high", "structural"),
@@ -349,6 +350,29 @@ BUILTIN_FAMILIES: Tuple[Family, ...] = (
             "CVE-2022-4338 (integer underflow, 9.8) both sit in Organizationally "
             "Specific TLV parsing, reached through a malformed Auto Attach TLV "
             "— a single-frame structural defect LLDP-051 catches directly."
+        ),
+    ),
+    Family(
+        key="cumulus",
+        code="LLDP-035",
+        label="NVIDIA Cumulus Linux (lldpd-derived)",
+        pattern=r"(?i)\bcumulus\s+(linux|networks)\b",
+        cves=("CVE-2026-24184",),
+        note=(
+            "CVE-2026-24184 (NVIDIA bulletin 5817, CWE-120) is a buffer "
+            "overflow in the Cumulus Linux LLDP daemon reached by CRAFTED "
+            "LLDP FRAMES from an unauthenticated adjacent attacker, and may "
+            "lead to code execution. Affects GA 0.0-5.16 (fixed 5.16), LTS "
+            "0.0-5.11.5 (fixed 5.11.5) and LTS 0.0-5.9.5. Scored 7.5 by "
+            "NVIDIA (AV:A/AC:H) and 8.8 by NVD (AV:A/AC:L) - the two differ "
+            "only in Attack Complexity. Cumulus ships an lldpd-derived "
+            "stack, but its advert says Cumulus Linux, not lldpd, so the "
+            "lldpd rule (LLDP-022) does not match these devices - this "
+            "entry exists so they are not missed. The defect is NOT "
+            "attributable to upstream lldpd on the evidence checked: "
+            "NVIDIA's bulletin names no upstream component, and upstream "
+            "lldpd's 2026 changelog carries no matching receive-path "
+            "overflow. Treat that as scoped to those two sources."
         ),
     ),
     Family(

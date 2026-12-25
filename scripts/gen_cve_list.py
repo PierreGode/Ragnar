@@ -81,6 +81,10 @@ FILE_OWNERS = {
     'python/lldpwatch_frames.py': 'LLDP Watch',
     'python/lldpwatch_conformance.py': 'LLDP Watch',
     'python/lldpwatch_scapy_xcheck.py': 'LLDP Watch',
+    'python/rdmawatch.py': 'RDMA Watch',
+    'python/rdmawatch_samples.py': 'RDMA Watch',
+    'python/rdmawatch_selftest.py': 'RDMA Watch',
+    'python/rdmawatch_xcheck.py': 'RDMA Watch',
     'python/cfmwatch.py': 'CFM Watch',
     'python/ripwatch.py': 'RIP Watch',
     'python/radiuswatch.py': 'RADIUS Watch',
@@ -162,6 +166,7 @@ ND_PREFIXES = [
     ('_SMTP', 'SMTP Watch'), ('_smtp', 'SMTP Watch'), ('do_smtp', 'SMTP Watch'),
     ('_MODBUS', 'Modbus Watch'), ('_modbus', 'Modbus Watch'), ('do_modbus', 'Modbus Watch'),
     ('_LLDP', 'LLDP Watch'), ('_lldp', 'LLDP Watch'), ('do_lldp', 'LLDP Watch'),
+    ('_RDMA', 'RDMA Watch'), ('_rdma', 'RDMA Watch'), ('do_rdma', 'RDMA Watch'),
     ('_OAM', 'OAM Watch'), ('_oam', 'OAM Watch'), ('do_oam', 'OAM Watch'),
     # before Cisco Guard's ('_CFM', ...) VXLAN-NGOAM prefix, which would swallow these
     ('_CFMW', 'CFM Watch'), ('_cfmw', 'CFM Watch'), ('do_cfm', 'CFM Watch'),
@@ -220,6 +225,9 @@ IGNORED_CVES = {'CVE-2024-99999',
 # Per-file CVEs that file only names (another detector's discipline, a corrected
 # mis-attribution), so they count as context there and never as a detection.
 FILE_CONTEXT_CVES = {
+    # LLDP Watch v4 conformance: CVE-2026-24185 (NVIDIA NVOS, an SSH configuration flaw
+    # in the same 5817 bulletin) is named only to assert NVOS does NOT screen as Cumulus.
+    'python/lldpwatch_conformance.py': {'CVE-2026-24185'},
     # LDAP Watch v9 engine: CVE-2025-26647 is named only to record that it does NOT
     # reclassify X509SKI as a weak mapping (the ESC14 grading note) - nothing detects it.
     'python/ldapwatch.py': {'CVE-2025-26647'},

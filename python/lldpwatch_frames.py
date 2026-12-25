@@ -998,6 +998,28 @@ BENIGN_BUILDERS = (
     benign_dcbx_ieee, benign_dcbx_cee,
 )
 
+def vendor_cumulus(src: str = "02:00:00:00:0c:0f") -> bytes:
+    """NVIDIA Cumulus Linux (CVE-2026-24184). The System Description is in
+    the layout MEASURED from the real lldpd daemon in a sealed netns --
+    "<lsb_release -s -d> <sysname> <release> <version> <machine>" -- so the
+    product version precedes the kernel version. That order is load-bearing:
+    version_tuple() reads the FIRST version in the blob, so this layout is
+    what makes an operator version_floor compare the Cumulus release and not
+    the kernel release."""
+    return frame(
+        mandatory()
+        + [
+            t_sys_name(b"spine-01"),
+            t_sys_desc(
+                b"Cumulus Linux 5.9.1 Linux 5.10.0-cl-1-amd64 "
+                b"#1 SMP Debian 5.10.179-1 x86_64"
+            ),
+            t_end(),
+        ],
+        src=src,
+    )
+
+
 VENDOR_BUILDERS = {
     "LLDP-020": vendor_cisco,
     "LLDP-021": vendor_juniper,
@@ -1010,6 +1032,7 @@ VENDOR_BUILDERS = {
     "LLDP-030": vendor_panos,
     "LLDP-033": vendor_cisco_sb220,
     "LLDP-034": vendor_cisco_rv,
+    "LLDP-035": vendor_cumulus,
     "LLDP-031": vendor_trendnet,
     "LLDP-032": vendor_qnap,
 }

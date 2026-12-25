@@ -1,0 +1,78 @@
+# Ragnar rdmawatch - passive RDMA, NVMe over TCP and FCoE sensor (continuous mode).
+# OPT-IN. RX-only: it never transmits. Streams JSON-lines findings (each with its "iface")
+# to /var/log/ragnar/rdmawatch.jsonl, which Watchtower can tail.
+#
+# The instance is one interface, or a comma-separated set written with \x2c:
+#
+#   sudo install -d -o ragnar -g ragnar /var/log/ragnar          # first: systemd opens the log before it makes this folder
+#   sudo cp scripts/rdmawatch@.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now rdmawatch@eth1
+#   sudo systemctl enable --now 'rdmawatch@eth1\x2ceth2'        # systemd-escape prints this name
+#   # optional tuning, for every instance in rdmawatch.conf, or for one in <instance>.env:
+#   sudo install -d /etc/ragnar/rdmawatch
+#   sudo cp scripts/rdmawatch.conf.example /etc/ragnar/rdmawatch/rdmawatch.conf
+#
+# Point it at a mirror port or tap on the storage or GPU network. A switch does not show a
+# host port the traffic between two other hosts.
+#
+# On Ethernet interfaces the kernel keeps bulk RDMA payload away from the sensor (a packet
+# filter that also passes every IPv6 packet with extension headers, whole). Busy links need a
+# larger receive buffer than the usual default, or the kernel drops packets:
+#   echo 'net.core.rmem_max=16777216' | sudo tee /etc/sysctl.d/60-rdmawatch.conf && sudo sysctl --system
+[Unit]
+Description=Ragnar rdmawatch passive RDMA, NVMe over TCP and FCoE sensor on %I
+Documentation=file:///home/ragnar/Ragnar/docs/rdmawatch.md
+After=network.target
+
+[Service]
+Type=simple
+Environment=RDMAWATCH_ARGS=
+EnvironmentFile=-/etc/ragnar/rdmawatch/rdmawatch.conf
+EnvironmentFile=-/etc/ragnar/rdmawatch/%I.env
+ExecStart=/usr/bin/python3 -I /home/ragnar/Ragnar/python/rdmawatch.py --iface %I $RDMAWATCH_ARGS
+SyslogIdentifier=rdmawatch
+Restart=on-failure
+RestartSec=5
+LogsDirectory=ragnar
+StandardOutput=append:/var/log/ragnar/rdmawatch.jsonl
+StandardError=journal
+
+# The one capability a packet socket needs.
+User=ragnar
+Group=ragnar
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+NoNewPrivileges=yes
+
+# AF_PACKET is the capture socket; AF_UNIX covers glibc's local lookups. No IP traffic at all.
+RestrictAddressFamilies=AF_PACKET AF_UNIX
+IPAddressDeny=any
+
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+MemoryMax=512M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target
