@@ -127,6 +127,7 @@ FINDING_CODES = {
     "P256_CA_ISSUER":     (SEV_CRIT, SEV_WARN, SEV_INFO),
     "P256_CA_UPPER":      (SEV_WARN, SEV_INFO),
     "KEY_UNPARSEABLE":    SEV_WARN,
+    "LEAF_UNPARSEABLE":   SEV_WARN,
 }
 
 
@@ -339,6 +340,51 @@ def _cert_cn(cert) -> str:
         return "<unparseable>"
 
 
+def leaf_error(der: bytes):
+    """None if the leaf reads cleanly, else (stage, reason).
+
+    The fields are touched on purpose: `cryptography` parses names, dates and
+    extensions lazily, so load_der_x509_certificate() succeeding says only
+    that the outer structure held together. A certificate that blows up on
+    .issuer is still one this module cannot report on.
+    """
+    stage = "certificate"
+    try:
+        c = x509.load_der_x509_certificate(der)
+        for stage in ("issuer", "subject", "not_valid_before_utc",
+                      "not_valid_after_utc", "extensions"):
+            getattr(c, stage)
+        return None
+    except Exception as e:
+        return stage, str(e)[:120]
+
+
+def cert_list_ok(body: bytes) -> bool:
+    """True only if the Certificate message's length fields tie out exactly.
+
+    parse_certificate_msg() is deliberately lenient -- it truncates and breaks
+    out so a partly-read chain still yields what it can. That leniency is
+    wrong as evidence: a stream damaged in transit parses to "a broken
+    certificate" just as readily as a genuinely broken one. This is the strict
+    reading used to decide whether the damage can be blamed on the server.
+    """
+    if len(body) < 3:
+        return False
+    if int.from_bytes(body[:3], "big") != len(body) - 3:
+        return False
+    i = 3
+    while i < len(body):
+        if i + 3 > len(body):
+            return False
+        n = int.from_bytes(body[i:i + 3], "big")
+        if n == 0:
+            return False
+        i += 3 + n
+        if i > len(body):
+            return False
+    return i == len(body)
+
+
 def build_chain(ders, store: "RootStore"):
     """Rebuild the certificate path from the certificates the server sent.
 
@@ -362,10 +408,16 @@ def build_chain(ders, store: "RootStore"):
       complete True if a Chrome root was reached
     """
     certs = []
-    for d in ders:
+    for n, d in enumerate(ders):
         try:
             certs.append(x509.load_der_x509_certificate(d))
         except Exception:
+            if n == 0:
+                # Certificate #1 is the server's own. Skipping it would
+                # silently promote the SECOND certificate to leaf and report
+                # findings about the wrong certificate -- an intermediate's
+                # dates, names and key read as if they were the server's.
+                return [], None, False
             continue
     if not certs:
         return [], None, False
@@ -1241,6 +1293,8 @@ class DirState:
     tcp_buf: bytearray = field(default_factory=bytearray)   # raw payload
     hs_buf: bytearray = field(default_factory=bytearray)    # handshake stream
     done: bool = False           # stop parsing (appdata / cert seen / error)
+    next_seq: Optional[int] = None   # expected next TCP seq in this direction
+    gap: bool = False            # a segment was lost, repeated or reordered
     last: float = field(default_factory=time.time)
 
 
@@ -1272,7 +1326,8 @@ class FlowTracker:
         self.stats = collections.Counter()
 
     # -- ingestion --
-    def on_segment(self, src, sport, dst, dport, payload: bytes):
+    def on_segment(self, src, sport, dst, dport, payload: bytes,
+                   seq: Optional[int] = None):
         if not payload:
             return
         ck = conn_key(src, sport, dst, dport)
@@ -1294,6 +1349,13 @@ class FlowTracker:
         if d.done:
             return
         d.last = conn.last
+        # Gate 1 bookkeeping. A caller that supplies no sequence number is
+        # treated as a gap: without it there is no evidence the stream was
+        # intact, and this gate exists to withhold blame, not to assign it.
+        if seq is None or (d.next_seq is not None and seq != d.next_seq):
+            d.gap = True
+        if seq is not None:
+            d.next_seq = (seq + len(payload)) & 0xFFFFFFFF
 
         # bound the buffer (guards a hostile/garbage flow on 512 MB box)
         if len(d.tcp_buf) + len(payload) > MAX_FLOW_BYTES:
@@ -1365,10 +1427,52 @@ class FlowTracker:
         elif htype == HS_CERTIFICATE:
             ders = parse_certificate_msg(body)
             self.stats["certificate_msg"] += 1
-            self._report_cert(conn, ck, src, sport, dst, dport, ders)
+            err = leaf_error(ders[0]) if ders else None
+            if err:
+                self._report_unreadable(conn, ck, src, sport, dst, dport,
+                                        ders, err,
+                                        not d.gap and cert_list_ok(body))
+            else:
+                self._report_cert(conn, ck, src, sport, dst, dport, ders)
             d.done = True                 # got what we came for; free the flow
 
     # -- reporting --
+    def _report_unreadable(self, conn, ck, src, sport, dst, dport, ders,
+                           err, proven):
+        """Report a server certificate this module cannot read.
+
+        Only when the damage is attributable: both gates must pass, otherwise
+        the capture itself is a live explanation and the honest move is
+        silence plus a counter. Phrasing stays at "could not be read" --
+        Python's parser is strict and rejects certificates that are odd but
+        harmless, so a stronger word would be a claim the evidence does not
+        support.
+        """
+        if not proven:
+            self.stats["leaf_unproven"] += 1
+            self._evict(ck)
+            return
+        stage, why = err
+        self.emit({
+            "sni": conn.sni,
+            "status": SEV_WARN,
+            "leaf_sha256": hashlib.sha256(ders[0]).hexdigest(),
+            "findings": [{"code": "LEAF_UNPARSEABLE", "severity": SEV_WARN,
+                          "detail": f"server certificate could not be read "
+                                    f"({stage}: {why})"}],
+            "ts": _now().isoformat(),
+            "module": MODULE,
+            "server": hostport(src, sport),
+            "server_ip": src,
+            "server_port": sport,
+            "tls_version": ver_name(conn.version) if conn.version else "<=1.2",
+            "chain_len": len(ders),
+            "type": "cert",
+        })
+        conn.reported = True
+        self.stats["leaf_unreadable"] += 1
+        self._evict(ck)
+
     def _report_cert(self, conn, ck, src, sport, dst, dport, ders):
         if not ders:
             return
@@ -1471,6 +1575,7 @@ class Sniffer:
     def _handle(self, pkt):
         from scapy.layers.inet import IP, TCP
         from scapy.layers.inet6 import IPv6
+        from scapy.packet import Padding
         if TCP not in pkt:
             # Some readers hand back an undissected Raw frame; try once more.
             from scapy.layers.l2 import Ether
@@ -1481,7 +1586,20 @@ class Sniffer:
             if TCP not in pkt:
                 return
         tcp = pkt[TCP]
-        payload = bytes(tcp.payload)
+        # Ethernet pads a short frame to 60 bytes, and scapy exposes that
+        # filler as a Padding layer under TCP. bytes(tcp.payload) serializes
+        # it along with any real data, so a bare IPv4 ACK (54 bytes, no TCP
+        # options) delivers six zero bytes to the TLS parser, which concludes
+        # "not TLS" and stops following the direction -- losing the
+        # certificate, or the SNI and NAME_MISMATCH with it. A bare IPv6 ACK
+        # is already 74 bytes and never pads, so this is v4-only in practice.
+        pay = tcp.payload
+        if isinstance(pay, Padding):
+            return                      # filler only: no TCP data at all
+        if pay.haslayer(Padding):
+            pay = pay.copy()
+            pay[Padding].underlayer.remove_payload()
+        payload = bytes(pay)
         if not payload:
             return
         # Port filter in userspace. IPv6 arrives unfiltered by design (see
@@ -1497,7 +1615,8 @@ class Sniffer:
             src, dst = pkt[IPv6].src, pkt[IPv6].dst
         else:
             return
-        self.tracker.on_segment(src, tcp.sport, dst, tcp.dport, payload)
+        self.tracker.on_segment(src, tcp.sport, dst, tcp.dport, payload,
+                                seq=tcp.seq)
         now = time.time()
         if now - self._last_sweep > 5:
             self.tracker.sweep(now)
@@ -1583,8 +1702,9 @@ def iter_capture_files(root: str, recursive: bool = False):
 class Dedupe:
     """Collapse repeat sightings of the same cert across many captures.
 
-    Keyed on (server, serial): the same expired cert seen in 40 rotated
-    captures is one problem, not 40. Sightings are counted and the source
+    Keyed on (server, serial), falling back to (server, leaf_sha256) for
+    records whose serial could not be read: the same expired cert seen in 40
+    rotated captures is one problem, not 40. Sightings are counted and the source
     files recorded (capped), then flushed once at end of run.
     """
 
@@ -1597,7 +1717,12 @@ class Dedupe:
         self.passthrough = []          # records with no dedupe key
 
     def __call__(self, rec: dict):
-        key = (rec.get("server"), rec.get("serial"))
+        # LEAF_UNPARSEABLE records carry no serial -- the serial is one of
+        # the fields that could not be read -- so they would every one of them
+        # fall through to passthrough and never collapse. The raw leaf digest
+        # identifies the same certificate just as well.
+        key = (rec.get("server"),
+               rec.get("serial") or rec.get("leaf_sha256"))
         if key[1] is None:             # inventory/summary: nothing to dedupe
             self.passthrough.append(rec)
             return

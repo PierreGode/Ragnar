@@ -1577,6 +1577,15 @@ server, the first stage owning it; IPv6), with pcap legs for a poll over IPv4 an
 over IPv6 behind a Hop-by-Hop header on 8080. A crash inside the vendored self-test now fails
 `vendored_selftest` (only a suite that cannot be imported is skipped).
 
+**Ethernet padding.** Before a packet reaches the engine, Ragnar drops the bytes the captured frame
+carries past the end of its IP datagram: Ethernet's padding of every frame to 60 bytes, and the
+4-byte frame check sequence some taps keep. The engine read those bytes as data. A Windows client
+sends its ACKs without TCP options, so a bare ACK is 54 bytes, and a wired tap records it padded.
+One such ACK ahead of a request was enough for the flow to go unread. Only that trailer is removed;
+bytes inside the segment are never touched. The self-test covers the helper's cases, and has pcap
+legs with a padded bare ACK ahead of an Oktos poll over IPv4 (zero filler, non-zero filler, and
+filler plus a frame check sequence). An IPv6 TCP frame is at least 74 bytes, so it is never padded.
+
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
   client / server / port / address family, count), `by_severity`, flow / message counts,
@@ -2449,6 +2458,16 @@ IPv6 leg runs over `::1`, so the "attacker" and the learned master share one add
 `MBW-001` cannot fire. The Detector Self-Test covers that case instead by replaying IPv4,
 IPv6 and IPv6-with-extension-header pcaps with distinct master and attacker addresses.
 
+**Ethernet padding.** Both scans drop the bytes a captured frame carries past the end of its IP
+datagram before the vendored sensor sees it: Ethernet's padding to 60 bytes and a tap's 4-byte
+frame check sequence. The sensor read them as data. On the EtherNet/IP and CODESYS tiers, a padded
+bare ACK (a Windows host sends 54-byte ones) put filler into the stream and lost its framing. On the
+LoRaWAN backhaul, `PULL_DATA` is 12 bytes and both acks 4, so over IPv4 a wired tap records every
+one of them padded. GWMP's exact lengths refused them, the network server was never learned, and a
+rogue `PULL_RESP` (`MBW-103`) read as clean. The Detector Self-Test replays the EtherNet/IP and
+CODESYS pcap with a padded bare ACK ahead of every segment, and the LoRaWAN rogue downlink with every
+frame padded (zero filler, and non-zero filler plus a frame check sequence).
+
 #### EtherNet/IP and CODESYS (v4)
 
 The **Modbus scan** (the same capture, button and Network Integrity rotation) also reads two more
@@ -2583,7 +2602,9 @@ and runs in two phases:
 
 Per-target verdicts, worst first: **expired** · **not-yet-valid** · **self-signed** ·
 **untrusted** (chain doesn't build to a trusted CA — private CA or missing
-intermediate) · **hostname-mismatch** · **ca-distrust** (P-256 CA distrusted by Chrome/Edge
+intermediate) · **hostname-mismatch** · **cert-unreadable** (the server answered, but
+its own certificate could not be read; the reason is shown, and whether the TLS handshake
+itself accepted the certificate) · **ca-distrust** (P-256 CA distrusted by Chrome/Edge
 from 2027-03-15, see below) · **weak-crypto** (SHA-1/MD5 signature, RSA < 2048, a
 weak/anon/NULL/RC4/DES cipher, or a DSA key on a CA certificate) · **deprecated-tls** (SSLv3 / TLS 1.0 /
 TLS 1.1 negotiated) · **expiring** (valid but < 21 days left) · **valid**. Each result
@@ -2638,13 +2659,17 @@ rule (distrusted, renewal note, P-384 and private chains untouched, the verdict 
 no chain, no store). It checks the bundled Chrome Root Store and the IPv6 target forms,
 and grades a local TLS server that sends a P-256 intermediate over IPv4 and IPv6,
 local DHE-DSS (DSA certificate) and TLS 1.0-only servers through the legacy retry,
-and checks that hostnames match against the SAN list (37 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
+grades local servers over IPv4 and IPv6 whose certificate cannot be read (one fails to
+load, one fails on its extensions) as `cert-unreadable`, with the unmodified certificate
+as a control, and checks that hostnames match against the SAN list (45 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
 server through the real handshake path — no root, no network.
 
 - Endpoint: `POST /api/net/cert-watch` `{targets, discover, interface, seconds}`,
   `POST /api/net/cert-baseline` `{action: reset}` · Python: `cryptography` ·
-  binary: `tcpdump` (discovery only). The passive tap daemon, the root-store
-  updater and their units: [certwatch.md](certwatch.md)
+  binary: `tcpdump` (discovery only). The passive tap daemon (which reports a
+  server certificate it cannot read as `LEAF_UNPARSEABLE`, only when the capture
+  itself was intact), the root-store updater and their units:
+  [certwatch.md](certwatch.md)
 
 ## 🔌 Switch, routing & protocol watchers
 

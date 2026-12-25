@@ -11,6 +11,7 @@ parser tests; a couple of packet-path checks use scapy if present.
 from __future__ import annotations
 
 import datetime as dt
+import os
 import struct
 import sys
 
@@ -531,7 +532,7 @@ def test_ipv6_extension_headers():
     seen = []
 
     class _T:
-        def on_segment(self, *a):
+        def on_segment(self, *a, **kw):
             seen.append(a)
 
         def sweep(self, *a):
@@ -1301,6 +1302,245 @@ def test_recoverable_ec_keys():
             pass
 
 
+
+# ---------------------------------------------------------------------------
+# Unreadable server certificate (LEAF_UNPARSEABLE) + Ethernet padding
+# ---------------------------------------------------------------------------
+def _mutate_version(der: bytes) -> bytes:
+    """A structurally valid certificate carrying an invalid version number.
+
+    The explicit [0] version field of a v3 certificate is the fixed byte
+    string a0 03 02 01 02 (context tag, length 3, INTEGER 2). Setting it to 9
+    leaves every length field intact -- nothing else has to be recomputed --
+    so the message framing still ties out and only the certificate is wrong.
+    That separation is the point: it exercises the detector, not the gates.
+    """
+    marker = b"\xa0\x03\x02\x01\x02"
+    i = der.find(marker)
+    if i < 0:
+        return b""
+    return der[:i] + b"\xa0\x03\x02\x01\x09" + der[i + len(marker):]
+
+
+def _segments(blob, parts, base=1000):
+    """Split a byte stream into (seq, data) segments with correct seqs."""
+    segs, i, seq = [], 0, base
+    for n in parts:
+        chunk = blob[i:i + n]
+        i += n
+        if not chunk:
+            break
+        segs.append((seq, chunk))
+        seq += len(chunk)
+    if i < len(blob):
+        segs.append((seq, blob[i:]))
+    return segs
+
+
+def _drive(segs, v6=False, sni=None, client_ack_pad=False):
+    """Feed server-side segments through the real Sniffer packet path.
+
+    Going through Sniffer._handle rather than FlowTracker.on_segment is
+    deliberate: the sequence numbers gate 1 reads only exist on this path.
+    """
+    from scapy.layers.inet import IP, TCP
+    from scapy.layers.inet6 import IPv6
+    from scapy.layers.l2 import Ether
+    t, col = new_tracker()
+    snf = cw.Sniffer(t)
+
+    def l3(server_side=True):
+        if v6:
+            a, b = "2001:db8::1", "2001:db8::2"
+            return IPv6(src=a, dst=b) if server_side else IPv6(src=b, dst=a)
+        return IP(src=SRV, dst=CLI) if server_side else IP(src=CLI, dst=SRV)
+
+    if sni is not None:
+        ch = tls_record(client_hello(sni=sni))
+        if client_ack_pad:
+            ack = Ether()/l3(False)/TCP(sport=CPORT, dport=SPORT, flags="A")
+            raw = bytes(ack)
+            if len(raw) < 60:
+                snf._handle(Ether(raw + b"\x00" * (60 - len(raw))))
+        snf._handle(Ether()/l3(False)/TCP(sport=CPORT, dport=SPORT,
+                                          seq=500)/ch)
+    for seq, data in segs:
+        snf._handle(Ether()/l3()/TCP(sport=SPORT, dport=CPORT, seq=seq)/data)
+    return t, col
+
+
+def _codes(col):
+    out = set()
+    for e in col.events:
+        for f in e.get("findings", []):
+            out.add(f["code"])
+    return out
+
+
+def test_leaf_unparseable():
+    print("[unreadable server certificate]")
+    try:
+        from scapy.layers.inet import TCP          # noqa: F401
+    except Exception as e:
+        skip("unreadable server certificate", f"scapy unavailable: {e}")
+        return
+
+    good = make_cert(cn="leaf.example.com", sans=("leaf.example.com",))
+    inter = make_cert(cn="inter.example.com", sans=("inter.example.com",),
+                      is_ca=True)
+    garbage = b"\x30\x82\x01\x00" + b"\xff" * 60
+    badver = _mutate_version(good)
+    check("fixture: version mutation produced a certificate",
+          bool(badver) and len(badver) == len(good), f"{len(badver)}B")
+    check("fixture: mutated certificate really is unreadable",
+          cw.leaf_error(badver) is not None, str(cw.leaf_error(badver)))
+    check("fixture: good certificate reads cleanly",
+          cw.leaf_error(good) is None, str(cw.leaf_error(good)))
+
+    for v6 in (False, True):
+        tag = "IPv6" if v6 else "IPv4"
+
+        # --- fires -----------------------------------------------------
+        for name, ders in (("garbage first cert", [garbage, inter]),
+                           ("invalid version", [badver, inter]),
+                           ("lone broken cert", [garbage])):
+            blob = tls_record(server_hello() + certificate_msg(ders))
+            t, col = _drive(_segments(blob, [len(blob)]), v6=v6)
+            got = _codes(col)
+            check(f"{tag}: {name} -> LEAF_UNPARSEABLE",
+                  "LEAF_UNPARSEABLE" in got, str(got))
+            recs = [e for e in col.events if e.get("type") == "cert"]
+            if recs and name == "invalid version":
+                check(f"{tag}: record carries leaf_sha256",
+                      len(recs[0].get("leaf_sha256", "")) == 64,
+                      str(recs[0].get("leaf_sha256")))
+                check(f"{tag}: record carries no serial (dedupe falls back)",
+                      recs[0].get("serial") is None,
+                      str(recs[0].get("serial")))
+                check(f"{tag}: wording says could not be read, not malicious",
+                      "could not be read"
+                      in recs[0]["findings"][0]["detail"].lower()
+                      and "malicious"
+                      not in recs[0]["findings"][0]["detail"].lower(),
+                      recs[0]["findings"][0]["detail"])
+                check(f"{tag}: chain_len counts every certificate sent",
+                      recs[0].get("chain_len") == 2,
+                      str(recs[0].get("chain_len")))
+
+        # --- silent: nothing wrong with the leaf -----------------------
+        blob = tls_record(server_hello() + certificate_msg([good, inter]))
+        t, col = _drive(_segments(blob, [len(blob)]), v6=v6)
+        check(f"{tag}: good chain -> no LEAF_UNPARSEABLE",
+              "LEAF_UNPARSEABLE" not in _codes(col), str(_codes(col)))
+        check(f"{tag}: good chain still reports a cert",
+              any(e.get("type") == "cert" for e in col.events))
+
+        blob = tls_record(server_hello() + certificate_msg([good, garbage]))
+        t, col = _drive(_segments(blob, [len(blob)]), v6=v6)
+        check(f"{tag}: good leaf + broken second -> no LEAF_UNPARSEABLE",
+              "LEAF_UNPARSEABLE" not in _codes(col), str(_codes(col)))
+
+        # --- silent: the capture is a live explanation (gate 1) --------
+        blob = tls_record(server_hello() + certificate_msg([badver, inter]))
+        segs = _segments(blob, [len(blob) // 2])
+        if len(segs) >= 2:
+            t, col = _drive([segs[0], segs[0], segs[1]], v6=v6)
+            check(f"{tag}: duplicated segment -> silent",
+                  "LEAF_UNPARSEABLE" not in _codes(col), str(_codes(col)))
+            check(f"{tag}: duplicated segment counted as unproven",
+                  t.stats.get("leaf_unproven", 0) >= 1,
+                  f"leaf_unproven={t.stats.get('leaf_unproven', 0)} "
+                  f"(0 would mean the gate never ran)")
+
+            # A single deterministic swap never reaches the detector at all:
+            # the handshake does not reassemble, so certificate_msg stays 0
+            # and silence proves nothing about gate 1. Asserted for what it
+            # is, with the mechanism pinned, so a future change that makes
+            # the message assemble cannot quietly turn this green for the
+            # wrong reason. Gate 1 against reordering is measured over
+            # randomized damaged streams, not here.
+            t, col = _drive([segs[1], segs[0]], v6=v6)
+            check(f"{tag}: swapped segments -> silent",
+                  "LEAF_UNPARSEABLE" not in _codes(col), str(_codes(col)))
+            check(f"{tag}: swap is silent because nothing assembled, "
+                  f"not because the gate ran",
+                  t.stats.get("certificate_msg", 0) == 0
+                  and t.stats.get("leaf_unproven", 0) == 0,
+                  f"certificate_msg={t.stats.get('certificate_msg', 0)} "
+                  f"leaf_unproven={t.stats.get('leaf_unproven', 0)}")
+
+        # --- silent: gate 1 ALONE ---------------------------------------
+        # The bytes arrive intact and the length fields tie out, so gate 2
+        # passes; only the sequence numbers say the stream was disturbed.
+        # Without this case nothing proves gate 1 does any work -- a
+        # duplicated segment is already stopped by the length gate, which is
+        # why removing gate 1 left every other test green.
+        blob = tls_record(server_hello() + certificate_msg([badver, inter]))
+        segs = _segments(blob, [len(blob) // 2])
+        if len(segs) >= 2:
+            seq1, data1 = segs[1]
+            disturbed = [segs[0], ((seq1 + 7) & 0xFFFFFFFF, data1)]
+            t, col = _drive(disturbed, v6=v6)
+            check(f"{tag}: intact bytes, broken seq -> silent",
+                  "LEAF_UNPARSEABLE" not in _codes(col), str(_codes(col)))
+            check(f"{tag}: gate 1 is what suppressed it",
+                  t.stats.get("certificate_msg", 0) >= 1
+                  and t.stats.get("leaf_unproven", 0) >= 1,
+                  f"certificate_msg={t.stats.get('certificate_msg', 0)} "
+                  f"leaf_unproven={t.stats.get('leaf_unproven', 0)} "
+                  f"(the message must have assembled for this to mean "
+                  f"anything)")
+            check(f"{tag}: the same bytes with sound seq DO fire",
+                  "LEAF_UNPARSEABLE" in _codes(_drive(segs, v6=v6)[1]),
+                  "control: proves the silence came from the seq, not the "
+                  "certificate")
+
+        # --- padding ----------------------------------------------------
+        blob = tls_record(server_hello() + certificate_msg([good, inter]))
+        t, col = _drive(_segments(blob, [len(blob)]), v6=v6,
+                        sni="leaf.example.com", client_ack_pad=True)
+        recs = [e for e in col.events if e.get("type") == "cert"]
+        check(f"{tag}: padded client ACK -> SNI kept",
+              bool(recs) and recs[0].get("sni") == "leaf.example.com",
+              str(recs[0].get("sni") if recs else None))
+
+    # --- padded server ACK, IPv4 only (a bare v6 ACK never pads) --------
+    from scapy.layers.inet import IP, TCP
+    from scapy.layers.l2 import Ether
+    good_blob = tls_record(server_hello() + certificate_msg([good, inter]))
+    t, col = new_tracker()
+    snf = cw.Sniffer(t)
+    ack = Ether()/IP(src=SRV, dst=CLI)/TCP(sport=SPORT, dport=CPORT, flags="A")
+    raw = bytes(ack)
+    check("a bare IPv4 ACK is short enough to be padded", len(raw) < 60,
+          f"{len(raw)}B")
+    snf._handle(Ether(raw + b"\x00" * (60 - len(raw))))
+    snf._handle(Ether()/IP(src=SRV, dst=CLI)/TCP(sport=SPORT,
+                                                 dport=CPORT)/good_blob)
+    check("IPv4: padded server ACK then certificate -> normal record",
+          any(e.get("type") == "cert" for e in col.events))
+
+    # --- the chain builder must never promote certificate #1 ------------
+    store = cw.RootStore.load(None)
+    path, anchor, complete = cw.build_chain([garbage, inter], store)
+    check("build_chain([broken, good]) -> empty chain",
+          path == [] and anchor is None and complete is False,
+          f"path={len(path)} anchor={anchor} complete={complete}")
+    path2, _, _ = cw.build_chain([good, inter], store)
+    check("build_chain([good, good]) still builds",
+          len(path2) >= 1, f"path={len(path2)}")
+
+    # --- the strict length gate ------------------------------------------
+    body_ok = certificate_msg([good, inter])[4:]
+    check("cert_list_ok: exact lengths accepted", cw.cert_list_ok(body_ok))
+    check("cert_list_ok: truncated body rejected",
+          not cw.cert_list_ok(body_ok[:-5]))
+    check("cert_list_ok: trailing junk rejected",
+          not cw.cert_list_ok(body_ok + b"\x00"))
+    check("cert_list_ok: zero-length entry rejected",
+          not cw.cert_list_ok(b"\x00\x00\x03" + b"\x00\x00\x00"))
+
+
 def run():
     print("=" * 64)
     print("certwatch self-test")
@@ -1315,6 +1555,7 @@ def run():
     test_p256_dual_stack_parity()
     test_root_store_manifest()
     test_recoverable_ec_keys()
+    test_leaf_unparseable()
     print("-" * 64)
     total = _PASS + _FAIL
     print(f"RESULT: {_PASS}/{total} passed"

@@ -4,6 +4,69 @@
 
 ### 2026-12-25
 
+#### fix(net): Cert Watch v8 — certificates no longer lost behind Ethernet padding, and a server certificate that cannot be read is reported (`LEAF_UNPARSEABLE`; `cert-unreadable` on the card); the HTTP, Modbus and LoRaWAN scans strip the same padding
+*branch `feature/cert-watch-v8`*
+
+- **Cert Watch v8** (the passive certificate daemon): `python/certwatch.py` and `python/certwatch_selftest.py` are refreshed, and the drop's documentation verifier is vendored as `python/certwatch_readme_verify.py`; all three are byte-identical to the drop. `docs/certwatch.md` is the drop's page, which is main's page with the new sections, plus Ragnar's own section updated. No CVE change: the index stays at 570 named, 463 detected.
+- **Engine fixes:**
+  - **Ethernet padding.** Ethernet pads a short frame to 60 bytes. scapy hands that filler to the TLS parser as data, so a bare IPv4 ACK with no TCP options made the parser decide the direction was "not TLS" and stop following it. The certificate was lost, or the SNI and `NAME_MISMATCH` with it. Windows sends such ACKs by default, and a wired tap records them padded.
+  - **`LEAF_UNPARSEABLE`** (warn): the server's own certificate could not be read. Until now that gave a debug line and no record. It fires only behind two gates, so a damaged capture never blames the server: the TCP sequence numbers were contiguous, and the Certificate message's lengths add up exactly. Otherwise it stays silent and counts `leaf_unproven`.
+  - **The chain builder** no longer skips an unreadable certificate #1. Skipping it made the intermediate the "leaf", so its dates, names and key were reported as the server's.
+  - **Dedupe** keys a record with no serial on the leaf's SHA-256, so repeat sightings collapse.
+- **Ragnar side:**
+  - **The on-demand card grades a server whose certificate it cannot read, instead of calling it unreachable.** The card read the certificate itself before grading it. A certificate Python's reader refuses (OpenSSL serves it, for example version 9) ended the grade with "certificate parse error", and the target counted as unreachable. A run whose other servers were fine then read *clean*.
+    - The card now runs the engine's own `leaf_error()` first. A failure gives the new verdict `cert-unreadable`, badge "certificate could not be read", ranked after `hostname-mismatch` and before `ca-distrust`.
+    - The reasons give the reader's stage and message, and whether the TLS handshake's own verification accepted the certificate.
+    - The fingerprint baseline still works: the fingerprint is the SHA-256 of the certificate's bytes.
+    - Rows without dates or a key show "—".
+    - Card text, cache-bust `20261225-cert-watch-v8`, `docs/nettools.md` and `docs/certwatch.md` are updated.
+  - **Card self-test 37 → 45 scenarios:**
+    - real handshakes on IPv4 and IPv6 with a certificate that fails to load and one that loads but fails on its extensions;
+    - the run's roll-up;
+    - the rank;
+    - the fixtures;
+    - a control with the unmodified certificate.
+  - **Watchtower** turns a `LEAF_UNPARSEABLE` record into a medium alert keyed by code and server. No wiring change.
+- **Validation** (Raspberry Pi 5, Python 3.13.5, cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled):
+  - **Drop tiers:** self-test 198/198; documentation verifier 69/69, also from the repo checkout; OpenSSL cross-check 94/94; forwarder 65/65; root-store check exit 0.
+  - **Unit verifier:** 68/68 once warnings about other units on this box are set aside; 65/68 as shipped (upstream note below).
+  - **IPv6 tiers:** the sealed lab gives 24/25 and the on-demand tier 30/33, the same v6 IPv6 bugs as before. With those one-line fixes, 25/25 and 33/33, the on-demand tier against the drop's copy and against this branch's `network_diagnostics.py`.
+  - **Padding, on real handshakes.**
+    - **The capture:** ten TLS 1.2 handshakes to public servers on this box's Wi-Fi, with TCP timestamps off for about a minute and then restored. That makes the bare ACKs 54 bytes.
+    - **The padded copies:** the same capture padded as a wired tap records it, once with zero filler and once with non-zero filler.
+    - **v7:** keeps 2 of the 9 certificates on its default ports, and no SNI.
+    - **v8:** keeps all 9, identical to the unpadded capture apart from timestamps.
+    - Neither Wi-Fi nor the lab's veth links pad, so only the padded copy shows this.
+  - **The card on a real server:** `openssl s_server` presenting a version-9 certificate on `127.0.0.1` and `[::1]` grades `cert-unreadable` on both, and the run's verdict follows. On main both were unreachable.
+  - **Breakages of the card change:** 10/10 caught, including `leaf_error()` only loading the certificate.
+  - **Breakages of the engine and its docs, mine:** 8 of 12 caught, 4 escaped (upstream notes below). The drop reports 5/5 and 5/5 for its own set.
+  - **Card render** at 390 and 1000 px: no page overflow, and badges and "—" cells as intended.
+  - **Suites:** Detector Self-Test 64 suites, all passing, with `cert` at 45/45; Watchtower 40/40. pytest: 2299 passed, 0 failed (the `test_no_unbound_locals` fix below).
+  - **The bite for HTTP Watch v26** (PR #1169) finished clean: **516/516** caught.
+- **The HTTP, Modbus and LoRaWAN scans strip Ethernet padding** (Ragnar side; the vendored engines are unchanged). The same bug is in two other vendored engines, `httpwatch.dissect_packet` and `modbuswatch.sensor`: both read the bytes past the end of the IP datagram as data.
+  - **The fix:** Ragnar's three adapter loops now drop that trailer before a packet reaches the engine: Ethernet's padding to 60 bytes, and the 4-byte frame check sequence some taps keep. Only a final padding layer exactly as long as the bytes past the outer IP length is removed. Data a scapy dissector keeps inside the segment (NetBIOS, for one) stays.
+  - **What it cost before:**
+    - **HTTP Watch:** with a padded bare ACK ahead of every IPv4 data segment in the self-test's pcap legs, 24 legs failed with zero filler and 12 with non-zero filler. On a real flow, one padded client ACK before the request removes HTTP-136.
+    - **Modbus Watch:** the EtherNet/IP and CODESYS leg failed: filler went into the stream and broke its framing.
+    - **LoRaWAN:** rogue-downlink detection was lost on any wired tap. Over IPv4, `PULL_DATA` (12 bytes) and both acks (4 bytes) are always padded, and GWMP's exact lengths refused them. The network server was never learned, so a rogue `PULL_RESP` (`MBW-103`) read clean: a real capture went from `lora-abuse` to `clean`.
+  - **Self-test:** HTTP 247 → 256 scenarios (the helper's cases, and an Oktos poll behind a padded bare ACK with zero filler, non-zero filler, and filler plus a frame check sequence). Modbus 66 → 69 (the EtherNet/IP and CODESYS pcap with a padded bare ACK ahead of every segment, and the LoRaWAN rogue downlink with every frame padded).
+  - **Wider probe:** every IPv4 data segment behind a padded bare ACK and every frame under 60 bytes padded, with zero and non-zero filler. All 64 suites pass; before the fix, HTTP and Modbus failed.
+  - **Breakages:** 7 of 8 caught. The one that escapes (dropping the exact-length match) cannot be told apart under scapy's dissection, since the trailer is always the last layer and exactly that long. The match stays as a guard.
+  - TLS Watch and every other TCP watcher with a pcap leg were already unaffected. TLS Watch gives identical sessions, certificates and record stats on the padded real capture.
+- **`test_no_unbound_locals` (#1172) lints Ragnar's own files only.** It walked every folder, git-ignored ones too, and failed parsing AirSnitch's Python 2 hostap sources on any box that has them under `tools/`. It now reads what git tracks or would add (`git ls-files --cached --others --exclude-standard`). Without git, as in a tarball install, it walks the tree as before with `tools/` left out. The same 328 files are linted on this box. Two new tests cover the selection on a scratch checkout and on a tree without git.
+- **Upstream notes:**
+  - **Four of the new engine paths have no test.** Each breakage leaves the self-test at 198/198 and the docs verifier at 69/69:
+    - gate 2 removed from the decision: every damaged stream in the suite also breaks the sequence numbers, so gate 1 always stops it first;
+    - Dedupe's leaf-digest fallback reverted;
+    - `leaf_error()` only loading the certificate: every unreadable fixture already fails at load;
+    - a caller with no sequence number no longer counted as a gap.
+
+    A self-test diff with one block per path passes 208/208 on v8 and fails each breakage.
+  - **`certwatch_unit_verify.py` counts other units' warnings against the unit under test**, because `systemd-analyze verify` loads every unit on the host. Here an unrelated unit's "Unknown key" fails all three `systemd-analyze` checks; each of the four units verifies silent alone.
+  - **Still open from v6 and v7:** the on-demand tier's `-accept ::1:<port>`, the lab's host-route IPv6 fixture, the x86-64-only VM route, and the `<you>` placeholder in the units' `Documentation=`.
+  - **HTTP Watch and Modbus Watch:** the padding bug above. Ragnar strips the trailer in its adapters, but the engines themselves still read it as data, so anything else that feeds them packets is still affected.
+  - **HTTP Watch:** `Set` is used in type annotations without being imported from `typing`. Ragnar has carried that one-line import since #1171; upstream should add it, or the next drop will remove it again.
+
 #### fix: round GC9A01 dashboard never drew, log calls that raised inside error handlers, Nikto text fallback reported 0 findings
 *branch `fix/logger-args-and-unbound-locals`*
 
