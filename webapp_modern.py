@@ -14500,6 +14500,42 @@ def get_vulnerability_intel():
             return jsonify({'error': str(e)}), 500
 
 
+@app.route('/api/vulnerability-intel/clear', methods=['POST'])
+def clear_vulnerability_intel():
+    """Delete service-intelligence scan files for the viewed network.
+
+    Removes nmap/Lynis scan artifacts from the current network's vulnerabilities
+    directory. Matches the "Clear" pattern used by Discovered Hosts.
+    """
+    with _network_context_from_request():
+        try:
+            vuln_dir = getattr(shared_data, 'vulnerabilities_dir',
+                               os.path.join('data', 'output', 'vulnerabilities'))
+            if not os.path.exists(vuln_dir):
+                return jsonify({'success': True, 'removed': 0, 'directory': vuln_dir})
+
+            removed = 0
+            for filename in os.listdir(vuln_dir):
+                if not (filename.endswith('_vuln_scan.txt') or filename.endswith('_pentest.txt') or filename.endswith('_pentest.dat')):
+                    continue
+                file_path = os.path.join(vuln_dir, filename)
+                if not os.path.isfile(file_path):
+                    continue
+                try:
+                    os.remove(file_path)
+                    removed += 1
+                except Exception as exc:
+                    logger.error(f"Error removing scan file {filename}: {exc}")
+            try:
+                socketio.emit('network_update', {'refresh': True})
+            except Exception:
+                pass
+            return jsonify({'success': True, 'removed': removed, 'directory': vuln_dir})
+        except Exception as e:
+            logger.error(f"Error clearing vulnerability intelligence: {e}")
+            return jsonify({'error': str(e)}), 500
+
+
 @app.route('/api/logs')
 def get_logs():
     """Get recent logs - prioritizing orchestrator.py output"""

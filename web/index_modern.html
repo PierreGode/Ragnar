@@ -6236,12 +6236,17 @@
                         <h2 class="inline-flex items-center gap-2 text-2xl font-bold mb-2">Service Intelligence<button type="button" class="rgw-help-btn" data-ragnar-help="service-intel" aria-label="Help: Service Intelligence" aria-expanded="false" aria-controls="rgw-pop">?</button></h2>
                         <p class="text-sm text-gray-400">Interesting reconnaissance data from service scans (MQTT topics, banners, etc.)</p>
                     </div>
-                    <button onclick="refreshVulnerabilityIntel()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
-                        <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-                        </svg>
-                        Refresh
-                    </button>
+                    <div class="flex gap-2">
+                        <button onclick="refreshVulnerabilityIntel()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
+                            <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                            </svg>
+                            Refresh
+                        </button>
+                        <button onclick="clearVulnerabilityIntel()" class="bg-red-700/80 hover:bg-red-700 text-white px-4 py-2 rounded-lg transition-colors" title="Delete scan intelligence files for this network">
+                            Clear
+                        </button>
+                    </div>
                 </div>
                 
                 <!-- Intel Statistics -->
@@ -10823,7 +10828,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261224-intel-ux"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261224-intel-ux2"></script>
 
 
 

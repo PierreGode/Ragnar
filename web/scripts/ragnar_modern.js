@@ -17940,6 +17940,25 @@ async function refreshVulnerabilityIntel() {
     await loadVulnerabilityIntel();
 }
 
+async function clearVulnerabilityIntel() {
+    if (!confirm('Clear all service intelligence scan files for this network? This cannot be undone.')) return;
+    try {
+        showNotification('Clearing service intelligence...', 'info');
+        const res = await fetch('/api/vulnerability-intel/clear', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+        const removed = (typeof data.removed === 'number') ? data.removed : 0;
+        intelCache = [];
+        const lu = document.getElementById('intel-last-updated');
+        if (lu) lu.textContent = 'Last updated: —';
+        await loadVulnerabilityIntel();
+        showNotification(`Cleared ${removed} scan file${removed === 1 ? '' : 's'}`, 'success');
+    } catch (error) {
+        console.error('Error clearing service intelligence:', error);
+        showNotification(`Failed to clear service intelligence: ${error.message}`, 'error');
+    }
+}
+
 // ============================================================================
 // CREDENTIALS AND LOOT FUNCTIONS
 // ============================================================================
