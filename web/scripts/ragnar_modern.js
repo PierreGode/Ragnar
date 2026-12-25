@@ -17640,6 +17640,63 @@ function setVulnHostExpanded(expanded) {
     });
 }
 
+function normalizeIntelCve(c) {
+    if (!c) return null;
+    if (typeof c === 'string') return { id: c, score: null, url: null };
+    return { id: c.id || String(c), score: (typeof c.score === 'number' ? c.score : null), url: c.url || null };
+}
+
+function cveSeverityLabel(score) {
+    if (typeof score !== 'number') return { label: 'Severity unknown', cls: 'bg-slate-700 text-gray-300 border-slate-500/40' };
+    if (score >= 9.0) return { label: 'Critical', cls: 'bg-red-900/60 text-red-200 border-red-500/40' };
+    if (score >= 7.0) return { label: 'High', cls: 'bg-orange-900/60 text-orange-200 border-orange-500/40' };
+    if (score >= 4.0) return { label: 'Medium', cls: 'bg-yellow-900/60 text-yellow-200 border-yellow-500/40' };
+    if (score > 0) return { label: 'Low', cls: 'bg-blue-900/60 text-blue-200 border-blue-500/40' };
+    return { label: 'Severity unknown', cls: 'bg-slate-700 text-gray-300 border-slate-500/40' };
+}
+
+function renderIntelCves(cves, idxKey) {
+    const items = (cves || []).map(normalizeIntelCve).filter(Boolean);
+    if (!items.length) return '';
+    const safe = String(idxKey).replace(/[^a-zA-Z0-9_-]/g, '-');
+    return `
+        <div class="mt-3 space-y-2">
+            <div class="text-xs font-semibold text-red-300 uppercase tracking-wide">Potential CVEs (banner/version match)</div>
+            ${items.map((cve, i) => {
+                const sev = cveSeverityLabel(cve.score);
+                const id = escapeHtml(cve.id);
+                const nvd = `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(cve.id)}`;
+                const mitre = `https://cve.mitre.org/cgi-bin/cvename.cgi?name=${encodeURIComponent(cve.id)}`;
+                const scoreText = (typeof cve.score === 'number') ? `CVSS ${cve.score.toFixed(1)}` : 'CVSS unknown';
+                const detailsId = `intel-cve-${safe}-${i}`;
+                return `
+                    <details class="bg-red-950/20 border border-red-500/20 rounded-lg">
+                        <summary class="cursor-pointer list-none px-3 py-2 flex items-center justify-between gap-3">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <span class="font-mono text-sm text-red-200">${id}</span>
+                                <span class="text-xs px-2 py-0.5 rounded border ${sev.cls}">${escapeHtml(sev.label)}</span>
+                                <span class="text-xs px-2 py-0.5 rounded bg-slate-800 text-gray-300 border border-slate-600">${escapeHtml(scoreText)}</span>
+                                <span class="text-xs px-2 py-0.5 rounded bg-amber-900/40 text-amber-200 border border-amber-500/30" title="Reported from scanner/banner evidence; verify the actual running version">Confidence: banner match</span>
+                            </div>
+                            <span class="text-xs text-gray-400">Details</span>
+                        </summary>
+                        <div id="${detailsId}" class="px-3 pb-3 text-xs text-gray-300 space-y-2">
+                            <div><span class="text-gray-400">What this means:</span> The scanner reported this CVE for the detected service/version. This is a <span class="text-amber-200">version/banner match</span>, not proof of exploitation.</div>
+                            <div><span class="text-gray-400">Why it matters:</span> If the running version is affected, this issue may allow compromise or sensitive data exposure depending on the CVE. Confirm applicability before prioritizing.</div>
+                            <div><span class="text-gray-400">Next steps:</span> Verify the exact product/version, check vendor advisory, patch or mitigate exposure, then rescan to confirm.</div>
+                            <div class="flex flex-wrap gap-2 pt-1">
+                                <a href="${nvd}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300">NVD</a>
+                                <a href="${mitre}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300">MITRE</a>
+                                ${cve.url ? `<a href="${escapeHtml(cve.url)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300">Source</a>` : ''}
+                            </div>
+                        </div>
+                    </details>
+                `;
+            }).join('')}
+        </div>
+    `;
+}
+
 function renderIntelScriptOutput(script, idxKey) {
     const out = (script && script.output) ? script.output : '';
     const lines = out.split('\n');
@@ -17885,13 +17942,7 @@ function displayVulnerabilityIntel(scans) {
                                                     ${escapeHtml(service.version)}
                                                 </div>
                                             ` : ''}
-                                            ${(service.cves && service.cves.length) ? `
-                                                <div class="mt-2 flex flex-wrap gap-1">
-                                                    ${service.cves.map(c => `
-                                                        <span class="text-xs px-2 py-0.5 rounded bg-red-900 bg-opacity-40 text-red-300 border border-red-500/30 font-mono" title="CVE">${escapeHtml(c)}</span>
-                                                    `).join('')}
-                                                </div>
-                                            ` : ''}
+                                            ${renderIntelCves(service.cves, `${scan.ip}-${service.port}-${service.service}`)}
                                         </div>
                                     </div>
 

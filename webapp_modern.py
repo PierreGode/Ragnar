@@ -71,7 +71,7 @@ from utils import WebUtils
 from logger import Logger
 from threat_intelligence import ThreatIntelligenceFusion
 from lynis_parser import parse_lynis_dat
-from vulnerability_intel import extract_cve_ids
+from vulnerability_intel import extract_cve_ids, extract_cves
 from actions.lynis_pentest_ssh import LynisPentestSSH
 from actions.connector_utils import CredentialChecker
 from actions import credential_engine
@@ -14240,7 +14240,7 @@ def get_vulnerability_intel():
                                 port_section = port_section_match.group(0)
                                 # CVE findings are surfaced separately from the
                                 # (already filtered) script output.
-                                service_data['cves'] = extract_cve_ids(port_section)
+                                service_data['cves'] = extract_cves(port_section)
 
                                 # Extract script outputs (lines starting with |)
                                 script_lines = re.findall(r'^\|(.+)$', port_section, re.MULTILINE)
@@ -14411,7 +14411,7 @@ def get_vulnerability_intel():
                         'service': 'lynis pentest',
                         'version': f"Hardening index: {hardening_index} @ {timestamp_raw}" if hardening_index else timestamp_raw,
                         'scripts': scripts,
-                        'cves': extract_cve_ids(content)
+                        'cves': extract_cves(content)
                     }
 
                     stats['services_with_intel'] += 1
