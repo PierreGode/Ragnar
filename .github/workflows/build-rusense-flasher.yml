@@ -12,7 +12,7 @@ name: Deploy RuSense CSI Node Flasher (ESP32-S3 / C6)
 
 on:
   push:
-    branches: [View, main]
+    branches: [main]
     paths:
       - 'rusense_flasher/**'
       - 'espnow_bridge_firmware/espnow_bridge_c5/**'
