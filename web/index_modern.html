@@ -6237,13 +6237,13 @@
                         <p class="text-sm text-gray-400">Interesting reconnaissance data from service scans (MQTT topics, banners, etc.)</p>
                     </div>
                     <div class="flex gap-2">
-                        <button onclick="refreshVulnerabilityIntel()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors">
-                            <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <button onclick="refreshVulnerabilityIntel()" class="refresh-btn bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400">
+                            <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
                             </svg>
                             Refresh
                         </button>
-                        <button onclick="clearVulnerabilityIntel()" class="bg-red-700/80 hover:bg-red-700 text-white px-4 py-2 rounded-lg transition-colors" title="Delete scan intelligence files for this network">
+                        <button onclick="clearVulnerabilityIntel()" class="bg-red-700/80 hover:bg-red-700 text-white px-4 py-2 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300" title="Delete scan intelligence files for this network">
                             Clear
                         </button>
                     </div>
@@ -6272,24 +6272,36 @@
                 <!-- Search / filter / expand controls -->
                 <div class="flex flex-col sm:flex-row gap-3 mb-4">
                     <div class="relative flex-1">
-                        <svg class="w-4 h-4 text-gray-400 pointer-events-none" style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg class="w-4 h-4 text-gray-400 pointer-events-none" style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M17 11A6 6 0 1 0 5 11a6 6 0 0 0 12 0z"></path>
                         </svg>
-                        <input id="intel-ip-search" type="text" placeholder="Filter by IP or hostname..." oninput="onIntelSearch(this.value)"
-                            class="w-full bg-slate-800 border border-slate-600 rounded-lg py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-Ragnar-500" style="padding-left:0.75rem;padding-right:2.5rem;">
+                        <label for="intel-ip-search" class="sr-only">Filter service intelligence by IP or hostname</label>
+                        <input id="intel-ip-search" name="intel-ip-search" type="text" autocomplete="off" placeholder="Filter by IP or hostname…" oninput="onIntelSearch(this.value)"
+                            class="w-full bg-slate-800 border border-slate-600 rounded-lg py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus:border-Ragnar-500" style="padding-left:0.75rem;padding-right:2.5rem;">
                     </div>
                     <div class="flex items-center gap-2">
-                        <label class="text-sm text-gray-400 whitespace-nowrap">Service:</label>
-                        <select id="intel-service-filter" onchange="filterIntelByService(this.value)"
-                            class="bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-Ragnar-500">
+                        <label for="intel-service-filter" class="text-sm text-gray-400 whitespace-nowrap">Service:</label>
+                        <select id="intel-service-filter" name="intel-service-filter" onchange="filterIntelByService(this.value)"
+                            class="bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus:border-Ragnar-500">
                             <option value="all">All</option>
                         </select>
                     </div>
+                    <div class="flex items-center gap-2">
+                        <label for="intel-severity-filter" class="text-sm text-gray-400 whitespace-nowrap">Risk:</label>
+                        <select id="intel-severity-filter" name="intel-severity-filter" onchange="filterIntelBySeverity(this.value)"
+                            class="bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus:border-Ragnar-500">
+                            <option value="all">All</option>
+                            <option value="has-cve">Has CVE</option>
+                            <option value="critical-high">Critical/High (7.0+)</option>
+                            <option value="medium-plus">Medium+ (4.0+)</option>
+                            <option value="unknown">CVE score unknown</option>
+                        </select>
+                    </div>
                     <div class="flex items-center gap-1 bg-slate-800 border border-slate-600 rounded-lg p-1">
-                        <button type="button" onclick="setVulnHostExpanded(true)" class="px-3 py-1 rounded text-sm transition-colors text-gray-400 hover:text-white" title="Expand all hosts">
+                        <button type="button" onclick="setVulnHostExpanded(true)" class="px-3 py-1 rounded text-sm transition-colors text-gray-400 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400">
                             Expand all
                         </button>
-                        <button type="button" onclick="setVulnHostExpanded(false)" class="px-3 py-1 rounded text-sm transition-colors text-gray-400 hover:text-white" title="Collapse all hosts">
+                        <button type="button" onclick="setVulnHostExpanded(false)" class="px-3 py-1 rounded text-sm transition-colors text-gray-400 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400">
                             Collapse all
                         </button>
                     </div>
@@ -6299,7 +6311,7 @@
                 <!-- Vulnerability Intel Container -->
                 <div id="vulnerability-intel-container">
                     <div class="text-center text-gray-400 py-8">
-                        <svg class="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg class="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
                         </svg>
                         <p>Loading vulnerability intelligence...</p>
@@ -10828,7 +10840,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261224-cve-cards"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261224-intel-a11y-filter"></script>
 
 
 

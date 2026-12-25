@@ -17295,7 +17295,7 @@ async function loadAttackLogs(options = {}) {
     if (!attackLogsCache) {
         document.getElementById('attack-logs-container').innerHTML = `
             <div class="text-center text-gray-400 py-8">
-                <svg class="w-8 h-8 inline animate-spin mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg class="w-8 h-8 inline animate-spin mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
                 </svg>
                 <p>Loading attack logs...</p>
@@ -17617,6 +17617,18 @@ function toggleAttackHost(safeId) {
 let intelCache = null;
 let intelIPSearch = '';
 let intelServiceFilter = 'all';
+let intelSeverityFilter = 'all';
+
+function intelServiceMatchesSeverity(svc) {
+    const cves = (svc && svc.cves) || [];
+    if (intelSeverityFilter === 'all') return true;
+    if (intelSeverityFilter === 'has-cve') return cves.length > 0;
+    const scores = cves.map(normalizeIntelCve).filter(Boolean).map(c => c.score).filter(s => typeof s === 'number');
+    if (intelSeverityFilter === 'critical-high') return scores.some(s => s >= 7.0);
+    if (intelSeverityFilter === 'medium-plus') return scores.some(s => s >= 4.0);
+    if (intelSeverityFilter === 'unknown') return cves.length > 0 && scores.length === 0;
+    return true;
+}
 
 function onIntelSearch(val) {
     intelIPSearch = val.trim().toLowerCase();
@@ -17628,15 +17640,21 @@ function filterIntelByService(sel) {
     displayVulnerabilityIntel(intelCache);
 }
 
+function filterIntelBySeverity(sel) {
+    intelSeverityFilter = sel;
+    displayVulnerabilityIntel(intelCache);
+}
+
 // Expand or collapse every host card at once.
 function setVulnHostExpanded(expanded) {
     document.querySelectorAll('[id^="vuln-host-"]').forEach(el => {
-        if (expanded) el.classList.remove('hidden');
-        else el.classList.add('hidden');
+        el.classList.toggle('hidden', !expanded);
     });
     document.querySelectorAll('[id^="vuln-chevron-"]').forEach(el => {
-        if (expanded) el.classList.add('rotate-180');
-        else el.classList.remove('rotate-180');
+        el.classList.toggle('rotate-180', !!expanded);
+    });
+    document.querySelectorAll('button[aria-controls^="vuln-host-"]').forEach(btn => {
+        btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     });
 }
 
@@ -17710,7 +17728,7 @@ function renderIntelScriptOutput(script, idxKey) {
     return `
         <pre id="${id}-short" class="text-xs text-gray-300 font-mono whitespace-pre-wrap overflow-x-auto max-h-64 overflow-y-auto scrollbar-thin">${escapeHtml(short)}\n… (${lines.length - limit} more lines)</pre>
         <pre id="${id}-full" class="hidden text-xs text-gray-300 font-mono whitespace-pre-wrap overflow-x-auto max-h-96 overflow-y-auto scrollbar-thin">${escapeHtml(out)}</pre>
-        <button type="button" class="mt-2 text-xs text-cyan-400 hover:text-cyan-300" onclick="toggleIntelScriptOutput('${id}', this)">Show full output</button>
+        <button type="button" class="mt-2 text-xs text-cyan-400 hover:text-cyan-300" aria-expanded="false" aria-controls="${id}-full" onclick="toggleIntelScriptOutput('${id}', this)">Show full output</button>
     `;
 }
 
@@ -17723,10 +17741,12 @@ function toggleIntelScriptOutput(id, btn) {
         fullEl.classList.add('hidden');
         shortEl.classList.remove('hidden');
         btn.textContent = 'Show full output';
+        btn.setAttribute('aria-expanded', 'false');
     } else {
         shortEl.classList.add('hidden');
         fullEl.classList.remove('hidden');
         btn.textContent = 'Show less';
+        btn.setAttribute('aria-expanded', 'true');
     }
 }
 
@@ -17795,7 +17815,7 @@ async function loadVulnerabilityIntel() {
         const container = document.getElementById('vulnerability-intel-container');
         container.innerHTML = `
             <div class="text-center text-red-400 py-8">
-                <svg class="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg class="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                 </svg>
                 <p>Error loading service intelligence</p>
@@ -17841,13 +17861,16 @@ function displayVulnerabilityIntel(scans) {
         return true;
     });
     visible = visible
-        .map(s => ({ ...s, services: (s.services || []).filter(svc => intelServiceFilter === 'all' || svc.service === intelServiceFilter || svc.port === intelServiceFilter) }))
+        .map(s => ({ ...s, services: (s.services || []).filter(svc => {
+            const serviceMatch = intelServiceFilter === 'all' || svc.service === intelServiceFilter || svc.port === intelServiceFilter;
+            return serviceMatch && intelServiceMatchesSeverity(svc);
+        }) }))
         .filter(s => (s.services || []).length > 0);
 
     if (!visible.length) {
         container.innerHTML = `
             <div class="text-center text-gray-400 py-8">
-                <svg class="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg class="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
                 </svg>
                 <p>No interesting intelligence found</p>
@@ -17864,19 +17887,24 @@ function displayVulnerabilityIntel(scans) {
         const scriptCount = scan.services.reduce((sum, svc) => sum + (svc.scripts?.length || 0), 0);
         const cveCount = scan.services.reduce((sum, svc) => sum + ((svc.cves && svc.cves.length) || 0), 0);
 
+        const safeId = scan.ip.replace(/\./g, '-');
         html += `
             <div class="bg-slate-800 bg-opacity-50 rounded-lg border border-slate-700 overflow-hidden">
-                <div class="px-4 py-3 bg-slate-900 bg-opacity-50 flex items-center justify-between cursor-pointer hover:bg-opacity-70 transition-colors" onclick="toggleVulnHost('${scan.ip}')">
-                    <div class="flex items-center space-x-3">
-                        <svg class="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <div class="px-4 py-3 bg-slate-900 bg-opacity-50 flex items-center justify-between gap-4">
+                    <button type="button" class="flex items-center space-x-3 text-left min-w-0 flex-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                        aria-expanded="false" aria-controls="vuln-host-${safeId}" onclick="toggleVulnHost('${scan.ip}')">
+                        <svg class="w-5 h-5 text-cyan-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                         </svg>
-                        <div>
-                            <div class="font-semibold text-lg">${escapeHtml(scan.hostname)}</div>
+                        <div class="min-w-0">
+                            <div class="font-semibold text-lg truncate">${escapeHtml(scan.hostname)}</div>
                             <div class="text-sm text-gray-400">${escapeHtml(scan.ip)}</div>
                         </div>
-                    </div>
-                    <div class="flex items-center space-x-4">
+                        <svg id="vuln-chevron-${safeId}" class="w-5 h-5 text-gray-400 transform transition-transform ml-auto shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                        </svg>
+                    </button>
+                    <div class="flex items-center gap-3 flex-wrap justify-end">
                         ${scan.download_url ? `
                             <a href="${scan.download_url}" target="_blank" rel="noopener noreferrer"
                                class="text-xs px-3 py-1 rounded-full bg-Ragnar-600 hover:bg-Ragnar-700 text-white font-semibold transition">
@@ -17893,9 +17921,6 @@ function displayVulnerabilityIntel(scans) {
                         ${scriptCount > 0 ? `<span class="text-sm text-purple-400">${scriptCount} ${scriptCount === 1 ? 'script' : 'scripts'}</span>` : ''}
                         ${cveCount > 0 ? `<span class="text-sm text-red-400">${cveCount} ${cveCount === 1 ? 'CVE' : 'CVEs'}</span>` : ''}
                         ${formatFriendlyScanDate(scan.scan_date)}
-                        <svg id="vuln-chevron-${scan.ip.replace(/\./g, '-')}" class="w-5 h-5 text-gray-400 transform transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-                        </svg>
                     </div>
                 </div>
 
@@ -17972,18 +17997,15 @@ function displayVulnerabilityIntel(scans) {
 }
 
 function toggleVulnHost(ip) {
-    const containerId = `vuln-host-${ip.replace(/\./g, '-')}`;
-    const chevronId = `vuln-chevron-${ip.replace(/\./g, '-')}`;
-    const container = document.getElementById(containerId);
-    const chevron = document.getElementById(chevronId);
-
-    if (container.classList.contains('hidden')) {
-        container.classList.remove('hidden');
-        chevron.classList.add('rotate-180');
-    } else {
-        container.classList.add('hidden');
-        chevron.classList.remove('rotate-180');
-    }
+    const safe = String(ip).replace(/\./g, '-');
+    const container = document.getElementById(`vuln-host-${safe}`);
+    const chevron = document.getElementById(`vuln-chevron-${safe}`);
+    const btn = document.querySelector(`[aria-controls="vuln-host-${safe}"]`);
+    if (!container) return;
+    const expanded = container.classList.contains('hidden');
+    container.classList.toggle('hidden');
+    if (chevron) chevron.classList.toggle('rotate-180', expanded);
+    if (btn) btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
 }
 
 async function refreshVulnerabilityIntel() {
