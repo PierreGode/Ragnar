@@ -17095,6 +17095,8 @@ function openHostPanel(ip) {
     document.getElementById('hdp-mac').textContent = '—';
     document.getElementById('hdp-lastseen').textContent = '—';
     document.getElementById('hdp-portcount').textContent = '—';
+    const osEl = document.getElementById('hdp-os'); if (osEl) osEl.textContent = 'Loading...';
+    const svcEl = document.getElementById('hdp-services'); if (svcEl) svcEl.innerHTML = '<span class="text-gray-400 text-sm">Loading...</span>';
     document.getElementById('hdp-ports').innerHTML = '<span class="text-gray-400 text-sm">Loading...</span>';
     document.getElementById('hdp-creds').innerHTML = '<p class="text-gray-400 text-sm">Loading...</p>';
     document.getElementById('hdp-attacks').innerHTML = '<p class="text-gray-400 text-sm">Loading...</p>';
@@ -17127,6 +17129,19 @@ function renderHostPanel(data) {
     document.getElementById('hdp-mac').textContent = data.mac || '—';
     document.getElementById('hdp-lastseen').textContent = data.last_seen || '—';
     document.getElementById('hdp-portcount').textContent = `${(data.ports || []).length} port${(data.ports||[]).length !== 1 ? 's' : ''}`;
+
+    // OS / Services
+    const osEl = document.getElementById('hdp-os');
+    if (osEl) osEl.textContent = (data.os && data.os !== 'Unknown') ? data.os : (data.os_info?.name || 'Unknown');
+    const svcEl = document.getElementById('hdp-services');
+    const svcList = Array.isArray(data.services_list) ? data.services_list : (typeof data.services === 'string' && data.services && data.services !== 'Unknown' ? data.services.split(',').map(s=>s.trim()).filter(Boolean) : []);
+    if (svcEl) {
+        if (svcList.length > 0) {
+            svcEl.innerHTML = svcList.slice(0,20).map(s => `<span class="px-2 py-1 bg-indigo-900/50 text-indigo-200 rounded text-xs font-mono">${escapeHtml(String(s))}</span>`).join('');
+        } else {
+            svcEl.innerHTML = '<span class="text-gray-500 text-sm">No service fingerprint yet</span>';
+        }
+    }
 
     // Ports
     const portsEl = document.getElementById('hdp-ports');
@@ -35703,6 +35718,7 @@ function showSystemError(message) {
 
 let currentNetkbFilter = 'all';
 let netkbData = [];
+let currentNetkbEntry = null;
 
 function loadNetkbData() {
     fetchNetkbData();
@@ -35866,6 +35882,7 @@ function clearNetkbSearch() {
 function showNetkbEntryDetail(entryId) {
     const entry = netkbData.find(e => e.id === entryId);
     if (!entry) return;
+    currentNetkbEntry = entry;
 
     const modal = document.getElementById('netkb-detail-modal');
     const title = document.getElementById('netkb-detail-title');
@@ -35975,8 +35992,33 @@ function exportNetkbData() {
 }
 
 function exportNetkbEntry() {
-    // Export the currently viewed entry
-    showNetkbInfo('Individual entry export feature coming soon');
+    const entry = currentNetkbEntry;
+    if (!entry) {
+        showNetkbError('No NetKB entry selected');
+        return;
+    }
+    try {
+        const payload = {
+            exported_at: new Date().toISOString(),
+            entry: entry
+        };
+        const json = JSON.stringify(payload, null, 2);
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const safeId = String(entry.id || entry.host || 'entry').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 64);
+        const ts = new Date().toISOString().replace(/[:.]/g, '-');
+        a.href = url;
+        a.download = `netkb_export_${safeId}_${ts}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showNetkbSuccess(`Exported NetKB entry ${safeId}`);
+    } catch (e) {
+        console.error('NetKB entry export failed:', e);
+        showNetkbError('Failed to export NetKB entry');
+    }
 }
 
 function researchEntry(entry) {
@@ -36002,11 +36044,21 @@ function researchVulnerability(cveOrId) {
 }
 
 function exploitVulnerability(entry) {
-    const confirmMsg = `Are you sure you want to attempt exploitation of ${entry.cve || entry.description} on ${entry.host}?`;
-    if (confirm(confirmMsg)) {
-        showNetkbInfo('Exploitation feature not yet implemented - this would trigger automated exploit attempts');
-        // TODO: Implement actual exploitation logic
-    }
+    // Safe validation only: no exploit payloads are executed.
+    const target = entry.cve || entry.description || 'selected finding';
+    const host = entry.host || 'unknown host';
+    const details = [
+        `Safe validation checklist for ${target} (${host})`,
+        '',
+        '• Confirm service/version from banner and running process',
+        '• Check vendor advisory / CVE applicability',
+        '• Run non-intrusive checks only (no exploit payloads)',
+        '• Record evidence before/after remediation',
+        '',
+        'No automated exploitation is performed by this button.'
+    ].join('\n');
+    window.alert(details);
+    showNetkbInfo(`Safe validation guidance shown for ${target}`);
 }
 
 function showNetkbSuccess(message) {

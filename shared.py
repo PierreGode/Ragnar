@@ -2428,8 +2428,8 @@ class SharedData:
                     'steal_data_sql': host.get('steal_data_sql', ''),
                     'nmap_vuln_scanner': host.get('nmap_vuln_scanner', ''),
                     'Notes': host.get('notes', ''),
-                    'Deep_Scanned': '',  # TODO: Add to database schema
-                    'Deep_Scan_Ports': '',  # TODO: Add to database schema
+                    'Deep_Scanned': host.get('deep_scanned', 0) or host.get('Deep_Scanned', ''),
+                    'Deep_Scan_Ports': host.get('deep_scan_ports', '') or host.get('Deep_Scan_Ports', ''),
                 }
                 data.append(row)
             

@@ -20,11 +20,11 @@
 # - This ensures the system reflects current reality (not stale data)
 #
 # Legacy Files (DEPRECATED):
-# - vulnerability_summary.csv - Kept for backward compatibility only
-# - netkb.csv "Nmap Vulnerabilities" column - Will be removed
-# - final_vulnerability_summary.csv - Will be removed
+# - vulnerability_summary.csv - legacy compatibility only (no primary writes)
+# - netkb.csv "Nmap Vulnerabilities" column - legacy compatibility only
+# - final_vulnerability_summary.csv - legacy compatibility only
 #
-# TODO: Remove all CSV-based vulnerability storage once fully migrated
+# CSV is not the primary store; Network Intelligence + DB are authoritative.
 
 import os
 import sys

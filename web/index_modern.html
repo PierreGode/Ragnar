@@ -7442,11 +7442,11 @@
                         </div>
                         
                         <div class="flex space-x-3 mt-6">
-                            <button id="netkb-exploit-btn" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg transition-colors hidden">
-                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
+                            <button id="netkb-exploit-btn" class="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg transition-colors hidden" title="Run safe, non-intrusive validation checks (no exploit payloads)">
+                                <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5-2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                                 </svg>
-                                Exploit
+                                Validate (Safe)
                             </button>
                             <button id="netkb-research-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors">
                                 <svg class="w-4 h-4 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -10747,6 +10747,13 @@
                 </div>
             </div>
 
+            <!-- OS / Services -->
+            <div class="mb-6">
+                <h3 class="text-sm font-semibold text-gray-300 uppercase tracking-wide mb-2">OS & Services</h3>
+                <div id="hdp-os" class="text-sm text-gray-200 mb-2">—</div>
+                <div id="hdp-services" class="flex flex-wrap gap-2"></div>
+            </div>
+
             <!-- Open Ports -->
             <div class="mb-6">
                 <h3 class="text-sm font-semibold text-gray-300 uppercase tracking-wide mb-2">Open Ports</h3>
@@ -10840,7 +10847,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261224-intel-a11y-filter"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261224-host-os-export-safe"></script>
 
 
 

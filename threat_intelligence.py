@@ -643,16 +643,92 @@ class ThreatIntelligenceFusion:
             return None
     
     async def query_alienvault_otx(self, source: ThreatIntelligenceSource, identifiers: Dict[str, Any]) -> Optional[ThreatContext]:
-        """Query AlienVault OTX for threat intelligence"""
+        """Query AlienVault OTX for threat intelligence.
+
+        Requires OTX_API_KEY (env) or source.api_key. Returns None when
+        unconfigured/unavailable; never raises.
+        """
         try:
-            # DISABLED: This would require an API key for full functionality
-            # This was creating fake/placeholder data that adds noise
-            # TODO: Implement proper OTX API integration with real API key
-            self.logger.debug("AlienVault OTX integration disabled - requires API key for real functionality")
-            return None
-            
+            api_key = (os.getenv('OTX_API_KEY') or source.api_key or '').strip()
+            if not api_key:
+                self.logger.debug("AlienVault OTX skipped: no OTX_API_KEY configured")
+                return None
+
+            cve_id = identifiers.get('cve_id')
+            ip = identifiers.get('ip') or identifiers.get('host')
+            hostname = identifiers.get('hostname')
+            if cve_id:
+                indicator_type, indicator = 'cve', str(cve_id).upper()
+            elif ip:
+                indicator_type, indicator = 'IPv4', str(ip)
+            elif hostname:
+                indicator_type, indicator = 'hostname', str(hostname)
+            else:
+                return None
+
+            cache_key = f"otx_{indicator_type}_{indicator}".lower()
+            cached = self.threat_cache.get(cache_key)
+            if cached:
+                try:
+                    if datetime.now() - datetime.fromisoformat(cached['cached_at']) < timedelta(hours=6):
+                        return ThreatContext(**cached['context'])
+                except Exception:
+                    pass
+
+            url = f"{source.url.rstrip('/')}/indicators/{indicator_type}/{indicator}/general"
+            headers = {'X-OTX-API-KEY': api_key, 'Accept': 'application/json'}
+            resp = requests.get(url, headers=headers, timeout=5)
+            if resp.status_code == 404:
+                return None
+            if resp.status_code != 200:
+                self.logger.debug(f"OTX non-200 for {indicator_type}/{indicator}: {resp.status_code}")
+                return None
+
+            data = resp.json() if resp.content else {}
+            pulse_info = data.get('pulse_info') or {}
+            pulse_count = int(pulse_info.get('count') or 0)
+            pulses = pulse_info.get('pulses') or []
+            tags = []
+            refs = []
+            for p in pulses[:5]:
+                for t in (p.get('tags') or []):
+                    if t not in tags:
+                        tags.append(t)
+                if p.get('id'):
+                    refs.append(f"https://otx.alienvault.com/pulse/{p.get('id')}")
+            if not refs:
+                refs = [f"https://otx.alienvault.com/indicator/{indicator_type.lower()}/{indicator}"]
+
+            if pulse_count <= 0:
+                severity, confidence = 'LOW', 0.3
+                desc = f"OTX: no pulses found for {indicator}"
+            elif pulse_count < 3:
+                severity, confidence = 'MEDIUM', 0.5
+                desc = f"OTX: {pulse_count} pulse(s) reference {indicator}"
+            else:
+                severity, confidence = 'HIGH', 0.7
+                desc = f"OTX: {pulse_count} pulse(s) reference {indicator}"
+
+            context = ThreatContext(
+                source="AlienVault_OTX",
+                threat_type="threat_intelligence",
+                severity=severity,
+                confidence=min(confidence * float(getattr(source, 'confidence_weight', 1.0) or 1.0), 1.0),
+                first_seen=(pulses[0].get('created') if pulses else datetime.now().isoformat()),
+                last_seen=(pulses[0].get('modified') if pulses else datetime.now().isoformat()),
+                description=desc[:500],
+                references=refs,
+                tags=(tags[:10] or ["otx", indicator_type.lower()]),
+                iocs={indicator_type.lower(): indicator, "pulse_count": pulse_count}
+            )
+            self.threat_cache[cache_key] = {'context': asdict(context), 'cached_at': datetime.now().isoformat()}
+            try:
+                self.save_threat_cache()
+            except Exception:
+                pass
+            return context
         except Exception as e:
-            self.logger.error(f"Error querying AlienVault OTX: {e}")
+            self.logger.debug(f"Error querying AlienVault OTX: {e}")
             return None
     
     async def query_mitre_attack(self, source: ThreatIntelligenceSource, identifiers: Dict[str, Any]) -> Optional[ThreatContext]:

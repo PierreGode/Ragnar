@@ -203,10 +203,20 @@ class DatabaseManager:
                     steal_data_sql TEXT,
                     nmap_vuln_scanner TEXT,
                     notes TEXT,
+                    deep_scanned INTEGER DEFAULT 0,
+                    deep_scan_ports TEXT DEFAULT '',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            # Backward-compatible migration for existing DBs.
+            cursor.execute("PRAGMA table_info(hosts)")
+            existing_cols = {row[1] for row in cursor.fetchall()}
+            if 'deep_scanned' not in existing_cols:
+                cursor.execute("ALTER TABLE hosts ADD COLUMN deep_scanned INTEGER DEFAULT 0")
+            if 'deep_scan_ports' not in existing_cols:
+                cursor.execute("ALTER TABLE hosts ADD COLUMN deep_scan_ports TEXT DEFAULT ''")
             
             # Create indexes for fast lookups
             cursor.execute("""
@@ -778,7 +788,8 @@ class DatabaseManager:
                                   'smb_connector', 'telnet_connector', 'sql_connector',
                                   'steal_files_ssh', 'steal_files_rdp', 'steal_files_ftp',
                                   'steal_files_smb', 'steal_files_telnet', 'steal_data_sql',
-                                  'nmap_vuln_scanner', 'notes', 'status', 'failed_ping_count']:
+                                  'nmap_vuln_scanner', 'notes', 'status', 'failed_ping_count',
+                                  'deep_scanned', 'deep_scan_ports']:
                             update_fields.append(f"{key} = ?")
                             update_values.append(value)
                     
@@ -827,6 +838,8 @@ class DatabaseManager:
                         'steal_data_sql': kwargs.get('steal_data_sql', ''),
                         'nmap_vuln_scanner': kwargs.get('nmap_vuln_scanner', ''),
                         'notes': kwargs.get('notes', ''),
+                        'deep_scanned': 1 if kwargs.get('deep_scanned') in (True, 1, '1', 'true', 'True') else int(kwargs.get('deep_scanned') or 0),
+                        'deep_scan_ports': kwargs.get('deep_scan_ports', ''),
                     }
                     
                     columns = ', '.join(insert_data.keys())

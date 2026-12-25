@@ -13233,6 +13233,22 @@ def get_stable_network_data():
                 else:
                     host_status = 'unknown'
             
+                # Derive services/OS from available DB/scan fields (non-breaking).
+                raw_services = host.get('services') or host.get('nmap_services') or ''
+                service_items = []
+                if isinstance(raw_services, list):
+                    service_items = [str(x).strip() for x in raw_services if str(x).strip()]
+                elif isinstance(raw_services, str) and raw_services.strip():
+                    service_items = [p.strip() for p in raw_services.replace(';', ',').split(',') if p.strip()]
+                if not service_items and ports:
+                    for port in ports:
+                        # common formats: "22/tcp open ssh" or "22/tcp"
+                        parts = str(port).split()
+                        svc = parts[2] if len(parts) >= 3 else ''
+                        service_items.append(svc or str(port))
+                os_value = _normalize_value(host.get('os') or host.get('os_match') or host.get('os_name'), 'Unknown')
+                services_value = ', '.join(service_items) if service_items else 'Unknown'
+
                 host_data = {
                     'ip': ip,
                     'hostname': _normalize_value(host.get('hostname'), 'Unknown'),
@@ -13242,8 +13258,10 @@ def get_stable_network_data():
                     'vulnerabilities': _normalize_value(host.get('nmap_vuln_scanner'), '0'),
                     'last_scan': _normalize_value(host.get('last_seen'), 'Never'),
                     'first_seen': _normalize_value(host.get('first_seen'), 'Unknown'),
-                    'os': 'Unknown',  # TODO: Add OS detection to database
-                    'services': 'Unknown',  # TODO: Add services to database
+                    'os': os_value,
+                    'services': services_value,
+                    'os_info': {'name': os_value},
+                    'services_list': service_items,
                     'failed_pings': host.get('failed_ping_count', 0),
                     'source': 'sqlite'
                 }
@@ -13276,6 +13294,8 @@ def get_stable_network_data():
                         'first_seen': 'Recent',
                         'os': 'Unknown',
                         'services': 'Unknown',
+                        'os_info': {'name': 'Unknown'},
+                        'services_list': [],
                         'failed_pings': 0,
                         'source': 'arp_discovery'
                     }
@@ -13828,6 +13848,14 @@ def get_host_detail(ip):
             except Exception:
                 pass
 
+        raw_services = host_data.get('services') or ''
+        services_list = []
+        if isinstance(raw_services, str) and raw_services.strip():
+            services_list = [p.strip() for p in raw_services.replace(';', ',').split(',') if p.strip()]
+        elif isinstance(raw_services, list):
+            services_list = [str(x).strip() for x in raw_services if str(x).strip()]
+        os_value = host_data.get('os') or host_data.get('os_name') or host_data.get('os_match') or 'Unknown'
+
         return jsonify({
             'ip': ip,
             'hostname': host_data.get('hostname', ''),
@@ -13836,6 +13864,18 @@ def get_host_detail(ip):
             'ports': ports,
             'last_seen': host_data.get('last_seen', ''),
             'notes': host_data.get('notes', ''),
+            'os': os_value,
+            'os_info': {'name': os_value},
+            'services_list': services_list,
+            'service_connectors': {
+                'ssh': host_data.get('ssh_connector', ''),
+                'ftp': host_data.get('ftp_connector', ''),
+                'smb': host_data.get('smb_connector', ''),
+                'telnet': host_data.get('telnet_connector', ''),
+                'rdp': host_data.get('rdp_connector', ''),
+                'sql': host_data.get('sql_connector', ''),
+            },
+            # Backward-compat alias (previously named services)
             'services': {
                 'ssh': host_data.get('ssh_connector', ''),
                 'ftp': host_data.get('ftp_connector', ''),
@@ -18266,7 +18306,9 @@ if shared_data.config.get('adsb_wardrift_auto'):
 # ---------------------------------------------------------------------------
 # Mesh reporting is not available yet: the reporter never sends and the UI
 # shows "Coming soon". Flip to True to enable it.
-WARDRIFT_MESH_LIVE = False
+# Disabled by default until Wardrift mesh reward backend/protocol is confirmed live.
+# Enable explicitly with RAGNAR_WARDRIFT_MESH_LIVE=1 for controlled rollout.
+WARDRIFT_MESH_LIVE = os.getenv("RAGNAR_WARDRIFT_MESH_LIVE", "").lower() in ("1", "true", "yes", "on")
 _MESH_COUNTERS = ('num_packets_tx', 'num_packets_rx', 'num_packets_rx_bad',
                   'num_tx_relay', 'num_tx_relay_canceled', 'num_rx_dupe')
 _wardrift_mesh = {'thread': None, 'pending': None, 'pending_tries': 0,
@@ -32184,9 +32226,15 @@ def _count_scanned_networks() -> int:
         logger.error(f"SCANNED_NETWORKS: Failed to calculate via shared_data: {exc}")
         return 0
 
+def _ragnar_debug_enabled() -> bool:
+    return bool(app.config.get("DEBUG")) or os.getenv("RAGNAR_DEBUG", "").lower() in ("1", "true", "yes", "on")
+
+
 @app.route('/api/debug/scanned-networks')
 def debug_scanned_networks():
     """DEBUG: Test endpoint to check scanned networks counting"""
+    if not _ragnar_debug_enabled():
+        return jsonify({'error': 'Endpoint restricted to debug mode.'}), 404
     try:
         manager = getattr(shared_data, 'storage_manager', None)
         networks_dir = getattr(manager, 'networks_dir', None) if manager else None

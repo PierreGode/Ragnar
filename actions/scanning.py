@@ -1472,8 +1472,8 @@ class NetworkScanner:
                             'Alive': alive,
                             'Ports': set(ports) if ports else set(),
                             'Failed_Pings': failed_pings,
-                            'Deep_Scanned': "",  # TODO: Add to database schema
-                            'Deep_Scan_Ports': "",  # TODO: Add to database schema
+                            'Deep_Scanned': host.get('deep_scanned', 0) or host.get('Deep_Scanned', ""),
+                            'Deep_Scan_Ports': host.get('deep_scan_ports', '') or host.get('Deep_Scan_Ports', ""),
                             # Preserve action module statuses
                             'Scanner': host.get('scanner_status', ''),
                             'Network Profile': host.get('network_profile', ''),
