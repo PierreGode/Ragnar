@@ -17953,6 +17953,47 @@ def _http_row_key(f, src, dst, port):
             tuple(ev.get(k) for k in _HTTP_ROW_MARKS), src, dst, port)
 
 
+def _strip_frame_padding(pkt):
+    """Drop the bytes a captured frame carries past the end of its IP datagram.
+
+    Ethernet pads every frame to 60 bytes, and some taps also keep the 4-byte frame
+    check sequence. scapy keeps those bytes as a Padding layer at the very end of the
+    packet, and bytes(tcp.payload) / bytes(udp.payload) include it, so an engine reads
+    filler as data. Examples: a bare IPv4 ACK becomes six bytes of "payload", and a
+    12-byte GWMP PULL_DATA becomes 18. Windows sends option-less ACKs by default, and
+    a wired tap records them padded.
+
+    Only that trailer is removed: the last layer, when it is a Padding exactly as long
+    as the bytes past the outer IP header's own length. A Padding that a scapy
+    protocol dissector made from bytes inside the segment (NetBIOS, for one) holds
+    real data and is kept. Changes the packet in place and returns it."""
+    try:
+        from scapy.layers.inet import IP
+        from scapy.layers.inet6 import IPv6
+        from scapy.packet import Padding
+    except Exception:
+        return pkt
+    try:
+        layer, ip, last = pkt, None, None
+        while layer is not None and layer.__class__.__name__ != 'NoPayload':
+            if ip is None and isinstance(layer, (IP, IPv6)):
+                ip = layer
+            last = layer
+            layer = layer.payload
+        if ip is None or not isinstance(last, Padding) or last.underlayer is None:
+            return pkt
+        orig = getattr(ip, 'original', None) or b''
+        if isinstance(ip, IPv6):
+            excess = len(orig) - 40 - int(ip.plen)
+        else:
+            excess = len(orig) - int(ip.len)
+        if excess > 0 and len(last.load) == excess:
+            last.underlayer.remove_payload()
+    except Exception:
+        pass
+    return pkt
+
+
 def _http_analyze(packets, ports):
     """Feed scapy packets (any iterable — a PcapReader streams) through the vendored
     engine. dissect_packet() makes the port + direction decision after dissection
@@ -17971,7 +18012,7 @@ def _http_analyze(packets, ports):
     for pkt in packets:
         seen['packets'] += 1
         try:
-            d = hw.dissect_packet(pkt, ports)
+            d = hw.dissect_packet(_strip_frame_padding(pkt), ports)
         except Exception:
             continue
         if d is None:
@@ -20664,6 +20705,77 @@ def _http_selftest():
         scapy_result = {'ran': False, 'reason': str(e)}
     except Exception as e:
         scenarios.append({'name': 'pcap_e2e', 'pass': False, 'error': str(e)})
+
+    # Ethernet padding. A wired tap records every frame under 60 bytes padded, and some
+    # taps keep the 4-byte frame check sequence on every frame; scapy hands those bytes
+    # on as data. Windows sends option-less ACKs, so a bare IPv4 ACK (54 bytes) arrives
+    # padded ahead of the request: the engine took its filler for the flow's first
+    # bytes and stopped reading the flow. Ragnar strips the trailer first
+    # (_strip_frame_padding). IPv4 only: an IPv6 TCP frame is at least 74 bytes.
+    try:
+        import os as _os2
+        import tempfile as _tf2
+        from scapy.all import Ether, IP, TCP, Raw, wrpcap
+        _pe = {'src': '02:00:00:00:30:01', 'dst': '02:00:00:00:30:02'}
+        from scapy.all import IPv6, UDP, Dot1Q
+        _sfp = _strip_frame_padding
+        _a4 = bytes(Ether(**_pe) / IP(src='192.168.1.84', dst='192.168.1.85')
+                    / TCP(sport=40170, dport=80, flags='A'))
+        ck('strip_padding_bare_ack',
+           bytes(_sfp(Ether(_a4 + b'\x5a' * 6))[TCP].payload) == b'')
+        _seg = bytes(Ether(**_pe) / IP(src='192.168.1.84', dst='192.168.1.85')
+                     / TCP(sport=40170, dport=80, flags='PA') / b'GE')
+        ck('strip_padding_short_segment_keeps_data',
+           bytes(_sfp(Ether(_seg + b'\x00' * (60 - len(_seg))))[TCP].payload) == b'GE')
+        _long = bytes(Ether(**_pe) / IP(src='192.168.1.84', dst='192.168.1.85')
+                      / TCP(sport=40170, dport=80, flags='PA') / (b'x' * 80))
+        _pl = Ether(_long)
+        ck('strip_padding_unpadded_unchanged', bytes(_sfp(_pl)) == _long)
+        _a6 = bytes(Ether(**_pe) / IPv6(src='fd00::84', dst='fd00::85')
+                    / TCP(sport=40170, dport=80, flags='A'))
+        ck('strip_padding_ipv6_frame_check_sequence',
+           bytes(_sfp(Ether(_a6 + b'\xde\xad\xbe\xef'))) == _a6)
+        _gw = bytes(Ether(**_pe) / Dot1Q(vlan=5) / IP(src='10.10.1.5', dst='10.10.1.9')
+                    / UDP(sport=45678, dport=1700) / (b'\x02\x00\x03\x04'))
+        ck('strip_padding_vlan_udp',
+           bytes(_sfp(Ether(_gw + b'\x00' * (60 - len(_gw))))[UDP].payload)
+           == b'\x02\x00\x03\x04')
+        # scapy's NetBIOS dissector keeps bytes past its own length field as a Padding
+        # inside the segment: real data, which must survive (only the trailer goes).
+        _nb = bytes(Ether(**_pe) / IP(src='192.168.1.84', dst='192.168.1.85')
+                    / TCP(sport=40170, dport=139, flags='PA') / b'\x00\x00\x00\x00Z')
+        ck('strip_padding_keeps_padding_inside_segment',
+           bytes(_sfp(Ether(_nb + b'\x11'))[TCP].payload) == b'\x00\x00\x00\x00Z'
+           and bytes(_sfp(Ether(_nb))[TCP].payload) == b'\x00\x00\x00\x00Z')
+        for key, fill, fcs in (('zero', b'\x00', b''), ('nonzero', b'\x5a', b''),
+                               ('fcs', b'\x00', b'\xde\xad\xbe\xef')):
+            ack = bytes(Ether(**_pe) / IP(src='192.168.1.84', dst='192.168.1.85')
+                        / TCP(sport=40170, dport=80, flags='A', seq=1000, ack=5000))
+            req = bytes(Ether(**_pe) / IP(src='192.168.1.84', dst='192.168.1.85')
+                        / TCP(sport=40170, dport=80, flags='PA', seq=1000, ack=5000)
+                        / Raw(load=ok_poll(path=b'/favicon.ico', q=b'_=4410012&cb=k3m9',
+                                           cookie=b'SESSID=LAB-PC-04-7781')))
+            f1 = Ether(ack + fill * (60 - len(ack)) + fcs)
+            f1.time = 1000.0
+            f2 = Ether(req + fcs)
+            f2.time = 1000.1
+            fd_, pth = _tf2.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
+            _os2.close(fd_)
+            try:
+                wrpcap(pth, [f1, f2])
+                rp = do_http_watch(pcap=pth)
+            finally:
+                _os2.unlink(pth)
+            rows = sorted((f['af'], f['severity'], f['port'],
+                           (f.get('evidence') or {}).get('stage'),
+                           (f.get('evidence') or {}).get('agent_hostname'))
+                          for f in rp.get('findings', []) if f['code'] == 'HTTP-136')
+            ck('pcap_padded_ack_%s_http136' % key,
+               rows == [('ipv4', 'critical', 80, 'poll', 'LAB-PC-04')])
+    except ImportError:
+        pass
+    except Exception as e:
+        scenarios.append({'name': 'pcap_padding', 'pass': False, 'error': str(e)})
 
     passed = all(s['pass'] for s in scenarios)
     return {'success': passed, 'scenarios': scenarios, 'scapy': scapy_result}
@@ -34043,7 +34155,7 @@ def _modbus_analyze(pcap, ot_subnets=None, learn_seconds=None, persist=True,
             counts['frames'] += 1
             try:
                 last_ts = float(pkt.time)
-                _sensor.process_packet(pkt, eng, ts)
+                _sensor.process_packet(_strip_frame_padding(pkt), eng, ts)
             except Exception:
                 continue          # one malformed frame must never kill the scan
     rows = _modbus_summarize(eng, F) + _modbus_tier_summarize(ts)
@@ -34325,7 +34437,7 @@ def _lorawan_analyze(pcap):
         for pkt in rd:
             frames += 1
             try:
-                _sensor.process_packet(pkt, eng)
+                _sensor.process_packet(_strip_frame_padding(pkt), eng)
             except Exception:
                 continue          # one malformed frame must never kill the scan
     rows = _lorawan_summarize(eng, F)
@@ -34857,7 +34969,44 @@ def _modbus_selftest():
                     check('e2e %s lora pcap: GWMP PUSH_DATA -> MBW-100 census + '
                           'MBW-101 cleartext (backhaul verdict)' % label, ok)
                     ok_all = ok_all and ok
-                lora_e2e = {'ran': True, 'pass': ok_all, 'scenarios_run': len(legs)}
+                # Ethernet padding. PULL_DATA is 12 bytes and both acks 4, so over IPv4
+                # a wired tap records each one padded to 60. GWMP's exact lengths
+                # refused them, the server was never learned, and a rogue PULL_RESP
+                # passed as clean. Ragnar strips the trailer (_strip_frame_padding)
+                # before the sensor sees it. IPv4 only: an IPv6 UDP frame is at least
+                # 62 bytes, so it is never padded.
+                for flabel, fill, fcs in (('zero filler', b'\x00', b''),
+                                          ('non-zero filler + frame check sequence',
+                                           b'\x5a', b'\xde\xad\xbe\xef')):
+                    pk = []
+                    for src, dst, sport, dport, payload, t in (
+                            (GW4, NS4, 45678, 1700, _pull_data(), 2000.0),
+                            (NS4, GW4, 1700, 45678, _gwmp(0x04, token=3), 2000.1),
+                            (ATT4, GW4, 1700, 45678, _pull_resp(_phy_dataup()), 2001.0)):
+                        raw = bytes(Ether(src='02:00:00:00:10:01', dst='02:00:00:00:10:02')
+                                    / IP(src=src, dst=dst)
+                                    / UDP(sport=sport, dport=dport) / payload)
+                        q = Ether(raw + fill * max(0, 60 - len(raw)) + fcs)
+                        q.time = t
+                        pk.append(q)
+                    fd, path = tempfile.mkstemp(suffix='.pcap')
+                    os.close(fd)
+                    try:
+                        wrpcap(path, pk)
+                        r = do_lorawan_watch(pcap=path, quick=True)
+                    finally:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+                    got = {f['code'] for f in r.get('findings') or []}
+                    ok = (r.get('success') and r.get('verdict') == 'lora-abuse'
+                          and {'MBW-100', 'MBW-103'} <= got
+                          and r.get('gateways') == ['a840411e8c4c4150'])
+                    check('e2e IPv4 lora pcap, padded frames (%s): PULL_DATA still teaches '
+                          'the server, rogue PULL_RESP -> MBW-103' % flabel, ok)
+                    ok_all = ok_all and ok
+                lora_e2e = {'ran': True, 'pass': ok_all, 'scenarios_run': len(legs) + 2}
             except Exception as ex:
                 check('lora e2e leg raised %s: %s' % (type(ex).__name__, ex), False)
                 lora_e2e = {'ran': True, 'pass': False}
@@ -35109,12 +35258,28 @@ def _modbus_selftest():
                         ('IPv6 + Destination-Options header',
                          lambda s, d2: IPv6(src=s, dst=d2) / IPv6ExtHdrDestOpt(),
                          '2001:db8:c1b::20', '2001:db8:c1b::10', '2001:db8:c1b::66',
-                         '2001:db8:cd5::30', '2001:db8:cd5::11', '2001:db8:cd5::77')]
+                         '2001:db8:cd5::30', '2001:db8:cd5::11', '2001:db8:cd5::77'),
+                        # Ethernet padding: every segment follows a bare ACK of its
+                        # flow, padded to 60 bytes as a wired tap records it (Windows
+                        # sends option-less ACKs). The tiers read the filler as stream
+                        # bytes and lost their framing; Ragnar strips the trailer
+                        # (_strip_frame_padding) before the sensor sees the packet.
+                        ('IPv4, every segment after a padded bare ACK',
+                         lambda s, d2: IP(src=s, dst=d2),
+                         PLC4, ENG4, ROG4, RT4, CE4, CR4)]
                 ok_all = True
                 for label, l3, plc, eng_, rog, rt, ce, cr in legs:
                     pk = []
+                    pad_acks = 'padded' in label
 
                     def put(src, dst, sport, dport, payload, tm):
+                        if pad_acks:
+                            a = bytes(Ether(src='02:00:00:00:20:01', dst='02:00:00:00:20:02')
+                                      / l3(src, dst) / TCP(sport=sport, dport=dport,
+                                                           flags='A'))
+                            q = Ether(a + b'\x5a' * max(0, 60 - len(a)))
+                            q.time = tm - 0.01
+                            pk.append(q)
                         p = Ether() / l3(src, dst) / TCP(sport=sport, dport=dport,
                                                          flags='PA') / payload
                         p.time = tm
@@ -35140,7 +35305,7 @@ def _modbus_selftest():
                             pass
                     rows = r.get('findings') or []
                     got = {f['code'] for f in rows}
-                    fam = 'v4' if label == 'IPv4' else 'v6'
+                    fam = 'v4' if label.startswith('IPv4') else 'v6'
                     ok = (r.get('success') and r.get('verdict') == 'plc-abuse'
                           and {'MBW-200', 'MBW-202', 'MBW-203', 'MBW-300', 'MBW-302'} <= got
                           and all(f['af'] == fam for f in rows)

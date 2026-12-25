@@ -1577,6 +1577,15 @@ server, the first stage owning it; IPv6), with pcap legs for a poll over IPv4 an
 over IPv6 behind a Hop-by-Hop header on 8080. A crash inside the vendored self-test now fails
 `vendored_selftest` (only a suite that cannot be imported is skipped).
 
+**Ethernet padding.** Before a packet reaches the engine, Ragnar drops the bytes the captured frame
+carries past the end of its IP datagram: Ethernet's padding of every frame to 60 bytes, and the
+4-byte frame check sequence some taps keep. The engine read those bytes as data. A Windows client
+sends its ACKs without TCP options, so a bare ACK is 54 bytes, and a wired tap records it padded.
+One such ACK ahead of a request was enough for the flow to go unread. Only that trailer is removed;
+bytes inside the segment are never touched. The self-test covers the helper's cases, and has pcap
+legs with a padded bare ACK ahead of an Oktos poll over IPv4 (zero filler, non-zero filler, and
+filler plus a frame check sequence). An IPv6 TCP frame is at least 74 bytes, so it is never padded.
+
 - Endpoint: `GET /api/net/http-watch` (`?interface=<nic>&seconds=5..60&ports=80,8080,…`) — returns
   `verdict`, `findings` (code, tier, severity, confidence, CVEs + KEV flag, redacted evidence,
   client / server / port / address family, count), `by_severity`, flow / message counts,
@@ -2448,6 +2457,16 @@ network-namespace lab (tier 5) is not shipped. On a namespace with a working IPv
 IPv6 leg runs over `::1`, so the "attacker" and the learned master share one address and
 `MBW-001` cannot fire. The Detector Self-Test covers that case instead by replaying IPv4,
 IPv6 and IPv6-with-extension-header pcaps with distinct master and attacker addresses.
+
+**Ethernet padding.** Both scans drop the bytes a captured frame carries past the end of its IP
+datagram before the vendored sensor sees it: Ethernet's padding to 60 bytes and a tap's 4-byte
+frame check sequence. The sensor read them as data. On the EtherNet/IP and CODESYS tiers, a padded
+bare ACK (a Windows host sends 54-byte ones) put filler into the stream and lost its framing. On the
+LoRaWAN backhaul, `PULL_DATA` is 12 bytes and both acks 4, so over IPv4 a wired tap records every
+one of them padded. GWMP's exact lengths refused them, the network server was never learned, and a
+rogue `PULL_RESP` (`MBW-103`) read as clean. The Detector Self-Test replays the EtherNet/IP and
+CODESYS pcap with a padded bare ACK ahead of every segment, and the LoRaWAN rogue downlink with every
+frame padded (zero filler, and non-zero filler plus a frame check sequence).
 
 #### EtherNet/IP and CODESYS (v4)
 
