@@ -21588,6 +21588,56 @@ def shutdown_system():
 # DATA MANAGEMENT ENDPOINTS
 # ============================================================================
 
+def _migrate_legacy_vuln_summary_csv() -> dict:
+    """Safe, idempotent-ish importer from legacy vulnerability_summary.csv into Network Intelligence.
+    No-op when NI unavailable or CSV missing/empty. Never raises."""
+    result = {'imported': 0, 'skipped': 0, 'source': None, 'error': None}
+    try:
+        ni = getattr(shared_data, 'network_intelligence', None)
+        if not ni or not shared_data.config.get('network_intelligence_enabled', True):
+            result['error'] = 'Network Intelligence unavailable'
+            return result
+        csv_path = getattr(shared_data, 'vuln_summary_file', os.path.join('data', 'output', 'vulnerabilities', 'vulnerability_summary.csv'))
+        result['source'] = csv_path
+        if not os.path.exists(csv_path):
+            return result
+        import csv
+        with open(csv_path, 'r', encoding='utf-8', errors='ignore', newline='') as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                host = (row.get('IP') or row.get('Hostname') or '').strip()
+                vuln_text = (row.get('Vulnerabilities') or '').strip()
+                port_raw = (row.get('Port') or '').strip()
+                if not host or not vuln_text or vuln_text.lower() in {'none', 'nan', 'na', '0'}:
+                    result['skipped'] += 1
+                    continue
+                port = 0
+                try:
+                    port = int(str(port_raw).split('/')[0].split(',')[0].strip() or '0')
+                except Exception:
+                    port = 0
+                for item in [v.strip() for v in vuln_text.replace(';', '\n').splitlines() if v.strip()]:
+                    ni.add_vulnerability(host=host, port=port, service='legacy', vulnerability=item[:500], severity='medium')
+                    result['imported'] += 1
+        try:
+            ni.save_intelligence_data()
+        except Exception:
+            pass
+    except Exception as e:
+        result['error'] = str(e)
+    return result
+
+
+@app.route('/api/data/migrate-legacy-vulns', methods=['POST'])
+def migrate_legacy_vulns():
+    """Debug-gated: import legacy vulnerability_summary.csv into Network Intelligence."""
+    if not _ragnar_debug_enabled():
+        return jsonify({'error': 'Endpoint restricted to debug mode.'}), 404
+    result = _migrate_legacy_vuln_summary_csv()
+    sync_vulnerability_count()
+    return jsonify({'success': result.get('error') is None, **result})
+
+
 @app.route('/api/data/reset-vulnerabilities', methods=['POST'])
 def reset_vulnerabilities():
     """
@@ -21619,17 +21669,15 @@ def reset_vulnerabilities():
             except Exception as e:
                 logger.error(f"Error clearing network intelligence vulnerabilities: {e}")
         
-        # Legacy CSV cleanup (DEPRECATED - kept for backward compatibility only)
-        # TODO: Remove once all systems read from Network Intelligence
-        vuln_summary = os.path.join('data', 'output', 'vulnerabilities', 'vulnerability_summary.csv')
+        # Legacy CSV cleanup (compatibility only; Network Intelligence is source of truth).
+        vuln_summary = getattr(shared_data, 'vuln_summary_file', os.path.join('data', 'output', 'vulnerabilities', 'vulnerability_summary.csv'))
         if os.path.exists(vuln_summary):
             try:
-                import pandas as pd
-                df = pd.DataFrame(columns=["IP", "Hostname", "MAC Address", "Port", "Vulnerabilities"])
-                df.to_csv(vuln_summary, index=False)
-                logger.debug("Reset legacy vulnerability summary CSV file")
+                with open(vuln_summary, 'w', encoding='utf-8', newline='') as f:
+                    f.write("IP,Hostname,MAC Address,Port,Vulnerabilities\\n")
+                logger.debug("Reset legacy vulnerability summary CSV file (compat only)")
             except Exception as e:
-                logger.error(f"Error resetting vulnerability summary: {e}")
+                logger.error(f"Error resetting legacy vulnerability summary: {e}")
         
         # Clear individual vulnerability scan files (raw nmap output - kept for audit/forensics)
         vuln_dir = os.path.join('data', 'output', 'vulnerabilities')
