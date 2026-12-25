@@ -4,6 +4,15 @@
 
 ### 2026-12-25
 
+#### fix(ci): GitHub Pages deploys from `main` only
+*branch `fix/pages-deploy-main-only`*
+
+- **The Pages deploy workflow** (`build-rusense-flasher.yml`, the ESP32 flasher at pierregode.github.io/Ragnar) no longer lists the `View` branch as a trigger. That branch is gone, so `main` is the only branch it runs on.
+- **Repository settings, changed alongside this PR:**
+  - The Pages source now says `main` instead of the missing `View`. The site is still deployed by the workflow; that setting was a leftover the workflow deploy ignores.
+  - The `github-pages` environment allowed deploys from `View`, `2623` and `Ragnar-piglet-coordinator`, none of which exists. Those rules are removed, so only `main` can deploy.
+  - The reviewer approval on each deploy is unchanged.
+
 #### fix(net): Cert Watch v8 — certificates no longer lost behind Ethernet padding, and a server certificate that cannot be read is reported (`LEAF_UNPARSEABLE`; `cert-unreadable` on the card); the HTTP, Modbus and LoRaWAN scans strip the same padding
 *branch `feature/cert-watch-v8`*
 
