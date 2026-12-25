@@ -76,7 +76,7 @@
     - tshark cross-check 111/111.
     - Fuzz 200,000 frames (seed 7) and 2,000,000 frames (seed 11): no exception, 0 unreadable, and the TCP table held at its 16,384 cap.
     - Sealed lab (root; the sensor on its own packet socket in a sealed namespace): **495/495**, 0 runs with kernel drops, 2491 s.
-    - Bite: **still running** when this PR opened. It has 967 mutants, run two at a time, and the harness reports only at the end. The result goes into the next release entry, or into a patch PR if anything escapes.
+    - Bite: **850 of 967** mutants caught (73 min, the self-test's `--fast` mode, two at a time). 117 escaped: 74 boundary flips (`<` / `<=` and the like) and 43 inverted conditions, mostly in the iWARP, NVMe over TCP, MPA, NFS and FIP code. Each is a change to the engine that the drop's tests do not notice; the shipped engine is unchanged. Each escape is being run against the full self-test and replayed through the 1344-set corpus; that result and the upstream note go in the next release entry.
   - **Corpus** (1344 capture sets built from the samples):
     - 0 mismatches against the baseline.
     - Ethernet padding with zero filler, non-zero filler, or zero filler plus FCS changes nothing.
