@@ -2583,7 +2583,9 @@ and runs in two phases:
 
 Per-target verdicts, worst first: **expired** · **not-yet-valid** · **self-signed** ·
 **untrusted** (chain doesn't build to a trusted CA — private CA or missing
-intermediate) · **hostname-mismatch** · **ca-distrust** (P-256 CA distrusted by Chrome/Edge
+intermediate) · **hostname-mismatch** · **cert-unreadable** (the server answered, but
+its own certificate could not be read; the reason is shown, and whether the TLS handshake
+itself accepted the certificate) · **ca-distrust** (P-256 CA distrusted by Chrome/Edge
 from 2027-03-15, see below) · **weak-crypto** (SHA-1/MD5 signature, RSA < 2048, a
 weak/anon/NULL/RC4/DES cipher, or a DSA key on a CA certificate) · **deprecated-tls** (SSLv3 / TLS 1.0 /
 TLS 1.1 negotiated) · **expiring** (valid but < 21 days left) · **valid**. Each result
@@ -2638,13 +2640,17 @@ rule (distrusted, renewal note, P-384 and private chains untouched, the verdict 
 no chain, no store). It checks the bundled Chrome Root Store and the IPv6 target forms,
 and grades a local TLS server that sends a P-256 intermediate over IPv4 and IPv6,
 local DHE-DSS (DSA certificate) and TLS 1.0-only servers through the legacy retry,
-and checks that hostnames match against the SAN list (37 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
+grades local servers over IPv4 and IPv6 whose certificate cannot be read (one fails to
+load, one fails on its extensions) as `cert-unreadable`, with the unmodified certificate
+as a control, and checks that hostnames match against the SAN list (45 scenarios). It ends with an **end-to-end** leg that grades a self-signed local
 server through the real handshake path — no root, no network.
 
 - Endpoint: `POST /api/net/cert-watch` `{targets, discover, interface, seconds}`,
   `POST /api/net/cert-baseline` `{action: reset}` · Python: `cryptography` ·
-  binary: `tcpdump` (discovery only). The passive tap daemon, the root-store
-  updater and their units: [certwatch.md](certwatch.md)
+  binary: `tcpdump` (discovery only). The passive tap daemon (which reports a
+  server certificate it cannot read as `LEAF_UNPARSEABLE`, only when the capture
+  itself was intact), the root-store updater and their units:
+  [certwatch.md](certwatch.md)
 
 ## 🔌 Switch, routing & protocol watchers
 

@@ -11680,8 +11680,8 @@ _TLS_WEAK_CIPHER_RE = re.compile(r'RC4|RC2|(?<![A-Z0-9])DES|3DES|NULL|EXPORT|MD5
                                  r'ANON|_anon', re.IGNORECASE)
 # Severity order used for the per-target verdict and the overall roll-up.
 _TLS_PRIORITY = ['cert-cve', 'expired', 'not-yet-valid', 'self-signed', 'untrusted',
-                 'hostname-mismatch', 'ca-distrust', 'weak-crypto', 'deprecated-tls', 'expiring',
-                 'valid']
+                 'hostname-mismatch', 'cert-unreadable', 'ca-distrust', 'weak-crypto',
+                 'deprecated-tls', 'expiring', 'valid']
 
 
 def _tls_hostport(host, port):
@@ -12239,6 +12239,23 @@ def _tls_grade_connection(host, port, sni, timeout):
     return res
 
 
+def _tls_leaf_error(der):
+    """(stage, reason) when the server's own certificate cannot be read, else None.
+
+    One reader with the passive daemon: certwatch.leaf_error loads the certificate
+    and then touches the issuer, subject, both dates and the extensions, because
+    `cryptography` parses those lazily and a certificate that loads can still fail
+    on .issuer. Returns None when certwatch is unavailable, so the classifier grades
+    (or reports its own parse error) exactly as before."""
+    try:
+        if _SNMP_PY_DIR not in sys.path:
+            sys.path.insert(0, _SNMP_PY_DIR)
+        from certwatch import leaf_error
+    except Exception:
+        return None
+    return leaf_error(der)
+
+
 def _tls_check_target(host, port, sni, now):
     """Grade one target end to end: connect, then classify the presented cert."""
     base = {'target': _tls_hostport(host, port), 'host': host, 'port': port,
@@ -12251,14 +12268,36 @@ def _tls_check_target(host, port, sni, now):
     if not conn.get('der'):
         return {**base, 'verdict': 'unreachable', 'status': 'unreachable',
                 'reasons': [conn.get('error') or 'no TLS handshake / no certificate']}
-    try:
-        graded = _tls_classify(conn['der'], sni or host, conn['trusted'],
-                               conn.get('verify_reason'), conn.get('proto'),
-                               conn.get('cipher'), now,
-                               chain=conn.get('chain'))
-    except Exception as e:
-        return {**base, 'verdict': 'unreachable', 'status': 'unreachable',
-                'reasons': [f'certificate parse error: {str(e)[:100]}']}
+    # The server answered and sent a certificate that cannot be read: that is a
+    # finding about the server, not "unreachable". Over a live connection TCP
+    # delivered the bytes intact, so the passive daemon's capture gates for
+    # LEAF_UNPARSEABLE do not apply. The wording stays at "could not be read": the
+    # reader is strict and also refuses certificates that are odd but harmless.
+    err = _tls_leaf_error(conn['der'])
+    if err:
+        import hashlib
+        stage, why = err
+        reasons = [f'server certificate could not be read ({stage}: {why})']
+        if conn.get('trusted'):
+            reasons.append('the TLS handshake verified this certificate; only the '
+                           'stricter certificate reader refused it')
+        elif conn.get('verify_reason'):
+            reasons.append(f"the TLS handshake did not verify it either "
+                           f"({str(conn['verify_reason'])[:100]})")
+        graded = {'verdict': 'cert-unreadable', 'reasons': reasons,
+                  'trusted': bool(conn.get('trusted')),
+                  'proto': conn.get('proto'), 'cipher': conn.get('cipher'),
+                  'fingerprint': hashlib.sha256(conn['der']).hexdigest(),
+                  'unreadable_stage': stage}
+    else:
+        try:
+            graded = _tls_classify(conn['der'], sni or host, conn['trusted'],
+                                   conn.get('verify_reason'), conn.get('proto'),
+                                   conn.get('cipher'), now,
+                                   chain=conn.get('chain'))
+        except Exception as e:
+            return {**base, 'verdict': 'unreachable', 'status': 'unreachable',
+                    'reasons': [f'certificate parse error: {str(e)[:100]}']}
     if conn.get('legacy_handshake'):
         graded['legacy_handshake'] = True
         graded.setdefault('reasons', []).append(
@@ -12750,6 +12789,149 @@ def _cert_selftest_v4(scenarios, now, cw):
     sc('ipv6-hostport-rfc3986', hp[0][0] == '[2001:db8::1]:443'
        and all(a == b for a, b in hp), '[v6]:port, same as certwatch.hostport', hp)
 
+def _cert_selftest_v8(scenarios, now):
+    """Cert Watch v8 legs of _cert_selftest: a server whose own certificate cannot be
+    read is graded 'cert-unreadable', not 'unreachable'. Real handshakes over IPv4 and
+    IPv6 for two certificates OpenSSL serves and Python's reader refuses: one that
+    fails to load (an invalid version) and one that loads but fails on its extensions
+    (cryptography parses those lazily, which is why leaf_error touches the fields)."""
+    import base64
+    import hashlib
+    import tempfile
+    import threading as _thr
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    def sc(name, ok, expect, got):
+        scenarios.append({'name': name, 'pass': bool(ok), 'expect': expect,
+                          'got': str(got)[:160]})
+
+    sc('cert-unreadable-rank',
+       _TLS_PRIORITY.index('hostname-mismatch') < _TLS_PRIORITY.index('cert-unreadable')
+       < _TLS_PRIORITY.index('ca-distrust'),
+       'after hostname-mismatch, before ca-distrust', _TLS_PRIORITY)
+
+    k = ec.generate_private_key(ec.SECP256R1())
+    nm = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'unread.test')])
+    good = (x509.CertificateBuilder().subject_name(nm).issuer_name(nm)
+            .public_key(k.public_key()).serial_number(8008)
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=90))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName('unread.test')]),
+                           False)
+            .sign(k, hashes.SHA256())).public_bytes(serialization.Encoding.DER)
+    # One byte changed each, every length intact: the [0] version INTEGER 2 -> 9,
+    # and the SAN's GeneralNames SEQUENCE (0x30) -> SET (0x31).
+    bad_version = good.replace(b'\xa0\x03\x02\x01\x02', b'\xa0\x03\x02\x01\x09', 1)
+    i = good.find(b'\x06\x03\x55\x1d\x11')            # id-ce-subjectAltName
+    bad_san = (good[:i + 7] + b'\x31' + good[i + 8:]
+               if i > 0 and good[i + 5] == 0x04 and good[i + 7] == 0x30 else b'')
+    sc('cert-unreadable-fixtures',
+       _tls_leaf_error(good) is None and len(bad_version) == len(good) == len(bad_san)
+       and (_tls_leaf_error(bad_version) or ('',))[0] == 'certificate'
+       and (_tls_leaf_error(bad_san) or ('',))[0] == 'extensions',
+       'good reads; version fails to load; SAN fails on .extensions',
+       (_tls_leaf_error(good), _tls_leaf_error(bad_version), _tls_leaf_error(bad_san)))
+
+    d = tempfile.mkdtemp(prefix='certv8-')
+    kp = os.path.join(d, 'k.pem')
+    with open(kp, 'wb') as fh:
+        fh.write(k.private_bytes(serialization.Encoding.PEM,
+                                 serialization.PrivateFormat.PKCS8,
+                                 serialization.NoEncryption()))
+
+    def serve_once(der, fam, host, full_run=False):
+        """Grade a local TLS server that presents `der`; None if it cannot bind.
+        full_run grades it through do_cert_watch, for the overall roll-up."""
+        cp = os.path.join(d, 'c.pem')
+        b64 = base64.b64encode(der).decode()
+        with open(cp, 'w') as fh:
+            fh.write('-----BEGIN CERTIFICATE-----\n'
+                     + '\n'.join(b64[j:j + 64] for j in range(0, len(b64), 64))
+                     + '\n-----END CERTIFICATE-----\n')
+        sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        sctx.load_cert_chain(cp, kp)
+        try:
+            ls = socket.socket(fam, socket.SOCK_STREAM)
+            ls.bind((host, 0))
+        except OSError:
+            return None
+        ls.listen(4)
+        port = ls.getsockname()[1]
+
+        def _serve():
+            while True:
+                try:
+                    conn, _ = ls.accept()
+                except OSError:
+                    return
+                try:
+                    with sctx.wrap_socket(conn, server_side=True) as t:
+                        t.recv(16)
+                except Exception:
+                    pass
+        _thr.Thread(target=_serve, daemon=True).start()
+        try:
+            if full_run:
+                return do_cert_watch(targets=_tls_hostport(host, port),
+                                     learn=False), port
+            return _tls_check_target(host, port, 'unread.test', now), port
+        finally:
+            ls.close()
+
+    try:
+        for fam, host, tag in ((socket.AF_INET, '127.0.0.1', 'ipv4'),
+                               (socket.AF_INET6, '::1', 'ipv6')):
+            for label, der, stage in (('version', bad_version, 'certificate'),
+                                      ('extensions', bad_san, 'extensions')):
+                name = f'live-cert-unreadable-{label}-{tag}'
+                got = serve_once(der, fam, host)
+                if got is None:
+                    sc(name, True, 'skipped without an IPv6 loopback', 'skipped')
+                    continue
+                r, port = got
+                rs = r.get('reasons') or []
+                sc(name, r.get('status') == 'graded'
+                   and r.get('verdict') == 'cert-unreadable'
+                   and rs and rs[0].startswith(
+                       f'server certificate could not be read ({stage}: ')
+                   and not any('malicious' in x.lower() for x in rs)
+                   and any(x.startswith('the TLS handshake did not verify it either (')
+                           for x in rs[1:])
+                   and r.get('fingerprint') == hashlib.sha256(der).hexdigest()
+                   and str(r.get('proto') or '').startswith('TLS')
+                   and r.get('target') == _tls_hostport(host, port),
+                   f'graded cert-unreadable ({stage}) off a real handshake',
+                   (r.get('status'), r.get('verdict'), [x[:60] for x in rs]))
+        # A run with only that server rolls up to cert-unreadable, not "unreachable"
+        # (unreachable targets are not graded, so the run used to read clean).
+        got = serve_once(bad_version, socket.AF_INET, '127.0.0.1', full_run=True)
+        sc('cert-unreadable-overall', got is not None
+           and got[0].get('verdict') == 'cert-unreadable'
+           and got[0].get('counts') == {'cert-unreadable': 1},
+           'overall cert-unreadable, counted once',
+           got and (got[0].get('verdict'), got[0].get('counts')))
+        # Control: the same key, server and path with the unmodified certificate is
+        # graded normally, so the verdict above comes from the certificate.
+        got = serve_once(good, socket.AF_INET, '127.0.0.1')
+        sc('live-cert-unreadable-control', got is not None
+           and got[0].get('verdict') == 'self-signed',
+           'the unmodified certificate grades self-signed',
+           got and (got[0].get('verdict'), got[0].get('reasons', [])[:1]))
+    finally:
+        for f in ('c.pem', 'k.pem'):
+            try:
+                os.remove(os.path.join(d, f))
+            except OSError:
+                pass
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+
+
 def _cert_selftest():
     """Self-test the TLS/cert grader (no root, no network for the classifier legs).
     Builds synthetic certs with `cryptography` and drives the real classifier, then
@@ -12908,6 +13090,12 @@ def _cert_selftest():
             _cert_selftest_v4(scenarios, now, _cw)
         except Exception as e:
             scenarios.append({'name': 'cert-v4-scenarios', 'expect': 'ran',
+                              'got': f'{type(e).__name__}: {e}'[:120], 'pass': False})
+        # v8: a server whose own certificate cannot be read is graded, not unreachable.
+        try:
+            _cert_selftest_v8(scenarios, now)
+        except Exception as e:
+            scenarios.append({'name': 'cert-v8-scenarios', 'expect': 'ran',
                               'got': f'{type(e).__name__}: {e}'[:120], 'pass': False})
 
     # End-to-end: real local TLS server with a self-signed cert, graded live.

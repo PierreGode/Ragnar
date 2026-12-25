@@ -89,6 +89,7 @@ tells you the workaround is obsolete.
 | `EC_EXPLICIT_PARAMS` | WARN | EC key uses explicit curve parameters — rare, and the CurveBall precondition |
 | `DSA_IN_CHAIN` | WARN | DSA key: panics Go crypto/x509 chain validation (CVE-2025-58188) |
 | `KEY_UNPARSEABLE` | WARN | public key rejected by the X.509 parser |
+| `LEAF_UNPARSEABLE` | WARN | the server's own certificate could not be read at all, and the damage is attributable to the server |
 | `P256_CA_ISSUER` | CRITICAL / WARN / INFO | the CA that signed the server certificate has an ECDSA P-256 key, on a chain anchored in the Chrome Root Store |
 | `P256_CA_UPPER` | WARN / INFO | a P-256 CA key higher up: root, cross-certificate or upper intermediate |
 | `EC_KEY_RECOVERABLE` | CRITICAL | an EC private key computable from the public certificate (small private scalar) |
@@ -128,6 +129,79 @@ that exception were fatal, the module would drop the flow on the one
 certificate most worth reporting. The key is therefore optional: the DER-based
 detectors run regardless and the cert is still reported, with
 `KEY_UNPARSEABLE` alongside.
+
+## The server certificate could not be read
+
+`KEY_UNPARSEABLE` covers a certificate that parses but whose *key* does not.
+`LEAF_UNPARSEABLE` is the harder case: certificate #1 — the server's own —
+cannot be read at all. Previously that produced a debug log line and no
+record, so the one certificate most worth hearing about produced silence.
+
+The check deliberately touches `issuer`, `subject`, both validity dates and
+`extensions` after loading. `cryptography` parses those lazily, so a
+successful `load_der_x509_certificate()` only means the outer structure held
+together; a certificate that raises on `.issuer` is still one this module
+cannot report on.
+
+### Why it fires only behind two gates
+
+A damaged capture and a damaged certificate look identical at the parser. The
+record is emitted only when both hold:
+
+1. **TCP sequence numbers were contiguous** in that direction. A caller that
+   supplies no sequence number counts as a gap — absent evidence that the
+   stream was intact, the gate withholds blame rather than assigning it.
+2. **The Certificate message's length fields tie out exactly.**
+   `parse_certificate_msg()` is deliberately lenient so a partly-read chain
+   still yields what it can; that leniency is wrong as *evidence*, so
+   `cert_list_ok()` is the strict reading used to decide attribution.
+
+Otherwise the module stays silent and counts `leaf_unproven`.
+
+Measured over 3,000 randomly damaged streams of a known-good chain, per
+damage type, identically for IPv4 and IPv6:
+
+| damage | no gates | length gate only | both gates |
+|---|---|---|---|
+| duplicated segment | 635 | 0 | 0 |
+| swapped segments | 638 | 83 | 0 |
+| dropped segment | 357 | 0 | 0 |
+
+The length gate alone disposes of duplication and loss entirely, but leaves
+reordering leaking false alarms; closing that column is the whole job of gate
+1. (Absolute counts depend on how many segments a stream is cut into — an
+earlier run over a different distribution reported 943/947 ungated and 204
+for the swap column — but every gated column measures 0.)
+
+### Wording
+
+The detail text says "could not be read" and never "malicious". Python's
+X.509 parser is strict and rejects certificates that are merely odd. On this
+host 6 of 116 system CA roots and 3 of 95 Chrome Root Store roots carry a
+serial of zero or less and parse today only because `cryptography` still
+permits it; when a release stops permitting it, those become readable-no-
+longer and the wording has to survive that.
+
+### Dedupe
+
+These records have no `serial` — the serial is one of the fields that could
+not be read — so the `(server, serial)` dedupe key falls back to
+`(server, leaf_sha256)`. Without that, every repeat sighting would pass
+through uncollapsed.
+
+### The chain builder
+
+`build_chain()` previously skipped an unreadable certificate #1 and carried
+on, which silently promoted the *second* certificate to leaf: an
+intermediate's dates, names and key then read as if they were the server's.
+It now returns an empty chain instead. The on-demand Cert Watch tool shares
+this function.
+
+### Limits
+
+- TLS 1.2 and older only; TLS 1.3 encrypts the Certificate message.
+- A connection carrying loss, retransmission or reordering stays silent by
+  design.
 
 Rejected candidates and the reasoning are in `certwatch-cve-preflight.md`.
 Handshake-level CVEs (SWEET32, Terrapin, the OpenSSL handshake cluster) belong
@@ -171,6 +245,34 @@ not root removal: Chrome Root Store v46 still carries `emSign Root CA - G1`.
 Were a root to be withdrawn later, that is the "removed root" direction
 described under gate 2, which the weekly refresh and `root_store_age_days`
 already cover.
+
+## Documentation verifier
+
+`python/certwatch_readme_verify.py` asserts this file against the code. It is
+separate from the self-test on purpose: the self-test answers "does the module
+work", this answers "does the module do what this page says".
+
+It is bidirectional. A finding code described here that the module does not
+define fails, and a code the module defines that this page does not describe
+fails too. One-directional checking is how an undocumented finding ships.
+
+What it checks: the finding-code table and every severity against
+`FINDING_CODES`; that each registered code has a call site, so the table never
+promises a finding nothing can emit; the cutoff dates, default port set and
+documented CLI defaults against the constants; the bundled store's version,
+root count, P-256 count and non-positive-serial count, all recomputed from the
+store rather than trusted; and every `python/...` file this page advertises.
+
+The gate table is re-measured rather than asserted. Its absolute counts depend
+on how a stream is cut into segments, so what the verifier pins is the
+structure the gates are justified by: both gates together fire on nothing, and
+the length gate alone still leaks on reordering. If that second check ever
+passes trivially, gate 1 has stopped earning its place and this page should say
+so.
+
+Environment-dependent claims are not asserted as constants. The system-CA-root
+figure above was measured on one host and is labelled as such; only the bundled
+half is checked.
 
 ## P-256 CA distrust (Chrome 164 / Edge, 2027-03-15)
 
@@ -670,6 +772,7 @@ Where the files live in this repository, and what Ragnar adds or does differentl
 | File | Role |
 |---|---|
 | `python/certwatch.py`, `python/certwatch_selftest.py` | the module and its self-test, vendored byte-identical |
+| `python/certwatch_readme_verify.py` | the documentation verifier described above, vendored byte-identical. Run it from `python/`; it reads this file |
 | `python/data/root_store.certs`, `python/data/root_store.json` | the bundled Chrome Root Store v46 and its dated manifest. certwatch finds them next to itself (`<script dir>/data`), so the on-demand card uses them with no setup, and they are refreshed with Ragnar updates |
 | [certwatch-root-store.md](certwatch-root-store.md) | the upstream `root_store.md`: the list of the bundled roots (Ragnar keeps markdown under `docs/`; certwatch takes the version from the JSON manifest) |
 | [certwatch-cve-preflight.md](certwatch-cve-preflight.md) | the CVE triage register referenced above |
@@ -686,7 +789,7 @@ would leave local changes on every box.
 author's patch is applied as shipped: the chain fetch on both connection paths,
 the `ca-distrust` verdict and badge, the corrected DSA wording, the
 recoverable-key check on the server certificate, and the two IPv6 target fixes.
-Ragnar adds four things on top:
+Ragnar adds five things on top:
 
 - **Recoverable EC keys and DSA keys on every CA certificate of the fetched
   chain**, not only the server's own. The eMudhra keys of October 2026 were on
@@ -711,10 +814,60 @@ Ragnar adds four things on top:
   (protocol, cipher): current browsers and default TLS clients refuse this
   server". A server that works with the default context negotiates exactly as
   before.
+- **A server whose own certificate cannot be read is graded, not reported
+  unreachable.** This is the card's side of `LEAF_UNPARSEABLE`. The card used
+  certwatch's classifiers but read the certificate itself first, so a
+  certificate Python's reader refuses ended the grade with "certificate parse
+  error" and the target counted as unreachable. A run whose other servers were
+  fine then read *clean*. The card now runs the same `leaf_error()` on the
+  server's certificate before grading it, so a certificate that loads but fails
+  on its extensions counts too. A failure gives the verdict `cert-unreadable`
+  ("certificate could not be read"), ranked after `hostname-mismatch` and before
+  `ca-distrust`, with the reader's stage and reason. A second line says whether
+  the TLS handshake's own verification accepted the certificate. The
+  fingerprint baseline keeps working, because the fingerprint is still the
+  SHA-256 of the certificate's bytes.
+
+  The daemon's two gates are not needed here: on a live connection TCP
+  delivered the bytes intact. OpenSSL serves and accepts certificates Python
+  refuses, for example version 9 ("Version: Unknown (9)"), so such servers are
+  reachable.
 
 The small-scalar tables for the recoverable-key check take about 0.9 s on a
 Raspberry Pi 5 for P-256 and P-384 together, once per process, on the first EC
 certificate.
+
+**Validation in Ragnar, v8 drop** (same box, IPv6 enabled):
+- **Drop tiers:** self-test 198/198, documentation verifier 69/69 (also from the
+  repository checkout), OpenSSL cross-check 94/94, forwarder 65/65, root-store
+  check exit 0.
+- **Unit verifier:** 68/68 once warnings about other unit files on the host are
+  set aside; 65/68 as shipped (see the notes below).
+- **IPv6 tiers:** the sealed lab and the on-demand tier fail as in v7 (24/25,
+  30/33). With the same one-line changes they pass 25/25 and 33/33, the
+  on-demand tier against both the drop's copy and Ragnar's
+  `network_diagnostics.py`.
+- **Padding, on real handshakes.** Ten TLS 1.2 handshakes to public servers
+  were captured on this box's Wi-Fi with TCP timestamps briefly off. Bare ACKs
+  are then 54 bytes, the size a wired tap pads to 60. The capture was then
+  padded the way a wired tap records it, with zero and with non-zero filler.
+  - v7 kept 2 of the 9 certificates on the default ports, and no SNI.
+  - v8 kept all 9, byte-identical to the unpadded capture apart from timestamps.
+  - Neither the Wi-Fi capture nor the lab's veth links pad, so neither shows this
+    without the padded copy.
+- **The card:** `openssl s_server` presenting a version-9 certificate on
+  127.0.0.1 and `[::1]` grades `cert-unreadable` on both, and the run's verdict
+  follows; before, both were unreachable. Ragnar's `cert` Detector Self-Test
+  suite has 45 scenarios (37 before):
+  - real handshakes on IPv4 and IPv6 for a certificate that fails to load, and
+    one that loads but fails on its extensions;
+  - the run's roll-up;
+  - a control, the same server with the unmodified certificate, which grades
+    normally.
+
+  Ten deliberate breakages of the card change are all caught, including
+  `leaf_error()` only loading the certificate, which fails exactly the two
+  extensions legs.
 
 **Validation in Ragnar** (Raspberry Pi 5, aarch64, Python 3.13.5,
 cryptography 51.0.0, OpenSSL 3.5.9, IPv6 enabled), v7 drop: self-test 151/151,
@@ -753,3 +906,12 @@ they were unreachable.
   drop also ships a `__pycache__/` of compiled files, which are not vendored.
 - The units' `Documentation=` lines carry a `https://github.com/<you>/...`
   placeholder.
+- All of the notes above still apply to v8: the on-demand `::1` form, the lab's
+  host-route fixture, the x86-64-only VM route, the shipped
+  `data/network_diagnostics.py` and the placeholder.
+- v8, `certwatch_unit_verify.py`: `systemd-analyze verify` loads every unit on
+  the host, and the verifier counts their warnings against the unit under test.
+  On this box an unrelated unit's "Unknown key 'StartLimitIntervalSec'" fails
+  all three `systemd-analyze` checks, and a non-root run adds "Permission
+  denied" for another. Run alone, each of the four units is silent. Keeping only
+  lines that name the unit under test passes 68/68.

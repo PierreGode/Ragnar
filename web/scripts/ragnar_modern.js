@@ -10034,6 +10034,7 @@ const _CERT_VERDICT_STYLE = {
     'deprecated-tls':   ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ deprecated TLS'],
     'weak-crypto':      ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ weak crypto'],
     'hostname-mismatch':['bg-red-950/60 border-red-800 text-red-300', '🛑 hostname mismatch'],
+    'cert-unreadable':  ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ certificate could not be read'],
     'ca-distrust':      ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ P-256 CA distrusted (Chrome/Edge 2027-03-15)'],
     untrusted:          ['bg-red-950/60 border-red-800 text-red-300', '🛑 untrusted chain'],
     'self-signed':      ['bg-red-950/60 border-red-800 text-red-300', '🛑 self-signed'],
@@ -10095,8 +10096,9 @@ async function runCertWatch() {
                 '</thead><tbody>' +
                 rows.map(t => {
                     const graded = t.status === 'graded';
-                    const exp = graded ? `${escapeHtml(t.not_after || '?')} <span class="${t.days_left < 0 ? 'text-red-300' : t.days_left <= 21 ? 'text-amber-300' : 'text-gray-500'}">(${t.days_left}d)</span>` : '—';
-                    const keysig = graded ? `${escapeHtml(t.key || '?')} / ${escapeHtml((t.sig_alg || '').toUpperCase())}` : '—';
+                    // An unreadable certificate is graded but has no dates or key to show.
+                    const exp = graded && t.not_after ? `${escapeHtml(t.not_after)} <span class="${t.days_left < 0 ? 'text-red-300' : t.days_left <= 21 ? 'text-amber-300' : 'text-gray-500'}">(${t.days_left}d)</span>` : '—';
+                    const keysig = graded && t.key ? `${escapeHtml(t.key)} / ${escapeHtml((t.sig_alg || '').toUpperCase())}` : '—';
                     const proto = graded ? escapeHtml(t.proto || '?') : '—';
                     const rs = t.reasons || [];
                     // First reason inline; the rest (chain findings, the P-256 renewal
