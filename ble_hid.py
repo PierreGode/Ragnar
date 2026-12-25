@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import threading
 from typing import Optional
+from ble_pairing_policy import ADAPTER_IFACE, pairable_turned_off
 
 # Standard Bluetooth SIG UUIDs (HOGP)
 UUID_HID_SERVICE = '00001812-0000-1000-8000-00805f9b34fb'
@@ -129,13 +130,6 @@ CHAR_FLAGS_PNP_ID = ['read', 'encrypt-read']
 CHAR_FLAGS_MANUFACTURER = ['read', 'encrypt-read']
 CHAR_FLAGS_BATTERY = ['read', 'notify', 'encrypt-read', 'encrypt-notify']
 REPORT_REF_DESC_FLAGS = ['read', 'encrypt-read']
-
-ADAPTER_IFACE = 'org.bluez.Adapter1'
-
-
-def pairable_turned_off(interface, changed) -> bool:
-    """An adapter PropertiesChanged signal that switches pairing off."""
-    return str(interface) == ADAPTER_IFACE and 'Pairable' in (changed or {}) and not bool((changed or {})['Pairable'])
 
 
 def keyboard_report(modifiers: int = 0, keys: list[int] | None = None) -> bytes:

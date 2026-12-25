@@ -37,6 +37,7 @@ import subprocess
 import threading
 import time
 from typing import Callable, Optional
+from ble_pairing_policy import ADAPTER_IFACE, pairable_turned_on
 
 # ---------------------------------------------------------------------------
 # GATT contract — these UUIDs are shared verbatim with the mobile app
@@ -59,7 +60,6 @@ GATT_SERVICE = 'org.bluez.GattService1'
 GATT_CHRC = 'org.bluez.GattCharacteristic1'
 LE_ADV_MANAGER = 'org.bluez.LEAdvertisingManager1'
 LE_ADVERTISEMENT = 'org.bluez.LEAdvertisement1'
-ADAPTER_IFACE = 'org.bluez.Adapter1'
 
 
 # ===========================================================================
@@ -149,10 +149,6 @@ def stale_phone_pairings(objects: dict, adapter_path: str) -> list:
             out.append((str(path), str(dev.get('Alias') or dev.get('Address') or path)))
     return out
 
-
-def pairable_turned_on(interface, changed) -> bool:
-    """An adapter PropertiesChanged signal that switches pairing on."""
-    return str(interface) == ADAPTER_IFACE and bool((changed or {}).get('Pairable', False))
 
 
 def drop_phone_pairings(bus, adapter_path: str, log=None) -> int:
