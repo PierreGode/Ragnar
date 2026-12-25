@@ -89,6 +89,7 @@ Ragnar. What ships with the module, and where you can run it:
   [Detector Self-Test](nettools.md#detector-self-test).
 - **Conformance and cross-check (xcheck) files** ship for some modules, under
   `python/`: for example `lldpwatch_conformance.py`, `lldpwatch_scapy_xcheck.py`,
+  `rdmawatch_xcheck.py` (RDMA Watch against tshark, field by field),
   `aristaguard_conformance.py`, `mrpwatch_conformance.py`, `oamwatch_tests/` and
   `cfmwatch_tests/`.
 - **The README verifier, systemd unit verifier, sealed-namespace lab, pcap replay and

@@ -493,6 +493,11 @@ Yes, in pieces, each watcher seeing its own half on the wire. **RPC / NetLogon W
 Source: nettools.md
 <!-- proof: docs/nettools.md | **v6 — SMB file operations, secretsdump's SMB half.** -->
 
+### Can Ragnar watch a storage or GPU network (RoCE, NVMe over TCP, FCoE)?
+Yes, with **RDMA Watch** (Network > Diagnostics, L4). On a mirror port or tap it reads RoCEv1 / RoCEv2, iWARP, NVMe over TCP and FCoE, and the NVMe-oF, NFS over RDMA, iSER, SRP, SMB Direct, RDS, SMC-R and RTRS sessions on top. It flags the packet shapes of 112 CVEs, RDMA abuse such as memory-key guessing or a forged FCoE disconnect, and storage sessions accepted with no authentication. It only listens.
+Source: nettools.md
+<!-- proof: docs/nettools.md | A **passive** monitor for storage and GPU networks. -->
+
 ### Does Ragnar see AVB / TSN stream reservations (MSRP)?
 Yes, with **MRP Watch** (Network > Diagnostics, L2). It decodes 802.1Qat MSRP and lists every stream (StreamID, destination MAC, VLAN). It flags a LeaveAll rate above the spec's 10-second bound, a stream declared from the wrong end of a point-to-point link, a third speaker on that link, contradictory talker declarations and an SR-class flip. It only listens. Most office networks carry no MSRP at all.
 Source: nettools.md

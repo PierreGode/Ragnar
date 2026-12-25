@@ -14,8 +14,8 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **463 CVEs detected from the wire**, out of **570** distinct CVE IDs named in Ragnar's
-  code. The other 107 are named but not detected: 98 as context, 6 as **active** checks in
+- **576 CVEs detected from the wire**, out of **684** distinct CVE IDs named in Ragnar's
+  code. The other 108 are named but not detected: 99 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
   group, and the generated **[CVE Index](CVE.md)** lists every ID with its detector and status.
@@ -25,17 +25,17 @@ behind them is Solarflere's work.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
   **CVE-2026-154269** (Drupal's JSON:API access bypass, a filter or sort path that goes on past
   `target_id`).
-- **Weighted to the current threat wave:** just over half of the named IDs (300 of 570) are
-  from 2023–2026: 57 from 2023, 73 from 2024, 60 from 2025 and 110 from 2026. Another 134 are
-  from 2020–2022 (38 / 53 / 43).
+- **Weighted to the current threat wave:** well over half of the named IDs (408 of 684) are
+  from 2023–2026: 63 from 2023, 80 from 2024, 67 from 2025 and 198 from 2026. Another 140 are
+  from 2020–2022 (38 / 54 / 48).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
   **ten vendor CVE guards**: nine in-app (Cisco, Juniper, Arista, Comware, MikroTik,
   Aruba, APC, Liebert, Linux) and **Dell Guard** as a standalone daemon.
-- **64 self-test suites** check every detector offline; see the end of this page.
+- **65 self-test suites** check every detector offline; see the end of this page.
 
-_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 20 December 2026
-(after Linux Guard; KEV catalog 2026.12.18). The index is regenerated with every detector
+_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 25 December 2026
+(after RDMA Watch and LLDP Watch v4; KEV catalog 2026.12.23). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
@@ -84,7 +84,7 @@ finding code is documented in [nettools.md](nettools.md).
 
 #### Discovery and switching (L2)
 
-- **LLDP Watch** covers 30 LLDP parser CVEs across thirteen families: lldpd and its
+- **LLDP Watch** covers 31 LLDP parser CVEs across fourteen families: lldpd and its
   Ruckus derivative (CVE-2015-8011 / CVE-2015-8012 / CVE-2020-27827), Cisco
   FXOS/NX-OS/IOS/ACI (CVE-2018-0395, CVE-2021-34703, CVE-2023-20089, CVE-2024-20294,
   CVE-2026-20010), Cisco SB220 (CVE-2021-34779 / CVE-2021-34780) and RV routers
@@ -92,8 +92,9 @@ finding code is documented in [nettools.md](nettools.md).
   CVE-2020-1641, CVE-2021-0277, CVE-2023-36849, CVE-2024-21618), Open vSwitch
   (CVE-2022-4337 / CVE-2022-4338), Aruba (CVE-2020-7121, CVE-2021-34618), Fortinet
   (CVE-2021-26111 and the FortiSwitchAX OUI-overflow RCE **CVE-2026-22627**), TRENDnet
-  (CVE-2021-33315 / 33316 / 33317), QNAP QSS (CVE-2021-28801), PAN-OS (CVE-2025-0116) and
-  SonicWall SWS (CVE-2021-20024). It detects the malformed frame structurally, whichever
+  (CVE-2021-33315 / 33316 / 33317), QNAP QSS (CVE-2021-28801), PAN-OS (CVE-2025-0116),
+  SonicWall SWS (CVE-2021-20024) and NVIDIA Cumulus Linux (**CVE-2026-24184**, a buffer
+  overflow in its lldpd-derived daemon whose advert names Cumulus, not lldpd). It detects the malformed frame structurally, whichever
   stack it targets, and labels the advertised-version screen a note, not a verdict.
 - **CDP Watch** screens 25 CDP-plane CVEs: the Armis **CDPwn** five (CVE-2020-3110 / 3111
   / 3118 / 3119 / 3120) widened by the **LCDPwn** successor and its cross-vendor arm — the
@@ -510,6 +511,22 @@ enrollment pages (no CVE).
   block bound **PLC2SHELL** breaks (CVE-2026-127148: a block past the negotiated buffer, out of
   order), reporting the in-order overrun that the fix leaves open with no CVE named.
 
+#### Storage and GPU fabrics (RDMA)
+
+- **RDMA Watch** reads the storage and GPU fabric protocols that ride Ethernet: RoCEv2
+  (UDP 4791, IPv4 and IPv6), RoCEv1 (EtherType 0x8915), iWARP on any TCP port, NVMe over TCP
+  and FCoE with FIP, and on top of them NVMe-oF, NFS over RDMA, iSER, SRP, SMB Direct, RDS,
+  SMC-R and RTRS / RNBD. It matches the packet shapes of **112 CVEs** in the Linux kernel's
+  Soft-RoCE, Soft-iWARP, NVMe target, SMB Direct (ksmbd), SMC-R, RTRS and FCoE code and the
+  FreeBSD NVMe target: bounds that wrap past 2^64 (**CVE-2026-98365**, **CVE-2026-99858**),
+  NVMe/TCP write data outside the range the target asked for (**CVE-2023-52454**,
+  **CVE-2026-23112**, **CVE-2026-52989**), SMB Direct sizes past what the server accepts
+  (**CVE-2025-39943**). Every finding says how sure it is — the exact packet form the CVE
+  needs, a behavioural count or timing, or the shape with a checksum most receivers drop — and
+  lists the kernel versions with the fix. It also flags RDMA abuse (memory-key guessing,
+  handshake floods, forged disconnects, a rogue FCoE switch, a stolen FCoE port name) and
+  storage sessions accepted with no authentication.
+
 #### Beyond the CVE corpus
 
 Not every module needs a CVE to earn its place. These detections are not CVE detections
@@ -562,7 +579,7 @@ and add nothing to the detected count above:
 
 ### Named, not detected
 
-98 CVEs are named in detector code as context. The table adds up to 102 because four FRR
+99 CVEs are named in detector code as context. The table adds up to 103 because four FRR
 OSPF CVEs are named by both OSPF Watch and SR-MPLS Watch.
 
 | Detector | Context CVEs | Why they are named |
@@ -578,6 +595,7 @@ OSPF CVEs are named by both OSPF Watch and SR-MPLS Watch.
 | APC Guard | 1 | The Ripple20 IPv6 bug CVE-2020-11897, named only to say it does not apply to APC. |
 | BFD Watch | 1 | CVE-2013-4796, named to record that it is not a BFD vulnerability, despite being cited as one. |
 | LDAP Watch | 1 | CVE-2025-26647, named only to record that it does not make `X509SKI` a weak mapping. |
+| LLDP Watch | 1 | CVE-2026-24185 (NVIDIA NVOS, an SSH configuration flaw in the same NVIDIA bulletin as the Cumulus LLDP overflow), named only to assert NVOS does not screen as Cumulus. |
 | RDP Watch | 1 | CVE-2005-1794 (Standard RDP Security MITM), a posture reference on RDP-001 / RDP-002. |
 | RMM Watch | 1 | CVE-2024-57727 (SimpleHelp path traversal, CISA KEV), named only to explain why SimpleHelp has no session rule: every published SimpleHelp signature is that exploit, not a session marker. |
 | Telnet Watch | 1 | CVE-2019-6111 (OpenSSH scp file overwrite), named as the twin of the netkit rcp CVE it detects. |

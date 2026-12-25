@@ -2310,6 +2310,9 @@ def _net_integrity_check_once():
         # one calls a server its vendor does not run. The card's allowlist silences
         # the site's own tool.
         ('rmm', 'RMM', lambda: watch(nd.do_rmm_watch, interface=cap_iface)),
+        # RDMA / NVMe over TCP / FCoE on a storage or GPU segment: attack when a packet
+        # has the exact form an RDMA / NVMe / SMC-R / RTRS / FCoE CVE needs.
+        ('rdma', 'RDMA', lambda: watch(nd.do_rdma_watch, interface=cap_iface)),
         # Modbus/TCP plus the v4 EtherNet/IP and CODESYS tiers: one capture, each
         # protocol with its own learning window kept in data/modbus_watch.json.
         ('modbus', 'Modbus / EtherNet/IP / CODESYS',

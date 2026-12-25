@@ -1602,6 +1602,7 @@ function showNetworkSubtab(name, layer) {
         _modbusLoadBaseline();
         _fillIfaceSel('lorawan-iface');
         _fillIfaceSel('lldpw-iface');
+        _fillIfaceSel('rdmaw-iface');
         _fillIfaceSel('oam-iface');
         _fillIfaceSel('cfm-iface');
         cfmLoadRings();
@@ -11338,6 +11339,89 @@ async function runLldpWatch() {
         _ndBusy(btn, false);
     }
 }
+// ---- RDMA Watch (RoCE / iWARP / NVMe over TCP / FCoE) ------------------------
+const _RDMAW_VERDICT_STYLE = {
+    'no-traffic': ['bg-slate-800 border-slate-700 text-slate-300', 'ℹ No RDMA, NVMe over TCP or FCoE traffic on this port — point the capture at a mirror port or tap on the storage / GPU network'],
+    clean:        ['bg-green-950/40 border-green-900 text-green-400', '✓ RDMA / storage traffic seen — no CVE shape, abuse or weak setup'],
+    exposure:     ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ Weak setup — a storage session accepted with no authentication, or RoCEv1 in use'],
+    suspicious:   ['bg-orange-950/50 border-orange-800 text-orange-300', '⚠ Suspicious — a behavioural pattern (counts or timing) or a CVE shape with a bad checksum'],
+    attack:       ['bg-red-950/60 border-red-800 text-red-300', '🛑 RDMA ATTACK SHAPE — a packet in the exact form an RDMA / NVMe / SMC-R / RTRS / FCoE CVE needs, or forged RDMA / FCoE control traffic'],
+    unknown:      ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
+};
+const _RDMAW_CONF_STYLE = {
+    'confirmed-shape': 'text-red-300', 'behavioural': 'text-orange-300', 'bad-checksum': 'text-amber-300', 'observed': 'text-sky-300',
+};
+async function runRdmaWatch() {
+    const out = document.getElementById('rdmaw-results');
+    if (!out) return;
+    const btn = (typeof event !== 'undefined' && event && event.target) ? event.target : null;
+    const ifaceSel = document.getElementById('rdmaw-iface');
+    const iface = ifaceSel && ifaceSel.value ? ifaceSel.value : '';
+    const secsEl = document.getElementById('rdmaw-secs');
+    const secs = secsEl && secsEl.value ? secsEl.value : '30';
+    _ndBusy(btn, true, 'Listening…');
+    out.classList.remove('hidden');
+    out.innerHTML = '<p class="text-sm text-gray-400">Passively capturing RoCE, iWARP, NVMe over TCP and FCoE…</p>';
+    try {
+        _fillIfaceSel('rdmaw-iface');
+        const qs = '?seconds=' + encodeURIComponent(secs) + (iface ? '&interface=' + encodeURIComponent(iface) : '');
+        const d = await fetchAPI('/api/net/rdma-watch' + qs);
+        _rdmawRender(out, d);
+    } catch (e) {
+        out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
+    } finally {
+        _ndBusy(btn, false);
+    }
+}
+function _rdmawRender(out, d) {
+    if (!d || d.success === false) {
+        const msg = (d && d.error) || 'failed';
+        let extra = '';
+        if (d && d.missing_tool) extra = ' <button onclick="installNetTool(\'tcpdump\', this, runRdmaWatch)" class="ml-2 underline text-cyan-400">Install tcpdump</button>';
+        out.innerHTML = '<p class="text-sm text-red-400">Error: ' + escapeHtml(msg) + extra + '</p>';
+        return;
+    }
+    const [cls, label] = _RDMAW_VERDICT_STYLE[d.verdict] || _RDMAW_VERDICT_STYLE.unknown;
+    let html = `<div class="mb-2 px-3 py-2 rounded border ${cls} text-sm">${label}</div>`;
+    const proto = Object.entries(d.protocols || {}).map(([k, v]) => escapeHtml(k) + ' ' + v).join(' · ');
+    const extras = [];
+    if (d.capped) extras.push('stopped at the ' + escapeHtml(d.capped) + ' cap');
+    if (d.dropped) extras.push(d.dropped + ' dropped by the kernel');
+    if (d.unreadable) extras.push(d.unreadable + ' unreadable');
+    html += `<p class="text-xs text-gray-500 mb-2">Interface: ${escapeHtml(d.interface || '—')} · ${d.seconds}s · ${d.packet_count} frame(s)${proto ? ' · ' + proto : ''}${extras.length ? ' · ' + extras.join(' · ') : ''}</p>`;
+    const findings = d.findings || [];
+    if (findings.length) {
+        html += '<div class="overflow-x-auto"><table class="min-w-full text-xs text-gray-300 whitespace-nowrap"><thead>' +
+            '<tr class="text-left text-gray-500"><th class="px-2 py-1">Sev</th><th class="px-2 py-1">Code</th><th class="px-2 py-1">What</th><th class="px-2 py-1">Source → destination</th><th class="px-2 py-1">#</th><th class="px-2 py-1">Confidence</th><th class="px-2 py-1">CVE</th></tr>' +
+            '</thead><tbody>' +
+            findings.slice(0, 40).map(f => {
+                const sc = _LLDPW_SEV_STYLE[f.severity] || 'text-gray-400';
+                const cc = _RDMAW_CONF_STYLE[f.confidence] || 'text-gray-400';
+                const peers = (f.src && f.src === f.dst) ? escapeHtml(f.src) + ' <span class="text-gray-500">(server)</span>'
+                    : escapeHtml(f.src || '—') + ' → ' + escapeHtml(f.dst || '—');
+                // Fixed-in versions collapse behind a toggle (one line per CVE when a code names several),
+                // so a row stays as tall as its description on a phone.
+                const fix = f.fixed_in ? '<details class="text-gray-500"><summary class="cursor-pointer select-none">fixed in</summary>' +
+                    String(f.fixed_in).split('; ').map(x => '<span class="block">' + escapeHtml(x) + '</span>').join('') + '</details>' : '';
+                return `<tr class="border-t border-slate-800">
+                <td class="px-2 py-1 ${sc}">${escapeHtml(f.severity || '')}</td>
+                <td class="px-2 py-1 font-mono ${sc}">${escapeHtml(f.code || '')}</td>
+                <td class="px-2 py-1 text-gray-300 whitespace-normal" style="min-width:16rem">${escapeHtml(f.name || '')}<span class="block text-gray-500">${escapeHtml(f.transport || '')}${f.detail ? ' · ' + escapeHtml(f.detail) : ''}</span>${fix}</td>
+                <td class="px-2 py-1 font-mono text-gray-400 whitespace-normal">${peers}</td>
+                <td class="px-2 py-1 font-mono text-gray-400">${f.count}</td>
+                <td class="px-2 py-1 ${cc}">${escapeHtml(f.confidence || '')}</td>
+                <td class="px-2 py-1 font-mono text-cyan-300">${(f.cves || []).map(c => '<span class="block">' + escapeHtml(c) + '</span>').join('')}</td>
+            </tr>`; }).join('') +
+            '</tbody></table></div>';
+    }
+    if (d.reasons && d.reasons.length && !findings.length) {
+        html += '<ul class="text-xs text-gray-400 mt-2 list-disc pl-5">' +
+            d.reasons.map(r => '<li>' + escapeHtml(r) + '</li>').join('') + '</ul>';
+    } else if (d.capped && d.reasons && d.reasons.length) {
+        html += '<p class="text-xs text-gray-500 mt-2">' + escapeHtml(d.reasons[d.reasons.length - 1]) + '</p>';
+    }
+    out.innerHTML = html;
+}
 async function lldpwBaseline(action) {
     if (action === 'reset' && !confirm('Forget the trusted LLDP neighbours? The forged-neighbour check (LLDP-049) turns off until you trust again.')) return;
     try {
@@ -13644,7 +13728,7 @@ async function runRoutingSelftest() {
             : 'Scapy: <span class="text-amber-300">not installed</span> — end-to-end leg skipped';
         if (instBtn) instBtn.classList.toggle('hidden', !!d.scapy_available);
 
-        const names = { igmp: 'IGMP Watch', ipv6: 'IPv6 First-Hop Watch', ndp: 'NDP Watch (IPv6 neighbor spoofing)', raguard: 'IPv6 RA Guard', ntp: 'NTP Watch', icmp: 'ICMP Watch', snmp: 'SNMP Watch', cert: 'Cert Watch', tls: 'TLS Watch (passive JA4/QUIC)', stp: 'STP/BPDU Watch (spanning tree)', smb: 'SMB Watch (SMBv1 + poisoning + Kerberos downgrade)', relay: 'Relay/Coercion Watch (NTLM relay)', ldap: 'LDAP Watch (Active Directory / JNDI delivery)', ssh: 'SSH Watch (regreSSHion / Terrapin)', telnet: 'Telnet Watch (CVE-2026-24061 / 32746)', ftp: 'FTP Watch (ProFTPD mod_copy / quoted verb)', smtp: 'SMTP Watch (Exim expansion / SNI / AUTH b64)', http: 'HTTP Watch (smuggling / HTTP.sys / cleartext creds / attack-shaped requests / Exchange + SharePoint / Log4Shell + Text4Shell / Struts / SOAP / Brotli / h2c-gRPC)', rmm: 'RMM Watch (rogue remote-access tools: ScreenConnect / NetSupport / RustDesk / AnyDesk / TeamViewer / Nezha / Quick Assist …)', ble: 'BLE Watch (Bluetooth LE clone/spoof/MITM)', dtp: 'DTP Watch (VLAN hopping)', cdp: 'CDP Watch (Cisco Discovery leak/flood)', lldp: 'LLDP Watch (802.1AB malformed TLV / CVE screening)', oam: 'OAM Watch (802.3ah Link OAM loopback / flag forgery)', cfm: 'CFM Watch (802.1ag / Y.1731 service OAM)', vtp: 'VTP Watch (VTP bomb / VLAN-DB wipe)', eigrp: 'EIGRP Watch (Cisco IGP)', isis: 'IS-IS Watch (IGP)', fhrp: 'FHRP Watch (HSRP/VRRP/GLBP/CARP)', ospf: 'OSPF Scanner', bgp: 'BGP Path Watch',
+        const names = { igmp: 'IGMP Watch', ipv6: 'IPv6 First-Hop Watch', ndp: 'NDP Watch (IPv6 neighbor spoofing)', raguard: 'IPv6 RA Guard', ntp: 'NTP Watch', icmp: 'ICMP Watch', snmp: 'SNMP Watch', cert: 'Cert Watch', tls: 'TLS Watch (passive JA4/QUIC)', stp: 'STP/BPDU Watch (spanning tree)', smb: 'SMB Watch (SMBv1 + poisoning + Kerberos downgrade)', relay: 'Relay/Coercion Watch (NTLM relay)', ldap: 'LDAP Watch (Active Directory / JNDI delivery)', ssh: 'SSH Watch (regreSSHion / Terrapin)', telnet: 'Telnet Watch (CVE-2026-24061 / 32746)', ftp: 'FTP Watch (ProFTPD mod_copy / quoted verb)', smtp: 'SMTP Watch (Exim expansion / SNI / AUTH b64)', http: 'HTTP Watch (smuggling / HTTP.sys / cleartext creds / attack-shaped requests / Exchange + SharePoint / Log4Shell + Text4Shell / Struts / SOAP / Brotli / h2c-gRPC)', rmm: 'RMM Watch (rogue remote-access tools: ScreenConnect / NetSupport / RustDesk / AnyDesk / TeamViewer / Nezha / Quick Assist …)', ble: 'BLE Watch (Bluetooth LE clone/spoof/MITM)', dtp: 'DTP Watch (VLAN hopping)', cdp: 'CDP Watch (Cisco Discovery leak/flood)', lldp: 'LLDP Watch (802.1AB malformed TLV / CVE screening)', rdma: 'RDMA Watch (RoCE / iWARP / NVMe over TCP / FCoE)', oam: 'OAM Watch (802.3ah Link OAM loopback / flag forgery)', cfm: 'CFM Watch (802.1ag / Y.1731 service OAM)', vtp: 'VTP Watch (VTP bomb / VLAN-DB wipe)', eigrp: 'EIGRP Watch (Cisco IGP)', isis: 'IS-IS Watch (IGP)', fhrp: 'FHRP Watch (HSRP/VRRP/GLBP/CARP)', ospf: 'OSPF Scanner', bgp: 'BGP Path Watch',
                         arp: 'ARP Poisoning (incl. HSRP/VRRP virtual-MAC awareness)', dns: 'DNS Doctor (poison parser / anchors / ASN)',
                         mac: 'MAC Watch (spoof / vendor-OUI / randomization / HSRP-VRRP virtual-MAC)', dhcp: 'DHCP Guardian (rogue server / starvation / TunnelVision / DynoRoot / Shellshock)',
                         lacp: 'LACP Watch (802.1AX LAG-hijack / flapping)', rpc: 'RPC/NetLogon Watch (Zerologon / DCSync / WinRM)',

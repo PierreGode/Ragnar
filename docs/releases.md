@@ -4,6 +4,108 @@
 
 ### 2026-12-25
 
+#### feat(net): RDMA Watch — a passive monitor for storage and GPU networks (RoCE, iWARP, NVMe over TCP, FCoE; 110 codes, 112 CVEs); LLDP Watch v4 (NVIDIA Cumulus Linux, CVE-2026-24184); visibility matrix refreshed
+*branch `feature/rdma-watch`*
+
+- **RDMA Watch v4** (new; module 0.4.0-dev, Python standard library only):
+  - **Vendored, byte-identical to the drop:** `python/rdmawatch.py`, `rdmawatch_selftest.py`, `rdmawatch_samples.py`, `rdmawatch_bpf.py`, `rdmawatch_fixtures.xz` and `rdmawatch_xcheck.py`, plus `scripts/rdmawatch@.service` and `scripts/rdmawatch.conf.example`.
+  - **Docs:** the module's README is `docs/rdmawatch.md`, with an "In Ragnar" section added at the end.
+  - **Kept with the module's build:** the lab, bite, fuzz and README-verifier files.
+  - **What it reads:**
+    - **Transports:** RoCEv2 (UDP 4791, IPv4 and IPv6), RoCEv1 (EtherType `0x8915`), iWARP on any TCP port, NVMe over TCP, and FCoE with FIP. Up to two VLAN tags.
+    - **On top of them:** NVMe-oF, NFS over RDMA, iSER, SRP, SMB Direct, RDS, SMC-R and RTRS / RNBD.
+  - **What it reports (110 codes):**
+    - **CVE shapes:** 112 CVEs in the Linux kernel's Soft-RoCE, Soft-iWARP, NVMe target, SMB Direct, SMC-R, RTRS and FCoE code, and in the FreeBSD NVMe target.
+    - **RDMA abuse:** memory-key guessing, handshake floods, forged disconnects, a rogue FCoE switch, a stolen FCoE port name.
+    - **Weak setup:** storage sessions accepted with no authentication, and RoCEv1 in use.
+    - **On each finding:** its confidence (`confirmed-shape`, `behavioural`, `bad-checksum` or `observed`) and the upstream kernel versions that carry the fix.
+  - **Why v4 and not v3:** the v3 link was dead (MEGA answered "not found" twice). v4's README lists SMC-R and RTRS / RNBD as new in 0.4.0, so v4 replaces v3.
+- **Ragnar side:**
+  - **Card:** Network → Diagnostics → L4 Transport → **RDMA Watch**.
+    - **Controls:** an interface picker and a 5–65 s window.
+    - **Results:** the verdict, the protocols seen with their counts, and one row per code, source and destination, with a count, the confidence and the CVEs.
+    - **Fixed-in versions:** behind a "fixed in" toggle, one line per CVE.
+    - **On a phone:** the table scrolls in its own box.
+    - **Cache-bust:** `20261225-rdma-watch`.
+  - **Verdicts:**
+    - The ladder: `attack` (a confirmed shape) > `suspicious` (behavioural or bad-checksum findings only) > `exposure` (posture only) > `clean` > `no-traffic`.
+    - `attack` pages in the Network Integrity Monitor, which now runs this scan in its rotation on the capture interface.
+  - **Capture:**
+    - One `tcpdump` window with the engine's own filter, full snaplen, both directions (some rules compare a request with its answer), promiscuous.
+    - It stops at 20,000 packets or 32 MiB, whichever comes first. Storage links are fast, and /tmp is in memory.
+    - A file that overshot the budget between two checks is cut back to it.
+    - The card reports a cap that was hit and the kernel's dropped count.
+  - **API and CLI:** `GET /api/net/rdma-watch`, and `python3 network_diagnostics.py rdma-watch` with `--pcap` replay.
+  - **Watchtower:**
+    - Live scans append MEDIUM and higher findings to `rdma_watch.jsonl`.
+    - The opt-in `rdmawatch@<iface>` daemon's `rdmawatch.jsonl` is a second source.
+    - The Watchtower self-test has two new checks (42/42).
+  - **Detector Self-Test:** new suite `rdma`, 21 scenarios, about 2.4 s. Detector Self-Test now has 65 suites.
+  - **CVE index:**
+    - Named 570 → **684**, detected 463 → **576**. RDMA Watch is 112 named / 112 detected.
+    - KEV is unchanged at 75 (catalog 2026.12.23).
+    - `scripts/gen_cve_list.py` maps the new files and the `_rdma` / `do_rdma` names to RDMA Watch.
+  - **Docs:**
+    - `docs/nettools.md`: index row and section.
+    - `docs/watchtower.md`, and `docs/testing-tiers.md` (the tshark cross-check file).
+    - `docs/CREDITS.md`: counts, a storage-fabric section, the LLDP entry and the new context CVE.
+    - The README's CVE count.
+    - A knowledgebase Q&A.
+- **LLDP Watch v4:**
+  - **Refreshed, byte-identical to the drop:** `python/lldpwatch.py`, `lldpwatch_frames.py` and `lldpwatch_conformance.py`. The scapy and DCBX cross-checks are unchanged.
+  - **New `LLDP-035` (`SCREEN_CUMULUS_LLDPD`, notice):**
+    - The product: NVIDIA Cumulus Linux ships an lldpd-derived LLDP daemon. **CVE-2026-24184** (NVIDIA bulletin 5817) is a crafted-frame buffer overflow in that daemon.
+    - Why it needs its own rule: a Cumulus box advertises "Cumulus Linux", never "lldpd", so the lldpd screen (`LLDP-022`) never matched it.
+    - What stays out: NVOS, Onyx and a stock lldpd advert do not match.
+  - **Totals:** 41 codes (16 screening / 21 structural / 4 abuse), 31 CVEs, fourteen families.
+  - **CVE-2026-24185** (NVOS, an SSH flaw in the same bulletin) is named only as a negative in the conformance tier, so it is context in the index.
+  - **Ragnar side:** the `_lldp_selftest` counts, the card text and `docs/nettools.md` (the Cumulus row, Class B 16 codes, and the single-floor limit the module documents for the GA and LTS fix lines).
+- **Visibility matrix:**
+  - **The render:** 2160×5578, with the RDMA Watch card in L4 and an "also reaching L2" RDMA card in L2 (RoCEv1 and FCoE are raw Ethertypes).
+  - **Stale counts in the render, fixed:**
+    - Header 451 → **576** CVEs and 71 → **75** KEV.
+    - The HTTP Watch card ("71 CVEs · 37 KEV"), the Modbus v4 text and Cert Watch ("6 CVEs") carried older text, so they were restored from the committed master.
+    - DNS Doctor footnote 41 → **42** CVEs.
+    - LLDP card 40 → **41** codes and 30 → **31** CVEs.
+  - **L5 band, a bug already on main:** it was cut too short and stretched to 1400×256, so its text was squashed and the reach-card row was cut off. It is now cut to scale with the whole row.
+  - **Bands re-cut:** L7, L5, L4 and L2. L1, L3 and L6 keep their committed bytes. 16 cache-busts → `20261225-rdma-watch-matrix`.
+- **Validation** (Raspberry Pi 5, Python 3.13.5, kernel 6.18.65, tcpdump 4.99.5 / libpcap 1.10.5, tshark 4.4.19):
+  - **RDMA drop tiers:**
+    - Self-test 4297/4297 (88 s); `--fast` 2205/2205.
+    - README verifier 285/285 on the drop, and 282/285 on `docs/rdmawatch.md`. The three misses are the lab, bite and fuzz files, which Ragnar does not ship.
+    - tshark cross-check 111/111.
+    - Fuzz 200,000 frames (seed 7) and 2,000,000 frames (seed 11): no exception, 0 unreadable, and the TCP table held at its 16,384 cap.
+    - Sealed lab (root; the sensor on its own packet socket in a sealed namespace): **495/495**, 0 runs with kernel drops, 2491 s.
+    - Bite: **850 of 967** mutants caught (73 min, the self-test's `--fast` mode, two at a time). 117 escaped: 74 boundary flips (`<` / `<=` and the like) and 43 inverted conditions, mostly in the iWARP, NVMe over TCP, MPA, NFS and FIP code. Each is a change to the engine that the drop's tests do not notice; the shipped engine is unchanged. Each escape is being run against the full self-test and replayed through the 1344-set corpus; that result and the upstream note go in the next release entry.
+  - **Corpus** (1344 capture sets built from the samples):
+    - 0 mismatches against the baseline.
+    - Ethernet padding with zero filler, non-zero filler, or zero filler plus FCS changes nothing.
+    - 6965 padded bare ACKs inserted change nothing.
+    - A replay through the engine's `tcpdump` filter changes nothing.
+  - **Ragnar side:**
+    - **Suite `rdma`:** 21/21.
+    - **Adapter breakages:** 17/17 caught. The first version of the suite caught 6, so I added checks for the exact grading, the summary rows, an engine error and a lost segment.
+    - **Live netns rig (15/15)**, through the real `tcpdump`:
+      - The attack mix gives the same codes as the offline replay.
+      - An IPv6 source and an FCoE MAC source are read.
+      - 8 Watchtower records are written.
+      - A clean session gives `clean`, and silence gives `no-traffic`.
+      - The 20,000-packet cap and the 32 MiB budget both stop the window.
+      - An unknown interface is refused, and no temp pcap is left.
+    - **Card render** at 390 and 1000 px: no page overflow; the table fits at 1000 px.
+  - **LLDP v4:**
+    - Conformance 2630/2630, scapy cross-check 340/340, DCBX cross-check 130/130, README verifier 583/583.
+    - Sealed lab: 128 ok / 0 failed, with 69/69 fixtures live (with the canary retry below).
+    - Suite `lldp` 51/51.
+  - **Suites:** Detector Self-Test 65 suites, all passing (4436/4436 scenarios, 87 s, as root); Watchtower 42/42; knowledgebase 443 passed; pytest 2301 passed, 2 skipped, 0 failed.
+- **Upstream notes** (reported; the vendored engines are unchanged):
+  - **RDMA self-test:** each run leaves a `tempfile.mkdtemp()` directory in /tmp.
+  - **RDMA lab:** it leaves each job's sensor output file in /tmp (495 files per run) and an empty directory.
+  - **RDMA README:** it says the module has not been run on a Raspberry Pi. It now has, on a Pi 5: every tier above.
+  - **RDMA fuzz harness:** it peaks at 317 MB at 2,000,000 frames, most of it the harness's own frame list.
+  - **LLDP lab, the canary:** later phases wait a fixed 1 s and replay the canary once. On this box the sniffer was not always ready ("sniffer not ready for the FP gate"). A copy that retries the canary passes.
+  - **LLDP lab, the seal check:** it also fails once tunnel modules are loaded, because every new namespace then gets fallback `gre0` / `sit0` devices. Setting `net.core.fb_tunnels_only_for_init_net=1` for the run avoids it.
+
 #### fix(ci): GitHub Pages deploys from `main` only
 *branch `fix/pages-deploy-main-only`*
 

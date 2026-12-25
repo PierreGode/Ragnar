@@ -10,9 +10,9 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **570** distinct CVE IDs
-- **463** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
-- **98** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
+- **684** distinct CVE IDs
+- **576** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **99** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
 - **75** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **20** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.23)
@@ -38,12 +38,12 @@ detector works is in [nettools.md](nettools.md).
 | 2018 | 16 |
 | 2019 | 21 |
 | 2020 | 38 |
-| 2021 | 53 |
-| 2022 | 43 |
-| 2023 | 57 |
-| 2024 | 73 |
-| 2025 | 60 |
-| 2026 | 110 |
+| 2021 | 54 |
+| 2022 | 48 |
+| 2023 | 63 |
+| 2024 | 80 |
+| 2025 | 67 |
+| 2026 | 198 |
 
 ## By detector
 
@@ -79,7 +79,7 @@ detector works is in [nettools.md](nettools.md).
 | LDAP Watch | 8 | 7 | 2 |
 | Liebert Guard | 2 | 2 | 0 |
 | Linux Guard | 3 | 3 | 0 |
-| LLDP Watch | 30 | 30 | 0 |
+| LLDP Watch | 32 | 31 | 0 |
 | MikroTik Guard | 19 | 19 | 3 |
 | Modbus Watch | 5 | 5 | 0 |
 | network_diagnostics | 1 | 1 | 0 |
@@ -87,6 +87,7 @@ detector works is in [nettools.md](nettools.md).
 | OSPF Watch | 15 | 0 | 0 |
 | PTP Watch | 4 | 4 | 0 |
 | RADIUS Watch | 19 | 9 | 0 |
+| RDMA Watch | 112 | 112 | 0 |
 | RDP Watch | 1 | 0 | 0 |
 | Relay / Coercion Watch | 2 | 2 | 2 |
 | RIP Watch | 5 | 5 | 0 |
@@ -437,6 +438,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2021-44832](https://nvd.nist.gov/vuln/detail/CVE-2021-44832) |  | context only |  | HTTP Watch | — |
 | [CVE-2021-45046](https://nvd.nist.gov/vuln/detail/CVE-2021-45046) |  | detected | yes (ransomware) | HTTP Watch, LDAP Watch | — |
 | [CVE-2021-45105](https://nvd.nist.gov/vuln/detail/CVE-2021-45105) |  | context only |  | HTTP Watch | — |
+| [CVE-2021-47308](https://nvd.nist.gov/vuln/detail/CVE-2021-47308) |  | detected |  | RDMA Watch | — |
 | [CVE-2022-0778](https://nvd.nist.gov/vuln/detail/CVE-2022-0778) |  | detected |  | Cert Watch | — |
 | [CVE-2022-4337](https://nvd.nist.gov/vuln/detail/CVE-2022-4337) |  | detected |  | LLDP Watch | — |
 | [CVE-2022-4338](https://nvd.nist.gov/vuln/detail/CVE-2022-4338) | Open vSwitch LLDP Auto Attach integer underflow | detected |  | LLDP Watch | — |
@@ -480,8 +482,17 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2022-42889](https://nvd.nist.gov/vuln/detail/CVE-2022-42889) |  | detected |  | HTTP Watch | — |
 | [CVE-2022-43681](https://nvd.nist.gov/vuln/detail/CVE-2022-43681) |  | context only |  | BGP Path Watch | — |
 | [CVE-2022-45313](https://nvd.nist.gov/vuln/detail/CVE-2022-45313) |  | detected |  | MikroTik Guard | — |
+| [CVE-2022-48686](https://nvd.nist.gov/vuln/detail/CVE-2022-48686) |  | detected |  | RDMA Watch | — |
+| [CVE-2022-49321](https://nvd.nist.gov/vuln/detail/CVE-2022-49321) |  | detected |  | RDMA Watch | — |
+| [CVE-2022-49356](https://nvd.nist.gov/vuln/detail/CVE-2022-49356) |  | detected |  | RDMA Watch | — |
+| [CVE-2022-50136](https://nvd.nist.gov/vuln/detail/CVE-2022-50136) |  | detected |  | RDMA Watch | — |
+| [CVE-2022-50717](https://nvd.nist.gov/vuln/detail/CVE-2022-50717) |  | detected |  | RDMA Watch | — |
 | [CVE-2023-1428](https://nvd.nist.gov/vuln/detail/CVE-2023-1428) |  | detected |  | HTTP Watch | — |
 | [CVE-2023-4785](https://nvd.nist.gov/vuln/detail/CVE-2023-4785) |  | context only |  | HTTP Watch | — |
+| [CVE-2023-5178](https://nvd.nist.gov/vuln/detail/CVE-2023-5178) |  | detected |  | RDMA Watch | — |
+| [CVE-2023-6356](https://nvd.nist.gov/vuln/detail/CVE-2023-6356) |  | detected |  | RDMA Watch | — |
+| [CVE-2023-6535](https://nvd.nist.gov/vuln/detail/CVE-2023-6535) |  | detected |  | RDMA Watch | — |
+| [CVE-2023-6536](https://nvd.nist.gov/vuln/detail/CVE-2023-6536) |  | detected |  | RDMA Watch | — |
 | [CVE-2023-20024](https://nvd.nist.gov/vuln/detail/CVE-2023-20024) | Cisco SB switch web-UI DoS | detected |  | Cisco Guard | — |
 | [CVE-2023-20049](https://nvd.nist.gov/vuln/detail/CVE-2023-20049) |  | detected |  | BFD Watch | — |
 | [CVE-2023-20089](https://nvd.nist.gov/vuln/detail/CVE-2023-20089) |  | detected |  | LLDP Watch | — |
@@ -537,6 +548,8 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2023-50387](https://nvd.nist.gov/vuln/detail/CVE-2023-50387) | KeyTrap | detected |  | DNS Doctor (active), DNS Watch | — |
 | [CVE-2023-50868](https://nvd.nist.gov/vuln/detail/CVE-2023-50868) | NSEC3 CPU exhaustion | detected |  | DNS Doctor (active), DNS Watch | — |
 | [CVE-2023-51713](https://nvd.nist.gov/vuln/detail/CVE-2023-51713) | ProFTPD make_ftp_cmd OOB read | detected |  | FTP Watch | — |
+| [CVE-2023-52454](https://nvd.nist.gov/vuln/detail/CVE-2023-52454) |  | detected |  | RDMA Watch | — |
+| [CVE-2023-52513](https://nvd.nist.gov/vuln/detail/CVE-2023-52513) |  | detected |  | RDMA Watch | — |
 | [CVE-2024-1708](https://nvd.nist.gov/vuln/detail/CVE-2024-1708) | ScreenConnect ZipSlip | context only | yes (ransomware) | HTTP Watch | — |
 | [CVE-2024-1709](https://nvd.nist.gov/vuln/detail/CVE-2024-1709) | ScreenConnect SetupWizard auth bypass | detected | yes (ransomware) | HTTP Watch | — |
 | [CVE-2024-3596](https://nvd.nist.gov/vuln/detail/CVE-2024-3596) | BlastRADIUS | detected |  | Arista Guard, RADIUS Watch, network_diagnostics | — |
@@ -592,6 +605,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2024-38076](https://nvd.nist.gov/vuln/detail/CVE-2024-38076) |  | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2024-38077](https://nvd.nist.gov/vuln/detail/CVE-2024-38077) | MadLicense | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2024-38099](https://nvd.nist.gov/vuln/detail/CVE-2024-38099) |  | detected |  | RPC / NetLogon Watch | — |
+| [CVE-2024-40992](https://nvd.nist.gov/vuln/detail/CVE-2024-40992) |  | detected |  | RDMA Watch | — |
 | [CVE-2024-41110](https://nvd.nist.gov/vuln/detail/CVE-2024-41110) | Docker AuthZ plugin bypass | detected |  | HTTP Watch | — |
 | [CVE-2024-41996](https://nvd.nist.gov/vuln/detail/CVE-2024-41996) | D(HE)at | detected |  | SSH Watch, TLS Watch | — |
 | [CVE-2024-42393](https://nvd.nist.gov/vuln/detail/CVE-2024-42393) |  | detected |  | Aruba Guard | — |
@@ -604,12 +618,18 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2024-42861](https://nvd.nist.gov/vuln/detail/CVE-2024-42861) |  | detected |  | PTP Watch | — |
 | [CVE-2024-43532](https://nvd.nist.gov/vuln/detail/CVE-2024-43532) | RemoteRegistry NTLM relay | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2024-44070](https://nvd.nist.gov/vuln/detail/CVE-2024-44070) | FRR bgp_attr_encap Tunnel-Encap crash | context only |  | BGP Path Watch | — |
+| [CVE-2024-47408](https://nvd.nist.gov/vuln/detail/CVE-2024-47408) |  | detected |  | RDMA Watch | — |
 | [CVE-2024-47460](https://nvd.nist.gov/vuln/detail/CVE-2024-47460) |  | detected |  | Aruba Guard | — |
 | [CVE-2024-49019](https://nvd.nist.gov/vuln/detail/CVE-2024-49019) |  | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2024-49112](https://nvd.nist.gov/vuln/detail/CVE-2024-49112) | LDAPNightmare | detected |  | LDAP Watch | — |
 | [CVE-2024-49113](https://nvd.nist.gov/vuln/detail/CVE-2024-49113) | LDAPNightmare | detected |  | LDAP Watch | — |
+| [CVE-2024-49568](https://nvd.nist.gov/vuln/detail/CVE-2024-49568) |  | detected |  | RDMA Watch | — |
+| [CVE-2024-49571](https://nvd.nist.gov/vuln/detail/CVE-2024-49571) |  | detected |  | RDMA Watch | — |
+| [CVE-2024-50062](https://nvd.nist.gov/vuln/detail/CVE-2024-50062) |  | detected |  | RDMA Watch | — |
+| [CVE-2024-53151](https://nvd.nist.gov/vuln/detail/CVE-2024-53151) |  | detected |  | RDMA Watch | — |
 | [CVE-2024-53677](https://nvd.nist.gov/vuln/detail/CVE-2024-53677) |  | detected |  | HTTP Watch | — |
 | [CVE-2024-57727](https://nvd.nist.gov/vuln/detail/CVE-2024-57727) | SimpleHelp path traversal | context only | yes (ransomware) | RMM Watch | — |
+| [CVE-2024-57791](https://nvd.nist.gov/vuln/detail/CVE-2024-57791) |  | detected |  | RDMA Watch | — |
 | [CVE-2025-0116](https://nvd.nist.gov/vuln/detail/CVE-2025-0116) |  | detected |  | LLDP Watch | — |
 | [CVE-2025-0936](https://nvd.nist.gov/vuln/detail/CVE-2025-0936) |  | detected |  | Arista Guard | — |
 | [CVE-2025-1259](https://nvd.nist.gov/vuln/detail/CVE-2025-1259) |  | detected |  | Arista Guard | — |
@@ -639,6 +659,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2025-20701](https://nvd.nist.gov/vuln/detail/CVE-2025-20701) | Airoha RACE | active check |  | BLE Pentest (active) | — |
 | [CVE-2025-20702](https://nvd.nist.gov/vuln/detail/CVE-2025-20702) | Airoha RACE | active check |  | BLE Pentest (active) | — |
 | [CVE-2025-21595](https://nvd.nist.gov/vuln/detail/CVE-2025-21595) |  | card text only |  | Juniper Guard | — |
+| [CVE-2025-21927](https://nvd.nist.gov/vuln/detail/CVE-2025-21927) |  | detected |  | RDMA Watch | — |
 | [CVE-2025-22474](https://nvd.nist.gov/vuln/detail/CVE-2025-22474) | Dell OS10 SSRF | detected |  | Dell Guard | — |
 | [CVE-2025-25613](https://nvd.nist.gov/vuln/detail/CVE-2025-25613) |  | detected |  | HTTP Watch | — |
 | [CVE-2025-26647](https://nvd.nist.gov/vuln/detail/CVE-2025-26647) |  | context only |  | LDAP Watch | — |
@@ -646,7 +667,11 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2025-29969](https://nvd.nist.gov/vuln/detail/CVE-2025-29969) | EventLogin | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2025-33073](https://nvd.nist.gov/vuln/detail/CVE-2025-33073) | SMB reflective relay | detected | yes | SMB / Kerberos Watch | — |
 | [CVE-2025-36911](https://nvd.nist.gov/vuln/detail/CVE-2025-36911) | WhisperPair | active check |  | BLE Pentest (active) | — |
+| [CVE-2025-38264](https://nvd.nist.gov/vuln/detail/CVE-2025-38264) |  | detected |  | RDMA Watch | — |
 | [CVE-2025-38741](https://nvd.nist.gov/vuln/detail/CVE-2025-38741) | Duplicate SSH host key | detected |  | Dell Guard, SSH Watch | — |
+| [CVE-2025-39933](https://nvd.nist.gov/vuln/detail/CVE-2025-39933) |  | detected |  | RDMA Watch | — |
+| [CVE-2025-39942](https://nvd.nist.gov/vuln/detail/CVE-2025-39942) |  | detected |  | RDMA Watch | — |
+| [CVE-2025-39943](https://nvd.nist.gov/vuln/detail/CVE-2025-39943) |  | detected |  | RDMA Watch | — |
 | [CVE-2025-40778](https://nvd.nist.gov/vuln/detail/CVE-2025-40778) | Unsolicited-RR cache poisoning | detected |  | DNS Watch | — |
 | [CVE-2025-40780](https://nvd.nist.gov/vuln/detail/CVE-2025-40780) | Weak port/ID PRNG | detected |  | DNS Watch | — |
 | [CVE-2025-41426](https://nvd.nist.gov/vuln/detail/CVE-2025-41426) | Liebert RDU101 / IS-UNITY HTTP method overflow | detected |  | Liebert Guard | — |
@@ -670,11 +695,14 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2025-61481](https://nvd.nist.gov/vuln/detail/CVE-2025-61481) |  | detected |  | MikroTik Guard | — |
 | [CVE-2025-66478](https://nvd.nist.gov/vuln/detail/CVE-2025-66478) |  | detected |  | HTTP Watch | — |
 | [CVE-2025-68615](https://nvd.nist.gov/vuln/detail/CVE-2025-68615) | snmptrapd overflow | detected |  | SNMP Watch | — |
+| [CVE-2025-68811](https://nvd.nist.gov/vuln/detail/CVE-2025-68811) |  | detected |  | RDMA Watch | — |
+| [CVE-2025-71068](https://nvd.nist.gov/vuln/detail/CVE-2025-71068) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-0695](https://nvd.nist.gov/vuln/detail/CVE-2026-0695) | ConnectWise PSA stored XSS | context only |  | HTTP Watch | — |
 | [CVE-2026-0696](https://nvd.nist.gov/vuln/detail/CVE-2026-0696) | ConnectWise PSA cookie without HttpOnly | context only |  | HTTP Watch | — |
 | [CVE-2026-2291](https://nvd.nist.gov/vuln/detail/CVE-2026-2291) |  | detected |  | DNS Watch | — |
 | [CVE-2026-2332](https://nvd.nist.gov/vuln/detail/CVE-2026-2332) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-3564](https://nvd.nist.gov/vuln/detail/CVE-2026-3564) | ScreenConnect forged token | context only |  | HTTP Watch | — |
+| [CVE-2026-4652](https://nvd.nist.gov/vuln/detail/CVE-2026-4652) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-4890](https://nvd.nist.gov/vuln/detail/CVE-2026-4890) |  | detected |  | DNS Watch | — |
 | [CVE-2026-4891](https://nvd.nist.gov/vuln/detail/CVE-2026-4891) |  | detected |  | DNS Watch | — |
 | [CVE-2026-5172](https://nvd.nist.gov/vuln/detail/CVE-2026-5172) |  | detected |  | DNS Watch | — |
@@ -706,7 +734,12 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-20273](https://nvd.nist.gov/vuln/detail/CVE-2026-20273) | IOS XE input validation (Aug-2026 wave) | detected |  | Cisco Guard | — |
 | [CVE-2026-21902](https://nvd.nist.gov/vuln/detail/CVE-2026-21902) |  | detected |  | Juniper Guard | — |
 | [CVE-2026-22627](https://nvd.nist.gov/vuln/detail/CVE-2026-22627) |  | detected |  | LLDP Watch | — |
+| [CVE-2026-22998](https://nvd.nist.gov/vuln/detail/CVE-2026-22998) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-23112](https://nvd.nist.gov/vuln/detail/CVE-2026-23112) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-23242](https://nvd.nist.gov/vuln/detail/CVE-2026-23242) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-24061](https://nvd.nist.gov/vuln/detail/CVE-2026-24061) | inetutils telnetd auth bypass | detected | yes | Telnet Watch | — |
+| [CVE-2026-24184](https://nvd.nist.gov/vuln/detail/CVE-2026-24184) |  | detected |  | LLDP Watch | — |
+| [CVE-2026-24185](https://nvd.nist.gov/vuln/detail/CVE-2026-24185) |  | context only |  | LLDP Watch | — |
 | [CVE-2026-32746](https://nvd.nist.gov/vuln/detail/CVE-2026-32746) |  | detected |  | Telnet Watch | — |
 | [CVE-2026-33781](https://nvd.nist.gov/vuln/detail/CVE-2026-33781) |  | card text only |  | Juniper Guard | — |
 | [CVE-2026-33800](https://nvd.nist.gov/vuln/detail/CVE-2026-33800) |  | detected |  | BFD Watch | — |
@@ -723,7 +756,14 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-42585](https://nvd.nist.gov/vuln/detail/CVE-2026-42585) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-42944](https://nvd.nist.gov/vuln/detail/CVE-2026-42944) |  | detected |  | DNS Watch | — |
 | [CVE-2026-43037](https://nvd.nist.gov/vuln/detail/CVE-2026-43037) | Linux ip4ip6_err options-echo stack overflow | detected |  | Linux Guard | — |
+| [CVE-2026-43185](https://nvd.nist.gov/vuln/detail/CVE-2026-43185) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-44690](https://nvd.nist.gov/vuln/detail/CVE-2026-44690) |  | detected |  | DNS Watch | — |
+| [CVE-2026-45898](https://nvd.nist.gov/vuln/detail/CVE-2026-45898) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-46027](https://nvd.nist.gov/vuln/detail/CVE-2026-46027) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-46043](https://nvd.nist.gov/vuln/detail/CVE-2026-46043) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-46114](https://nvd.nist.gov/vuln/detail/CVE-2026-46114) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-46133](https://nvd.nist.gov/vuln/detail/CVE-2026-46133) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-46135](https://nvd.nist.gov/vuln/detail/CVE-2026-46135) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-47291](https://nvd.nist.gov/vuln/detail/CVE-2026-47291) |  | detected |  | TLS Watch | HTTP Watch |
 | [CVE-2026-50502](https://nvd.nist.gov/vuln/detail/CVE-2026-50502) |  | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2026-52346](https://nvd.nist.gov/vuln/detail/CVE-2026-52346) |  | detected |  | TLS Watch | — |
@@ -731,17 +771,40 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-52896](https://nvd.nist.gov/vuln/detail/CVE-2026-52896) |  | detected |  | Arista Guard | — |
 | [CVE-2026-52897](https://nvd.nist.gov/vuln/detail/CVE-2026-52897) |  | detected |  | Arista Guard | — |
 | [CVE-2026-52898](https://nvd.nist.gov/vuln/detail/CVE-2026-52898) |  | detected |  | Arista Guard | — |
+| [CVE-2026-52989](https://nvd.nist.gov/vuln/detail/CVE-2026-52989) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-53176](https://nvd.nist.gov/vuln/detail/CVE-2026-53176) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-53186](https://nvd.nist.gov/vuln/detail/CVE-2026-53186) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-53275](https://nvd.nist.gov/vuln/detail/CVE-2026-53275) |  | detected |  | IGMP / MLD Watch | — |
 | [CVE-2026-54121](https://nvd.nist.gov/vuln/detail/CVE-2026-54121) | Certighost | detected |  | RPC / NetLogon Watch | — |
 | [CVE-2026-56719](https://nvd.nist.gov/vuln/detail/CVE-2026-56719) |  | detected |  | MikroTik Guard | — |
 | [CVE-2026-60137](https://nvd.nist.gov/vuln/detail/CVE-2026-60137) | WordPress author_exclude SQLi (wp2shell chain) | detected | yes | HTTP Watch | — |
 | [CVE-2026-63030](https://nvd.nist.gov/vuln/detail/CVE-2026-63030) | WordPress REST batch desync (wp2shell) | detected | yes | HTTP Watch | — |
+| [CVE-2026-63889](https://nvd.nist.gov/vuln/detail/CVE-2026-63889) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-63890](https://nvd.nist.gov/vuln/detail/CVE-2026-63890) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-64102](https://nvd.nist.gov/vuln/detail/CVE-2026-64102) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-64268](https://nvd.nist.gov/vuln/detail/CVE-2026-64268) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-64269](https://nvd.nist.gov/vuln/detail/CVE-2026-64269) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-64319](https://nvd.nist.gov/vuln/detail/CVE-2026-64319) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-64320](https://nvd.nist.gov/vuln/detail/CVE-2026-64320) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-64534](https://nvd.nist.gov/vuln/detail/CVE-2026-64534) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-64535](https://nvd.nist.gov/vuln/detail/CVE-2026-64535) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-67276](https://nvd.nist.gov/vuln/detail/CVE-2026-67276) | MikroTrick SSH key forgery (RouterOS) | detected |  | MikroTik Guard | — |
 | [CVE-2026-67281](https://nvd.nist.gov/vuln/detail/CVE-2026-67281) |  | detected |  | MikroTik Guard | — |
 | [CVE-2026-69205](https://nvd.nist.gov/vuln/detail/CVE-2026-69205) |  | detected |  | HTTP Watch | — |
+| [CVE-2026-72129](https://nvd.nist.gov/vuln/detail/CVE-2026-72129) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-72130](https://nvd.nist.gov/vuln/detail/CVE-2026-72130) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-72464](https://nvd.nist.gov/vuln/detail/CVE-2026-72464) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-72466](https://nvd.nist.gov/vuln/detail/CVE-2026-72466) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-73458](https://nvd.nist.gov/vuln/detail/CVE-2026-73458) |  | detected |  | BFD Watch | — |
+| [CVE-2026-74345](https://nvd.nist.gov/vuln/detail/CVE-2026-74345) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-74394](https://nvd.nist.gov/vuln/detail/CVE-2026-74394) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-75029](https://nvd.nist.gov/vuln/detail/CVE-2026-75029) |  | detected |  | DNS Watch | — |
 | [CVE-2026-76163](https://nvd.nist.gov/vuln/detail/CVE-2026-76163) |  | detected |  | DNS Watch | — |
+| [CVE-2026-80788](https://nvd.nist.gov/vuln/detail/CVE-2026-80788) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-80789](https://nvd.nist.gov/vuln/detail/CVE-2026-80789) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-80813](https://nvd.nist.gov/vuln/detail/CVE-2026-80813) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-80985](https://nvd.nist.gov/vuln/detail/CVE-2026-80985) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-80986](https://nvd.nist.gov/vuln/detail/CVE-2026-80986) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-81563](https://nvd.nist.gov/vuln/detail/CVE-2026-81563) |  | detected |  | DNS Watch | — |
 | [CVE-2026-81642](https://nvd.nist.gov/vuln/detail/CVE-2026-81642) | DNS compression-pointer loop | detected |  | DNS Watch | — |
 | [CVE-2026-81736](https://nvd.nist.gov/vuln/detail/CVE-2026-81736) |  | detected |  | DNS Watch | — |
@@ -754,10 +817,44 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-87890](https://nvd.nist.gov/vuln/detail/CVE-2026-87890) |  | context only |  | HTTP Watch | — |
 | [CVE-2026-87902](https://nvd.nist.gov/vuln/detail/CVE-2026-87902) | WordPress pagename template traversal | detected | yes | HTTP Watch | — |
 | [CVE-2026-89028](https://nvd.nist.gov/vuln/detail/CVE-2026-89028) |  | detected |  | MikroTik Guard | — |
+| [CVE-2026-89480](https://nvd.nist.gov/vuln/detail/CVE-2026-89480) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89481](https://nvd.nist.gov/vuln/detail/CVE-2026-89481) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89482](https://nvd.nist.gov/vuln/detail/CVE-2026-89482) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89526](https://nvd.nist.gov/vuln/detail/CVE-2026-89526) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89528](https://nvd.nist.gov/vuln/detail/CVE-2026-89528) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89529](https://nvd.nist.gov/vuln/detail/CVE-2026-89529) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89530](https://nvd.nist.gov/vuln/detail/CVE-2026-89530) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89533](https://nvd.nist.gov/vuln/detail/CVE-2026-89533) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89968](https://nvd.nist.gov/vuln/detail/CVE-2026-89968) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89969](https://nvd.nist.gov/vuln/detail/CVE-2026-89969) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-89973](https://nvd.nist.gov/vuln/detail/CVE-2026-89973) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-90228](https://nvd.nist.gov/vuln/detail/CVE-2026-90228) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-90230](https://nvd.nist.gov/vuln/detail/CVE-2026-90230) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-90307](https://nvd.nist.gov/vuln/detail/CVE-2026-90307) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-90413](https://nvd.nist.gov/vuln/detail/CVE-2026-90413) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-90414](https://nvd.nist.gov/vuln/detail/CVE-2026-90414) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-90436](https://nvd.nist.gov/vuln/detail/CVE-2026-90436) |  | detected | yes | HTTP Watch | — |
+| [CVE-2026-93228](https://nvd.nist.gov/vuln/detail/CVE-2026-93228) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-93345](https://nvd.nist.gov/vuln/detail/CVE-2026-93345) |  | context only |  | BGP Path Watch | — |
 | [CVE-2026-93485](https://nvd.nist.gov/vuln/detail/CVE-2026-93485) | WordPress Comment2Shell stored XSS | detected |  | HTTP Watch | — |
+| [CVE-2026-97413](https://nvd.nist.gov/vuln/detail/CVE-2026-97413) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-97433](https://nvd.nist.gov/vuln/detail/CVE-2026-97433) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-98257](https://nvd.nist.gov/vuln/detail/CVE-2026-98257) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-98323](https://nvd.nist.gov/vuln/detail/CVE-2026-98323) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-98358](https://nvd.nist.gov/vuln/detail/CVE-2026-98358) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-98365](https://nvd.nist.gov/vuln/detail/CVE-2026-98365) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-98432](https://nvd.nist.gov/vuln/detail/CVE-2026-98432) | Linux IPv4 TCP-options use-after-free (options SYN + fragmented SYN) | detected |  | Linux Guard | — |
+| [CVE-2026-98725](https://nvd.nist.gov/vuln/detail/CVE-2026-98725) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-99166](https://nvd.nist.gov/vuln/detail/CVE-2026-99166) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-99302](https://nvd.nist.gov/vuln/detail/CVE-2026-99302) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-99388](https://nvd.nist.gov/vuln/detail/CVE-2026-99388) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-99563](https://nvd.nist.gov/vuln/detail/CVE-2026-99563) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-99675](https://nvd.nist.gov/vuln/detail/CVE-2026-99675) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-99851](https://nvd.nist.gov/vuln/detail/CVE-2026-99851) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-99858](https://nvd.nist.gov/vuln/detail/CVE-2026-99858) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-100051](https://nvd.nist.gov/vuln/detail/CVE-2026-100051) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-100099](https://nvd.nist.gov/vuln/detail/CVE-2026-100099) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-100100](https://nvd.nist.gov/vuln/detail/CVE-2026-100100) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-102019](https://nvd.nist.gov/vuln/detail/CVE-2026-102019) |  | detected |  | RIP Watch | — |
 | [CVE-2026-105519](https://nvd.nist.gov/vuln/detail/CVE-2026-105519) | IIS path equivalence (cookieless token + ".." before "?") | detected | yes | HTTP Watch | — |
 | [CVE-2026-109618](https://nvd.nist.gov/vuln/detail/CVE-2026-109618) |  | detected | yes | HTTP Watch | — |
@@ -776,7 +873,25 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-132825](https://nvd.nist.gov/vuln/detail/CVE-2026-132825) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-136716](https://nvd.nist.gov/vuln/detail/CVE-2026-136716) | Drupal installer reopen (SA-CORE-2026-019) | detected | yes | HTTP Watch | — |
 | [CVE-2026-137330](https://nvd.nist.gov/vuln/detail/CVE-2026-137330) | vBulletin2Shell (settings-object unserialize) | detected |  | HTTP Watch | — |
+| [CVE-2026-138816](https://nvd.nist.gov/vuln/detail/CVE-2026-138816) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139113](https://nvd.nist.gov/vuln/detail/CVE-2026-139113) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139114](https://nvd.nist.gov/vuln/detail/CVE-2026-139114) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139149](https://nvd.nist.gov/vuln/detail/CVE-2026-139149) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139155](https://nvd.nist.gov/vuln/detail/CVE-2026-139155) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139231](https://nvd.nist.gov/vuln/detail/CVE-2026-139231) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-139281](https://nvd.nist.gov/vuln/detail/CVE-2026-139281) | Linux IPv6 conntrack pre-Fragment offset wrap (u8) | detected |  | Linux Guard | — |
+| [CVE-2026-139288](https://nvd.nist.gov/vuln/detail/CVE-2026-139288) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139401](https://nvd.nist.gov/vuln/detail/CVE-2026-139401) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139573](https://nvd.nist.gov/vuln/detail/CVE-2026-139573) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139574](https://nvd.nist.gov/vuln/detail/CVE-2026-139574) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-139581](https://nvd.nist.gov/vuln/detail/CVE-2026-139581) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-142748](https://nvd.nist.gov/vuln/detail/CVE-2026-142748) | NemesIIS ASP.NET cookieless compile breakout | detected | yes (ransomware) | HTTP Watch | — |
+| [CVE-2026-143284](https://nvd.nist.gov/vuln/detail/CVE-2026-143284) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-143285](https://nvd.nist.gov/vuln/detail/CVE-2026-143285) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-143551](https://nvd.nist.gov/vuln/detail/CVE-2026-143551) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-143552](https://nvd.nist.gov/vuln/detail/CVE-2026-143552) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-143553](https://nvd.nist.gov/vuln/detail/CVE-2026-143553) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-145705](https://nvd.nist.gov/vuln/detail/CVE-2026-145705) | IIS2Bleed HTTP.sys range over-read | detected | yes | HTTP Watch | — |
+| [CVE-2026-146045](https://nvd.nist.gov/vuln/detail/CVE-2026-146045) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-146326](https://nvd.nist.gov/vuln/detail/CVE-2026-146326) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-154269](https://nvd.nist.gov/vuln/detail/CVE-2026-154269) | Drupal JSON:API access bypass (SA-CORE-2026-020; filter/sort past target_id) | detected | yes | HTTP Watch | — |

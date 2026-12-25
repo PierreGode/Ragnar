@@ -1,0 +1,2 @@
+# /etc/ragnar/rdmawatch/rdmawatch.conf - the defaults are shown
+RDMAWATCH_ARGS="--cooldown 60 --max-read 4194304 --max-xfer 33554432 --churn 50 --digest-budget 1048576"

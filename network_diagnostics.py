@@ -35371,7 +35371,8 @@ def _modbus_selftest():
 # CVE-2023-36849, CVE-2024-21618 — l2cpd also drives STP/LACP, so a crash flaps
 # both), Open vSwitch (CVE-2022-4337 / CVE-2022-4338 Auto Attach TLV), Aruba
 # (CVE-2020-7121, CVE-2021-34618), FortiSwitch lldpmedd (CVE-2021-26111), PAN-OS
-# (CVE-2025-0116) and SonicWall SWS (CVE-2021-20024).
+# (CVE-2025-0116), SonicWall SWS (CVE-2021-20024) and, since v4, NVIDIA Cumulus
+# Linux (CVE-2026-24184, an lldpd-derived daemon whose advert names Cumulus, not lldpd).
 #
 # Three classes. Class A (LLDP-040..054) is the spine: vendor-agnostic structural TLV
 # bounds and grammar checks — a declared length past the frame, an oversized or
@@ -35681,9 +35682,9 @@ def do_lldp_baseline(action='get'):
 
 def _lldp_selftest():
     """Adapter scenarios over the vendored engine + frame builders (offline, no root),
-    plus the module's own tiers run out-of-process: the 2568-check conformance harness
+    plus the module's own tiers run out-of-process: the 2630-check conformance harness
     (which asserts scapy is NOT imported, so it cannot run inside this process), the
-    338-check scapy cross-check, and — with tshark present — the 130-check DCBX
+    340-check scapy cross-check, and — with tshark present — the 130-check DCBX
     Wireshark-dissector cross-check (v3 added the DCBX class, LLDP-060..069)."""
     import tempfile
     scenarios = []
@@ -35698,13 +35699,13 @@ def _lldp_selftest():
         return {'success': False, 'scenarios': [
             {'name': 'lldpwatch import failed: %s' % e, 'pass': False}]}
 
-    check('registry: 40 codes (15 screening / 21 structural / 4 abuse)',
-          len(W.FINDINGS) == 40 and
-          sorted(g for _n, _s, g in W.FINDINGS.values()).count('screening') == 15 and
+    check('registry: 41 codes (16 screening / 21 structural / 4 abuse)',
+          len(W.FINDINGS) == 41 and
+          sorted(g for _n, _s, g in W.FINDINGS.values()).count('screening') == 16 and
           sorted(g for _n, _s, g in W.FINDINGS.values()).count('structural') == 21 and
           sorted(g for _n, _s, g in W.FINDINGS.values()).count('abuse') == 4)
     fam_cves = {c for f in W.BUILTIN_FAMILIES for c in f.cves}
-    check('screening table names 30 distinct LLDP CVEs', len(fam_cves) == 30)
+    check('screening table names 31 distinct LLDP CVEs', len(fam_cves) == 31)
     check('engine passes its own passive-invariant AST audit',
           W.audit_source(open(W.__file__).read(), 'lldpwatch.py') == [])
 
@@ -35788,6 +35789,590 @@ def _lldp_selftest():
         check('DCBX cross-check tier: %s' % tail[0][:90], r['rc'] == 0)
     return {'success': all(s['pass'] for s in scenarios), 'scenarios': scenarios,
             'scapy': xcheck}
+
+
+# ==========================================================================
+# RDMA Watch — passive RDMA / NVMe over TCP / FCoE monitor (vendored python/rdmawatch.py)
+# ==========================================================================
+# Adapts the vendored rdmawatch engine (stdlib only). It reads the storage and GPU
+# fabric protocols that ride Ethernet: RoCEv2 (UDP 4791, IPv4 and IPv6), RoCEv1
+# (EtherType 0x8915, no IP header), iWARP on any TCP port, NVMe over TCP (4420 /
+# 8009), FCoE (0x8906) with its FIP setup protocol (0x8914), and on top of those
+# NVMe-oF, NFS over RDMA, iSER, SRP, SMB Direct, RDS, SMC-R and RTRS / RNBD. Up to
+# two VLAN tags. 110 codes, 112 CVEs: 0xx posture (a target that accepted a host with
+# no authentication, RoCEv1 in use), 1xx the RDMA / SMC-R / RTRS CVE packet shapes,
+# 2xx abuse (memory-key guessing, handshake floods, forged disconnects, a rogue FCoE
+# switch, a stolen port name), 3xx NVMe over TCP and the NVMe target CVEs.
+#
+# The engine grades its own findings: confirmed-shape (the packet has the exact form
+# the CVE needs), behavioural (a count or a timing, which can have an innocent cause),
+# bad-checksum (the shape matches but the RoCE ICRC / FC CRC is wrong, so most
+# receivers drop it) and observed (posture). The verdict follows that grading:
+# attack (a confirmed shape) > suspicious (behavioural / bad-checksum only) >
+# exposure (posture only) > clean > no-traffic.
+#
+# Capture is one tcpdump window with the engine's own filter, full snaplen (NVMe over
+# TCP and iWARP are reassembled), both directions (rules compare a request with its
+# answer), promiscuous so a mirror port works. Storage links are fast and GRO hands
+# tcpdump 64 KB frames, so the window also stops at a byte budget: the pcap lands in
+# /tmp, which is RAM on trixie, and the engine reads it whole. The continuous sensor
+# is scripts/rdmawatch@.service (the engine's own packet socket, which trims bulk
+# RoCE payload in the kernel). Native InfiniBand and native Fibre Channel are not
+# Ethernet and are not visible.
+_RDMA_PY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'python')
+_RDMA_MAX_PACKETS = 20000
+_RDMA_MAX_BYTES = 32 << 20
+_RDMA_SEV_RANK = {'low': 1, 'medium': 2, 'high': 3, 'critical': 4}
+_RDMA_CONF_RANK = {'observed': 0, 'behavioural': 1, 'bad-checksum': 2, 'confirmed-shape': 3}
+# Engine counters -> the protocol names the card shows.
+_RDMA_PROTO_LABELS = (
+    ('roce2', 'RoCEv2'), ('roce1', 'RoCEv1'), ('fcoe', 'FCoE'), ('fip', 'FIP'),
+    ('msg_nvme_tcp', 'NVMe/TCP'), ('msg_nvme', 'NVMe-oF'), ('msg_nfs', 'NFS/RDMA'),
+    ('msg_iser', 'iSER'), ('msg_srp', 'SRP'), ('msg_smbd', 'SMB Direct'),
+    ('msg_rds', 'RDS'), ('msg_smc', 'SMC-R'), ('smc_handshake', 'SMC handshake'),
+    ('msg_rtrs', 'RTRS/RNBD'))
+
+
+def _rdma_import():
+    """Import the vendored engine (python/ on sys.path). Standard library only."""
+    if _RDMA_PY_DIR not in sys.path:
+        sys.path.insert(0, _RDMA_PY_DIR)
+    import rdmawatch as _r
+    return _r
+
+
+def _rdma_capture(iface, seconds):
+    """One passive tcpdump window into a temp pcap, with the engine's own filter.
+    Stops at `seconds`, at _RDMA_MAX_PACKETS, or once the file reaches
+    _RDMA_MAX_BYTES, whichever comes first; a file that overshot the budget is cut
+    back to it. Returns (path, info, error); info holds
+    'capped' ('packets' / 'bytes' / None) and the kernel's 'dropped' count. The caller
+    deletes the file."""
+    import signal
+    if not _have('tcpdump'):
+        return None, {}, 'tcpdump is not installed. Click Install to add it.'
+    R = _rdma_import()
+    fd, path = tempfile.mkstemp(suffix='.pcap', prefix='rdmawatch_')
+    os.close(fd)
+    cmd = ['tcpdump', '-i', iface, '-nn', '-s', '0', '-B', '8192',
+           '-c', str(_RDMA_MAX_PACKETS), '-U', '-w', path, R.tcpdump_filter()]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                text=True)
+    except OSError as e:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None, {}, 'tcpdump: %s' % e
+    capped = None
+    deadline = time.time() + seconds
+    while proc.poll() is None and time.time() < deadline:
+        try:
+            if os.path.getsize(path) >= _RDMA_MAX_BYTES:
+                capped = 'bytes'
+                break
+        except OSError:
+            pass
+        time.sleep(0.1)
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGINT)       # tcpdump flushes and prints its counters
+    try:
+        err = proc.communicate(timeout=5)[1] or ''
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        err = proc.communicate()[1] or ''
+    # A fast link overshoots between two polls. Cut the file back to the budget: the
+    # engine reads it whole, and its reader stops cleanly at the last complete record.
+    try:
+        if os.path.getsize(path) > _RDMA_MAX_BYTES:
+            os.truncate(path, _RDMA_MAX_BYTES)
+            capped = 'bytes'
+    except OSError:
+        pass
+    m = re.search(r'(\d+) packets captured', err)
+    if capped is None and m and int(m.group(1)) >= _RDMA_MAX_PACKETS:
+        capped = 'packets'
+    m = re.search(r'(\d+) packets dropped by kernel', err)
+    info = {'capped': capped, 'dropped': int(m.group(1)) if m else None}
+    if (os.path.getsize(path) <= 24 and err and any(
+            k in err.lower() for k in ('permission', "couldn't", 'no such device',
+                                       'syntax error', "can't", 'not supported'))):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None, info, err.strip().splitlines()[-1][:200] if err.strip() else 'tcpdump failed'
+    return path, info, None
+
+
+def _rdma_summarize(findings):
+    """One row per (code, source, destination) with a count. Severity is lowered for
+    the card; the strongest confidence seen for the row is kept."""
+    rows = {}
+    for f in findings:
+        k = (f['code'], f.get('src'), f.get('dst'))
+        r = rows.get(k)
+        conf = f.get('confidence') or 'observed'
+        if r is None:
+            ev = f.get('evidence') or {}
+            rows[k] = {'code': f['code'], 'name': f.get('title') or f['code'],
+                       'severity': str(f.get('severity') or 'medium').lower(),
+                       'klass': f.get('class') or 'ATTACK', 'confidence': conf,
+                       'src': f.get('src'), 'dst': f.get('dst'),
+                       'cves': (f.get('cve') or '').split(),
+                       'transport': ev.get('transport'), 'detail': ev.get('detail') or '',
+                       'fixed_in': f.get('fixed_in') or '', 'count': 1,
+                       'first_ts': f.get('ts')}
+        else:
+            r['count'] += 1
+            if _RDMA_CONF_RANK.get(conf, 0) > _RDMA_CONF_RANK.get(r['confidence'], 0):
+                r['confidence'] = conf
+    return sorted(rows.values(), key=lambda r: (-_RDMA_SEV_RANK.get(r['severity'], 0),
+                                                r['code'], str(r['src']), str(r['dst'])))
+
+
+def _rdma_protocols(stats):
+    """The RDMA / storage protocols the engine recognised, with their counts."""
+    out = {}
+    for key, label in _RDMA_PROTO_LABELS:
+        n = stats.get(key) or 0
+        if n:
+            out[label] = n
+    return out
+
+
+def _rdma_verdict(rows, protocols):
+    """attack (a confirmed CVE / abuse shape) > suspicious (behavioural or bad-checksum
+    findings only) > exposure (posture only) > clean (RDMA traffic, nothing to report)
+    > no-traffic."""
+    attacks = [r for r in rows if r['klass'] == 'ATTACK']
+    if any(r['confidence'] == 'confirmed-shape' for r in attacks):
+        return 'attack'
+    if attacks:
+        return 'suspicious'
+    if rows:
+        return 'exposure'
+    return 'clean' if protocols else 'no-traffic'
+
+
+def _rdma_normalize(r):
+    """rdmawatch summary row -> the guard finding shape _guard_emit_jsonl expects."""
+    return {'code': r['code'], 'name': r['name'], 'severity': r['severity'].upper(),
+            'klass': r['klass'], 'src': r['src'], 'cves': list(r['cves']),
+            'detail': {'dst': r['dst'], 'count': r['count'],
+                       'confidence': r['confidence'], 'transport': r['transport'],
+                       'text': r['detail'], 'fixed_in': r['fixed_in']}}
+
+
+def _rdma_analyze(pcap):
+    """Replay a pcap through a fresh engine. Returns (findings, stats, frames, errors)."""
+    R = _rdma_import()
+    eng = R.Engine()
+    frames = errors = 0
+    last = None
+    for ts, linktype, raw in R.read_pcap(pcap):
+        frames += 1
+        last = ts if last is None else max(last, ts)
+        try:
+            eng.process(raw, ts, linktype)
+        except Exception:
+            errors += 1                   # one hostile frame must never kill the scan
+    if last is not None:
+        try:
+            eng.finish(last)
+        except Exception:
+            errors += 1
+    return list(eng.findings), dict(eng.stats), frames, errors
+
+
+def do_rdma_watch(interface=None, seconds=30, pcap=None, quick=False):
+    """Passive RDMA / NVMe over TCP / FCoE scan (detection-only, never transmits).
+    Flags the packet shapes of 112 RDMA, SMC-R, RTRS / RNBD, NVMe over TCP, NVMe
+    target and FCoE CVEs, RDMA abuse (memory-key guessing, handshake floods, forged
+    disconnects, a rogue FCoE switch, a stolen FCoE port name) and weak setup (an
+    NVMe target, iSER, SRP, NFS over RDMA or RTRS session with no authentication;
+    RoCEv1 in use). Point it at a mirror port or tap on the storage / GPU network.
+    `pcap` replays a file instead of capturing. Medium and up feed Watchtower unless
+    quick or replaying a pcap."""
+    live = pcap is None
+    info = {}
+    if live:
+        iface = interface if _valid_iface(interface or '') else _capture_iface()
+        if not iface:
+            return {'success': False, 'error': 'no interface to capture on'}
+        if iface not in _list_iface_names(include_virtual=True):
+            return {'success': False, 'error': 'unknown interface: %s' % iface}
+        seconds = _clamp_int(seconds, 30, 5, 65)
+        path, info, err = _rdma_capture(iface, seconds)
+        if err:
+            return {'success': False, 'interface': iface, 'error': err,
+                    'missing_tool': 'tcpdump' if 'not installed' in err else None}
+    else:
+        if not os.path.isfile(pcap):
+            return {'success': False, 'error': 'pcap not found: %s' % pcap}
+        iface, seconds, path = interface or 'pcap', 0, pcap
+    try:
+        findings, stats, frames, errors = _rdma_analyze(path)
+    except Exception as e:
+        return {'success': False, 'interface': iface,
+                'error': 'rdma analysis failed: %s: %s' % (type(e).__name__, e)}
+    finally:
+        if live:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    rows = _rdma_summarize(findings)
+    protocols = _rdma_protocols(stats)
+    verdict = _rdma_verdict(rows, protocols)
+    reasons = []
+    for r in rows[:8]:
+        cv = (' [%s]' % ', '.join(r['cves'][:3])) if r['cves'] else ''
+        peer = r['src'] if r['src'] == r['dst'] else '%s → %s' % (r['src'], r['dst'])
+        reasons.append('%s: %s — %s (%s×, %s)%s' % (
+            r['code'], r['name'], peer, r['count'], r['confidence'], cv))
+    if not reasons:
+        if protocols:
+            reasons = ['RDMA / storage traffic seen (%s): no CVE shape, abuse or weak '
+                       'setup' % ', '.join('%s %d' % kv for kv in protocols.items())]
+        else:
+            reasons = ['No RDMA, NVMe over TCP or FCoE traffic on this port. Point the '
+                       'capture at a mirror port or tap on the storage / GPU network']
+    if info.get('capped'):
+        reasons.append('Capture stopped early at the %s cap (%s); run the rdmawatch '
+                       'service for continuous cover' % (
+                           info['capped'], '%d packets' % _RDMA_MAX_PACKETS
+                           if info['capped'] == 'packets'
+                           else '%d MiB' % (_RDMA_MAX_BYTES >> 20)))
+    by_sev = {}
+    for r in rows:
+        by_sev[r['severity']] = by_sev.get(r['severity'], 0) + 1
+    result = {'success': True, 'module': 'rdma_watch', 'interface': iface,
+              'seconds': seconds, 'verdict': verdict, 'reasons': reasons,
+              'findings': rows, 'by_severity': by_sev, 'packet_count': frames,
+              'protocols': protocols, 'capped': info.get('capped'),
+              'dropped': info.get('dropped'),
+              'unreadable': int(stats.get('unreadable') or 0) + errors}
+    alerts = [_rdma_normalize(r) for r in rows if _RDMA_SEV_RANK.get(r['severity'], 0) >= 2]
+    if live and not quick and alerts:
+        _guard_emit_jsonl('rdma_watch', {'interface': iface, 'findings': alerts})
+    return result
+
+
+def _rdma_selftest():
+    """Adapter scenarios over the vendored engine and its own sample traffic (offline,
+    no root): every one of the 110 codes fires from its sample and maps to the right
+    verdict (exactly, where only that code fires), the card's summary rows, the legal
+    look-alikes and clean fixtures stay quiet, and pcap legs run end to end through
+    do_rdma_watch (IPv4 RoCEv2, IPv6 NVMe over TCP, QinQ, FCoE on a VLAN with MAC
+    sources, posture, clean, empty, a non-pcap file, a frame that makes the engine
+    raise, a capture that lost one TCP segment, padded bare ACKs). With tcpdump
+    present, the engine's capture filter is replayed through the real tcpdump and must
+    keep every finding. The module's full 4297-check self-test (python/rdmawatch.py
+    --self-test, about 90 s on a Pi 5) is too long for the in-app sweep."""
+    import ast
+    scenarios = []
+
+    def check(name, cond):
+        scenarios.append({'name': name, 'pass': bool(cond)})
+
+    try:
+        R = _rdma_import()
+        import rdmawatch_samples as S
+    except ImportError as e:
+        return {'success': False, 'scenarios': [
+            {'name': 'rdmawatch import failed: %s' % e, 'pass': False}]}
+    try:
+        reg = R.REGISTRY
+        cves = {c for v in reg.values() for c in v[2].split()}
+        klass = collections.Counter(v[1] for v in reg.values())
+        check('registry: 110 codes (104 attack / 6 exposure), 112 CVEs, each with a '
+              'fixed-in entry', len(reg) == 110 and klass['ATTACK'] == 104
+              and klass['EXPOSURE'] == 6 and len(cves) == 112 and set(R.FIXED) == cves)
+        src = open(R.__file__).read()
+        tree = ast.parse(src)
+        names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} | \
+                {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                 for a in n.names}
+        check('engine is receive-only (no send / sendto / sendmsg, no scapy / ctypes / '
+              'subprocess)', not names & {'send', 'sendto', 'sendall', 'sendmsg',
+                                         'scapy', 'ctypes', 'subprocess'})
+
+        def play(frames):
+            eng = R.Engine()
+            last = 0.0
+            for t, f in frames:
+                last = max(last, t)
+                eng.process(f, t, 1)
+            eng.finish(last)
+            return eng
+
+        # One sample per code, in its plainest wrapping.
+        samples = {}
+        for name, (code, _f, layer, _x) in S.CASES.items():
+            samples.setdefault(code, (lambda n=name, m=('v6' if layer == 'xport6' else 'v4'):
+                                      S.build(n, m, 0)[0]))
+        for table in (S.I, S.T):
+            for name, (code, _also, fn) in table.items():
+                samples.setdefault(code, (lambda fn=fn: S.tcp(fn(), '4', 0)))
+        for name, (code, fr) in S.abuse('v4', 0).items():
+            if code:
+                samples.setdefault(code, (lambda fr=fr: fr))
+        for name, (code, mk) in S.Z.items():
+            if code:
+                samples.setdefault(code, (lambda mk=mk: mk('v4', 0)))
+        for name, (code, _x) in S.F.items():
+            if code:
+                samples.setdefault(code, (lambda n=name: S.fcoe(n, ())))
+        for code, fx in (('RDMA-002', 'j_nvme'), ('RDMA-003', 'j_iser'),
+                         ('RDMA-004', 'j_nfs'), ('RDMA-005', 'j_srp'),
+                         ('RDMA-006', 'x_rtrs')):
+            samples.setdefault(code, (lambda fx=fx: S.roce(fx)))
+        svc = next(n for n, v in S.CASES.items() if v[2] == 'svc')
+        samples.setdefault('RDMA-001', (lambda: S.build(svc, 'v1', 0)[0]))
+        missing = sorted(set(reg) - set(samples))
+        check('every registry code has a sample (%d/110)' % (110 - len(missing)), not missing)
+        silent, wrong, pure = [], [], collections.Counter()
+        for code in sorted(samples):
+            rows = _rdma_summarize(play(samples[code]()).findings)
+            mine = [r for r in rows if r['code'] == code]
+            if not mine:
+                silent.append(code)
+                continue
+            v = _rdma_verdict(rows, {'x': 1})
+            want = ('exposure' if reg[code][1] == 'EXPOSURE' else
+                    'suspicious' if code in R.BEHAVIOUR else 'attack')
+            rank = ['clean', 'exposure', 'suspicious', 'attack']
+            if rank.index(v) < rank.index(want) or (
+                    want == 'attack' and mine[0]['confidence'] != 'confirmed-shape'):
+                wrong.append('%s->%s' % (code, v))
+            elif len(mine) == len(rows):
+                # Only this code fired, so the verdict must be exactly its grade.
+                pure[want] += 1
+                if v != want:
+                    wrong.append('%s->%s' % (code, v))
+        check('every code fires from its sample (%d silent%s)' % (
+            len(silent), ': ' + ' '.join(silent[:6]) if silent else ''), not silent)
+        check('verdict follows the engine grading: confirmed shape -> attack, '
+              'behavioural -> suspicious, posture -> exposure; exact on %d single-code '
+              'samples (%d / %d / %d)%s' % (
+                  sum(pure.values()), pure['attack'], pure['suspicious'], pure['exposure'],
+                  ' (' + ' '.join(wrong[:6]) + ')' if wrong else ''),
+              not wrong and pure['attack'] and pure['suspicious'] and pure['exposure'])
+
+        # Summary rows: one per code, source and destination, the strongest confidence
+        # kept, severity lowered for the card, highest severity first, CVEs as a list.
+        hi = next(c for c, v in sorted(reg.items()) if v[0] == 'HIGH' and len(v[2].split()) > 1)
+        md = next(c for c, v in sorted(reg.items()) if v[0] == 'MEDIUM' and v[1] == 'EXPOSURE')
+
+        def fk(code, src, dst, conf):
+            v = reg[code]
+            return {'code': code, 'severity': v[0], 'class': v[1], 'cve': v[2],
+                    'title': v[3], 'src': src, 'dst': dst, 'confidence': conf,
+                    'fixed_in': 'x', 'evidence': {'detail': 'd', 'transport': 'RoCEv2'}}
+        rows = _rdma_summarize([fk(md, 'h1', 'h1', 'observed'),
+                                fk(hi, 'h2', 'h3', 'behavioural'),
+                                fk(hi, 'h2', 'h3', 'confirmed-shape'),
+                                fk(hi, 'h2', 'h4', 'behavioural')])
+        check('summary rows: one per code, source and destination, strongest confidence '
+              'kept, severity lowered, highest first, CVEs listed',
+              [(r['code'], r['src'], r['dst'], r['count'], r['confidence'], r['severity'])
+               for r in rows] == [(hi, 'h2', 'h3', 2, 'confirmed-shape', 'high'),
+                                  (hi, 'h2', 'h4', 1, 'behavioural', 'high'),
+                                  (md, 'h1', 'h1', 1, 'observed', 'medium')]
+              and rows[0]['cves'] == reg[hi][2].split())
+
+        # Legal look-alikes and clean fixtures: no attack finding.
+        loud = []
+        for name in S.L:
+            if any(f['class'] == 'ATTACK' for f in play(S.build(name, 'v4', 0)[0]).findings):
+                loud.append(name)
+        for name, fn in S.N.items():
+            if any(f['class'] == 'ATTACK' for f in play(S.tcp(fn(), '4', 0)).findings):
+                loud.append(name)
+        for fx in ('f_fcoe', 'f_fabric'):
+            if any(f['class'] == 'ATTACK' for f in play(S.fclean(fx, (1002,))).findings):
+                loud.append(fx)
+        for fx in ('x_clc', 't_smb', 't_rds'):
+            if play(S.roce(fx)).findings:
+                loud.append(fx)
+        check('%d legal look-alikes and clean fixtures stay quiet (FP guard)%s' % (
+            len(S.L) + len(S.N) + 5, ': ' + ' '.join(loud[:6]) if loud else ''), not loud)
+
+        # pcap end to end through do_rdma_watch.
+        work = tempfile.mkdtemp(prefix='rdmawatch_dst_')
+        try:
+            def leg(frames, name):
+                p = os.path.join(work, name + '.pcap')
+                S.write(p, frames)
+                return do_rdma_watch(pcap=p)
+
+            def codes(r):
+                return sorted({x['code'] for x in r.get('findings') or []})
+
+            c4, (code4, *_r) = svc, S.CASES[svc]
+            r = leg(S.build(c4, 'v4', 0)[0], 'v4')
+            check('pcap: IPv4 RoCEv2 %s -> attack, names its CVE and fix, RoCEv2 counted' % code4,
+                  r.get('verdict') == 'attack' and code4 in codes(r)
+                  and any(x['code'] == code4 and x['cves'] and x['fixed_in']
+                          for x in r['findings']) and r['protocols'].get('RoCEv2'))
+            tname, (tcode, _a, tfn) = next(iter(S.T.items()))
+            tframes = S.tcp(tfn(), '6', 0)
+            r = leg(tframes, 'v6tcp')
+            check('pcap: IPv6 NVMe over TCP %s -> attack, IPv6 source' % tcode,
+                  r.get('verdict') == 'attack' and tcode in codes(r)
+                  and ':' in str(r['findings'][0]['src']))
+            r = leg(S.build(c4, 'v6', 2)[0], 'qinq')
+            check('pcap: QinQ-tagged IPv6 RoCEv2 -> attack', r.get('verdict') == 'attack'
+                  and code4 in codes(r))
+            fname, (fcode, _x) = next((n, v) for n, v in S.F.items() if v[0])
+            r = leg(S.fcoe(fname, (1002,)), 'fcoe')
+            check('pcap: FCoE on VLAN 1002 %s fires with MAC addresses' % fcode,
+                  fcode in codes(r) and re.match(r'^[0-9a-f]{2}(:[0-9a-f]{2}){5}$',
+                                                 str(r['findings'][0]['src'])))
+            r = leg(S.roce('j_nvme'), 'posture')
+            check('pcap: NVMe target with no in-band authentication -> exposure (RDMA-002)',
+                  r.get('verdict') == 'exposure' and codes(r) == ['RDMA-002'])
+            r = leg(S.roce('t_smb'), 'clean')
+            check('pcap: clean SMB Direct session -> clean, SMB Direct counted',
+                  r.get('verdict') == 'clean' and not r['findings']
+                  and r['protocols'].get('SMB Direct'))
+            r = leg([], 'empty')
+            check('pcap: empty capture -> no-traffic', r.get('verdict') == 'no-traffic'
+                  and r['packet_count'] == 0)
+            junk = os.path.join(work, 'junk.pcap')
+            with open(junk, 'wb') as fh:
+                fh.write(b'this is not a capture file')
+            r = do_rdma_watch(pcap=junk)
+            check('pcap: a non-capture file is refused with an error, not a verdict',
+                  r.get('success') is False and 'error' in r)
+
+            # A frame that makes the engine raise is counted as unreadable and skipped;
+            # the rest of the capture is still read. The subclass differs from the real
+            # engine only for its marker frame, and is swapped back at once.
+            class _Raises(R.Engine):
+                def process(self, frame, ts, linktype=1):
+                    if frame[:6] == b'\xee' * 6:
+                        raise RuntimeError('hostile frame')
+                    return super().process(frame, ts, linktype)
+            fr4 = S.build(c4, 'v4', 0)[0]
+            real = R.Engine
+            R.Engine = _Raises
+            try:
+                r = leg([(fr4[0][0] - 0.001, b'\xee' * 60)] + fr4, 'raises')
+            finally:
+                R.Engine = real
+            check('pcap: a frame that makes the engine raise is counted as unreadable and '
+                  'the rest of the capture is still read', r.get('success')
+                  and r.get('unreadable', 0) >= 1 and code4 in codes(r))
+
+            def data_seg(f):
+                if f[12:14] != b'\x08\x00' or f[23] != 6:
+                    return False
+                ihl = (f[14] & 15) * 4
+                total = int.from_bytes(f[16:18], 'big')
+                return total - ihl - (f[14 + ihl + 12] >> 4) * 4 > 0
+
+            # A capture that lost one TCP segment: the engine holds the stream waiting
+            # for it, and the end of the file must still read what was held.
+            gap = None
+            for name, (code, _a, fn) in list(S.T.items())[:12]:
+                if code in R.BEHAVIOUR:
+                    continue
+                fr = S.tcp(fn(), '4', 0)
+                for k in [i for i, (_t, f) in enumerate(fr) if data_seg(f)][1:-1]:
+                    g = fr[:k] + fr[k + 1:]
+                    eng = R.Engine()
+                    for t, f in g:
+                        eng.process(f, t, 1)
+                    if code not in {x['code'] for x in eng.findings} \
+                            and code in codes(leg(g, 'gap')):
+                        gap = '%s %s, segment %d dropped' % (code, name, k)
+                        break
+                if gap:
+                    break
+            check('pcap: a capture missing one TCP segment is read to its end (%s)'
+                  % (gap or 'none found'), gap is not None)
+
+            # Padded bare ACKs (a 54-byte ACK padded to the 60-byte Ethernet minimum)
+            # before every IPv4 TCP data segment must not change a finding. Run on the
+            # first iWARP and the first NVMe over TCP sample with 30+ data segments.
+            def with_acks(frames):
+                out, n = [], 0
+                for t, f in frames:
+                    if f[12:14] == b'\x08\x00' and f[23] == 6:
+                        ihl = (f[14] & 15) * 4
+                        th = 14 + ihl
+                        total = int.from_bytes(f[16:18], 'big')
+                        if total - ihl - (f[th + 12] >> 4) * 4 > 0:
+                            ack = bytearray(f[:th + 20])
+                            ack[16:18] = struct.pack('>H', ihl + 20)
+                            ack[th + 12], ack[th + 13] = 0x50, 0x10
+                            ack[24:26] = b'\0\0'
+                            s = sum(struct.unpack('>%dH' % (ihl // 2), bytes(ack[14:th])))
+                            while s >> 16:
+                                s = (s & 0xffff) + (s >> 16)
+                            ack[24:26] = struct.pack('>H', ~s & 0xffff)
+                            out.append((t - 1e-6, bytes(ack) + b'\xa5' * (60 - len(ack))))
+                            n += 1
+                    out.append((t, f))
+                return out, n
+
+            for label, table in (('iWARP', S.I), ('NVMe over TCP', S.T)):
+                pick = None
+                for name, (code, _a, fn) in table.items():
+                    if code in R.BEHAVIOUR:
+                        continue
+                    fr = S.tcp(fn(), '4', 0)
+                    padded, n = with_acks(fr)
+                    if n >= 30:
+                        pick = (name, fr, padded, n)
+                        break
+                if pick is None:
+                    check('pcap: %s sample with 30+ data segments for the padded-ACK leg'
+                          % label, False)
+                    continue
+                name, fr, padded, n = pick
+                base = codes(leg(fr, 'unpadded'))
+                r = leg(padded, 'padded')
+                check('pcap: %d padded bare ACKs inside %s %s change nothing (%s)'
+                      % (n, label, name, ' '.join(base)), base and codes(r) == base)
+
+            # The engine's capture filter through the real tcpdump keeps every finding
+            # and drops unrelated traffic.
+            if _have('tcpdump'):
+                noise = [(0.5, b'\xff' * 6 + b'\x02' * 6 + b'\x08\x06' + b'\0' * 28)]
+                mixed = (S.build(c4, 'v4', 0)[0] + tframes + S.build(c4, 'v6', 2)[0]
+                         + S.fcoe(fname, (1002,)) + noise)
+                mixed.sort(key=lambda x: x[0])
+                pin, pout = os.path.join(work, 'in.pcap'), os.path.join(work, 'out.pcap')
+                S.write(pin, mixed)
+                tr = _run(['tcpdump', '-nn', '-r', pin, '-w', pout, R.tcpdump_filter()],
+                          timeout=60)
+                ra, rb = do_rdma_watch(pcap=pin), do_rdma_watch(pcap=pout)
+                check('tcpdump filter: replaying the capture through tcpdump keeps every '
+                      'finding (%d codes) and drops unrelated frames' % len(codes(ra)),
+                      tr['rc'] == 0 and codes(ra) and codes(ra) == codes(rb)
+                      and rb.get('packet_count', 0) < ra.get('packet_count', 0))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+        cv = reg['RDMA-101'][2].split()
+        row = _rdma_normalize({'code': 'RDMA-101', 'name': 'x', 'severity': 'critical',
+                               'klass': 'ATTACK', 'src': '10.0.0.1', 'dst': '10.0.0.2',
+                               'cves': cv, 'count': 2,
+                               'confidence': 'confirmed-shape', 'transport': 'RoCEv2',
+                               'detail': 'd', 'fixed_in': '6.1'})
+        check('Watchtower record: CRITICAL, ATTACK, CVEs, destination in detail',
+              row['severity'] == 'CRITICAL' and row['klass'] == 'ATTACK'
+              and row['src'] == '10.0.0.1' and cv and row['cves'] == cv
+              and row['detail']['dst'] == '10.0.0.2' and row['detail']['count'] == 2
+              and row['detail']['confidence'] == 'confirmed-shape')
+    except Exception as e:
+        check('rdmawatch self-test crashed: %s: %s' % (type(e).__name__, e), False)
+    return {'success': all(s['pass'] for s in scenarios), 'scenarios': scenarios}
 
 
 # ==========================================================================
@@ -37147,6 +37732,7 @@ def do_routing_selftest():
               'dns_passive': _dns_passive_selftest(), 'ftp': _ftp_selftest(),
               'smtp': _smtp_selftest(), 'modbus': _modbus_selftest(),
               'lldp': _lldp_selftest(), 'oam': _oam_selftest(), 'cfm': _cfmw_selftest(),
+              'rdma': _rdma_selftest(),
               'ble': _ble_selftest(),
               'ospf': _ospf_selftest(), 'bgp': _bgp_selftest(),
               'arp': _arp_selftest(), 'dns': _dns_selftest(),
@@ -39168,6 +39754,15 @@ def register_network_diagnostics(app, logger=None):
         secs = _clamp_int(request.args.get('seconds'), 30, 5, 65)
         _log(f"net/lldp-watch iface={iface or 'default-route'} secs={secs}")
         return jsonify(do_lldp_watch(interface=iface, seconds=secs))
+
+    @app.route('/api/net/rdma-watch', methods=['GET'])
+    def net_rdma_watch():
+        iface = (request.args.get('interface') or '').strip() or None
+        if iface is not None and not _valid_iface(iface):
+            return _bad('Invalid interface')
+        secs = _clamp_int(request.args.get('seconds'), 30, 5, 65)
+        _log(f"net/rdma-watch iface={iface or 'default-route'} secs={secs}")
+        return jsonify(do_rdma_watch(interface=iface, seconds=secs))
 
     @app.route('/api/net/lldp-baseline', methods=['GET', 'POST'])
     def net_lldp_baseline():
@@ -42379,6 +42974,14 @@ def _cli(argv=None):
                      help='replay a pcap instead of capturing (baseline not used or saved)')
     lw_.add_argument('--json', action='store_true', help='emit JSON')
 
+    rw_ = sub.add_parser('rdma-watch',
+                         help='passive RDMA / NVMe over TCP / FCoE scan: RoCE, iWARP, '
+                              'NVMe-oF, SMC-R, RTRS CVE shapes, abuse and weak setup')
+    rw_.add_argument('--iface', '-i', default=None, help='interface (default: route)')
+    rw_.add_argument('--seconds', '-s', type=int, default=30, help='capture window (5-65)')
+    rw_.add_argument('--pcap', default=None, help='replay a pcap instead of capturing')
+    rw_.add_argument('--json', action='store_true', help='emit JSON')
+
     mw_ = sub.add_parser('modbus-watch',
                          help='passive PLC posture scan: Modbus/TCP (off-baseline '
                               'writes, FC8 listen-only, UMAS/ModiPwn, libmodbus framing), '
@@ -43167,6 +43770,22 @@ def _cli(argv=None):
             for f in r['findings']:
                 print(f"  [{f['code']}] {f['severity'].upper():8} {f['name']} | {f['src']} "
                       f"x{f['count']}" + (f"  {' '.join(f['cves'])}" if f['cves'] else ''))
+        return 0 if r.get('success') else 1
+
+    if args.cmd == 'rdma-watch':
+        r = do_rdma_watch(interface=args.iface, seconds=args.seconds, pcap=args.pcap)
+        if args.json:
+            print(json.dumps(r, indent=2))
+        elif not r.get('success'):
+            print(f"error: {r.get('error')}")
+        else:
+            proto = ', '.join(f'{k} {v}' for k, v in r['protocols'].items()) or 'none'
+            print(f"verdict: {r['verdict']}  ({r['packet_count']} frames; protocols: {proto})")
+            for f in r['findings']:
+                peer = f['src'] if f['src'] == f['dst'] else f"{f['src']} -> {f['dst']}"
+                print(f"  [{f['code']}] {f['severity'].upper():8} {f['name']} | "
+                      f"{peer} x{f['count']} {f['confidence']}"
+                      + (f"  {' '.join(f['cves'])}" if f['cves'] else ''))
         return 0 if r.get('success') else 1
 
     if args.cmd == 'modbus-watch':
