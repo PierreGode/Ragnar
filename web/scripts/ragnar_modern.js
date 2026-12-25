@@ -40707,10 +40707,13 @@ function _renderBleHid(st) {
         const bits = [];
         if (st.profile) bits.push(st.profile);
         if (st.adapter) bits.push('adapter ' + st.adapter);
+        if (st.stage) bits.push('stage ' + st.stage);
+        if (st.thread_alive === false && st.enabled) bits.push('thread stopped');
         if (st.enabled) {
             bits.push('keyboard ' + (st.keyboard_subscribed ? 'subscribed' : 'waiting for host'));
             bits.push('mouse ' + (st.mouse_subscribed ? 'subscribed' : 'waiting for host'));
         }
+        if (st.last_error_at) bits.push('last error ' + st.last_error_at);
         detail.textContent = bits.join(' · ');
     }
     const hint = document.getElementById('ble-hid-hint');

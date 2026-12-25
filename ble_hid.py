@@ -22,6 +22,7 @@ Safety / compatibility notes:
 from __future__ import annotations
 
 import threading
+from datetime import datetime
 from typing import Optional
 from ble_pairing_policy import ADAPTER_IFACE, pairable_turned_off
 
@@ -179,6 +180,8 @@ class BleHidPeripheral:
         self._running = False
         self._ready = threading.Event()
         self._stop_requested = False
+        self._stage = 'stopped'
+        self._last_error_at: Optional[str] = None
         # Last reports for ReadValue
         self._kbd_report = keyboard_report()
         self._mouse_report = mouse_report()
@@ -200,6 +203,10 @@ class BleHidPeripheral:
             'running': self._running,
             'starting': starting,
             'error': self._error,
+            'last_error_at': self._last_error_at,
+            'stage': self._stage,
+            'thread_alive': bool(t is not None and t.is_alive()),
+            'stop_requested': self._stop_requested,
             'adapter': self.hci,
             'name': self.name,
             'experimental': True,
@@ -212,15 +219,24 @@ class BleHidPeripheral:
         if self._running:
             return True
         self._error = None
+        self._last_error_at = None
         self._stop_requested = False
+        self._stage = 'starting'
         self._ready.clear()
         self._thread = threading.Thread(target=self._run_loop, name='ble-hid', daemon=True)
         self._thread.start()
         self._ready.wait(timeout)
+        if not self._running and self._error is None:
+            t = self._thread
+            if t is not None and t.is_alive():
+                self._error = f'BLE HID start timed out after {timeout:.1f}s (BlueZ still registering)'
+                self._last_error_at = datetime.utcnow().isoformat() + 'Z'
+                self._stage = 'timeout'
         return self._running and self._error is None
 
     def stop(self) -> None:
         self._stop_requested = True
+        self._stage = 'stopping'
         if self._mainloop is not None:
             try:
                 self._mainloop.quit()
@@ -230,6 +246,7 @@ class BleHidPeripheral:
         t = self._thread
         if t is not None and t is not threading.current_thread() and t.is_alive():
             t.join(timeout=6)
+        self._stage = 'stopped'
 
     def send_keyboard(self, modifiers: int = 0, keys: list[int] | None = None) -> bool:
         report = keyboard_report(modifiers, keys)
@@ -256,6 +273,7 @@ class BleHidPeripheral:
             return False
 
     def _run_loop(self) -> None:
+        self._stage = 'initializing'
         try:
             import dbus
             import dbus.mainloop.glib
@@ -263,6 +281,8 @@ class BleHidPeripheral:
             from gi.repository import GLib
         except ImportError as e:
             self._error = f'BLE HID needs python3-gi and python3-dbus: {e}'
+            self._last_error_at = datetime.utcnow().isoformat() + 'Z'
+            self._stage = 'error'
             self._ready.set()
             return
 
