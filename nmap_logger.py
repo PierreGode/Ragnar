@@ -4,6 +4,7 @@
 import os
 import subprocess
 import logging
+from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from typing import List, Optional, Union
 import threading
@@ -39,7 +40,8 @@ class NmapLogger:
             self.logger.removeHandler(handler)
         
         # Create file handler
-        handler = logging.FileHandler(self.log_file, mode='a')
+        # Rotated: it logs every scan's full output and reached hundreds of MB.
+        handler = RotatingFileHandler(self.log_file, maxBytes=10*1024*1024, backupCount=2)
         formatter = logging.Formatter(
             '%(asctime)s - NMAP - %(levelname)s - %(message)s',
             datefmt='%Y-%m-%d %H:%M:%S'

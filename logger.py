@@ -17,6 +17,7 @@
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import sys
 try:
     from rich.console import Console
     from rich.logging import RichHandler
@@ -50,7 +51,10 @@ class Logger:
 
         vertical_filter = VerticalFilter()
 
-        if _HAS_RICH:
+        # Colour only for a person at a terminal. As a service the output goes to
+        # the journal, where Rich cost ~2.6 ms a line (plain: ~0.01) and wrapped
+        # every message at 80 columns.
+        if _HAS_RICH and sys.stdout is not None and sys.stdout.isatty():
             # Define custom log level styles
             custom_theme = Theme({
                 "debug": "yellow",
@@ -66,8 +70,8 @@ class Logger:
             # Create console handler with rich and set level
             console_handler = RichHandler(console=console, show_time=False, show_level=False, show_path=False, log_time_format="%Y-%m-%d %H:%M:%S")
         else:
-            # Fallback to plain StreamHandler when rich is not available (e.g. Pager)
-            console_handler = logging.StreamHandler()
+            # Same stream Rich writes to; stderr when rich is missing (e.g. Pager)
+            console_handler = logging.StreamHandler(sys.stdout if _HAS_RICH else None)
 
         console_handler.setLevel(level)
         console_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s', datefmt='%Y-%m-%d %H:%M:%S')

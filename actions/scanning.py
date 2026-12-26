@@ -11,10 +11,6 @@ import traceback
 import tempfile
 import shutil
 from concurrent.futures import ThreadPoolExecutor
-try:
-    import pandas as pd
-except ImportError:
-    pd = None
 import socket
 import subprocess
 import re
@@ -1768,154 +1764,46 @@ class NetworkScanner:
             self.output_csv_path = output_csv_path
             self.db = db
             # Initialize default values in case of errors
-            self.df = pd.DataFrame() if pd else None
+            self._rows = []
             self.total_open_ports = 0
             self.alive_hosts_count = 0
             self.all_known_hosts_count = 0
 
         def read_csv(self):
             """
-            Reads the source CSV file into a DataFrame (or list of dicts if pandas unavailable).
+            Reads the source CSV file into a list of dicts. The csv module, not
+            pandas: this runs on every scan, and pandas would hold ~40 MB.
             """
-            if pd is None:
-                # Fallback: use csv module
-                self._rows = []
-                try:
-                    if not os.path.exists(self.source_csv_path) or os.path.getsize(self.source_csv_path) == 0:
-                        return
-                    with open(self.source_csv_path, 'r') as f:
-                        reader = csv.DictReader(f)
-                        self._rows = list(reader)
-                    self.logger.debug(f"Read {len(self._rows)} rows from {self.source_csv_path} (csv fallback)")
-                except Exception as e:
-                    self.logger.error(f"Error reading CSV (fallback): {e}")
-                return
+            self._rows = []
             try:
-                if not os.path.exists(self.source_csv_path):
-                    self.logger.warning(f"Source CSV file does not exist: {self.source_csv_path}")
-                    # Create an empty DataFrame with expected columns
-                    self.df = pd.DataFrame(columns=['MAC Address', 'IPs', 'Hostnames', 'Ports', 'Alive'])
+                if not os.path.exists(self.source_csv_path) or os.path.getsize(self.source_csv_path) == 0:
+                    self.logger.warning(f"Source CSV file is missing or empty: {self.source_csv_path}")
                     return
-                
-                # Check if file is empty
-                if os.path.getsize(self.source_csv_path) == 0:
-                    self.logger.warning(f"Source CSV file is empty: {self.source_csv_path}")
-                    self.df = pd.DataFrame(columns=['MAC Address', 'IPs', 'Hostnames', 'Ports', 'Alive'])
-                    return
-                
-                # Try to read the CSV, catching specific pandas errors
-                try:
-                    self.df = pd.read_csv(self.source_csv_path)
-                except pd.errors.EmptyDataError:
-                    self.logger.warning(f"Source CSV file has no data to parse: {self.source_csv_path}")
-                    self.df = pd.DataFrame(columns=['MAC Address', 'IPs', 'Hostnames', 'Ports', 'Alive'])
-                    return
-                except Exception as read_error:
-                    # Catch any other CSV reading errors (e.g., "No columns to parse from file")
-                    self.logger.warning(f"Could not parse CSV file: {read_error}")
-                    self.df = pd.DataFrame(columns=['MAC Address', 'IPs', 'Hostnames', 'Ports', 'Alive'])
-                    return
-                
-                # Check if DataFrame is empty or missing required columns
-                if self.df.empty:
-                    self.logger.warning(f"Source CSV file has no data: {self.source_csv_path}")
-                    self.df = pd.DataFrame(columns=['MAC Address', 'IPs', 'Hostnames', 'Ports', 'Alive'])
-                    return
-                
-                # Ensure required columns exist
-                required_columns = ['MAC Address', 'IPs', 'Hostnames', 'Ports', 'Alive']
-                missing_columns = [col for col in required_columns if col not in self.df.columns]
-                if missing_columns:
-                    self.logger.warning(f"Missing columns in CSV: {missing_columns}")
-                    for col in missing_columns:
-                        self.df[col] = '' if col != 'Alive' else '0'
-                
-                self.logger.debug(f"Successfully read {len(self.df)} rows from {self.source_csv_path}")
-                
+                with open(self.source_csv_path, 'r', newline='', encoding='utf-8', errors='replace') as f:
+                    self._rows = list(csv.DictReader(f))
+                self.logger.debug(f"Read {len(self._rows)} rows from {self.source_csv_path}")
             except Exception as e:
-                self.logger.error(f"Error in read_csv: {e}")
-                # Create empty DataFrame on error
-                self.df = pd.DataFrame(columns=['MAC Address', 'IPs', 'Hostnames', 'Ports', 'Alive'])
+                self.logger.error(f"Error reading CSV: {e}")
+
+        @staticmethod
+        def _is_alive(row):
+            return (row.get('Alive') or '').strip() == '1'
 
         def calculate_open_ports(self):
             """
             Calculates the total number of open ports for alive hosts.
             """
-            try:
-                self.total_open_ports = 0
-
-                # csv fallback path (no pandas)
-                if pd is None:
-                    for row in getattr(self, '_rows', []):
-                        if row.get('Alive', '0').strip() == '1':
-                            ports = row.get('Ports', '')
-                            if ports:
-                                self.total_open_ports += len([p for p in ports.split(';') if p.strip()])
-                    return
-                
-                # Check if DataFrame is valid and has required columns
-                if self.df is None or self.df.empty or 'Alive' not in self.df.columns or 'Ports' not in self.df.columns:
-                    self.logger.warning("DataFrame is empty or missing required columns for port calculation")
-                    return
-
-                alive_mask = self.df['Alive'].astype(str).str.strip() == '1'
-                alive_df = self.df[alive_mask].copy()
-                
-                if alive_df.empty:
-                    self.logger.debug("No alive hosts found for port calculation")
-                    return
-                
-                # Convert Ports column to string type to avoid pandas dtype warning
-                alive_df = alive_df.copy()
-                alive_df['Ports'] = alive_df['Ports'].fillna('').astype(str)
-                # Count non-empty port entries (split by ';' and filter out empty strings)
-                alive_df['Port Count'] = alive_df['Ports'].apply(
-                    lambda x: len([p for p in x.split(';') if p.strip()]) if x else 0
-                )
-                self.total_open_ports = int(alive_df['Port Count'].sum())
-                
-                self.logger.debug(f"Calculated total open ports: {self.total_open_ports}")
-                
-            except Exception as e:
-                self.logger.error(f"Error in calculate_open_ports: {e}")
-                self.total_open_ports = 0
+            self.total_open_ports = sum(
+                len([p for p in (row.get('Ports') or '').split(';') if p.strip()])
+                for row in self._rows if self._is_alive(row))
 
         def calculate_hosts_counts(self):
             """
             Calculates the total and alive host counts.
             """
-            try:
-                self.all_known_hosts_count = 0
-                self.alive_hosts_count = 0
-
-                # csv fallback path (no pandas)
-                if pd is None:
-                    for row in getattr(self, '_rows', []):
-                        mac = row.get('MAC Address', '')
-                        if mac != 'STANDALONE':
-                            self.all_known_hosts_count += 1
-                        if row.get('Alive', '0').strip() == '1':
-                            self.alive_hosts_count += 1
-                    return
-                
-                # Check if DataFrame is valid and has required columns
-                if self.df is None or self.df.empty or 'MAC Address' not in self.df.columns or 'Alive' not in self.df.columns:
-                    self.logger.warning("DataFrame is empty or missing required columns for host count calculation")
-                    return
-                
-                # Count all hosts (excluding STANDALONE entries)
-                self.all_known_hosts_count = self.df[self.df['MAC Address'] != 'STANDALONE'].shape[0]
-                
-                # Count alive hosts
-                alive_mask = self.df['Alive'].astype(str).str.strip() == '1'
-                self.alive_hosts_count = self.df[alive_mask].shape[0]
-                
-                self.logger.debug(f"Host counts - Total: {self.all_known_hosts_count}, Alive: {self.alive_hosts_count}")
-                
-            except Exception as e:
-                self.logger.error(f"Error in calculate_hosts_counts: {e}")
-                self.all_known_hosts_count = 0
-                self.alive_hosts_count = 0
+            self.all_known_hosts_count = sum(
+                1 for row in self._rows if row.get('MAC Address') != 'STANDALONE')
+            self.alive_hosts_count = sum(1 for row in self._rows if self._is_alive(row))
 
         def save_results(self):
             """

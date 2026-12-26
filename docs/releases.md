@@ -4,6 +4,19 @@
 
 ### 2026-12-26
 
+#### perf: faster start and about half the startup memory, compressed web pages, cheaper logging
+*branch `perf/startup-and-quick-wins`*
+
+- **Heavy libraries load when first needed.** scapy, pandas, openai and sqlalchemy were imported at every start, used or not. On the dev box (Pi 5, warm files) startup went from 221 MB and about 13 s to 116 MB and about 4.5 s. Not yet measured on a Pi Zero 2 W.
+  - Boards with about 2 GB of RAM or more load scapy and pandas in the background 20 s after the web server starts, so first use is not slower there. Smaller boards load each one on first use, so the first tool that needs it takes longer, once per start.
+  - Any first import of scapy loads all of its protocol decoders (`lazy_libs.py`). Several watchers import only a part of it, which would otherwise decode captures as raw bytes without an error.
+  - The scanner's live-status counts use the csv module instead of pandas, with the same results.
+- **The web UI's files are sent compressed** and kept compressed in memory: about 1 MB instead of 4.6 MB for the first page load.
+- **`update_stats` no longer counts the whole scan history.** It ran on every dashboard update and ignored the answer.
+- **Service logs are plain text.** Colour formatting cost about 2.6 ms a line and wrapped messages at 80 columns in the journal. A terminal still gets colour, and the files in `data/logs` are unchanged.
+- **`nmap.log` is rotated** at 10 MB with two older files kept. An existing larger file becomes `nmap.log.1` and is dropped after two more rotations.
+- **Tests:** `tests/test_lazy_libs.py` and `tests/test_quick_wins.py`.
+
 #### feat(net): SMB and Kerberos Watch v7 — secretsdump's hive copy is also caught in System32\ (impacket before 0.11)
 *branch `feature/smb-kerberos-watch-v7`*
 
