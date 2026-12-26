@@ -4,6 +4,13 @@
 
 ### 2026-12-26
 
+#### perf: vulnerability scans save findings once per host instead of twice per finding
+*branch `perf/batch-finding-saves`*
+
+- **Far fewer SD-card writes during vulnerability scans.** Every finding rewrote all three network-intelligence files, twice. With 1.3 MB of findings on file, a scan that added 616 of them wrote about 1.6 GB. The files are now written once per host, and every 10 s during a long one, so a power cut loses at most about 10 s of findings. Resolving timed-out findings is batched the same way. The dashboard reads them from memory and shows them as before.
+- The files are encoded before any of them is opened, so a failed save no longer leaves one truncated, and two threads no longer write them at the same time.
+- **Tests:** `tests/test_finding_batch_saves.py`.
+
 #### perf: faster start and about half the startup memory, compressed web pages, cheaper logging
 *branch `perf/startup-and-quick-wins`*
 
