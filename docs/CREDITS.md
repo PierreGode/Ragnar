@@ -563,9 +563,11 @@ and add nothing to the detected count above:
   `<correlation-id>.<oast-service>` callback in a DNS query or TLS SNI is the moment a blind
   SQL-injection / SSRF / XXE / command-injection payload executed, and PentAGI's default
   update hosts reveal an autonomous AI pentest agent. HTTP Watch adds **AI pentest-framework
-  tool markers** (ARTEX, norma, HexStrike, CyberStrikeAI and PentestCode default User-Agents,
-  HexStrike's XSS probe token, CyberStrikeAI's webshell-manager and C2 implant markers,
-  PentestCode's injection-probe payloads, and the Oktos agent's default-profile beacon).
+  tool markers** (ARTEX and its AntiFox fork, norma, HexStrike, CyberStrikeAI, PentestCode,
+  RedAmon, BugTraceAI and CyberStrike default User-Agents, HexStrike's XSS probe token,
+  CyberStrikeAI's webshell-manager and C2 implant markers, PentestCode's injection-probe payloads,
+  the Oktos agent's default-profile beacon, and the fixed test canaries of Pentest-Swarm-AI,
+  RedAmon and BugTraceAI).
 - **HTTP Watch** also flags an exposed Docker daemon and host-escape container
   configurations, and a DOCTYPE in a SOAP request (the XXE shape, never dereferenced).
 - **RMM Watch** finds remote-access tools nobody sanctioned. A signed ScreenConnect,

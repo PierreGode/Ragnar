@@ -855,7 +855,7 @@ hosts already sent and transmits nothing (no Range test request, no h2 PING, no 
 HTTP over TLS is ciphertext after the handshake, so SNI / ALPN / JA4 / certificates stay with
 [TLS Watch](#tls-watch) and Cert Watch; the http.sys-over-TLS record flood (CVE-2026-47291) is TLS
 Watch's. One bounded `tcpdump` window (full snaplen, `-p`, packet cap), each packet dissected and fed
-through the vendored engine (`python/httpwatch.py`, v26). **90 codes** in eight tiers, each with a
+through the vendored engine (`python/httpwatch.py`, v27). **91 codes** in eight tiers, each with a
 confidence class — `exact` (the observation is the condition), `shape` (the malformation is read
 directly; whether the receiver is vulnerable is not observable), `heuristic` (a threshold or a
 name-matched field) or `posture`:
@@ -1201,10 +1201,16 @@ name-matched field) or `posture`:
   accepts 2.5 MiB, so a definition placed past 1 MiB is not seen — the result counts such bodies as
   `django_raster_body_truncated` so a quiet result is never read as proof of absence. The GeoDjango
   VRT SSRF (`CVE-2026-87890`) stays out (attacker latitude) and is named as context only.
-- **Tier T — AI pentest-framework tool markers** (*v13*, PentestCode *v25*, Oktos *v26*; no CVE). Four rules fire on a literal
+- **Tier T — AI pentest-framework tool markers** (*v13*, PentestCode *v25*, Oktos *v26*, test canaries
+  *v27*; no CVE). Four rules fire on a literal
   default value, taken from each tool's own source, in a field that decodes one way:
   `HTTP-109` (high) the agent User-Agents of ARTEX (`artex-enrich`), the norma agent library and
-  HexStrike; `HTTP-110` (high) HexStrike's reflected-XSS probe token as a whole query value;
+  HexStrike, and since *v27* of AntiFox (`antifox-enrich`: an open-source ARTEX fork used in real
+  intrusions, which renamed the token, so ARTEX's row did not cover it), RedAmon
+  (`RedAmon-AISurfaceRecon`, `RedAmon-CachePoison`, or a whole `redamon/<ver>` /
+  `redamon-jsrecon/<ver>` comment element, version required), BugTraceAI (four product tokens) and
+  CyberStrike (`cyberstrike`, sent only on a retry after a Cloudflare challenge; a different tool
+  from CyberStrikeAI); `HTTP-110` (high) HexStrike's reflected-XSS probe token as a whole query value;
   `HTTP-111` (**critical**) CyberStrikeAI's webshell-manager User-Agent — the destination already
   holds a webshell; `HTTP-112` (**critical**) CyberStrikeAI's C2 implant check-in header
   `X-Implant-Token` — a host is already compromised and checking in (the token value is never
@@ -1253,6 +1259,30 @@ name-matched field) or `posture`:
     the upload body is never read or kept. HTTP/1.1 and h2c. It shares the tier T latch, so one
     capture from one client to one server reports the first stage seen and counts the rest. The
     values come from published captures of a live agent; the agent itself is never run.
+  - **Test canaries** (*v27*; `HTTP-137`, high, no CVE). A canary is a tool's own fixed test value,
+    sent to see whether a server reflects or trusts it. Three AI pentest frameworks ship theirs as
+    constants:
+    - **Pentest-Swarm-AI** — `evil.pentestswarm.invalid` as `Origin` (`https://…`) or as a
+      host-override header, and three query values: `https://evil.pentestswarm.invalid/pstest`,
+      `pstest"><x-ps-reflect>`, and `pstest` + CRLF + `X-Pentestswarm-CRLF: injected`;
+    - **RedAmon** — `rdmn<10 lower-case hex>.redamon-poc.invalid` as a host-override header, or
+      `Forwarded: host=<that name>;proto=https`;
+    - **BugTraceAI** — the query values `https://evil.bugtraceai.test/redirect-probe` and
+      `pp_bugtrace_12345`.
+
+    The host names sit under `.invalid` (RFC 2606) and `.test` (RFC 6761), reserved domains that
+    never resolve, so no real site owns them. Only a **whole value** matches: a header value after
+    whitespace trimming, or a query parameter's value after one percent-decode (the CRLF probe can
+    only travel encoded). A longer name such as `evil.pentestswarm.invalid.attacker.example`, a canary
+    quoted in a sentence, a canary used as a parameter name and another letter case stay silent. Any
+    of the eight host-override headers (`X-Forwarded-Host`, `X-Host`, `X-Forwarded-Server`,
+    `X-HTTP-Host-Override`, `Forwarded`, `X-Original-Host`, `X-Host-Override`,
+    `X-Forwarded-Host-Override`) carries either tool's name. Pentest-Swarm-AI's name inside a
+    `Forwarded: host=…` pair is not covered: the tool was read sending it bare. Bodies are not read,
+    so a canary in a JSON body is missed. It shares the tier T latch. These are also legitimate
+    pentest tools, so a hit means the tool is **in use** against that server, not that it was
+    breached; the row note says so. The values were read from each tool's source at a pinned commit;
+    none of the tools is run, and none has been reported in an attack.
 - **Drupal tier** (*v14*; `HTTP-114..119`, seven CVEs, five on CISA KEV). A site arms only from headers
   Drupal itself sends — `X-Drupal-Cache` / `X-Drupal-Dynamic-Cache`, or an installer answer of
   `Drupal already installed` — keyed on the request `Host` plus the server address, so several sites
@@ -1576,7 +1606,19 @@ method, a second cookie, `PHPSESSID` or a lower-case `sessid`, a 2-digit suffix,
 silent; the poll over h2c, and silent there with a split cookie list; one finding per client and
 server, the first stage owning it; IPv6), with pcap legs for a poll over IPv4 and a result upload
 over IPv6 behind a Hop-by-Hop header on 8080. A crash inside the vendored self-test now fails
-`vendored_selftest` (only a suite that cannot be imported is skipped).
+`vendored_selftest` (only a suite that cannot be imported is skipped). v27 adds test-canary cases
+(Pentest-Swarm-AI's name as `Origin` and as a host-override header with trailing whitespace,
+RedAmon's as `X-Original-Host` and as a `Forwarded` pair, BugTraceAI's redirect probe
+percent-encoded beside another parameter, the encoded CRLF probe, `pp_bugtrace_12345` over IPv6;
+silent for a longer name, upper case, an `http` Origin, `Referer`, 9 hex digits, upper-case hex, an
+extra `Forwarded` parameter, bare `pstest`, a quoted canary, a nameless token, a canary as a
+parameter name and a longer redirect URL; one finding per source and destination with the rest
+counted; over h2c, a host-override canary with a trailing space and a query canary in `:path`) and
+the new `HTTP-109` rows (AntiFox, both RedAmon tokens and its comment form, two
+BugTraceAI tokens, CyberStrike; a comment with no version and CyberStrikeAI's webshell User-Agent
+not taken for them), with a pcap leg for BugTraceAI's redirect probe and AntiFox's User-Agent over
+IPv4 and a RedAmon canary over IPv6 behind a Hop-by-Hop header on 8080, which also checks the
+reason text.
 
 **Ethernet padding.** Before a packet reaches the engine, Ragnar drops the bytes the captured frame
 carries past the end of its IP datagram: Ethernet's padding of every frame to 60 bytes, and the

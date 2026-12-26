@@ -2269,7 +2269,7 @@ def test_struts_attack_dedup():
           w3.stats["attacks_suppressed"] == 2)
 
 def test_registry():
-    check("registry: 90 codes", len(hw.FINDING_REGISTRY) == 90)
+    check("registry: 91 codes", len(hw.FINDING_REGISTRY) == 91)
     for code, d in hw.FINDING_REGISTRY.items():
         check(f"registry: {code} code matches key", d.code == code)
         check(f"registry: {code} has a summary", len(d.summary) > 20)
@@ -8106,15 +8106,23 @@ def test_tier_t_agent_ua():
             (b"norma/0.4", "norma (ARTEX agent library)"),
             (b"HexStrike-HTTP-Framework/1.0 (Advanced Security Testing)",
              "HexStrike"),
-            (b"HexStrike-BrowserAgent/1.0 (Security Testing)", "HexStrike")):
+            (b"HexStrike-BrowserAgent/1.0 (Security Testing)", "HexStrike"),
+            (b"pentestcode/stable/0.2.6/cli", "PentestCode"),
+            (b"antifox-enrich/1.0", "AntiFox (ARTEX fork)")):
         out = _tt_feed(ua=ua)
         check(f"T01 fires on {ua.split(b'/')[0].decode()}",
               _tt_codes(out) == ["HTTP-109"])
-        hit = [f for f in out if f.code == "HTTP-109"][0]
+        # Guarded, not indexed. This loop used to take [0] outright, so a
+        # register row breaking raised an IndexError and aborted the WHOLE
+        # self-test: the bite harness then saw a traceback with no result
+        # line and scored it a single failure, hiding how much the mutation
+        # really broke. Each row must fail on its own.
+        hits = [f for f in out if f.code == "HTTP-109"]
+        hit = hits[0] if hits else None
         check(f"T01 names the tool for {ua.split(b'/')[0].decode()}",
-              hit.evidence["tool"] == tool)
+              hit is not None and hit.evidence["tool"] == tool)
         check(f"T01 high severity for {ua.split(b'/')[0].decode()}",
-              hit.severity == hw.HIGH)
+              hit is not None and hit.severity == hw.HIGH)
     # version bump does not break it
     check("T01 survives a version bump",
           _tt_codes(_tt_feed(ua=b"norma/9.99")) == ["HTTP-109"])
@@ -8129,6 +8137,86 @@ def test_tier_t_agent_ua():
     check("T01 carries the operator-editable note",
           "operator" in [f for f in _tt_feed(ua=b"norma/0.4")
                          if f.code == "HTTP-109"][0].evidence["note"])
+
+
+def test_t01_antifox_fork():
+    """AntiFox: an ARTEX fork that renamed the product token.
+
+    The fork is the failure mode this register exists for - the parent's row
+    does not cover it, so before this row HTTP-109 saw nothing. These cases
+    are the preflight's, and they all turn on parse_user_agent taking the
+    FIRST product token and the lookup lowercasing it.
+    """
+    for ua, why in ((b"antifox-enrich/1.0", "the marker as published"),
+                    (b"antifox-enrich/2.4.1", "a version bump"),
+                    (b"AntiFox-Enrich/1.0", "different letter case"),
+                    (b"ANTIFOX-ENRICH/1.0", "all caps"),
+                    (b"antifox-enrich/1.0 (linux)", "a trailing comment"),
+                    (b"antifox-enrich", "no version at all")):
+        out = _tt_feed(ua=ua)
+        check(f"T01 AntiFox fires on {ua.decode()} ({why})",
+              _tt_codes(out) == ["HTTP-109"])
+        # Guarded rather than indexed: if the row is ever dropped nothing
+        # fires, and an IndexError here would abort the whole test and hide
+        # every case after it. Each case must fail on its own.
+        hits = [f for f in out if f.code == "HTTP-109"]
+        hit = hits[0] if hits else None
+        check(f"T01 AntiFox names the fork, not the parent, for {why}",
+              hit is not None
+              and hit.evidence["tool"] == "AntiFox (ARTEX fork)")
+        check(f"T01 AntiFox cites its own source for {why}",
+              hit is not None and hit.evidence["source_repo"]
+              == "enrich/enrich.go (AntiFox-AI/antifox)")
+        check(f"T01 AntiFox is high severity for {why}",
+              hit is not None and hit.severity == hw.HIGH)
+    # Near misses. The register is an exact product-token match, so a name
+    # that merely contains or extends the marker is a different product.
+    for ua, why in ((b"antifox/1.0", "a shorter name"),
+                    (b"antifox-enricher/1.0", "a longer name"),
+                    (b"antifoxenrich/1.0", "no hyphen"),
+                    (b"antifox-enrich-probe/1.0", "a suffixed name"),
+                    (b"Mozilla/5.0 antifox-enrich/1.0", "not the first "
+                     "product"),
+                    (b"Mozilla/5.0 (antifox-enrich/1.0)", "only in a "
+                     "comment"),
+                    (b"Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                     b"Chrome/143.0.0.0", "an ordinary browser")):
+        check(f"T01 AntiFox silent on {why}", _tt_codes(_tt_feed(ua=ua)) == [])
+    # The parent must still be the parent.
+    par = [f for f in _tt_feed(ua=b"artex-enrich/1.0")
+           if f.code == "HTTP-109"]
+    check("T01 AntiFox did not displace ARTEX",
+          bool(par) and par[0].evidence["tool"] == "ARTEX")
+    # Both families, since the register is read above TCP either way.
+    for fam, src in (("v4", "10.0.0.9"), ("v6", "2001:db8::9")):
+        w = hw.HttpWatch()
+        got = [f.code for f in w.feed(
+            "t01af" + fam, src, "10.0.0.2", 80,
+            _tt_req(ua=b"antifox-enrich/1.0"), True, now=1.0)
+            if f.code in hw.TOOL_MARKER_CODES]
+        check(f"T01 AntiFox fires over IP{fam}", got == ["HTTP-109"])
+
+
+def test_t01_register_is_pinned():
+    """The register's membership, so a row cannot go missing unnoticed.
+
+    Nothing asserted this before: a dropped row would have failed no test and
+    the tool it covered would simply have stopped being seen.
+    """
+    want = {b"artex-enrich", b"antifox-enrich", b"norma",
+            b"hexstrike-http-framework", b"hexstrike-browseragent",
+            b"pentestcode",
+            b"redamon-aisurfacerecon", b"redamon-cachepoison",
+            b"bugtraceai", b"bugtraceai-api", b"bugtraceai-authprobe",
+            b"bugtraceai-authzprobe", b"cyberstrike"}
+    check("T01: the register holds exactly these thirteen product tokens",
+          set(hw.TOOL_MARKER_AGENT_UAS) == want)
+    for k in hw.TOOL_MARKER_AGENT_UAS:
+        check(f"T01: {k.decode()} is stored lowercased, as the lookup "
+              f"expects", k == k.lower())
+        tool, repo, marker = hw.TOOL_MARKER_AGENT_UAS[k]
+        check(f"T01: {k.decode()} names a tool, a source and a marker",
+              bool(tool) and bool(repo) and bool(marker))
 
 
 def test_tier_t_webshell_ua():
@@ -8206,6 +8294,89 @@ def test_tier_t_implant_header():
                  b"My-X-Implant-Token"):
         check(f"T04 silent on the look-alike header {name.decode()}",
               _tt_codes(_tt_feed(extra=name + b": x\r\n")) == [])
+
+
+def test_tier_t_framework_markers():
+    """RedAmon, BugTraceAI, Pentest-Swarm-AI, CyberStrike: HTTP-109 + 137."""
+    ps = b"evil.pentestswarm.invalid"
+    rd = b"rdmn0123456789.redamon-poc.invalid"
+    fire = [("HTTP-109", t, ua, b"/", ()) for t, ua in (
+        ("RedAmon", b"RedAmon-AISurfaceRecon/1.0"),
+        ("RedAmon", b"RedAmon-CachePoison/1.0"),
+        ("RedAmon", b"Mozilla/5.0 (compatible; RedAmon-JsRecon/1.0)"),
+        ("RedAmon", b"Mozilla/5.0 (compatible; RedAmon/4.7)"),
+        ("BugTraceAI", b"BugTraceAI/1.0 XSS-Fuzzer"),
+        ("BugTraceAI", b"BugTraceAI-API/ai-validator"),
+        ("BugTraceAI", b"BugTraceAI-AuthProbe/1.2"),
+        ("BugTraceAI", b"BugTraceAI-AuthzProbe/1.2"),
+        ("CyberStrike", b"cyberstrike"))]
+    fire += [("HTTP-137", "Pentest-Swarm-AI", None, b"/",
+              ((b"origin", b"https://" + ps),))]
+    fire += [("HTTP-137", "Pentest-Swarm-AI", None, b"/", ((h, ps),))
+             for h in (b"x-forwarded-host", b"x-host", b"x-forwarded-server",
+                       b"x-http-host-override", b"forwarded")]
+    fire += [("HTTP-137", "RedAmon", None, b"/", ((h, rd),))
+             for h in (b"x-original-host", b"x-host-override",
+                       b"x-forwarded-host-override")]
+    fire += [("HTTP-137", "RedAmon", None, b"/",
+              ((b"forwarded", b"host=" + rd + b";proto=https"),))]
+    fire += [("HTTP-137", t, None, b"/p?a=1&u=" + v, ()) for t, v in (
+        ("Pentest-Swarm-AI", b"https://" + ps + b"/pstest"),
+        ("Pentest-Swarm-AI", b"https%3A%2F%2F" + ps + b"%2Fpstest"),
+        ("Pentest-Swarm-AI", b"pstest%22%3E%3Cx-ps-reflect%3E"),
+        ("Pentest-Swarm-AI", b"pstest%0d%0aX-Pentestswarm-CRLF:%20injected"),
+        ("BugTraceAI", b"https://evil.bugtraceai.test/redirect-probe"),
+        ("BugTraceAI", b"pp_bugtrace_12345"))]
+    silent = [(ua, b"/", ()) for ua in (
+        b"Mozilla/5.0 (compatible; redamon notes)",
+        b"Mozilla/5.0 (compatible; notredamon/1.0)",
+        b"Mozilla/5.0 (RedAmon/1.0beta fan site)", b"Mozilla/5.0 cyberstrike",
+        b"cyberstriker/1.0", b"bugtrace/2.0", b"curl/8.5.0")]
+    silent += [(None, b"/", (h,)) for h in (
+        (b"origin", b"https://pentestswarm.ai"),
+        (b"x-forwarded-host", ps + b".example.com"),
+        (b"x-forwarded-host", b"redamon-poc.invalid"),
+        (b"referer", b"https://" + ps))]
+    silent += [(None, b"/?q=" + v, ()) for v in (
+        b"about+https://" + ps + b"/pstest", b"pstest", b"pstestsafe",
+        b"what+is+pp_bugtrace_12345")]
+
+    def h1(ua, path, extra, s, d):
+        w = hw.HttpWatch()
+        raw = _tt_req(ua, path, b"".join(
+            n + b": " + v + b"\r\n" for n, v in extra))
+        return w.feed("m", s, d, 80, raw, True, now=1.0)
+
+    def h2(ua, path, extra, s, d):
+        b = (_hpack_literal(b":method", b"GET")
+             + _hpack_literal(b":scheme", b"http")
+             + _hpack_literal(b":path", path)
+             + _hpack_literal(b":authority", b"v"))
+        if ua is not None:
+            b += _hpack_literal(b"user-agent", ua)
+        for n, v in extra:
+            b += _hpack_literal(n, v)
+        w = hw.HttpWatch()
+        w.feed("m", s, d, 8080, hw.H2_PREFACE, True, now=1.0)
+        return w.feed("m", s, d, 8080,
+                      _h2_frame_bytes(hw.FRAME_SETTINGS, 0, 0, b"")
+                      + _h2_frame_bytes(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS,
+                                        1, b), True, now=1.0)
+
+    for label, go, s, d in (
+            ("h1 v4", h1, "10.0.0.9", "10.0.0.2"),
+            ("h1 v6", h1, "2001:db8::9", "2001:db8::2"),
+            ("h2c v4", h2, "10.0.0.9", "10.0.0.2"),
+            ("h2c v6", h2, "2001:db8::9", "2001:db8::2")):
+        for i, (code, tool, ua, path, extra) in enumerate(fire):
+            hit = [f for f in go(ua, path, extra, s, d)
+                   if f.code in hw.TOOL_MARKER_CODES]
+            check(f"framework marker {label} fire {i} {tool}",
+                  [(f.code, f.evidence["tool"]) for f in hit]
+                  == [(code, tool)])
+        for i, (ua, path, extra) in enumerate(silent):
+            check(f"framework marker {label} silent {i}",
+                  _tt_codes(go(ua, path, extra, s, d)) == [])
 
 
 def test_tier_t_h2c():
@@ -8366,15 +8537,16 @@ def test_tier_t_registry():
                             ("HTTP-110", "T", hw.HIGH),
                             ("HTTP-111", "T", hw.CRITICAL),
                             ("HTTP-112", "T", hw.CRITICAL),
-                            ("HTTP-136", "T", hw.CRITICAL)):
+                            ("HTTP-136", "T", hw.CRITICAL),
+                            ("HTTP-137", "T", hw.HIGH)):
         d = hw.FINDING_REGISTRY[code]
         check(f"{code} tier T", d.tier == tier)
         check(f"{code} severity", d.severity == sev)
         check(f"{code} confidence exact", d.confidence == hw.EXACT)
         check(f"{code} carries no CVE", d.cves == ())
-    check("Tier T codes are the six", hw.TOOL_MARKER_CODES ==
+    check("Tier T codes are the seven", hw.TOOL_MARKER_CODES ==
           {"HTTP-109", "HTTP-110", "HTTP-111", "HTTP-112", "HTTP-135",
-           "HTTP-136"})
+           "HTTP-136", "HTTP-137"})
     check("Tier T codes are NOT in the attack-dedup set (own latch)",
           not (hw.TOOL_MARKER_CODES & hw.ATTACK_CODES))
 
@@ -10531,8 +10703,8 @@ def test_proxylogon_stage_outer_and_anon():
     # one finding, never two
     got = _pl_fire(_pl_req(b"X-BEResource=" + PL_FIXTURES["POS1"][0]))
     check("stage: one HTTP-086 per cookie, no extra finding", len(got) == 1)
-    check("stage: code count unchanged at 90",
-          len(hw.FINDING_REGISTRY) == 90)
+    check("stage: code count unchanged at 91",
+          len(hw.FINDING_REGISTRY) == 91)
     # IPv6 endpoints, same verdicts
     for name, (val, parent, ann) in PL_FIXTURES.items():
         got = _pl_fire(_pl_req(b"X-BEResource=" + val),
