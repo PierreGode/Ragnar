@@ -8570,8 +8570,7 @@ def _kiosk_failure_detail(max_chars: int = 400) -> str:
     except Exception:
         pass
     try:
-        with open('/var/log/ragnar/kiosk-wrapper.log', 'r', errors='replace') as fh:
-            tail = fh.readlines()[-40:]
+        tail = _tail_lines('/var/log/ragnar/kiosk-wrapper.log', 40)
         candidates += [l.strip() for l in tail
                        if 'ERROR' in l or 'WARN' in l or '(EE)' in l]
     except OSError:
@@ -13920,6 +13919,27 @@ def get_vulnerability_intel():
             return jsonify({'error': str(e)}), 500
 
 
+def _tail_lines(path, count, max_bytes=1024 * 1024):
+    """The last ``count`` lines of a file, reading only the end of it.
+
+    The console polls every few seconds and used to read every log whole for
+    its last ten lines: a 281 MB nmap.log took 420 MB and 5 s per request.
+    """
+    with open(path, 'rb') as fh:
+        pos = fh.seek(0, os.SEEK_END)
+        stop = max(0, pos - max_bytes)
+        data = b''
+        while pos > stop and data.count(b'\n') <= count:
+            step = min(8192, pos - stop)
+            pos -= step
+            fh.seek(pos)
+            data = fh.read(step) + data
+    lines = data.split(b'\n')
+    if lines and not lines[-1]:
+        lines.pop()                 # the file ends with a newline
+    return [line.decode('utf-8', 'ignore') for line in lines[-count:]]
+
+
 @app.route('/api/logs')
 def get_logs():
     """Get recent logs - prioritizing orchestrator.py output"""
@@ -13933,29 +13953,20 @@ def get_logs():
         # 1. PRIORITY: Get orchestrator.py logs (main scanning activity)
         orchestrator_log = os.path.join(shared_data.logsdir, 'orchestrator.py.log')
         if os.path.exists(orchestrator_log):
-            with open(orchestrator_log, 'r', encoding='utf-8', errors='ignore') as f:
-                lines = f.readlines()
-                # Get last 100 lines of orchestrator logs
-                orch_logs = [line.strip() for line in lines[-20:] if line.strip()]
-                all_logs.extend(orch_logs)
+            orch_logs = [line.strip() for line in _tail_lines(orchestrator_log, 20) if line.strip()]
+            all_logs.extend(orch_logs)
         
         # 2. Get scanning.py logs (network scanning details)
         scanning_log = os.path.join(shared_data.logsdir, 'scanning.py.log')
         if os.path.exists(scanning_log):
-            with open(scanning_log, 'r', encoding='utf-8', errors='ignore') as f:
-                lines = f.readlines()
-                # Get last 50 lines of scanning logs
-                scan_logs = [line.strip() for line in lines[-10:] if line.strip()]
-                all_logs.extend(scan_logs)
+            scan_logs = [line.strip() for line in _tail_lines(scanning_log, 10) if line.strip()]
+            all_logs.extend(scan_logs)
         
         # 3. Get nmap_vuln_scanner.py logs (vulnerability scanning)
         vuln_scanner_log = os.path.join(shared_data.logsdir, 'nmap_vuln_scanner.py.log')
         if os.path.exists(vuln_scanner_log):
-            with open(vuln_scanner_log, 'r', encoding='utf-8', errors='ignore') as f:
-                lines = f.readlines()
-                # Get last 50 lines of vuln scanner logs
-                vuln_logs = [line.strip() for line in lines[-10:] if line.strip()]
-                all_logs.extend(vuln_logs)
+            vuln_logs = [line.strip() for line in _tail_lines(vuln_scanner_log, 10) if line.strip()]
+            all_logs.extend(vuln_logs)
         
         # 2. Get Ragnar main activity logs from data/logs directory
         logs_dir = shared_data.logsdir
@@ -13979,10 +13990,8 @@ def get_logs():
                         mod_time = os.path.getmtime(log_path)
                         # Only show logs from last 24 hours
                         if time.time() - mod_time < 86400:  # 24 hours
-                            with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
-                                lines = f.readlines()
-                                recent_lines = [line.strip() for line in lines[-10:] if line.strip()]
-                                all_logs.extend(recent_lines)
+                            recent_lines = [line.strip() for line in _tail_lines(log_path, 10) if line.strip()]
+                            all_logs.extend(recent_lines)
                     except Exception as e:
                         # Skip files that can't be read
                         continue
@@ -14599,9 +14608,7 @@ def get_verbose_debug_logs():
         try:
             log_file = shared_data.webconsolelog if hasattr(shared_data, 'webconsolelog') else None
             if log_file and os.path.exists(log_file):
-                with open(log_file, 'r', encoding='utf-8', errors='ignore') as f:
-                    recent_lines = f.readlines()[-20:]  # Last 20 log lines
-                    debug_info['recent_logs'] = recent_lines
+                debug_info['recent_logs'] = _tail_lines(log_file, 20)
         except Exception as e:
             debug_info['errors_and_warnings'].append(f"Error reading recent logs: {str(e)}")
         
@@ -25363,12 +25370,10 @@ def get_recent_logs():
         # 1. Get web console logs (filtered for security content)
         log_file = shared_data.webconsolelog
         if os.path.exists(log_file):
-            with open(log_file, 'r', encoding='utf-8', errors='ignore') as f:
-                lines = f.readlines()
-                web_logs = [line.strip() for line in lines[-10:] if line.strip()]
-                # Filter for security-relevant logs only
-                filtered_web_logs = [log for log in web_logs if should_include_realtime_log(log)]
-                logs.extend([f"[WEB] {log}" for log in filtered_web_logs[-10:]])  # Last 10 relevant logs
+            web_logs = [line.strip() for line in _tail_lines(log_file, 10) if line.strip()]
+            # Filter for security-relevant logs only
+            filtered_web_logs = [log for log in web_logs if should_include_realtime_log(log)]
+            logs.extend([f"[WEB] {log}" for log in filtered_web_logs[-10:]])  # Last 10 relevant logs
         
         # 2. Add recent activity summary (only if security-related)
         current_time = datetime.now().strftime("%H:%M:%S")
