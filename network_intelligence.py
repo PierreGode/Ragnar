@@ -14,12 +14,17 @@ Features:
 
 import os
 import json
+import threading
+from contextlib import contextmanager
 import time
 import hashlib
 from datetime import datetime, timedelta
 from typing import Dict, List, Set, Optional, Tuple
 from logger import Logger
 import logging
+
+
+BATCH_SAVE_SECONDS = 10.0
 
 
 class NetworkIntelligence:
@@ -51,6 +56,10 @@ class NetworkIntelligence:
         self.confirmation_scans = shared_data.config.get('network_confirmation_scans', 3)
         self.network_change_grace_period = shared_data.config.get('network_change_grace', 300)  # 5 minutes
         
+        # Saving: one writer at a time; a batch() defers its own thread's saves
+        self._save_lock = threading.RLock()
+        self._batch = threading.local()
+
         # Initialize intelligence system
         self.setup_intelligence_directory()
         self.load_intelligence_data()
@@ -70,7 +79,7 @@ class NetworkIntelligence:
         """Switch to a new intelligence directory (per-network)."""
         if not intelligence_dir or intelligence_dir == self.intelligence_dir:
             return
-        self.save_intelligence_data()
+        self._write_intelligence_data()   # now, even inside a batch: the paths change next
         self.intelligence_dir = intelligence_dir
         self._rebuild_file_paths()
         self.setup_intelligence_directory()
@@ -112,33 +121,59 @@ class NetworkIntelligence:
         except Exception as e:
             self.logger.error(f"Error loading intelligence data: {e}")
     
-    def save_intelligence_data(self):
-        """Save intelligence data to files"""
+    @contextmanager
+    def batch(self):
+        """Save once at the end instead of after every change in the block.
+
+        A save rewrites all three files (over 1 MB on a busy network), and one
+        host can bring hundreds of findings. A long block still saves every
+        BATCH_SAVE_SECONDS, so a power cut loses little. Only this thread's
+        saves are deferred; the findings in memory are always current.
+        """
+        if getattr(self._batch, 'active', False):
+            yield                       # nested: the outer block saves
+            return
+        self._batch.active = True
+        self._batch.dirty = False
+        self._batch.saved_at = time.monotonic()
         try:
-            # Save network profiles
-            with open(self.network_profiles_file, 'w') as f:
-                json.dump(self.network_profiles, f, indent=2, default=str)
-            
-            # Save active findings
-            active_data = {
-                'vulnerabilities': self.active_vulnerabilities,
-                'credentials': self.active_credentials,
-                'last_updated': datetime.now().isoformat()
-            }
-            with open(self.active_findings_file, 'w') as f:
-                json.dump(active_data, f, indent=2, default=str)
-            
-            # Save resolved findings
-            resolved_data = {
-                'vulnerabilities': self.resolved_vulnerabilities,
-                'credentials': self.resolved_credentials,
-                'last_updated': datetime.now().isoformat()
-            }
-            with open(self.resolved_findings_file, 'w') as f:
-                json.dump(resolved_data, f, indent=2, default=str)
-            
+            yield
+        finally:
+            self._batch.active = False
+            if self._batch.dirty:
+                self._write_intelligence_data()
+
+    def save_intelligence_data(self):
+        """Save intelligence data to files (deferred inside a batch)"""
+        if getattr(self._batch, 'active', False):
+            self._batch.dirty = True
+            if time.monotonic() - self._batch.saved_at < BATCH_SAVE_SECONDS:
+                return
+            self._batch.dirty = False
+            self._batch.saved_at = time.monotonic()
+        self._write_intelligence_data()
+
+    def _write_intelligence_data(self):
+        try:
+            with self._save_lock:
+                now = datetime.now().isoformat()
+                # Encode everything before opening a file, so a failure here
+                # cannot leave one truncated.
+                files = [(path, json.dumps(data, indent=2, default=str)) for path, data in (
+                    (self.network_profiles_file, self.network_profiles),
+                    (self.active_findings_file, {
+                        'vulnerabilities': self.active_vulnerabilities,
+                        'credentials': self.active_credentials,
+                        'last_updated': now}),
+                    (self.resolved_findings_file, {
+                        'vulnerabilities': self.resolved_vulnerabilities,
+                        'credentials': self.resolved_credentials,
+                        'last_updated': now}),
+                )]
+                for path, text in files:
+                    with open(path, 'w') as f:
+                        f.write(text)
             self.logger.debug("Intelligence data saved successfully")
-            
         except Exception as e:
             self.logger.error(f"Error saving intelligence data: {e}")
     
@@ -296,11 +331,8 @@ class NetworkIntelligence:
             
             self.active_vulnerabilities[network_id][vuln_id] = vuln_data
             
-            # Update network profile
+            # Update network profile (this also saves)
             self.update_network_profile(network_id)
-            
-            # Save data
-            self.save_intelligence_data()
             
             self.logger.info(f"Added vulnerability: {vuln_id} on network {network_id}")
             return vuln_id
@@ -344,11 +376,8 @@ class NetworkIntelligence:
             
             self.active_credentials[network_id][cred_id] = cred_data
             
-            # Update network profile
+            # Update network profile (this also saves)
             self.update_network_profile(network_id)
-            
-            # Save data
-            self.save_intelligence_data()
             
             self.logger.info(f"Added credential: {cred_id} on network {network_id}")
             return cred_id
@@ -599,22 +628,23 @@ class NetworkIntelligence:
             current_time = datetime.now()
             resolved_count = 0
             
-            # Check all networks for pending resolution
-            for network_id in list(self.active_vulnerabilities.keys()):
-                for vuln_id, vuln_data in list(self.active_vulnerabilities[network_id].items()):
-                    if vuln_data.get('pending_resolution'):
-                        scheduled_time = datetime.fromisoformat(vuln_data.get('resolution_scheduled', current_time.isoformat()))
-                        if (current_time - scheduled_time).total_seconds() > self.resolution_timeout:
-                            self.resolve_finding(vuln_id, "timeout_no_confirmation")
-                            resolved_count += 1
+            with self.batch():
+                # Check all networks for pending resolution
+                for network_id in list(self.active_vulnerabilities.keys()):
+                    for vuln_id, vuln_data in list(self.active_vulnerabilities[network_id].items()):
+                        if vuln_data.get('pending_resolution'):
+                            scheduled_time = datetime.fromisoformat(vuln_data.get('resolution_scheduled', current_time.isoformat()))
+                            if (current_time - scheduled_time).total_seconds() > self.resolution_timeout:
+                                self.resolve_finding(vuln_id, "timeout_no_confirmation")
+                                resolved_count += 1
             
-            for network_id in list(self.active_credentials.keys()):
-                for cred_id, cred_data in list(self.active_credentials[network_id].items()):
-                    if cred_data.get('pending_resolution'):
-                        scheduled_time = datetime.fromisoformat(cred_data.get('resolution_scheduled', current_time.isoformat()))
-                        if (current_time - scheduled_time).total_seconds() > self.resolution_timeout:
-                            self.resolve_finding(cred_id, "timeout_no_confirmation")
-                            resolved_count += 1
+                for network_id in list(self.active_credentials.keys()):
+                    for cred_id, cred_data in list(self.active_credentials[network_id].items()):
+                        if cred_data.get('pending_resolution'):
+                            scheduled_time = datetime.fromisoformat(cred_data.get('resolution_scheduled', current_time.isoformat()))
+                            if (current_time - scheduled_time).total_seconds() > self.resolution_timeout:
+                                self.resolve_finding(cred_id, "timeout_no_confirmation")
+                                resolved_count += 1
             
             if resolved_count > 0:
                 self.logger.info(f"Resolved {resolved_count} findings due to timeout")

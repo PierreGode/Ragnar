@@ -4,6 +4,7 @@ The tracker fixtures mirror real entries from the Debian security tracker and
 the Ubuntu CVE API for OpenSSH (the scenario in the issue: a Debian 12 host on
 OpenSSH 1:9.2p1-2+deb12u10 flagged with ~120 upstream CVEs).
 """
+import contextlib
 import json
 import os
 import sys
@@ -415,6 +416,9 @@ PORT   STATE SERVICE VERSION
 class _FakeIntel:
     def __init__(self):
         self.added = []
+
+    def batch(self):
+        return contextlib.nullcontext()
 
     def add_vulnerability(self, **kwargs):
         self.added.append(kwargs)
