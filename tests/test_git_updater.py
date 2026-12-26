@@ -17,6 +17,7 @@ mocked, because the failures being fixed were all in git's actual behaviour.
 
 import os
 import subprocess
+import threading
 import time
 
 import pytest
@@ -934,3 +935,69 @@ def test_network_git_never_leaves_a_background_gc_running():
     """A detached gc outlives the fetch and writes files as root after the
     ownership hand-back has already run."""
     assert 'gc.autoDetach=false' in gu.GIT_TRANSFER_GUARDS
+
+
+# --- a check asks before it downloads ---------------------------------------
+
+@pytest.fixture
+def git_calls(monkeypatch):
+    calls, real = [], gu.run_git
+
+    def spy(args, *a, **kw):
+        calls.append(list(args))
+        return real(args, *a, **kw)
+    monkeypatch.setattr(gu, 'run_git', spy)
+    return calls
+
+
+def _fetches(calls):
+    return [c for c in calls if 'fetch' in c]
+
+
+def test_check_downloads_nothing_when_upstream_has_not_moved(box, git_calls):
+    st = gu.check(str(box))
+    assert st['ok'] and st['fetched'] and not st['updates_available']
+    assert not _fetches(git_calls)
+
+
+def test_check_downloads_only_its_own_branch(box, upstream, git_calls):
+    _git(upstream, 'branch', 'feature')
+    _git(upstream, 'tag', 'v9')
+    _publish(upstream)
+    st = gu.check(str(box))
+    assert st['ok'] and st['commits_behind'] == 1 and len(_fetches(git_calls)) == 1
+    refs = _git(box, 'for-each-ref', '--format=%(refname)')
+    assert 'feature' not in refs and 'v9' not in refs
+
+
+def test_check_when_the_branch_is_gone_upstream_uses_the_default(box, upstream):
+    _git(upstream, 'branch', 'dev')
+    _git(box, 'fetch', '-q')
+    _git(box, 'checkout', '-q', '-b', 'dev', 'origin/dev')
+    _git(upstream, 'branch', '-D', 'dev')
+    _publish(upstream)
+    st = gu.check(str(box))
+    assert st['ok'] and st['branch'] == 'main' and st['commits_behind'] == 1
+
+
+def test_tabs_share_one_upstream_answer(box, upstream, git_calls):
+    def asked():
+        return sum('ls-remote' in c for c in git_calls)
+    assert gu.last_check(str(box)) is None
+    gu.check_shared(str(box), max_age=60)
+    gu.check_shared(str(box), max_age=60)
+    assert asked() == 1 and gu.last_check(str(box))['ok']
+    _publish(upstream)
+    assert gu.check_shared(str(box))['commits_behind'] == 1     # an explicit check asks
+    assert asked() == 2
+    threads = [threading.Thread(target=gu.check_shared, args=(str(box),)) for _ in range(5)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert asked() <= 4
+
+
+def test_a_failed_check_is_not_reused_later(box, upstream, tmp_path):
+    os.rename(upstream, tmp_path / 'away')
+    assert not gu.check_shared(str(box), max_age=60)['ok']
+    os.rename(tmp_path / 'away', upstream)
+    assert gu.check_shared(str(box), max_age=60)['ok']

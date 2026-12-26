@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Dict, List, Optional
 
+import netquery
 from logger import Logger
 
 logger = Logger(name="wifi_interfaces", level=logging.INFO)
@@ -40,12 +41,7 @@ def is_link_local_ip(ip_address: Optional[str]) -> bool:
 def _get_interface_ipv4_details(interface_name: str) -> Dict[str, Optional[str]]:
     """Return IPv4 metadata (address, prefix, netmask, network) for an interface."""
     try:
-        result = subprocess.run(
-            ['ip', '-o', '-4', 'addr', 'show', interface_name],
-            capture_output=True,
-            text=True,
-            timeout=3
-        )
+        result = netquery.run(['ip', '-o', '-4', 'addr', 'show'], timeout=3)
         if result.returncode != 0 or not result.stdout:
             return {
                 'ip': None,
@@ -53,7 +49,9 @@ def _get_interface_ipv4_details(interface_name: str) -> Dict[str, Optional[str]]
                 'netmask': None,
                 'network': None,
             }
-        match = re.search(r'inet\s+([0-9.]+)/([0-9]+)', result.stdout)
+        # One listing answers for every interface.
+        match = re.search(rf'^\d+:\s+{re.escape(interface_name)}\s+inet\s+([0-9.]+)/([0-9]+)',
+                          result.stdout, re.MULTILINE)
         if not match:
             return {
                 'ip': None,
@@ -102,12 +100,7 @@ def _get_interface_link_details(interface_name: str) -> Dict[str, Optional[str]]
         'band': None,
     }
     try:
-        result = subprocess.run(
-            ['iw', 'dev', interface_name, 'link'],
-            capture_output=True,
-            text=True,
-            timeout=3
-        )
+        result = netquery.run(['iw', 'dev', interface_name, 'link'], timeout=3)
         if result.returncode == 0:
             stdout = result.stdout.strip()
             if stdout and 'Not connected' not in stdout:
@@ -128,12 +121,7 @@ def _get_interface_link_details(interface_name: str) -> Dict[str, Optional[str]]
         logger.debug(f"iw dev {interface_name} link failed: {exc}")
 
     try:
-        result = subprocess.run(
-            ['iwgetid', '-i', interface_name, '-r'],
-            capture_output=True,
-            text=True,
-            timeout=3
-        )
+        result = netquery.run(['iwgetid', '-i', interface_name, '-r'], timeout=3)
         if result.returncode == 0:
             ssid = (result.stdout or '').strip()
             if ssid:
@@ -153,9 +141,7 @@ def _ssid_of_profile(con_uuid: Optional[str]) -> Optional[str]:
     if not con_uuid or con_uuid == '--':
         return None
     try:
-        result = subprocess.run(
-            ['nmcli', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', con_uuid],
-            capture_output=True, text=True, timeout=5)
+        result = netquery.run(['nmcli', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', con_uuid], timeout=5)
         if result.returncode == 0:
             ssid = result.stdout.strip().replace('\\:', ':')
             if ssid and ssid != '--':
@@ -176,12 +162,7 @@ def gather_wifi_interfaces(default_interface: str = 'wlan0') -> List[Dict]:
     try:
         # CON-UUID before CONNECTION: the name is last so a ':' in it can't
         # shift the other fields.
-        nmcli_result = subprocess.run(
-            ['nmcli', '-t', '-f', 'DEVICE,TYPE,STATE,CON-UUID,CONNECTION', 'dev', 'status'],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        nmcli_result = netquery.run(['nmcli', '-t', '-f', 'DEVICE,TYPE,STATE,CON-UUID,CONNECTION', 'dev', 'status'], timeout=5)
         if nmcli_result.returncode == 0:
             for line in nmcli_result.stdout.strip().split('\n'):
                 if not line:
@@ -209,12 +190,7 @@ def gather_wifi_interfaces(default_interface: str = 'wlan0') -> List[Dict]:
         logger.debug(f"nmcli dev status failed: {exc}")
 
     try:
-        ip_result = subprocess.run(
-            ['ip', '-o', 'link', 'show'],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        ip_result = netquery.run(['ip', '-o', 'link', 'show'], timeout=5)
         if ip_result.returncode == 0:
             for line in ip_result.stdout.strip().split('\n'):
                 if not line:
@@ -322,12 +298,7 @@ def _gather_ethernet_interfaces_uncached(default_interface: str = 'eth0') -> Lis
 
     # Try nmcli first
     try:
-        nmcli_result = subprocess.run(
-            ['nmcli', '-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'dev', 'status'],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        nmcli_result = netquery.run(['nmcli', '-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'dev', 'status'], timeout=5)
         if nmcli_result.returncode == 0:
             for line in nmcli_result.stdout.strip().split('\n'):
                 if not line:
@@ -354,12 +325,7 @@ def _gather_ethernet_interfaces_uncached(default_interface: str = 'eth0') -> Lis
 
     # Fallback to ip link show
     try:
-        ip_result = subprocess.run(
-            ['ip', '-o', 'link', 'show'],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        ip_result = netquery.run(['ip', '-o', 'link', 'show'], timeout=5)
         if ip_result.returncode == 0:
             for line in ip_result.stdout.strip().split('\n'):
                 if not line:

@@ -21,6 +21,7 @@ import time
 import csv
 import logging
 import subprocess
+import netquery
 import threading
 import traceback
 
@@ -64,10 +65,7 @@ def detect_wifi_interface(configured='auto'):
 
     # Method 1: nmcli — first managed wifi device
     try:
-        result = subprocess.run(
-            ['nmcli', '-t', '-f', 'DEVICE,TYPE', 'device'],
-            capture_output=True, text=True, timeout=5
-        )
+        result = netquery.run(['nmcli', '-t', '-f', 'DEVICE,TYPE', 'device'], timeout=5)
         if result.returncode == 0:
             for line in result.stdout.strip().split('\n'):
                 parts = line.split(':')

@@ -18,6 +18,8 @@ from contextlib import contextmanager
 import logging
 from datetime import datetime, timedelta, timezone
 
+import netquery
+
 logger = logging.getLogger("Wardriving")
 
 # WiFi Defense (wifi_defense.py) records its active monitor vif here. Wardriving
@@ -4150,6 +4152,7 @@ class WardrivingEngine:
             f"{ {k: sorted(v) for k, v in self._iface_band_assignment.items()} }"
         )
 
+    @netquery.changes_network
     def _cleanup_phy_children(self, interface):
         """Delete any monitor/AP child interfaces sharing this iface's phy.
 
@@ -4202,6 +4205,7 @@ class WardrivingEngine:
         except Exception as e:
             logger.debug(f"phy-children cleanup failed for {interface}: {e}")
 
+    @netquery.changes_network
     def _prepare_interface(self, interface):
         """Ensure interface is unblocked, free of monitor children, in managed
         mode, and admin-up.

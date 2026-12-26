@@ -4,6 +4,23 @@
 
 ### 2026-12-26
 
+#### perf: quicker Ragnar update checks and OS package runs
+*branch `perf/shared-network-queries`*
+
+- **Checking for a Ragnar update asks before it downloads.** It asks GitHub for the branch's latest commit, and fetches that branch only when it has moved. Each check used to fetch every branch and tag. Open dashboard tabs share one answer for 4 minutes, and Config shows the last answer while it checks again. Repairs of damaged git data still run when a download is needed.
+- **OS package runs plan less.** Working out an upgrade is apt's slowest step on a small board. A repeat check reuses the held-back analysis until the package lists, the installed packages or apt's settings change. An upgrade within 15 minutes of a check uses the lists that check downloaded, and Upgrade All takes the held-back list from its own plan.
+- **Active scans wait during an OS package run**, as they do while wardriving, and resume when it ends.
+- The manual page index is rebuilt by the daily `man-db.timer` instead of during each install, on systems with that timer enabled.
+- **Tests:** `tests/test_git_updater.py` and `tests/test_os_updates.py`.
+
+#### perf: the status loops share nmcli, ip and iw answers instead of asking each time
+*branch `perf/shared-network-queries`*
+
+- **Far fewer `nmcli`, `ip` and `iw` runs.** The Wi-Fi monitor, the main loop and the dashboard broadcast each asked the same questions every few seconds. `netquery.py` now gives them one shared answer.
+- **Network changes still show up at once.** The kernel reports link, address and route changes, and a report discards every kept answer. While Ragnar itself is connecting, scanning or starting its access point, nothing is reused. Changes the kernel does not report, such as an edited Wi-Fi profile, are picked up within 20 seconds.
+- Interface addresses come from one `ip` listing instead of one run per interface.
+- **Tests:** `tests/test_netquery.py`.
+
 #### perf: vulnerability scans save findings once per host instead of twice per finding
 *branch `perf/batch-finding-saves`*
 

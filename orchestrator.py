@@ -721,8 +721,8 @@ class Orchestrator:
             for row in alive_hosts:
                 # Wardriving may have started mid-scan — stop launching new
                 # per-host nmap scans so the drive gets the CPU back.
-                if self._wardriving_active():
-                    logger.info("⏸ Wardriving started — aborting remaining vulnerability scans")
+                if self._pause_reason():
+                    logger.info(f"⏸ {self._pause_reason()} — aborting remaining vulnerability scans")
                     break
 
                 ip = row.get("IPs", "")
@@ -827,6 +827,22 @@ class Orchestrator:
         """
         return bool(getattr(self.shared_data, 'wardriving_session_active', False))
 
+    def _pause_reason(self):
+        """Why active scans should wait right now, or '' when they may run.
+
+        An OS package run is CPU, RAM and SD-card heavy; next to an nmap scan it
+        takes far longer on a small board.
+        """
+        if self._wardriving_active():
+            return 'Wardriving active'
+        try:
+            import os_updates
+            if os_updates.is_running():
+                return 'OS package update running'
+        except Exception as exc:
+            logger.debug(f"OS update state unknown: {exc}")
+        return ''
+
     def run(self):
         """
         Run the orchestrator cycle with proper scan order:
@@ -856,8 +872,8 @@ class Orchestrator:
             logger.error("Network scanner not initialized. Cannot start orchestrator.")
             return
 
-        if self._wardriving_active():
-            logger.info("⊘ Phase 1 skipped: wardriving active — active scans paused")
+        if self._pause_reason():
+            logger.info(f"⊘ Phase 1 skipped: {self._pause_reason()} — active scans paused")
         else:
             self.shared_data.ragnarorch_status = "NetworkScanner"
             self.shared_data.ragnarstatustext2 = "Initial scan..."
@@ -872,8 +888,8 @@ class Orchestrator:
         logger.info("ORCHESTRATOR STARTUP - PHASE 2: Vulnerability Scan")
         logger.info("=" * 70)
         
-        if self._wardriving_active():
-            logger.info("⊘ Phase 2 skipped: wardriving active — active scans paused")
+        if self._pause_reason():
+            logger.info(f"⊘ Phase 2 skipped: {self._pause_reason()} — active scans paused")
         elif scan_vuln_running and self.nmap_vuln_scanner:
             logger.info("Running initial vulnerability scan on all discovered hosts...")
             # Set orchestrator status to show vulnerability scanning in web UI
@@ -912,25 +928,27 @@ class Orchestrator:
         logger.info("=" * 70)
         logger.info("ENTERING MAIN ORCHESTRATOR LOOP")
         logger.info("=" * 70)
-        wardriving_paused = False
+        scans_paused = False
 
         while not self.shared_data.orchestrator_should_exit:
-            # Pause the whole active-scan/attack cycle while wardriving runs.
-            # Sleep in short slices so we resume promptly when the drive ends
+            # Pause the whole active-scan/attack cycle while wardriving
+            # or an OS package update runs.
+            # Sleep in short slices so we resume promptly when it ends
             # and still notice orchestrator_should_exit.
-            if self._wardriving_active():
-                if not wardriving_paused:
-                    logger.info("⏸ Wardriving active — pausing active scans (nmap/attacks) until it stops")
-                    self.shared_data.ragnarorch_status = "PAUSED_WARDRIVE"
-                    wardriving_paused = True
+            if self._pause_reason():
+                if not scans_paused:
+                    logger.info(f"⏸ {self._pause_reason()} — pausing active scans (nmap/attacks) until it stops")
+                    self.shared_data.ragnarorch_status = (
+                        "PAUSED_WARDRIVE" if self._wardriving_active() else "PAUSED_OS_UPDATE")
+                    scans_paused = True
                 for _ in range(10):
-                    if self.shared_data.orchestrator_should_exit or not self._wardriving_active():
+                    if self.shared_data.orchestrator_should_exit or not self._pause_reason():
                         break
                     time.sleep(1)
                 continue
-            if wardriving_paused:
-                logger.info("▶ Wardriving stopped — resuming active scans")
-                wardriving_paused = False
+            if scans_paused:
+                logger.info("▶ Pause over — resuming active scans")
+                scans_paused = False
                 # Refresh on resume rather than waiting out the old interval.
                 last_network_scan_time = 0
                 last_vuln_scan_check = 0

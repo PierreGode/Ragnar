@@ -17729,7 +17729,7 @@ async function loadConfigData() {
         await refreshPwnagotchiStatus({ silent: true });
 
         // Also check for updates when loading config tab
-        checkForUpdates();
+        checkForUpdates({ recent: true });
         loadOsUpdates({ quiet: true });
 
         // Load security configuration
@@ -20018,7 +20018,9 @@ function reportUpdateProblem(prefix, payload) {
     return message;
 }
 
-async function checkForUpdates() {
+async function checkForUpdates(opts) {
+    // Also used as a click handler, so opts can be an event.
+    const recent = !!(opts && opts.recent === true);
     try {
         const updateBtn = document.getElementById('update-btn');
         const updateStatusEl = document.getElementById('update-status');
@@ -20037,7 +20039,17 @@ async function checkForUpdates() {
         updateElement('update-info', 'Checking for updates...');
         addConsoleMessage('Checking for system updates...', 'info');
 
-        const data = await fetchAPI('/api/system/check-updates');
+        if (recent) {
+            // Show the last answer while GitHub is asked again.
+            const last = await fetchAPI('/api/system/check-updates?cached=1').catch(() => null);
+            if (last && !last.unknown && !last.code) {
+                updateElement('update-info', (last.commits_behind > 0
+                    ? `${last.commits_behind} commits behind` : 'Up to date')
+                    + ' at the last check. Checking again...');
+            }
+        }
+
+        const data = await fetchAPI('/api/system/check-updates' + (recent ? '?max_age=240' : ''));
         const gitStatus = data.git_status || {};
 
         console.log('Update check response:', data);
@@ -20398,7 +20410,7 @@ async function verifyServiceRestart(expectedCommit) {
 
 async function checkForUpdatesQuiet() {
     try {
-        const data = await fetchAPI('/api/system/check-updates');
+        const data = await fetchAPI('/api/system/check-updates?max_age=240');
         
         if (data.updates_available && data.commits_behind > 0) {
             // Show update notification in console if not on config tab

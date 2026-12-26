@@ -103,6 +103,11 @@ _UPDATE_STATE = {'running': False, 'started': None, 'step': ''}
 REATTACH_RETRY_SECONDS = 600
 _LAST_REATTACH_ATTEMPT = [0.0]
 
+# The last upstream check per checkout: (when it began, its result). Every open
+# dashboard tab asks on a timer; they share one answer (see check_shared).
+_CHECK_LOCK = threading.Lock()
+_LAST_CHECK = {}
+
 
 class GitResult:
     """Outcome of one git invocation. Never raises - callers branch on .ok."""
@@ -1267,6 +1272,65 @@ def _reattach_for_check(repo_path, warnings):
         _UPDATE_LOCK.release()
 
 
+def _check_fetch(repo_path, warnings):
+    """Bring origin/<this branch> up to date, downloading only what is new.
+
+    Asks upstream for the branch's latest commit first: when this box already
+    has it, that one small request is the whole check. Otherwise only that
+    branch is fetched - every branch and tag used to come along each time.
+    Anything unusual goes through the full fetch and its repairs.
+    """
+    branch = current_branch(repo_path)
+    if branch and _remote_has(repo_path, branch):
+        asked = run_git(['ls-remote', 'origin', f'refs/heads/{branch}'], repo_path,
+                        timeout=GIT_QUICK_TIMEOUT, network=True)
+        if not asked.ok and not _is_damage(asked):
+            return asked
+        latest = asked.out.split()[0] if asked.ok and asked.out else ''
+        if latest:
+            known = run_git(['rev-parse', f'refs/remotes/origin/{branch}'], repo_path,
+                            timeout=GIT_QUICK_TIMEOUT)
+            if known.ok and known.out == latest:
+                return asked
+            try:
+                res = run_git(['fetch', '--no-tags', 'origin',
+                               f'+refs/heads/{branch}:refs/remotes/origin/{branch}'],
+                              repo_path, timeout=GIT_CHECK_TIMEOUT, network=True)
+            finally:
+                _hand_back_git_files(repo_path)
+            if res.ok or not _is_damage(res):
+                return res
+    return resilient_fetch(repo_path, warnings, timeout=GIT_CHECK_TIMEOUT)
+
+
+def last_check(repo_path=None):
+    """The last upstream check's result, or None. Runs no git at all."""
+    entry = _LAST_CHECK.get(repo_path or repo_root())
+    return entry[1] if entry else None
+
+
+def check_shared(repo_path=None, max_age=0):
+    """check(), with upstream asked at most once per ``max_age`` seconds.
+
+    Callers that arrive while a check is under way wait for it and use its
+    answer. The local side (commit, edits, how far behind) is always re-read.
+    """
+    repo_path = repo_path or repo_root()
+    arrived = time.monotonic()
+    with _CHECK_LOCK:
+        began, result = _LAST_CHECK.get(repo_path, (None, None))
+        shared = began is not None and began >= arrived
+        if shared and not result['ok']:
+            return result
+        if shared or (result and result['ok'] and arrived - began < max_age):
+            return check(repo_path, allow_fetch=False)
+        began = time.monotonic()
+        result = check(repo_path)
+        if result['fetched'] or not result['ok']:
+            _LAST_CHECK[repo_path] = (began, result)
+        return result
+
+
 def check(repo_path=None, allow_fetch=True):
     """Report whether an update is available. Bounded, and never raises.
 
@@ -1330,7 +1394,7 @@ def check(repo_path=None, allow_fetch=True):
                                    'hint': _HINTS['repo_damaged']})
                     return result
             ensure_remote(repo_path, warnings)
-            fetch = resilient_fetch(repo_path, warnings, timeout=GIT_CHECK_TIMEOUT)
+            fetch = _check_fetch(repo_path, warnings)
             result['fetched'] = fetch.ok
             if not fetch.ok:
                 code, hint = classify(fetch.message, fetch.timed_out)

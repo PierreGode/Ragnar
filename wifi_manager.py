@@ -19,6 +19,7 @@ import re
 import signal
 from datetime import datetime, timedelta
 from shared import detect_wifi_interface
+import netquery
 from logger import Logger
 from db_manager import get_db
 from wifi_interfaces import gather_wifi_interfaces, get_active_ethernet_interface
@@ -959,6 +960,7 @@ class WiFiManager:
         # Try to connect to known networks for 2 minutes
         self._endless_loop_wifi_search()
 
+    @netquery.changes_network
     def _endless_loop_wifi_search(self):
         """Search for and connect to known WiFi networks - simply enable WiFi and let system auto-reconnect"""
         # Don't fight the wardriving phone-access AP (KEY1): it deliberately
@@ -1640,14 +1642,12 @@ class WiFiManager:
             # the iwconfig/ping methods below, not abort the whole check and
             # report "disconnected" on a perfectly good uplink.
             try:
-                result = subprocess.run(['nmcli', '-t', '-f', 'ACTIVE,TYPE', 'con', 'show'], 
-                                      capture_output=True, text=True, timeout=30)
+                result = netquery.run(['nmcli', '-t', '-f', 'ACTIVE,TYPE', 'con', 'show'], timeout=30)
                 if result.returncode == 0:
                     for line in result.stdout.strip().split('\n'):
                         if line and 'yes:802-11-wireless' in line:
                             # Double-check with device status
-                            dev_result = subprocess.run(['nmcli', '-t', '-f', 'DEVICE,STATE', 'dev', 'status'], 
-                                                      capture_output=True, text=True, timeout=5)
+                            dev_result = netquery.run(['nmcli', '-t', '-f', 'DEVICE,STATE', 'dev', 'status'], timeout=5)
                             if dev_result.returncode == 0 and 'connected' in dev_result.stdout:
                                 return True
             except FileNotFoundError:
@@ -1771,6 +1771,7 @@ class WiFiManager:
                     text=True,
                     timeout=5
                 )
+                netquery.changed()
                 if managed_result.returncode != 0:
                     self.logger.warning(
                         f"Failed to mark interface {name} managed: "
@@ -1797,9 +1798,7 @@ class WiFiManager:
         if not name:
             return None
         try:
-            result = subprocess.run(
-                ['nmcli', '-g', '802-11-wireless.ssid', 'connection', 'show', name],
-                capture_output=True, text=True, timeout=10)
+            result = netquery.run(['nmcli', '-g', '802-11-wireless.ssid', 'connection', 'show', name], timeout=10)
             if result.returncode == 0:
                 lines = [l.strip() for l in result.stdout.splitlines() if l.strip()]
                 ssid = lines[0] if lines else ''
@@ -1814,8 +1813,7 @@ class WiFiManager:
         if not iface:
             return None
         try:
-            result = subprocess.run(['iw', 'dev', iface, 'link'],
-                                    capture_output=True, text=True, timeout=5)
+            result = netquery.run(['iw', 'dev', iface, 'link'], timeout=5)
             if result.returncode == 0:
                 for line in result.stdout.splitlines():
                     line = line.strip()
@@ -1839,8 +1837,7 @@ class WiFiManager:
             # would report the AP's own name instead. Resolve its SSID; the
             # connection NAME is not the SSID (see _ssid_of_connection). Look it
             # up by UUID: names can be shared by several profiles.
-            result = subprocess.run(['nmcli', '-t', '-f', 'GENERAL.CON-UUID', 'dev', 'show', client_iface],
-                                  capture_output=True, text=True, timeout=10)
+            result = netquery.run(['nmcli', '-t', '-f', 'GENERAL.CON-UUID', 'dev', 'show', client_iface], timeout=10)
             if result.returncode == 0 and result.stdout.strip():
                 for line in result.stdout.strip().split('\n'):
                     if line.startswith('GENERAL.CON-UUID:'):
@@ -1867,8 +1864,7 @@ class WiFiManager:
                 pass  # iwgetid not available
 
             # Method 4: any active Wi-Fi connection, resolved to its SSID.
-            result = subprocess.run(['nmcli', '-t', '-f', 'ACTIVE,NAME,TYPE', 'con', 'show'],
-                                  capture_output=True, text=True, timeout=10)
+            result = netquery.run(['nmcli', '-t', '-f', 'ACTIVE,NAME,TYPE', 'con', 'show'], timeout=10)
             if result.returncode == 0:
                 for line in result.stdout.strip().split('\n'):
                     parts = line.split(':')
@@ -1977,6 +1973,7 @@ class WiFiManager:
             self.logger.error(f"Error scanning networks: {e}")
             return []
 
+    @netquery.changes_network
     def _scan_via_secondary_interface(self, system_profiles=None, known_ssids=None):
         """Attempt a full nmcli scan using a secondary WiFi adapter (not the AP interface).
 
@@ -2377,6 +2374,7 @@ class WiFiManager:
             self.logger.debug(f"Wi-Fi rescan failed: {e}")
         return set()
 
+    @netquery.changes_network
     def _try_connect_system_profiles(self):
         """Bring up the best saved NetworkManager profile that is in range.
 
@@ -2455,6 +2453,7 @@ class WiFiManager:
             "trying the connect anyway (a saved profile can still auto-join)")
         return False
 
+    @netquery.changes_network
     def _interface_profile(self, ssid, password, interface):
         """UUID of a profile for ``ssid`` bound to ``interface``, adding one if needed.
 
@@ -2505,6 +2504,7 @@ class WiFiManager:
         return (res.returncode == 0 and len(lines) >= 2
                 and lines[0].startswith('100') and lines[1].strip() == uuid)
 
+    @netquery.changes_network
     def connect_to_network(self, ssid, password=None, interface=None):
         """Connect to a specific Wi-Fi network - NEVER deletes existing system profiles
 
@@ -2668,6 +2668,7 @@ class WiFiManager:
                     pass
             return False
 
+    @netquery.changes_network
     def disconnect_wifi(self):
         """Disconnect from current Wi-Fi network"""
         try:
@@ -2728,6 +2729,7 @@ class WiFiManager:
             self.logger.error(f"Error adding known network {ssid}: {e}")
             return False
     
+    @netquery.changes_network
     def remove_known_network(self, ssid):
         """Remove a network from Ragnar's known networks list AND delete the system NetworkManager profile"""
         try:
@@ -2895,6 +2897,7 @@ class WiFiManager:
             self.logger.warning(f"Error getting autoconnect networks: {e}")
             return []
 
+    @netquery.changes_network
     def try_autoconnect_networks(self):
         """Try to connect to any available autoconnect networks"""
         autoconnect_networks = self.get_autoconnect_networks()
@@ -2971,6 +2974,7 @@ class WiFiManager:
             # Fallback to regular AP mode if endless loop not active
             return self.start_ap_mode()
     
+    @netquery.changes_network
     def start_ap_mode(self, captive=True):
         """Start Access Point mode.
 
@@ -3053,6 +3057,7 @@ class WiFiManager:
             self._cleanup_ap_mode()
             return False
     
+    @netquery.changes_network
     def stop_ap_mode(self):
         """Stop Access Point mode"""
         if not self.ap_mode_active:

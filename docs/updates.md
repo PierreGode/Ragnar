@@ -156,7 +156,7 @@ mesh is enabled, but never upgrades a copy that is already there.
 
 | Button | What it runs |
 |---|---|
-| **Check for Updates** | `apt-get update`, then lists what can be upgraded. Security fixes are tagged and listed first |
+| **Check for Updates** | `apt-get update`, then lists what can be upgraded. Security fixes are tagged and listed first. The held-back analysis is reused until the lists, installed packages or apt settings change |
 | **Upgrade All (N)** | `apt-get upgrade --with-new-pkgs`: every upgradable package, plus any new dependency they need (new kernels do) |
 | **Update Tailscale only** | `apt-get install --only-upgrade --no-remove tailscale`. Shown when a Tailscale update is waiting; the **Ragnar Mesh** tab shows the same button |
 | **Upgrade anyway** | On a *held-back* package only: upgrades it and lets apt remove the packages the card names, nothing else. See [Held-back packages](#held-back-packages) |
@@ -432,7 +432,7 @@ sudo bash scripts/post_update.sh --deps
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/system/check-updates` | Commits behind/ahead, branch, working-tree state, failure code + hint |
+| `GET /api/system/check-updates` | Commits behind/ahead, branch, working-tree state, failure code + hint. `?max_age=N` accepts an upstream answer up to N seconds old, `?cached=1` returns the last answer without running git |
 | `POST /api/system/update` | Run an update (handles dirty checkouts too) |
 | `POST /api/system/stash-update` | Kept for compatibility; identical to the above |
 | `POST /api/system/resolve-conflicts` | Discard a half-finished merge, then update |
