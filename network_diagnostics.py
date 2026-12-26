@@ -18125,6 +18125,16 @@ def _http_analyze(packets, ports):
         if f.get('code') == 'HTTP-109' and ev.get('tool') == 'PentestCode':
             return (' — PentestCode\'s own User-Agent, which it sends from its installer and '
                     'when a page fetch is retried after a 403 challenge')
+        if f.get('code') == 'HTTP-109' and ev.get('tool') == 'AntiFox (ARTEX fork)':
+            return (' — AntiFox, an open-source fork of ARTEX that has been used in real '
+                    'intrusions; this User-Agent comes from its web-asset probe')
+        if f.get('code') == 'HTTP-137':
+            car = ev.get('carrier') or 'query'
+            return (' — %s\'s own fixed test value as the whole %s, sent to see whether '
+                    'this server reflects or trusts it. The tool is also used for '
+                    'authorised testing: in use, not proof of a breach'
+                    % (ev.get('tool') or 'an AI pentest tool',
+                       'query value' if car == 'query' else '%s header' % car))
         if f.get('code') == 'HTTP-136':
             return (' — an Oktos agent on this client %s; the machine calls itself %s. '
                     'The client is already compromised: isolate it'
@@ -18423,7 +18433,9 @@ def do_http_watch(interface=None, seconds=20, ports=None, pcap=None, quick=False
     as the tool's default probe; its own User-Agent rides HTTP-109), the v26 Oktos
     agent beacon (HTTP-136, critical: every field of the default profile's poll or
     result upload on one request, with the agent's lone SESSID cookie naming the
-    compromised host), Brotli
+    compromised host), the v27 test canaries (HTTP-137: Pentest-Swarm-AI, RedAmon and
+    BugTraceAI's own fixed values as a whole host-override header or query value; the
+    same drop names AntiFox, RedAmon, BugTraceAI and CyberStrike in HTTP-109), Brotli
     block-switch
     violations (armed only on a patched host
     libbrotli; see result['brotli']) and h2c / gRPC abuse (Rapid Reset,
@@ -19227,6 +19239,83 @@ def _http_selftest():
        and _w.stats.get('tool_markers_suppressed') == 2
        and [f.evidence.get('stage') for f in ok(tcodes(ok_result(), src='fd00::9')[0])]
        == ['result'])
+
+    # v27 HTTP-137: an AI pentest tool's own fixed test canary as the WHOLE value of a
+    # host-override header (or Origin) or of a query parameter after one percent-decode:
+    # Pentest-Swarm-AI and RedAmon names under the reserved .invalid TLD, BugTraceAI's
+    # redirect probe. High, not critical: a test in progress, by a tool that is also used
+    # for authorised work.
+    def cn(fs):
+        return [(f.severity, f.evidence.get('tool'), f.evidence.get('carrier'),
+                 f.evidence.get('marker')) for f in fs if f.code == 'HTTP-137']
+    _rd = b'rdmn0a1b2c3d4e.redamon-poc.invalid'
+    ck('http137_canary_whole_header_or_query_value',
+       cn(tcodes(tget(extra=b'Origin: https://evil.pentestswarm.invalid\r\n'))[0])
+       == [('high', 'Pentest-Swarm-AI', 'origin', 'https://evil.pentestswarm.invalid')]
+       and cn(tcodes(tget(extra=b'X-Forwarded-Host: evil.pentestswarm.invalid \r\n'))[0])
+       == [('high', 'Pentest-Swarm-AI', 'x-forwarded-host', 'evil.pentestswarm.invalid')]
+       and cn(tcodes(tget(extra=b'X-Original-Host: ' + _rd + b'\r\n'))[0])
+       == [('high', 'RedAmon', 'x-original-host', _rd.decode())]
+       and cn(tcodes(tget(extra=b'Forwarded: host=' + _rd + b';proto=https\r\n'))[0])
+       == [('high', 'RedAmon', 'forwarded', 'host=%s;proto=https' % _rd.decode())]
+       and cn(tcodes(tget(b'/go?a=1&next=https%3A%2F%2Fevil.bugtraceai.test%2F'
+                          b'redirect-probe'))[0])
+       == [('high', 'BugTraceAI', 'query', 'https://evil.bugtraceai.test/redirect-probe')]
+       and cn(tcodes(tget(b'/p?u=pstest%0d%0aX-Pentestswarm-CRLF:%20injected'))[0])
+       == [('high', 'Pentest-Swarm-AI', 'query', 'pstest\r\nX-Pentestswarm-CRLF: injected')]
+       and cn(tcodes(tget(b'/p?u=pp_bugtrace_12345'), src='fd00::9')[0])
+       == [('high', 'BugTraceAI', 'query', 'pp_bugtrace_12345')])
+    ck('http137_substring_case_and_shape_silent',
+       not any(cn(tcodes(r)[0]) for r in (
+           # a name an attacker CAN register, and the canary in the wrong case
+           tget(extra=b'X-Forwarded-Host: evil.pentestswarm.invalid.attacker.example\r\n'),
+           tget(extra=b'X-Forwarded-Host: EVIL.PENTESTSWARM.INVALID\r\n'),
+           tget(extra=b'Origin: http://evil.pentestswarm.invalid\r\n'),
+           tget(extra=b'Referer: https://evil.pentestswarm.invalid\r\n'),
+           tget(extra=b'X-Forwarded-Host: rdmn0a1b2c3d4.redamon-poc.invalid\r\n'),
+           tget(extra=b'X-Forwarded-Host: rdmn0A1B2C3D4E.redamon-poc.invalid\r\n'),
+           tget(extra=b'Forwarded: host=' + _rd + b';proto=https;for=192.0.2.1\r\n'),
+           tget(b'/p?q=pstest'), tget(b'/p?q=what+is+pp_bugtrace_12345'),
+           tget(b'/p?pp_bugtrace_12345'), tget(b'/p?pp_bugtrace_12345=1'),
+           tget(b'/p?u=https%3A%2F%2Fevil.bugtraceai.test%2Fredirect-probe%2Fx'))))
+    _fs, _w = tcodes(tget(b'/p?u=pp_bugtrace_12345'), tget(b'/q?u=pp_bugtrace_12345'))
+    ck('http137_latched_with_the_tool_markers',
+       len(cn(_fs)) == 1 and _w.stats.get('tool_markers_suppressed') == 1)
+
+    def cn_h2(hdrs):
+        return cn(hw.HttpWatch().feed(
+            'cn', '10.0.0.9', '10.0.0.6', 80,
+            hw.H2_PREFACE + bk_frame(hw.FRAME_SETTINGS, 0, 0, b'')
+            + bk_frame(hw.FRAME_HEADERS, hw.FLAG_END_HEADERS | hw.FLAG_END_STREAM, 1,
+                       b''.join(bk_hl(n, v) for n, v in hdrs)), True, now=1.0))
+    _cnh2 = [(b':method', b'GET'), (b':scheme', b'http'), (b':path', b'/'),
+             (b':authority', b'app')]
+    ck('http137_h2c_header_trimmed_and_path_query',
+       # HPACK hands a value over untouched (HTTP/1.1's parser trims it first), so over
+       # h2c the trim is the rule's own
+       cn_h2(_cnh2 + [(b'x-forwarded-host', b'evil.pentestswarm.invalid ')])
+       == [('high', 'Pentest-Swarm-AI', 'x-forwarded-host', 'evil.pentestswarm.invalid')]
+       and cn_h2(_cnh2[:2] + [(b':path', b'/p?u=pp_bugtrace_12345')] + _cnh2[3:])
+       == [('high', 'BugTraceAI', 'query', 'pp_bugtrace_12345')])
+
+    # v27 HTTP-109 rows: AntiFox (an ARTEX fork that renamed the token), RedAmon (two
+    # product tokens and a whole comment element that must carry a version), BugTraceAI,
+    # and CyberStrike - a different tool from CyberStrikeAI (HTTP-111/112).
+    def t109(ua):
+        return [(f.severity, f.evidence.get('tool')) for f in tcodes(tget(ua=ua))[0]
+                if f.code == 'HTTP-109']
+    ck('http109_v27_rows_named_per_tool',
+       t109(b'antifox-enrich/1.0') == [('high', 'AntiFox (ARTEX fork)')]
+       and t109(b'RedAmon-AISurfaceRecon/2.1') == [('high', 'RedAmon')]
+       and t109(b'RedAmon-CachePoison/1.0') == [('high', 'RedAmon')]
+       and t109(b'Mozilla/5.0 (compatible; RedAmon-JsRecon/1.0)') == [('high', 'RedAmon')]
+       and t109(b'BugTraceAI-AuthzProbe/0.3') == [('high', 'BugTraceAI')]
+       and t109(b'BugTraceAI/1.4') == [('high', 'BugTraceAI')]
+       and t109(b'cyberstrike') == [('high', 'CyberStrike')]
+       and not t109(b'Mozilla/5.0 (compatible; redamon notes)')
+       and not t109(b'Mozilla/5.0 (compatible; RedAmon-JsRecon)')
+       and not t109(b'Mozilla/5.0 (compatible; mentions redamon/1.0)')
+       and not t109(b'Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/1.0)'))
 
     # v13 HTTP-113: GeoDjango raster definition that writes a file (Django4Shell).
     # Fires only on all five keys Django needs to create a raster (driver, name,
@@ -20146,8 +20235,9 @@ def _http_selftest():
        and _http_verdict([], True) == 'clean'
        and _http_verdict([], False) == 'no-traffic')
 
-    # catalog shape: 90 codes over tiers A-G plus T (tool markers, v13, v25's
-    # PentestCode probe HTTP-135 and v26's Oktos beacon HTTP-136; the v14 Drupal,
+    # catalog shape: 91 codes over tiers A-G plus T (tool markers, v13, v25's
+    # PentestCode probe HTTP-135, v26's Oktos beacon HTTP-136 and v27's test canaries
+    # HTTP-137; the v14 Drupal,
     # v16 WordPress and v17 vBulletin tiers sit in F, the v18 cPanel rules in E, the v20
     # ScreenConnect rule in E and the Automate one in C, the v21 and v22 IIS rules in
     # B, the v23 Oracle XDB trigger in E and its listener posture in C, both v24 Drupal
@@ -20158,7 +20248,10 @@ def _http_selftest():
     attributed = {c for d in hw.FINDING_REGISTRY.values() for c in d.cves}
     _unscored = {c for c in attributed if not hw.CVE_CATALOG.get(c, {}).get('score')}
     ck('catalog_shape',
-       len(hw.FINDING_REGISTRY) == 90
+       len(hw.FINDING_REGISTRY) == 91
+       and hw.FINDING_REGISTRY['HTTP-137'].tier == 'T'
+       and hw.FINDING_REGISTRY['HTTP-137'].severity == 'high'
+       and not hw.FINDING_REGISTRY['HTTP-137'].cves
        and hw.FINDING_REGISTRY['HTTP-135'].tier == 'T'
        and not hw.FINDING_REGISTRY['HTTP-135'].cves
        and hw.FINDING_REGISTRY['HTTP-136'].tier == 'T'
@@ -20776,6 +20869,53 @@ def _http_selftest():
         pass
     except Exception as e:
         scenarios.append({'name': 'pcap_padding', 'pass': False, 'error': str(e)})
+
+    # v27 end to end through a pcap: BugTraceAI's redirect probe over IPv4, a RedAmon
+    # host-override canary over IPv6 behind a Hop-by-Hop header on 8080, and AntiFox's
+    # User-Agent; each row reaches the result with its tool, and the reasons say what
+    # the canary is for and that a tool in use is not proof of a breach.
+    try:
+        import os as _os3
+        import tempfile as _tf3
+        from scapy.all import Ether, IP, IPv6, IPv6ExtHdrHopByHop, TCP, Raw, wrpcap
+        _ce = {'src': '02:00:00:00:31:01', 'dst': '02:00:00:00:31:02'}
+        frames = [
+            Ether(**_ce) / IP(src='192.168.1.90', dst='192.168.1.91')
+            / TCP(sport=40180, dport=80, flags='PA')
+            / Raw(load=tget(b'/login?next=https%3A%2F%2Fevil.bugtraceai.test%2Fredirect-probe')),
+            Ether(**_ce) / IPv6(src='fd00::90', dst='fd00::91') / IPv6ExtHdrHopByHop()
+            / TCP(sport=40181, dport=8080, flags='PA')
+            / Raw(load=tget(extra=b'X-Forwarded-Host: rdmn5e6f7a8b9c.redamon-poc.invalid\r\n')),
+            Ether(**_ce) / IP(src='192.168.1.92', dst='192.168.1.91')
+            / TCP(sport=40182, dport=80, flags='PA')
+            / Raw(load=tget(b'/assets/app.js', ua=b'antifox-enrich/1.0')),
+        ]
+        fd_, pth = _tf3.mkstemp(suffix='.pcap', prefix='httpwatch_selftest_')
+        _os3.close(fd_)
+        try:
+            wrpcap(pth, frames)
+            rc = do_http_watch(pcap=pth)
+        finally:
+            _os3.unlink(pth)
+        _cr = sorted((f['code'], f['af'], f['port'], f['severity'],
+                      (f.get('evidence') or {}).get('tool'),
+                      (f.get('evidence') or {}).get('carrier'))
+                     for f in rc.get('findings', []) if f['code'] in ('HTTP-109', 'HTTP-137'))
+        ck('pcap_http137_canary_rows_dual_stack',
+           _cr == [('HTTP-109', 'ipv4', 80, 'high', 'AntiFox (ARTEX fork)', None),
+                   ('HTTP-137', 'ipv4', 80, 'high', 'BugTraceAI', 'query'),
+                   ('HTTP-137', 'ipv6', 8080, 'high', 'RedAmon', 'x-forwarded-host')]
+           and rc.get('verdict') == 'attack')
+        _rs = ' | '.join(rc.get('reasons') or [])
+        ck('pcap_http137_reasons_say_what_and_in_use',
+           "BugTraceAI's own fixed test value as the whole query value" in _rs
+           and "RedAmon's own fixed test value as the whole x-forwarded-host header" in _rs
+           and _rs.count('in use, not proof of a breach') == 2
+           and 'AntiFox, an open-source fork of ARTEX' in _rs)
+    except ImportError:
+        pass
+    except Exception as e:
+        scenarios.append({'name': 'pcap_http137', 'pass': False, 'error': str(e)})
 
     passed = all(s['pass'] for s in scenarios)
     return {'success': passed, 'scenarios': scenarios, 'scapy': scapy_result}

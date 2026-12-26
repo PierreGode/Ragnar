@@ -263,9 +263,11 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            ["CVE-2024-23653"]),
         # ---- Tier T: AI pentest-framework tool markers -----------------
         _f("HTTP-109", "ai_pentest_agent_ua", "T", HIGH, EXACT,
-           "User-Agent product token of an AI pentest framework's HTTP "
-           "agent (ARTEX artex-enrich, the norma agent library, or "
-           "HexStrike)"),
+           "User-Agent product token, or whole comment element, of an "
+           "agentic offensive framework's HTTP agent - ARTEX artex-enrich "
+           "and its AntiFox fork, the norma agent library, HexStrike, "
+           "PentestCode, RedAmon, BugTraceAI, or CyberStrike (which is a "
+           "different tool from CyberStrikeAI, covered by HTTP-111/112)"),
         _f("HTTP-110", "hexstrike_xss_probe", "T", HIGH, EXACT,
            "HexStrike's reflected-XSS probe token as a whole query value"),
         _f("HTTP-111", "cyberstrike_webshell_ua", "T", CRITICAL, EXACT,
@@ -278,6 +280,9 @@ FINDING_REGISTRY: Dict[str, FindingDef] = {
            "PentestCode's injection-probe default as a whole query or "
            "cookie value - its nonce tag, one of its five echo payloads, "
            "or one of its nine template probes"),
+        _f("HTTP-137", "ai_pentest_canary", "T", HIGH, EXACT,
+           "Fixed test canary of an AI pentest framework as a whole header "
+           "or query value (Pentest-Swarm-AI, RedAmon, BugTraceAI)"),
         _f("HTTP-136", "oktos_agent_beacon", "T", CRITICAL, EXACT,
            "Oktos agent beacon in its default profile - every field of one "
            "stage on one request: the poll's path, cache-buster query and "
@@ -2676,7 +2681,8 @@ ADCS_PRIVILEGED_TEMPLATES: Tuple[bytes, ...] = (
 # way. An operator who edits a string evades it in one line, which is why
 # the finding says so and the tool-agnostic rules stay the backstop.
 TOOL_MARKER_CODES = frozenset({"HTTP-109", "HTTP-110", "HTTP-111",
-                               "HTTP-112", "HTTP-135", "HTTP-136"})
+                               "HTTP-112", "HTTP-135", "HTTP-136",
+                               "HTTP-137"})
 TOOL_MARKER_WINDOW = 3600.0          # one finding per (code, src, dst) / hour
 
 # HTTP-113: Django's global_settings.py DATA_UPLOAD_MAX_MEMORY_SIZE, i.e.
@@ -11286,6 +11292,16 @@ TOOL_MARKER_AGENT_UAS: Dict[bytes, Tuple[str, str, str]] = {
     b"artex-enrich": (
         "ARTEX", "enrich/enrich.go (jiwoochris/artex-global)",
         "artex-enrich/<ver>"),
+    # AntiFox is an open-source ARTEX FORK used in real intrusions (Arctic
+    # Wolf, Nov 10 and Dec 3 2026). It renamed the product token, which is
+    # exactly the failure mode this register has: the parent's row does not
+    # cover a fork, and HTTP-109 saw nothing. Sent by its web-asset probe.
+    # Read from source; AntiFox was not run, and Arctic Wolf's reports do
+    # not list this User-Agent, so it is not confirmed in an attack.
+    b"antifox-enrich": (
+        "AntiFox (ARTEX fork)",
+        "enrich/enrich.go (AntiFox-AI/antifox)",
+        "antifox-enrich/<ver>"),
     b"norma": (
         "norma (ARTEX agent library)",
         "tool/webfetch.go (Autumn-27/norma)", "norma/<ver>"),
@@ -11306,6 +11322,47 @@ TOOL_MARKER_AGENT_UAS: Dict[bytes, Tuple[str, str, str]] = {
         "PentestCode",
         "installation/index.ts, tool/webfetch.ts (s0ld13rr/pentestcode)",
         "pentestcode or pentestcode/<channel>/<version>/cli"),
+    b"redamon-aisurfacerecon": (
+        "RedAmon", "recon/project_settings.py (samugit83/redamon)",
+        "RedAmon-AISurfaceRecon/<ver>"),
+    b"redamon-cachepoison": (
+        "RedAmon", "recon/cache_scan/scanner.py (samugit83/redamon)",
+        "RedAmon-CachePoison/<ver>"),
+    b"bugtraceai": (
+        "BugTraceAI", "tools/discovery.py (BugTraceAI/BugTraceAI-API), "
+        "go-xss-fuzzer (BugTraceAI/BugTraceAI-CLI)", "BugTraceAI/<ver>"),
+    b"bugtraceai-api": (
+        "BugTraceAI", "lib/openapi.py (BugTraceAI/BugTraceAI-API)",
+        "BugTraceAI-API/<ver>"),
+    b"bugtraceai-authprobe": (
+        "BugTraceAI", "tools/auth_probe.py (BugTraceAI/BugTraceAI-API)",
+        "BugTraceAI-AuthProbe/<ver>"),
+    b"bugtraceai-authzprobe": (
+        "BugTraceAI", "tools/authz_probe.py (BugTraceAI/BugTraceAI-API)",
+        "BugTraceAI-AuthzProbe/<ver>"),
+    b"cyberstrike": (
+        "CyberStrike", "tool/webfetch.ts (CyberStrikeus/CyberStrike)",
+        "cyberstrike"),
+}
+# Whole comment element: Mozilla/5.0 (compatible; RedAmon-JsRecon/1.0)
+TOOL_MARKER_REDAMON_COMMENT = re.compile(
+    rb"redamon(?:-jsrecon)?/[0-9][0-9.]{0,15}", re.I)
+# HTTP-137: fixed canaries. Reserved .invalid / .test names never resolve.
+TOOL_MARKER_CANARY_HOST = b"evil.pentestswarm.invalid"
+TOOL_MARKER_CANARY_REDAMON = re.compile(
+    rb"rdmn[0-9a-f]{10}\.redamon-poc\.invalid")
+TOOL_MARKER_CANARY_REDAMON_FWD = re.compile(
+    rb"host=rdmn[0-9a-f]{10}\.redamon-poc\.invalid;proto=https")
+TOOL_MARKER_CANARY_HEADERS = frozenset({
+    b"x-forwarded-host", b"x-host", b"x-forwarded-server",
+    b"x-http-host-override", b"forwarded", b"x-original-host",
+    b"x-host-override", b"x-forwarded-host-override"})
+TOOL_MARKER_CANARY_QUERY = {
+    b"https://evil.pentestswarm.invalid/pstest": "Pentest-Swarm-AI",
+    b'pstest"><x-ps-reflect>': "Pentest-Swarm-AI",
+    b"pstest\r\nX-Pentestswarm-CRLF: injected": "Pentest-Swarm-AI",
+    b"https://evil.bugtraceai.test/redirect-probe": "BugTraceAI",
+    b"pp_bugtrace_12345": "BugTraceAI",
 }
 TOOL_MARKER_XSS = b"<hexstrikeXSSTest123>"
 TOOL_MARKER_WEBSHELL_UA_PREFIX = b"cyberstrikeai-webshell/"
@@ -11495,6 +11552,30 @@ def tool_marker_query_hit(target: bytes) -> Optional[Dict[str, Any]]:
         if urldecode(pair[eq + 1:]) == TOOL_MARKER_XSS:
             return {"param": urldecode(pair[:eq]).decode(
                 "latin-1", "replace")[:64]}
+    return None
+
+
+def tool_marker_canary_hit(target, header_pairs):
+    """HTTP-137: a tool's fixed canary as a WHOLE header or query value."""
+    for n, v in header_pairs:
+        n = n.lower()
+        v = v.strip()
+        if n == b"origin" and v == b"https://" + TOOL_MARKER_CANARY_HOST:
+            return {"tool": "Pentest-Swarm-AI", "carrier": "origin", "marker": v}
+        if n in TOOL_MARKER_CANARY_HEADERS:
+            if v == TOOL_MARKER_CANARY_HOST:
+                return {"tool": "Pentest-Swarm-AI",
+                        "carrier": n.decode("latin-1"), "marker": v}
+            if (TOOL_MARKER_CANARY_REDAMON.fullmatch(v)
+                    or TOOL_MARKER_CANARY_REDAMON_FWD.fullmatch(v)):
+                return {"tool": "RedAmon",
+                        "carrier": n.decode("latin-1"), "marker": v}
+    q = (target or b"").split(b"?", 1)
+    for pair in (q[1].split(b"&") if len(q) > 1 else ()):
+        name, eq, value = pair.partition(b"=")
+        tool = TOOL_MARKER_CANARY_QUERY.get(urldecode(value)) if eq else None
+        if tool:
+            return {"tool": tool, "carrier": "query", "marker": urldecode(value)}
     return None
 
 
@@ -11699,6 +11780,13 @@ def check_tool_markers(header_pairs: Sequence[Tuple[bytes, bytes]],
                     "source_repo": repo,
                     "note": TOOL_MARKER_EDITABLE_NOTE}, flow=flow_id))
         for el in comments:
+            if TOOL_MARKER_REDAMON_COMMENT.fullmatch(el.strip()):
+                out.append(make_finding("HTTP-109", {
+                    "tool": "RedAmon",
+                    "marker": el.decode("latin-1", "replace")[:64],
+                    "source_repo": "recon/main_recon_modules (samugit83/redamon)",
+                    "note": TOOL_MARKER_EDITABLE_NOTE}, flow=flow_id))
+                break
             if el.lower().startswith(TOOL_MARKER_WEBSHELL_UA_PREFIX):
                 out.append(make_finding("HTTP-111", {
                     "tool": "CyberStrikeAI",
@@ -11715,6 +11803,12 @@ def check_tool_markers(header_pairs: Sequence[Tuple[bytes, bytes]],
             "param": qh["param"],
             "source_repo":
                 "hexstrike_server.py run_active_tests (0x4m4/hexstrike-ai)",
+            "note": TOOL_MARKER_EDITABLE_NOTE}, flow=flow_id))
+    ch = tool_marker_canary_hit(target, header_pairs)
+    if ch:
+        out.append(make_finding("HTTP-137", {
+            "tool": ch["tool"], "carrier": ch["carrier"],
+            "marker": ch["marker"].decode("latin-1", "replace")[:80],
             "note": TOOL_MARKER_EDITABLE_NOTE}, flow=flow_id))
     ph = tool_marker_pentestcode_hit(target, header_pairs)
     if ph:

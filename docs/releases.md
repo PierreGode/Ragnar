@@ -2,6 +2,69 @@
 
 ## Releases
 
+### 2026-12-26
+
+#### feat(net): HTTP Watch v27 — HTTP-137 AI pentest test canaries (Pentest-Swarm-AI, RedAmon, BugTraceAI); HTTP-109 names AntiFox, RedAmon, BugTraceAI and CyberStrike
+*branch `feature/http-watch-v27`*
+
+- **HTTP Watch v27:** `python/httpwatch.py` and `python/httpwatch_selftest.py` are refreshed; the harness tiers, lab and oracles stay in the drop. **90 → 91 codes**, no new CVE (the CVE index is unchanged: 684 named, 576 detected, KEV 75).
+  - **Main's one-line fix to the vendored engine is kept:** `Set` in the `typing` import (added in #1171). Upstream still leaves it out, so the vendored file differs from the drop by that line.
+- **HTTP-137 AI pentest test canaries** (tier T, high, exact, no CVE). A canary is a tool's own fixed test value, sent to see whether a server reflects or trusts it. Three frameworks ship theirs as constants:
+  - **Pentest-Swarm-AI:** `evil.pentestswarm.invalid` as `Origin` (`https://…`) or as a host-override header, and three query values (`https://evil.pentestswarm.invalid/pstest`, `pstest"><x-ps-reflect>`, and `pstest` + CRLF + `X-Pentestswarm-CRLF: injected`);
+  - **RedAmon:** `rdmn<10 lower-case hex>.redamon-poc.invalid` as a host-override header, or `Forwarded: host=<that name>;proto=https`;
+  - **BugTraceAI:** the query values `https://evil.bugtraceai.test/redirect-probe` and `pp_bugtrace_12345`.
+
+  The host names sit under `.invalid` and `.test`, reserved domains that never resolve. Only a whole value matches: a header value after whitespace trimming, or a query parameter's value after one percent-decode. A longer name, another letter case, a canary quoted in a sentence or used as a parameter name stay silent. Any of eight host-override headers carries either tool's name. Bodies are not read. It shares the tier T latch (one finding per client, server and port per hour).
+- **HTTP-109 gains seven product tokens and one comment form:** AntiFox (`antifox-enrich`, an open-source ARTEX fork used in real intrusions; it renamed the token, so ARTEX's row did not cover it), RedAmon (`RedAmon-AISurfaceRecon`, `RedAmon-CachePoison`, or a whole `redamon/<ver>` / `redamon-jsrecon/<ver>` comment element), BugTraceAI (four tokens) and CyberStrike (`cyberstrike`; a different tool from CyberStrikeAI, which keeps HTTP-111/112).
+- **Ragnar side:**
+  - **No capture, port or fold-key change.** The new rules ride the existing tier T path and row key.
+  - **Row notes** (server reasons and card): for HTTP-137, which tool sent its canary in which header or query value, what a canary is for, and that these tools are also used for authorised testing, so a hit means the tool is in use, not proof of a breach. For AntiFox's HTTP-109 row, that it is an ARTEX fork used in real intrusions. JS cache-bust `20261226-http-watch-v27`.
+  - **HTTP self-test: 256 → 263 scenarios.** The new legs:
+    - each tool's canary as `Origin`, as a host-override header with trailing whitespace, as `X-Original-Host`, as a `Forwarded` pair and as a query value (percent-encoded beside another parameter, the encoded CRLF probe, and over IPv6);
+    - silent for a longer name, upper case, an `http` Origin, `Referer`, 9 hex digits, upper-case hex, an extra `Forwarded` parameter, bare `pstest`, a quoted canary, a nameless token, a canary as a parameter name and a longer redirect URL;
+    - one finding per source and destination, the rest counted;
+    - over h2c, a host-override canary with a trailing space (HPACK passes the value untouched, so the trim is the rule's own) and a query canary in `:path`;
+    - the new HTTP-109 rows each named (AntiFox, both RedAmon tokens and its comment form, two BugTraceAI tokens, CyberStrike); a comment with no version, a RedAmon name inside a longer comment and CyberStrikeAI's webshell User-Agent are not taken for them;
+    - a pcap leg with BugTraceAI's redirect probe and AntiFox's User-Agent over IPv4 and a RedAmon canary over IPv6 behind a Hop-by-Hop header on 8080, which also checks the reason text.
+
+    `catalog_shape` pins 91 codes, with HTTP-137 high in tier T and no CVE.
+  - The header docstring, card text (a v27 sentence, 91 codes), [nettools.md › HTTP Watch](nettools.md#http-watch) and CREDITS name the new tools.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, IPv6 enabled):
+  - **Drop tiers:**
+    - self-test 5164/5164;
+    - conformance 1650/1650. The README says 1556; this box has more oracles, the same +94 as before;
+    - dual-stack parity 1306/1306;
+    - cross-check, run as root: **1850/1850** with 21 skipped (the same skip set as v26). The v23 Z2 python-oracledb check passed this time; it depends on whether two TNS packets coalesce (see upstream notes);
+    - README verifier 1410/1413. Two misses are the conformance and cross-check counts. The third is the missing oracle file (see upstream notes); with v26's copy restored, the tiers above ran in full.
+  - **Lab** (sealed namespace, veth, kernel BPF), with the capture given 8 s to start and the sink's IPv6 bind fixed: **89/89**, 86/86 codes over IPv4 and over IPv6 on the real veth. As shipped: 54/55 with 1 skipped, and only 71 of 86 codes on IPv4; the IPv6 leg fell back to a synthesised capture (see upstream notes).
+  - **Bite:** still running when this PR opened (bite-after-PR). The result goes in the next HTTP Watch release entry, or in a patch PR if anything escapes.
+  - **Ragnar adapter:** 262/262, and **20/20 Ragnar-side mutations caught**:
+    - a header canary matched as a prefix, case-folded, or not trimmed (over h2c);
+    - the Origin canary not read, and `X-Original-Host` dropped from the header set;
+    - RedAmon's `Forwarded` pair matched with a search, its hex run widened to 9–10, or matched case-insensitively;
+    - the query value not percent-decoded, and BugTraceAI's canary attributed to Pentest-Swarm-AI;
+    - HTTP-137 left out of the tier T latch, raised to critical, moved out of tier T, or not wired in;
+    - AntiFox's row removed, RedAmon's comment version made optional or matched with a search, CyberStrike named as CyberStrikeAI;
+    - the HTTP-137 note always saying "query value", and the AntiFox note never shown.
+
+    One mutant (no trim) first passed: the HTTP/1.1 parser already trims header values, so the trailing-space case only proves the rule's own trim over h2c. The h2c scenario above was added for it.
+  - **Live check** on `lo` through `_http_capture` with real tcpdump: curl sent each canary to a loopback stand-in (a host-override header over IPv4, the redirect probe over IPv6, RedAmon's name over h2c, its `Forwarded` pair) and the AntiFox and BugTraceAI User-Agents. All six were reported with the right tool and carrier, and five look-alikes sent to their own server (a longer name, upper case, an extra `Forwarded` parameter, a quoted canary, a RedAmon mention with no version) stayed silent.
+  - Detector Self-Test as root: 65 suites, all passing (HTTP 263/263). pytest: 2301 passed, 2 skipped, 0 failed. Knowledgebase test 443/443.
+  - **Card render** (headless Chromium, a real `do_http_watch` result): the six rows and their notes fit at 1000 px; at 390 px each finding stacks as a card, with no page overflow.
+- **Upstream notes** (for the module author):
+  - **The drop leaves out `oracles/upload_progress_probe.py`.** v26 shipped it, and the v27 README, the README verifier (`the module carries the oracles the README cites`) and the cross-check's PHP upload-progress test still cite it.
+  - `Set` is still missing from the `typing` import in `httpwatch.py` (see above).
+  - **The lab's start-up race is still there.** The traffic starts 2 s after the capture, which is too soon on a loaded box: here the first 15 IPv4 codes were lost (HTTP-001..009, 011, 020..022, 041, 043). Given 8 s, all 86 are seen. The IPv6 sink also binds without `IPV6_V6ONLY`, so the lab concludes the host has no IPv6 stack and falls back to a synthesised capture; with the bind fixed, IPv6 runs on the real veth.
+  - **The Ethernet padding bug is still in `httpwatch.dissect_packet`:** a padded bare ACK ahead of the request still silences it in `--pcap` mode (rechecked on v27 with a BugTraceAI canary: plain capture HTTP-137, padded none). Ragnar strips the padding before the engine, so Ragnar is not affected.
+  - The cross-check's Z2 python-oracledb check slices one raw `recv()`, so it passes or crashes depending on whether CONNECT and DATA coalesce. It passed here this time and failed 3/3 on v26.
+- **RDMA Watch v4 bite** (PR #1175, owed from that entry): the bite (`--fast` mode) caught 850/967, so 117 escaped. Run against the full self-test, 2 of those fail it; the other 115 pass all 4297 checks. Replayed over the drop's 1360 capture sets and fixtures, comparing every finding and counter:
+  - **1** loses RDMA-002 on 84 sets (`_nvme_cmd`: `c.tcp and len(data) >= 512` turned into `or`). The drop's self-test misses it; **Ragnar's `rdma` suite catches it**;
+  - **5** change only a finding's evidence (two in `_m_nfs`, the iWARP CRC check in `_fpdus`, one in `_pdu_6`);
+  - **2** change only internal counters (`_fpdus`, `_nvme_pdus`);
+  - **107** change nothing on any available traffic.
+
+  No Ragnar change is needed. Upstream notes: the bite uses `--fast`, which hides the full self-test's verdict; the RDMA-002 and evidence gaps above; and the RDMA self-test leaves one temporary directory behind per passing run.
+
 ### 2026-12-25
 
 #### feat(net): RDMA Watch — a passive monitor for storage and GPU networks (RoCE, iWARP, NVMe over TCP, FCoE; 110 codes, 112 CVEs); LLDP Watch v4 (NVIDIA Cumulus Linux, CVE-2026-24184); visibility matrix refreshed
