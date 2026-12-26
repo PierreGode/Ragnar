@@ -242,10 +242,21 @@ SMB_CREDENTIAL_MARKERS = ("globalroot", "harddiskvolumeshadowcopy")
 SMB_EDB_LOG_RE = re.compile(r"(^|\\)edb[0-9a-f]*\.log$", re.I)
 
 # impacket: ''.join(random.choice(string.ascii_letters) for _ in range(8))+'.tmp'
+#
+# TWO directories, because the hive copy moved. Read from the sources:
+#   impacket <= 0.10.x  __retrieveHive saves with the bare filename and opens
+#                       RemoteFile(conn, 'SYSTEM32\\'+tmp) -> System32\<8>.tmp
+#   impacket >= 0.11.0  saves to '..\\Temp\\'+tmp and opens
+#                       RemoteFile(conn, 'Temp\\'+tmp)     -> Temp\<8>.tmp
+# The VSS path used Temp\ in both eras, so only the REGISTRY method moved.
+# Matching only Temp\ misses every pre-0.11 client outright.
+#
 # Measured against realistic Windows temp names: GetTempFileName emits
-# <=3-char prefix + 4 HEX digits, so any digit disqualifies and the pattern
-# collides with nothing in normal use.
-SMB_TEMP_EXFIL_DEFAULT = r"^temp\\[A-Za-z]{8}\.tmp$"
+# <=3-char prefix + 4 HEX digits, so any digit disqualifies, and widening to
+# System32 cost zero additional false positives across 10,500 names. The one
+# residual collision in both forms is an 8-character hex name that happens to
+# draw only a-f (~0.04%, and still needs remote ADMIN$ access to be seen).
+SMB_TEMP_EXFIL_DEFAULT = r"^(temp|system32)\\[A-Za-z]{8}\.tmp$"
 
 # Bounds for per-flow reassembly on a Pi Zero 2W.
 SMB_STREAM_MAX_BYTES = 128 * 1024
@@ -1910,6 +1921,8 @@ class SMBWatch:
         # Restricted to the administrative shares, because that is where the
         # signature lives. A share we never saw a TREE_CONNECT for (sensor
         # joined mid-stream) still reports, one severity lower and labelled.
+        # The pattern covers Temp\ (impacket 0.11+) and System32\ (pre-0.11);
+        # both resolve under C:\Windows\ because ADMIN$ maps there.
         if share is not None and share not in SMB_ADMIN_SHARES:
             return
         if not self._temp_exfil_re.match(path):
@@ -1948,7 +1961,8 @@ class SMBWatch:
                    "Credential-exfil temp file accessed over SMB"),
             detail=("%s accessed '%s' on %s%s. The name matches impacket's "
                     "generated hive copy -- eight ASCII letters plus .tmp "
-                    "under Temp\\ -- which secretsdump writes with the "
+                    "under Temp\\ (impacket 0.11+) or System32\\ (pre-0.11) "
+                    "-- which secretsdump writes with the "
                     "registry method and then reads back over SMB. Observed "
                     "operations: %s.%s" %
                     (st["client"], st["name"], st["server"],
@@ -4711,6 +4725,82 @@ def _run_self_tests() -> int:
     check(f1 is not None and f1.evidence.get("alias") == "SMB-CREDENTIAL-EXFIL-TEMP",
           "F1 carries the cross-module alias")
 
+    # ---- F1: the pre-0.11 impacket path -------------------------------- #
+    #  impacket <= 0.10.x opened RemoteFile(conn, 'SYSTEM32\\'+tmp) because
+    #  __retrieveHive saved the hive with a bare filename, which lands in
+    #  System32 rather than Temp. Only the REGISTRY method moved in 0.11 --
+    #  the VSS path used Temp\ in both eras. Matching Temp\ alone misses
+    #  every pre-0.11 client outright.
+    w = ftree(fresh())
+    w.process_packet(fcli(_build_create_req("System32\\ABCDefgh.tmp", TIDF,
+                                            desired=FILE_READ_DATA, message_id=2)))
+    f1 = get(w, "F1", CLI)
+    check(f1 is not None and f1.severity == Severity.HIGH,
+          "F1 pre-0.11 System32 path, read-only -> HIGH")
+    check(f1 is not None and f1.evidence.get("share") == "admin$",
+          "F1 pre-0.11 path resolves the share")
+    w.process_packet(fcli(_build_create_req(
+        "System32\\ABCDefgh.tmp", TIDF, desired=ACCESS_DELETE | 0x80,
+        options=0x40 | FILE_DELETE_ON_CLOSE, message_id=3)))
+    f1 = get(w, "F1", CLI)
+    check(f1 is not None and f1.severity == Severity.CRITICAL,
+          "F1 pre-0.11 System32 path escalates to CRITICAL on delete")
+    check(f1 is not None and f1.evidence.get("sequence_complete") == "True",
+          "F1 pre-0.11 path records the completed sequence")
+
+    # a digit still disqualifies, in System32 exactly as in Temp
+    w = ftree(fresh())
+    w.process_packet(fcli(_build_create_req("System32\\ABCDef12.tmp", TIDF,
+                                            message_id=2)))
+    check(none(w, "F1"), "F1 silent on System32\\ABCDef12.tmp (digits)")
+
+    # widening must not reach real System32 content
+    for nm in ("System32\\kernel32.dll", "System32\\ntoskrnl.exe",
+               "System32\\ABCDefghi.tmp", "System32\\ABCDefg.tmp",
+               "System32\\drivers\\ABCDefgh.tmp"):
+        w = ftree(fresh())
+        w.process_packet(fcli(_build_create_req(nm, TIDF, message_id=2)))
+        check(none(w, "F1"), "F1 silent on %s" % nm)
+
+    # IPv6 parity for the pre-0.11 path (PRIME DIRECTIVE)
+    V6C_F, V6S_F = "2001:db8::30", "2001:db8::9"
+
+    def f6c(payload):
+        return IPv6(src=V6C_F, dst=V6S_F) / TCP(sport=50000, dport=PORT_SMB,
+                                                flags="PA") / s.Raw(load=payload)
+
+    def f6s(payload):
+        return IPv6(src=V6S_F, dst=V6C_F) / TCP(sport=PORT_SMB, dport=50000,
+                                                flags="PA") / s.Raw(load=payload)
+    w = fresh()
+    w.process_packet(f6c(_build_tree_connect_req("ADMIN$", message_id=1)))
+    w.process_packet(f6s(_build_tree_connect_resp(TIDF, message_id=1)))
+    w.process_packet(f6c(_build_create_req("System32\\ABCDefgh.tmp", TIDF,
+                                           desired=FILE_READ_DATA, message_id=2)))
+    f1 = get(w, "F1", V6C_F)
+    check(f1 is not None and f1.severity == Severity.HIGH,
+          "F1 pre-0.11 System32 path over IPv6 -> HIGH")
+    w.process_packet(f6c(_build_create_req(
+        "System32\\ABCDefgh.tmp", TIDF, desired=ACCESS_DELETE | 0x80,
+        options=0x40 | FILE_DELETE_ON_CLOSE, message_id=3)))
+    check(has(w, "F1", V6C_F, Severity.CRITICAL),
+          "F1 pre-0.11 System32 path reaches CRITICAL over IPv6")
+    w = fresh()
+    w.process_packet(f6c(_build_tree_connect_req("ADMIN$", message_id=1)))
+    w.process_packet(f6s(_build_tree_connect_resp(TIDF, message_id=1)))
+    w.process_packet(f6c(_build_create_req("System32\\ABCDef12.tmp", TIDF,
+                                           message_id=2)))
+    check(none(w, "F1"), "F1 silent on System32\\ABCDef12.tmp over IPv6")
+
+    # both eras must fire, so the module covers the tool across versions
+    for era, nm in (("0.11+", "Temp\\ABCDefgh.tmp"),
+                    ("pre-0.11", "System32\\ABCDefgh.tmp")):
+        w = ftree(fresh())
+        w.process_packet(fcli(_build_create_req(nm, TIDF,
+                                                desired=FILE_READ_DATA,
+                                                message_id=2)))
+        check(has(w, "F1", CLI), "F1 covers the impacket %s hive path" % era)
+
     # share never observed -> still reported, one level down and labelled
     w = fresh()
     w.process_packet(fcli(_build_create_req("Temp\\ABCDefgh.tmp", TIDF,
@@ -4952,7 +5042,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     metavar="RE",
                     help="regex for the credential-exfil temp filename (F1). "
                          "Default matches impacket's 8 ASCII letters + .tmp "
-                         "under Temp\\; the length is a tool detail, not a "
+                         "under Temp\\ or System32\\; the length is a tool "
+                         "detail, not a "
                          "protocol invariant, so it is tunable")
     ap.add_argument("--no-ipv6-eh", dest="ipv6_eh", action="store_false",
                     default=True,

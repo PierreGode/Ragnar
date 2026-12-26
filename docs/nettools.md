@@ -3752,7 +3752,11 @@ TREE_CONNECT / CREATE / IOCTL from reassembled messages and is run over the same
 F-series is taken. **F1** — a file named `Temp\<8 ASCII letters>.tmp` on `ADMIN$` / `C$` opened:
 high read-only, **critical** read then deleted (the delete is itself a CREATE with delete-on-close).
 Measured by the author against 6,000 real Windows temp names: none match, because
-`GetTempFileName` always includes hex digits. **F2** — `Temp\__output`. **F3** —
+`GetTempFileName` always includes hex digits. *v7* also matches `System32\<8 ASCII letters>.tmp`:
+impacket before 0.11 saved the hive with a bare file name, which lands in `System32`, and opened it
+from there; 0.11 moved it to `Temp\`. Only the registry method moved (the shadow-copy method used
+`Temp\` in both). The author measured no extra false positives over 10,500 names; a digit still
+disqualifies, and a deeper path (`System32\drivers\…`) or another length stays silent. **F2** — `Temp\__output`. **F3** —
 `FSCTL_SRV_ENUMERATE_SNAPSHOTS` (shadow-copy enumeration, the first step of copying `ntds.dit`;
 backup software also does it). **F4** — a read of `SAM`, `SECURITY`, `SYSTEM`, `ntds.dit`,
 `ntds.jfm`, `EDB*.log` or a shadow-copy path. **F5** — SMB3 encryption seen, so F1–F4 are blind to
