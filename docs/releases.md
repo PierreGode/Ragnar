@@ -2,6 +2,16 @@
 
 ## Releases
 
+### 2026-12-27
+
+#### fix: resetting the vulnerability scan history always failed
+*branch `fix/scan-history-reset`*
+
+- **`POST /api/vulnerability-scan/history/reset` works.** It looked for a scanner object that nothing ever set, so it answered "Vulnerability scanner not initialized", and `GET /api/vulnerability-scan/history` always reported zero devices.
+- **A reset is no longer undone.** The background scanner and each manual scan kept their own copy of the history, and the last one to save overwrote the others. They now all read the file's latest contents, including after Ragnar moves to another network.
+- A blank address is refused instead of resetting every device.
+- **Tests:** `tests/test_scan_history_reset.py`.
+
 ### 2026-12-26
 
 #### perf: quicker Ragnar update checks and OS package runs

@@ -15079,61 +15079,46 @@ def trigger_vulnerability_scan_for_threat_intel():
 def get_vulnerability_scan_history():
     """Get incremental scan history statistics"""
     try:
-        # Access the nmap_vuln_scanner from shared_data
-        vuln_scanner = getattr(shared_data, 'nmap_vuln_scanner', None)
-        
-        if not vuln_scanner:
-            return jsonify({
-                'error': 'Vulnerability scanner not initialized',
-                'stats': {
-                    'total_macs_tracked': 0,
-                    'total_ports_scanned': 0,
-                    'average_ports_per_mac': 0,
-                    'mac_details': {}
-                }
-            }), 200
-        
-        stats = vuln_scanner.get_scan_history_stats()
-        
+        from actions.nmap_vuln_scanner import NmapVulnScanner
+        stats = NmapVulnScanner(shared_data).get_scan_history_stats()
         return jsonify({
             'success': True,
             'stats': stats,
             'message': f"Tracking {stats['total_macs_tracked']} MAC addresses with {stats['total_ports_scanned']} scanned ports"
         })
-        
+
     except Exception as e:
         logger.error(f"Error getting scan history: {e}")
         return jsonify({'error': str(e)}), 500
 
+
 @app.route('/api/vulnerability-scan/history/reset', methods=['POST'])
 def reset_vulnerability_scan_history():
-    """Reset incremental scan history for specific MAC or all"""
+    """Forget which ports were scanned, for {"mac": "..."} or for every device."""
     try:
-        data = request.get_json() if request.is_json else {}
-        mac = data.get('mac', None)
-        
-        # Access the nmap_vuln_scanner from shared_data
-        vuln_scanner = getattr(shared_data, 'nmap_vuln_scanner', None)
-        
-        if not vuln_scanner:
-            return jsonify({
-                'error': 'Vulnerability scanner not initialized'
-            }), 500
-        
-        success = vuln_scanner.reset_scan_history(mac)
-        
+        data = (request.get_json() if request.is_json else None) or {}
+        mac = data.get('mac') if isinstance(data, dict) else ''
+        if mac is not None and not (isinstance(mac, str) and mac.strip()):
+            # Never let a blank or malformed address mean "all of them".
+            return jsonify({'success': False, 'error': 'mac must be a MAC address'}), 400
+
+        from actions.nmap_vuln_scanner import NmapVulnScanner
+        scanner = NmapVulnScanner(shared_data)
+        success = scanner.reset_scan_history(mac)
+
         if mac:
             message = f"Reset scan history for MAC {mac}" if success else f"MAC {mac} not found in history"
         else:
-            message = "Reset ALL scan history - next scan will be a full rescan"
-        
+            message = ("Reset ALL scan history - next scan will be a full rescan" if success
+                       else "The scan history could not be saved")
+
         return jsonify({
             'success': success,
             'message': message,
             'mac': mac,
             'timestamp': datetime.now().isoformat()
         })
-        
+
     except Exception as e:
         logger.error(f"Error resetting scan history: {e}")
         return jsonify({'error': str(e)}), 500
