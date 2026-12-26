@@ -4,6 +4,30 @@
 
 ### 2026-12-26
 
+#### feat(net): SMB and Kerberos Watch v7 — secretsdump's hive copy is also caught in System32\ (impacket before 0.11)
+*branch `feature/smb-kerberos-watch-v7`*
+
+- **SMB and Kerberos Watch v7:** `python/smbwatch.py` is refreshed, byte-identical to the drop; the harness tiers stay in the drop. No new rule or CVE (the CVE index is unchanged: 684 named, 576 detected, KEV 75).
+- **F1 now reads both folders secretsdump has used for its hive copy.** impacket before 0.11 saved the registry hive with a bare file name, which lands in `System32`, and read it back as `System32\<8 letters>.tmp`; 0.11 moved the copy to `Temp\`. v6 matched only `Temp\`, so every older client went unseen. The pattern is now `Temp\` or `System32\` + 8 ASCII letters + `.tmp` on `ADMIN$` / `C$`: high when read, critical when read and then deleted. Only the registry method moved (the shadow-copy method used `Temp\` in both). The author measured no extra false positives over 10,500 names. A digit still disqualifies, and a deeper path or another length stays silent.
+- **Ragnar side:**
+  - **No capture or verdict change.** F1 already sets the `credential-dump` verdict.
+  - **SMB self-test: 51 → 55 scenarios.** The new legs:
+    - the `System32` copy read (high, share resolved as `admin$`);
+    - read and then deleted (critical, `credential-dump`);
+    - look-alikes silent: a digit in the name, `kernel32.dll`, 9 letters, `System32\drivers\…`, `SysWOW64\…`, a `.tmp.log` suffix;
+    - the read-and-delete sequence over IPv6.
+  - The adapter comment, the card text and [nettools.md › SMB Watch](nettools.md#smb-watch) say `Temp\` or `System32\`. No JS change.
+- **Validation** (Pi 5, aarch64, Python 3.13.5, IPv6 enabled):
+  - **Drop tiers**, as root in a scratch venv with impacket, pyasn1 and pyroute2: self-test 276/276, conformance 132/132, cross-check 83/83, pcap bridge 87/87, README verifier 187/187. Tiers 2–5 each catch their own sabotage.
+  - **netns lab:** as shipped, 25/29 on this Pi; with two harness fixes, **29/29** and its sabotage caught (see upstream notes). The four failures came from the host's own IPv6 and LLDP frames, not the sensor.
+  - **Ragnar adapter:** 55/55, and **6/6 Ragnar-side mutations caught** (the `System32` branch removed, digits allowed, the length widened to 8–9, the end anchor dropped, the pattern widened to `SysWOW64`, the path depth ignored). A seventh, making the pattern case-sensitive, changes nothing: the engine lowercases every path before matching. The end-anchor and `SysWOW64` mutants pass the drop's own self-test; only Ragnar's look-alike scenario catches them.
+  - Detector Self-Test as root: 65 suites, all passing. pytest: 2301 passed, 2 skipped, 0 failed. Knowledgebase test 443/443.
+- **Upstream notes** (for the module author):
+  - **netns lab on a host with IPv6 enabled:** both veth ends get a link-local address the moment they come up, so the kernel sends DAD and MLD frames and adds an `ff00::/8` route on the sensor's interface. That fails "no addresses", "no routes" and both passivity checks. The lab silences autoconfiguration in the sensor only after the link is up, and never on the host end. The fix used here: `disable_ipv6=1` on the sensor's interface before it comes up. AF_PACKET still sees every IPv6 frame, and the live IPv6 extension-header check passes.
+  - **The passivity counter also counts what the host sends.** It takes every frame on the host end of the veth, so the host's own frames (here lldpd's LLDP) count as the sensor's. The fix used here: skip `PACKET_OUTGOING`, so only frames arriving from the namespace count.
+  - **The self-test leaves two F1 regressions uncaught:** it still passes with the end anchor removed or `SysWOW64` added to the pattern. A suffix look-alike (`System32\ABCDefgh.tmp.log`) and a sibling folder would pin both.
+- **The bite for HTTP Watch v27** (PR #1176) finished clean: **547/547** caught, the figure the drop's README states.
+
 #### feat(net): HTTP Watch v27 — HTTP-137 AI pentest test canaries (Pentest-Swarm-AI, RedAmon, BugTraceAI); HTTP-109 names AntiFox, RedAmon, BugTraceAI and CyberStrike
 *branch `feature/http-watch-v27`*
 

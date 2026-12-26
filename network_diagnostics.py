@@ -14877,10 +14877,11 @@ def _smb_worse_verdict(a, b):
 # ---- SMB file operations (v6 F-series): secretsdump's SMB half ------------------
 # RPC Watch sees secretsdump's registry path save a hive to a file (winreg 20); the
 # step that moves the credentials off the box is reading that file back over SMB.
-# The module author's engine (python/smbwatch.py, v6) parses SMB2 TREE_CONNECT /
+# The module author's engine (python/smbwatch.py, v7) parses SMB2 TREE_CONNECT /
 # CREATE / IOCTL from reassembled messages and grades it; it is run over the same
 # packets and only its F-series is taken (every other rule this watcher already
-# implements in-app). F1: Temp\<8 letters>.tmp on ADMIN$/C$ read (high) then deleted
+# implements in-app). F1: Temp\<8 letters>.tmp (impacket 0.11 and later) or, since v7,
+# System32\<8 letters>.tmp (impacket before 0.11) on ADMIN$/C$ read (high) then deleted
 # (critical); F2: Temp\__output; F3: FSCTL_SRV_ENUMERATE_SNAPSHOTS (VSS enumeration,
 # which backup software also does); F4: a credential store read by name (SAM,
 # SECURITY, SYSTEM, ntds.dit, a shadow-copy path); F5: SMB3 encryption seen, so
@@ -14889,7 +14890,7 @@ _SMB_FTIER_RULES = ('F1', 'F2', 'F3', 'F4', 'F5')
 
 
 def _smb_ftier(packets):
-    """Run the vendored v6 engine over the captured packets; return its F-series
+    """Run the vendored engine (v7) over the captured packets; return its F-series
     findings as plain dicts (rule, severity, subject, title, detail, evidence).
     Best-effort: [] when the engine is unavailable."""
     pydir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'python')
@@ -15561,6 +15562,51 @@ def _smb_selftest():
         res = _smb_fold_ftier({'verdict': 'clean', 'reasons': []}, f)
         scenarios.append({'name': 'ftier-verdict-credential-dump', 'expect': 'credential-dump',
                           'got': res['verdict'], 'pass': res['verdict'] == 'credential-dump'})
+        # v7: impacket before 0.11 saved the hive with a bare file name, so it lands in
+        # System32\ (opened as System32\<8 letters>.tmp); 0.11 moved it to Temp\.
+        rd32 = ('c2s', SW._build_create_req('System32\\ABCDefgh.tmp', tid,
+                                            desired=SW.FILE_READ_DATA, message_id=2))
+        dl32 = ('c2s', SW._build_create_req('System32\\ABCDefgh.tmp', tid,
+                                            desired=SW.ACCESS_DELETE | 0x80,
+                                            options=0x40 | SW.FILE_DELETE_ON_CLOSE,
+                                            message_id=3))
+        f = ft(tree + [rd32])
+        scenarios.append({'name': 'ftier-f1-system32-read-high', 'expect': 'F1 high, admin$',
+                          'got': [(x['rule'], x['severity'], x['evidence'].get('share'))
+                                  for x in f],
+                          'pass': [(x['rule'], x['severity'], x['evidence'].get('share'))
+                                   for x in f if x['rule'] == 'F1']
+                          == [('F1', 'high', 'admin$')]})
+        f = ft(tree + [rd32, dl32])
+        res = _smb_fold_ftier({'verdict': 'clean', 'reasons': []}, f)
+        scenarios.append({'name': 'ftier-f1-system32-delete-critical-credential-dump',
+                          'expect': 'F1 critical, credential-dump',
+                          'got': ([(x['rule'], x['severity']) for x in f], res['verdict']),
+                          'pass': any(x['rule'] == 'F1' and x['severity'] == 'critical'
+                                      for x in f)
+                          and res['verdict'] == 'credential-dump'})
+        _quiet = []
+        for nm in ('System32\\ABCDef12.tmp', 'System32\\kernel32.dll',
+                   'System32\\ABCDefghi.tmp', 'System32\\drivers\\ABCDefgh.tmp',
+                   'SysWOW64\\ABCDefgh.tmp', 'System32\\ABCDefgh.tmp.log'):
+            f = ft(tree + [('c2s', SW._build_create_req(nm, tid, desired=SW.FILE_READ_DATA,
+                                                        message_id=2))])
+            _quiet.append((nm, [x['rule'] for x in f]))
+        scenarios.append({'name': 'ftier-f1-system32-lookalikes-silent', 'expect': 'no F1',
+                          'got': _quiet,
+                          'pass': not any('F1' in r for _n, r in _quiet)})
+        from scapy.all import IPv6 as _IPv6
+        c6, s6 = 'fd00::66', 'fd00::5'
+
+        def fpk6(raw, c2s=True):
+            return (Ether() / _IPv6(src=c6 if c2s else s6, dst=s6 if c2s else c6)
+                    / TCP(sport=50124 if c2s else 445, dport=445 if c2s else 50124,
+                          flags='PA') / Raw(raw))
+        f = _smb_ftier([fpk6(r, d == 'c2s') for d, r in tree + [rd32, dl32]])
+        scenarios.append({'name': 'ftier-f1-system32-ipv6', 'expect': 'F1 critical from fd00::66',
+                          'got': [(x['rule'], x['severity'], x['subject']) for x in f],
+                          'pass': any(x['rule'] == 'F1' and x['severity'] == 'critical'
+                                      and c6 in x['subject'] for x in f)})
         f = ft(tree + [('c2s', SW._build_create_req('Windows\\System32\\config\\SAM', tid,
                                                     desired=SW.FILE_READ_DATA,
                                                     message_id=4))])
