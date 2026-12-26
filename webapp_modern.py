@@ -23,6 +23,8 @@ import logging
 import threading
 import time
 import math
+import mimetypes
+import stat as _stat
 import subprocess
 import re
 import io
@@ -40,6 +42,7 @@ from contextlib import contextmanager
 from email.utils import format_datetime
 from flask import Flask, render_template, jsonify, request, send_from_directory, send_file, Response, make_response, g, session, redirect
 from flask_socketio import SocketIO, emit, disconnect
+from werkzeug.utils import safe_join
 try:
     from flask_cors import CORS  # type: ignore
     flask_cors_available = True
@@ -50,15 +53,11 @@ try:
     psutil_available = True
 except ImportError:
     psutil_available = False
-try:
-    import pandas as pd
-    pandas_available = True
-except ImportError:
-    pandas_available = False
 from init_shared import shared_data
 import git_updater
 import os_updates
 import distro_cve
+import lazy_libs
 from ups_hat import battery_source
 import cyd_node
 import cyd_serial_bridge
@@ -9192,20 +9191,11 @@ def sync_vulnerability_count():
 
             if os.path.exists(vuln_summary_file):
                 try:
-                    if pandas_available:
-                        df = pd.read_csv(vuln_summary_file)
-                        if not df.empty:
-                            for _, row in df.iterrows():
-                                vulnerabilities = safe_str(row.get('Vulnerabilities')).strip()
-                                if vulnerabilities and vulnerabilities.lower() not in {'none', 'nan', 'na', '0'}:
-                                    record_host(row.get('IP') or row.get('Hostname'))
-                    else:
-                        with open(vuln_summary_file, 'r', encoding='utf-8', errors='ignore') as summary_file:
-                            reader = csv.DictReader(summary_file)
-                            for row in reader:
-                                vulnerabilities = (row.get('Vulnerabilities') or '').strip()
-                                if vulnerabilities and vulnerabilities.lower() not in {'none', 'nan', 'na', '0'}:
-                                    record_host(row.get('IP') or row.get('Hostname'))
+                    with open(vuln_summary_file, 'r', encoding='utf-8', errors='ignore') as summary_file:
+                        for row in csv.DictReader(summary_file):
+                            vulnerabilities = (row.get('Vulnerabilities') or '').strip()
+                            if vulnerabilities and vulnerabilities.lower() not in {'none', 'nan', 'na', '0'}:
+                                record_host(row.get('IP') or row.get('Hostname'))
                 except Exception as e:
                     logger.debug(f"Could not parse vulnerability summary for host count: {e}")
 
@@ -10918,18 +10908,55 @@ def _no_store(resp):
     return resp
 
 
+_GZIP_TYPES = ('.html', '.js', '.css', '.svg', '.json')
+_gzip_cache = {}          # path -> (mtime_ns, size, compressed bytes)
+_gzip_cache_lock = threading.Lock()
+
+
+def _send_web(filename):
+    """Send a file from web/, compressed once and kept while it is unchanged.
+
+    The dashboard's own files are about 4.6 MB, and 1 MB compressed.
+    """
+    path = safe_join(app.root_path, 'web', filename)
+    wants_gzip = ('gzip' in (request.headers.get('Accept-Encoding') or '').lower()
+                  and 'Range' not in request.headers)
+    if not (wants_gzip and path and path.endswith(_GZIP_TYPES)):
+        return make_response(send_from_directory('web', filename))
+    try:
+        st = os.stat(path)
+        if not _stat.S_ISREG(st.st_mode) or st.st_size < 1024:
+            return make_response(send_from_directory('web', filename))
+        with _gzip_cache_lock:
+            hit = _gzip_cache.get(path)
+            if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
+                with open(path, 'rb') as fh:
+                    hit = (st.st_mtime_ns, st.st_size, gzip.compress(fh.read(), 6))
+                _gzip_cache[path] = hit
+    except OSError:
+        return make_response(send_from_directory('web', filename))
+    mimetype = mimetypes.guess_type(path)[0] or 'application/octet-stream'
+    resp = Response(hit[2], mimetype=mimetype)
+    resp.headers['Content-Encoding'] = 'gzip'
+    resp.headers['Vary'] = 'Accept-Encoding'
+    resp.headers['Cache-Control'] = 'no-cache'
+    resp.last_modified = st.st_mtime
+    resp.set_etag(f'{st.st_mtime_ns:x}-{st.st_size:x}-gz')
+    return resp.make_conditional(request)
+
+
 @app.route('/')
 def index():
     """Serve the main dashboard page or captive portal for AP clients"""
     if is_ap_client_request():
         # KEY1 wardriving AP: land straight on the minimal wardriving page.
         if getattr(shared_data, 'wardrive_ap_active', False):
-            return _no_store(make_response(send_from_directory('web', 'wardrive_mobile.html')))
+            return _no_store(_send_web('wardrive_mobile.html'))
         # Serve captive portal for AP clients
-        return _no_store(make_response(send_from_directory('web', 'captive_portal.html')))
+        return _no_store(_send_web('captive_portal.html'))
     else:
         # Serve main dashboard for regular users
-        return _no_store(make_response(send_from_directory('web', 'index_modern.html')))
+        return _no_store(_send_web('index_modern.html'))
 
 
 # Minimal wardriving-only page (served by the KEY1 phone-access AP)
@@ -11142,7 +11169,7 @@ def captive_portal_detection():
 @app.route('/<path:filename>')
 def serve_static(filename):
     """Serve static files from web directory"""
-    resp = make_response(send_from_directory('web', filename))
+    resp = _send_web(filename)
     # Keep the manifest and top-level HTML fresh so rebrands (title/PWA name)
     # aren't pinned by a stale browser or installed-PWA cache.
     if filename == 'manifest.json' or filename.endswith('.html'):
@@ -33273,6 +33300,10 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
         socketio.start_background_task(_deferred_sync)
 
         # Start background status broadcaster
+        # Boards with memory to spare load scapy/pandas now, so the first tool
+        # that needs them is not slow; a Pi Zero 2 W loads them on demand.
+        lazy_libs.warm_up()
+
         socketio.start_background_task(broadcast_status_updates)
         socketio.start_background_task(background_sync_loop)
         socketio.start_background_task(background_arp_scan_loop)

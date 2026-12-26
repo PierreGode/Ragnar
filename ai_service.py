@@ -12,15 +12,22 @@ import logging
 from datetime import datetime
 from typing import Dict, List, Optional, Any
 
-try:
-    from openai import OpenAI
-except Exception:  # noqa: BLE001 — SDK optional
-    # The openai SDK may be absent on a lean/airgapped image. Importing this
-    # module must still succeed so the non-LLM helpers (normalize_base_url, the
-    # endpoint discovery/listing routes) keep working; real AI calls raise a
-    # clear, actionable error instead of a 500. Heal with the Ragnar updater or
-    # `pip install "openai>=2.0.0,<3"`.
-    OpenAI = None
+
+def _load_openai():
+    """The OpenAI client class, or None if the SDK is not installed.
+
+    Imported when a client is first built, so a box with AI switched off never
+    loads the SDK. It may also be absent on a lean/airgapped image: importing
+    this module must still succeed so the non-LLM helpers (normalize_base_url,
+    the endpoint discovery/listing routes) keep working. Heal with the Ragnar
+    updater or `pip install "openai>=2.0.0,<3"`.
+    """
+    try:
+        from openai import OpenAI
+        return OpenAI
+    except Exception:  # noqa: BLE001 — SDK optional
+        return None
+
 
 _OPENAI_MISSING_MSG = ("The 'openai' package is not installed — run the Ragnar "
                        "updater, or: pip install 'openai>=2.0.0,<3'.")
@@ -179,6 +186,7 @@ class AIService:
             self.logger.warning(self.initialization_error)
             return
 
+        OpenAI = _load_openai()
         if OpenAI is None:
             self.client = None
             self.initialization_error = _OPENAI_MISSING_MSG
@@ -600,6 +608,7 @@ class AIService:
             return None  # already on the cloud — no separate fallback needed
         if self._fallback_client is not None:
             return self._fallback_client
+        OpenAI = _load_openai()
         if OpenAI is None:
             return None  # SDK absent — no cloud fallback possible
         token = self.api_token or self.env_manager.get_token()

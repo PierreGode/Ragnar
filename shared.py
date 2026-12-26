@@ -99,6 +99,9 @@ except ImportError:
     Image = None  # type: ignore[assignment]
     ImageFont = None  # type: ignore[assignment]
 from logger import Logger
+import lazy_libs
+
+lazy_libs.install()   # before anything can import part of scapy
 
 try:
     from epd_helper import EPDHelper
@@ -2432,24 +2435,8 @@ class SharedData:
         pass
 
     def update_stats(self, persist=True):
-        """Update gamification stats using lifetime achievements and SQLite database statistics."""
+        """Update gamification stats using lifetime achievements."""
         with self._stats_lock:
-            # Get current statistics from SQLite database
-            try:
-                if self.db is None:
-                    db_stats = {}
-                else:
-                    db_stats = self.db.get_stats()
-                # NOTE: Do NOT update vulnnbr here - it's managed by sync_vulnerability_count()
-                # which uses network intelligence (114 vulns) instead of just database hosts_with_vulns (3)
-                
-                # Update zombie count from database (could be hosts with successful attacks)
-                if 'total_hosts' in db_stats:
-                    # This is a placeholder - adjust based on actual zombie logic
-                    pass
-            except Exception as e:
-                logger.error(f"Failed to get stats from database: {e}")
-            
             lifetime_counts = self.gamification_data.setdefault("lifetime_counts", {})
             total_added = 0
             awarded_breakdown = {}

@@ -1,7 +1,6 @@
 import os
 import logging
 import time
-from sqlalchemy import create_engine
 from rich.console import Console
 from threading import Timer
 from shared import SharedData
@@ -35,6 +34,7 @@ class StealDataSQL:
         Establish a MySQL connection using SQLAlchemy.
         """
         try:
+            from sqlalchemy import create_engine  # lazy: only this action needs it
             # Si aucune base n'est spécifiée, on se connecte sans base
             db_part = f"/{database}" if database else ""
             connection_str = f"mysql+pymysql://{username}:{password}@{ip}:3306{db_part}"
