@@ -1001,3 +1001,15 @@ def test_a_failed_check_is_not_reused_later(box, upstream, tmp_path):
     assert not gu.check_shared(str(box), max_age=60)['ok']
     os.rename(tmp_path / 'away', upstream)
     assert gu.check_shared(str(box), max_age=60)['ok']
+
+
+def test_a_repeat_check_runs_no_git_until_something_changes(box, git_calls):
+    gu.check_shared(str(box), max_age=60)
+    git_calls.clear()
+    assert gu.check_shared(str(box), max_age=60)['ok'] and not git_calls
+    _git(box, 'commit', '-q', '--allow-empty', '-m', 'local')
+    st = gu.check_shared(str(box), max_age=60)
+    assert st['commits_ahead'] == 1 and git_calls
+    assert not any('ls-remote' in c for c in git_calls)
+    git_calls.clear()
+    assert gu.check_shared(str(box), max_age=60)['commits_ahead'] == 1 and not git_calls

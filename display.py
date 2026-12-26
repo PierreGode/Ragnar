@@ -315,79 +315,47 @@ class Display:
             logger.error(f"Error getting open files: {e}")
             return None
         
+    def _read_livestatus(self):
+        """(columns, rows) of the live status file; ([], []) if it has none.
+
+        The csv module, not pandas: this runs all the time on small boards,
+        and pandas alone costs more than 40 MB.
+        """
+        with open(self.shared_data.livestatusfile, 'r', newline='', errors='replace') as file:
+            rows = [row for row in csv.reader(file) if row]
+        return (rows[0], rows[1:]) if rows else ([], [])
+
     def update_vuln_count(self):
-        """Update the vulnerability count on the display."""
-        import pandas as pd
+        """Write the vulnerability count into the live status file."""
         with self.semaphore:
             try:
                 if not os.path.exists(self.shared_data.vuln_summary_file):
-                    df = pd.DataFrame(columns=["IP", "Hostname", "MAC Address", "Port", "Vulnerabilities"])
-                    df.to_csv(self.shared_data.vuln_summary_file, index=False)
+                    with open(self.shared_data.vuln_summary_file, 'w', newline='') as file:
+                        csv.writer(file).writerow(
+                            ["IP", "Hostname", "MAC Address", "Port", "Vulnerabilities"])
                     self.shared_data.vulnnbr = 0
                     logger.info("Vulnerability summary file created.")
-                else:
-                    # Get alive hosts from SQLite database instead of CSV
-                    try:
-                        db_stats = self.shared_data.db.get_stats()
-                        alive_hosts = self.shared_data.db.get_all_hosts()
-                        alive_macs = {
-                            h['mac'] for h in alive_hosts 
-                            if h.get('status') == 'alive' and h.get('mac') != 'STANDALONE'
-                        }
-                        logger.debug(f"Loaded {len(alive_macs)} alive MACs from database")
-                    except Exception as e:
-                        logger.warning(f"Could not get alive MACs from database: {e}")
-                        alive_macs = set()
-
-
-                    try:
-                        # Check if file is not empty and has content
-                        if os.path.getsize(self.shared_data.vuln_summary_file) > 0:
-                            with open(self.shared_data.vuln_summary_file, 'r') as file:
-                                df = pd.read_csv(file)
-                        else:
-                            logger.debug("vuln_summary file is empty, initializing with empty DataFrame")
-                            df = pd.DataFrame(columns=["IP", "Hostname", "MAC Address", "Port", "Vulnerabilities"])
-                    except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
-                        logger.warning(f"Could not parse vuln_summary file: {e}, creating new one")
-                        df = pd.DataFrame(columns=["IP", "Hostname", "MAC Address", "Port", "Vulnerabilities"])
-                        all_vulnerabilities = set()
-
-                        for index, row in df.iterrows():
-                            mac_address = row["MAC Address"]
-                            if mac_address in alive_macs and mac_address != "STANDALONE":
-                                vulnerabilities = row["Vulnerabilities"]
-                                if pd.isna(vulnerabilities) or not isinstance(vulnerabilities, str):
-                                    continue
-
-                                if vulnerabilities and isinstance(vulnerabilities, str):
-                                    all_vulnerabilities.update(vulnerabilities.split("; "))
-
-                        self.shared_data.vulnnbr = len(all_vulnerabilities)
-                        logger.debug(f"Updated vulnerabilities count: {self.shared_data.vulnnbr}")
-
-                    if os.path.exists(self.shared_data.livestatusfile):
-                        try:
-                            # Check if file is not empty and has content
-                            if os.path.getsize(self.shared_data.livestatusfile) > 0:
-                                with open(self.shared_data.livestatusfile, 'r+') as livestatus_file:
-                                    livestatus_df = pd.read_csv(livestatus_file)
-                                    if not livestatus_df.empty:
-                                        livestatus_df.loc[0, 'Vulnerabilities Count'] = self.shared_data.vulnnbr
-                                        livestatus_df.to_csv(self.shared_data.livestatusfile, index=False)
-                                        logger.debug(f"Updated livestatusfile with vulnerability count: {self.shared_data.vulnnbr}")
-                            else:
-                                logger.debug("livestatus file is empty, skipping update")
-                        except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
-                            logger.warning(f"Could not parse livestatus file: {e}")
-                    else:
-                        logger.error(f"Livestatusfile {self.shared_data.livestatusfile} does not exist.")
+                    return
+                if not os.path.exists(self.shared_data.livestatusfile):
+                    logger.error(f"Livestatusfile {self.shared_data.livestatusfile} does not exist.")
+                    return
+                columns, rows = self._read_livestatus()
+                if not rows:
+                    logger.debug("livestatus file is empty, skipping update")
+                    return
+                name = 'Vulnerabilities Count'
+                if name not in columns:
+                    columns.append(name)
+                rows = [row + [''] * (len(columns) - len(row)) for row in rows]
+                rows[0][columns.index(name)] = self.shared_data.vulnnbr
+                with open(self.shared_data.livestatusfile, 'w', newline='') as file:
+                    csv.writer(file).writerows([columns] + rows)
+                logger.debug(f"Updated livestatusfile with vulnerability count: {self.shared_data.vulnnbr}")
             except Exception as e:
                 logger.error(f"An error occurred in update_vuln_count: {e}")
 
     def update_shared_data(self):
         """Update the shared data with the latest system information."""
-        import pandas as pd
         with self.semaphore:
             try:
                 # Create livestatus file if it doesn't exist
@@ -395,76 +363,21 @@ class Display:
                     logger.info(f"Creating missing livestatus file: {self.shared_data.livestatusfile}")
                     self.shared_data.create_livestatusfile()
                 
-                try:
-                    # Check if file is not empty and has content
-                    if os.path.getsize(self.shared_data.livestatusfile) > 0:
-                        with open(self.shared_data.livestatusfile, 'r') as file:
-                            livestatus_df = pd.read_csv(file)
-                    else:
-                        logger.warning("Livestatus file is empty, recreating it")
-                        self.shared_data.create_livestatusfile()
-                        with open(self.shared_data.livestatusfile, 'r') as file:
-                            livestatus_df = pd.read_csv(file)
-                except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
-                    logger.warning(f"Could not parse livestatus file: {e}, recreating it")
+                # The counts themselves come from update_stats() below; this only
+                # replaces a file nobody can read with a fresh one.
+                if not self._read_livestatus()[0]:
+                    logger.warning("Livestatus file is empty, recreating it")
+                    os.remove(self.shared_data.livestatusfile)
                     self.shared_data.create_livestatusfile()
-                    with open(self.shared_data.livestatusfile, 'r') as file:
-                        livestatus_df = pd.read_csv(file)
-
-                    # Check if DataFrame is empty or has the expected columns
-                    if livestatus_df.empty:
-                        logger.warning("Livestatus file is empty, skipping data update")
-                        return
-
-                    # Ensure required columns exist; add them with default 0 if missing
-                    required_columns = ['Total Open Ports', 'Alive Hosts Count', 'All Known Hosts Count', 'Vulnerabilities Count']
-                    for column in required_columns:
-                        if column not in livestatus_df.columns:
-                            logger.warning(f"Column '{column}' missing in livestatus file, initializing with 0")
-                            livestatus_df[column] = 0
-
-                    # Check if there's at least one row
-                    if len(livestatus_df) == 0:
-                        logger.warning("Livestatus file has no data rows, skipping data update")
-                        return
-
-                    def _safe_int_from_df(df, column_name):
-                        try:
-                            value = pd.to_numeric(df[column_name].iloc[0], errors='coerce')
-                            if pd.isna(value):
-                                return 0
-                            return int(value)
-                        except Exception as e:
-                            logger.debug(f"Could not parse column '{column_name}' from livestatus file: {e}")
-                            return 0
-
-                    self.shared_data.portnbr = _safe_int_from_df(livestatus_df, 'Total Open Ports')
-                    self.shared_data.targetnbr = _safe_int_from_df(livestatus_df, 'Alive Hosts Count')
-                    self.shared_data.networkkbnbr = _safe_int_from_df(livestatus_df, 'All Known Hosts Count')
-                    self.shared_data.vulnnbr = _safe_int_from_df(livestatus_df, 'Vulnerabilities Count')
-
-                    # Persist any columns we added so other components stay in sync
-                    try:
-                        livestatus_df.to_csv(self.shared_data.livestatusfile, index=False)
-                    except Exception as e:
-                        logger.debug(f"Unable to persist normalized livestatus columns: {e}")
 
                 crackedpw_files = glob.glob(f"{self.shared_data.crackedpwddir}/*.csv")
 
                 total_passwords = 0
                 for file in crackedpw_files:
                     try:
-                        # Check if file is not empty and has content
-                        if os.path.getsize(file) > 0:
-                            with open(file, 'r') as f:
-                                df = pd.read_csv(f, usecols=[0])
-                                if not df.empty:
-                                    total_passwords += len(df)
-                        else:
-                            logger.debug(f"Password file {file} is empty, skipping")
-                    except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
-                        logger.debug(f"Could not parse password file {file}: {e}")
-                        continue
+                        with open(file, 'r', newline='') as f:
+                            rows = sum(1 for row in csv.reader(f) if row)
+                        total_passwords += max(0, rows - 1)     # minus the header
                     except Exception as e:
                         logger.warning(f"Error reading password file {file}: {e}")
                         continue
@@ -509,7 +422,7 @@ class Display:
                 
                 self.get_open_files()
 
-            except (FileNotFoundError, pd.errors.EmptyDataError) as e:
+            except FileNotFoundError as e:
                 logger.error(f"Error: {e}")
             except Exception as e:
                 logger.error(f"Error updating shared data: {e}")

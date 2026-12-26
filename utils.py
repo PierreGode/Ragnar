@@ -946,10 +946,9 @@ method=auto
         vulnerabilities = []
         
         try:
-            import pandas as pd
             if os.path.exists(self.shared_data.vuln_summary_file):
-                df = pd.read_csv(self.shared_data.vuln_summary_file)
-                vulnerabilities = df.to_dict('records')
+                with open(self.shared_data.vuln_summary_file, newline='') as fh:
+                    vulnerabilities = list(csv.DictReader(fh))
         except Exception as e:
             self.logger.error(f"Error reading vulnerability data: {e}")
         

@@ -108,6 +108,9 @@ _LAST_REATTACH_ATTEMPT = [0.0]
 _CHECK_LOCK = threading.Lock()
 _LAST_CHECK = {}
 
+# git's version line once it has run here; asking again tells us nothing new.
+_GIT_WORKS = []
+
 
 class GitResult:
     """Outcome of one git invocation. Never raises - callers branch on .ok."""
@@ -297,10 +300,15 @@ def git_usable():
     but can never update, and every git command returns a signal instead of a
     message - worth naming explicitly rather than reporting "error".
     """
+    if _GIT_WORKS:
+        return True, _GIT_WORKS[0]
     try:
         proc = subprocess.run(['git', '--version'], capture_output=True, text=True,
                               timeout=GIT_QUICK_TIMEOUT, stdin=subprocess.DEVNULL)
-        return proc.returncode == 0, (proc.stdout or proc.stderr).strip()
+        detail = (proc.stdout or proc.stderr).strip()
+        if proc.returncode == 0:
+            _GIT_WORKS.append(detail)
+        return proc.returncode == 0, detail
     except FileNotFoundError:
         return False, 'git executable not found'
     except subprocess.TimeoutExpired:
@@ -1283,7 +1291,7 @@ def _check_fetch(repo_path, warnings):
     branch = current_branch(repo_path)
     if branch and _remote_has(repo_path, branch):
         asked = run_git(['ls-remote', 'origin', f'refs/heads/{branch}'], repo_path,
-                        timeout=GIT_QUICK_TIMEOUT, network=True)
+                        timeout=GIT_CHECK_TIMEOUT, network=True)
         if not asked.ok and not _is_damage(asked):
             return asked
         latest = asked.out.split()[0] if asked.ok and asked.out else ''
@@ -1309,25 +1317,51 @@ def last_check(repo_path=None):
     return entry[1] if entry else None
 
 
+def _local_stamp(repo_path):
+    """Changes with every commit, checkout, fetch, stash or update here.
+
+    Plain file times: a git command takes up to a second on a Pi Zero, and a
+    check runs more than a dozen. An edited file does not show up in this.
+    """
+    git_dir = _git_dir(repo_path)
+    stamp = [_UPDATE_STATE['running'], _UPDATE_STATE['started']]
+    refs = [os.path.join(folder, name)
+            for folder, _dirs, files in os.walk(os.path.join(git_dir, 'refs')) for name in files]
+    for path in sorted(refs) + [os.path.join(git_dir, name) for name in
+                                ('HEAD', 'index', 'packed-refs', 'config', 'MERGE_HEAD')]:
+        try:
+            st = os.stat(path)
+            stamp.append((path, st.st_mtime_ns, st.st_size, st.st_ino))
+        except OSError:
+            stamp.append((path, None))
+    return stamp
+
+
 def check_shared(repo_path=None, max_age=0):
     """check(), with upstream asked at most once per ``max_age`` seconds.
 
     Callers that arrive while a check is under way wait for it and use its
-    answer. The local side (commit, edits, how far behind) is always re-read.
+    answer. The local side is read again when a commit, fetch or update has
+    changed it; edited files are at most ``max_age`` seconds behind.
     """
     repo_path = repo_path or repo_root()
     arrived = time.monotonic()
     with _CHECK_LOCK:
-        began, result = _LAST_CHECK.get(repo_path, (None, None))
+        began, result, stamp = _LAST_CHECK.get(repo_path, (None, None, None))
         shared = began is not None and began >= arrived
         if shared and not result['ok']:
             return result
         if shared or (result and result['ok'] and arrived - began < max_age):
-            return check(repo_path, allow_fetch=False)
+            now = _local_stamp(repo_path)
+            if now != stamp:
+                result = check(repo_path, allow_fetch=False)
+                if result['ok']:
+                    _LAST_CHECK[repo_path] = (began, result, now)
+            return result
         began = time.monotonic()
         result = check(repo_path)
         if result['fetched'] or not result['ok']:
-            _LAST_CHECK[repo_path] = (began, result)
+            _LAST_CHECK[repo_path] = (began, result, _local_stamp(repo_path))
         return result
 
 

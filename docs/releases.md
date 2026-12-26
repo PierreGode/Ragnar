@@ -4,6 +4,15 @@
 
 ### 2026-12-27
 
+#### perf: less memory and no more timeouts on a Pi Zero 2 W
+*branch `perf/zero-memory-and-updates`*
+
+- **pandas stays out of memory on boards with a screen.** The display read a few small CSV files with it every 5 seconds, so it was always loaded there: more than 40 MB on a board with 416 MB. The activity log no longer loads it either.
+- **Memory pools are capped on boards under 2 GB**, so Ragnar's threads do not each hold on to freed memory.
+- **The OS package list is worked out in the background.** Opening Config no longer waits for `apt list`, which took over 3 minutes on a busy Zero and then failed. The last known list is shown meanwhile and is kept across restarts.
+- **A repeat Ragnar update check runs no git at all** until a commit, fetch or update changes something. A slow connection to GitHub gets 90 seconds instead of 30.
+- **Tests:** `tests/test_display_status_files.py`, plus cases in `test_os_updates.py`, `test_git_updater.py` and `test_lazy_libs.py`.
+
 #### fix: resetting the vulnerability scan history always failed
 *branch `fix/scan-history-reset`*
 

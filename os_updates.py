@@ -59,6 +59,7 @@ LOG_DIR = os.path.join(REPO_ROOT, 'data', 'logs')
 STATUS_PATH = os.path.join(LOG_DIR, 'os_update.json')
 LOG_PATH = os.path.join(LOG_DIR, 'os_update.log')
 PREV_LOG_PATH = os.path.join(LOG_DIR, 'os_update.prev.log')
+LIST_PATH = os.path.join(LOG_DIR, 'os_upgradable.json')
 
 UNIT_NAME = 'ragnar-os-update'
 APT_LISTS_DIR = '/var/lib/apt/lists'
@@ -81,7 +82,9 @@ LOCK_WAIT_SECONDS = 600
 # long has passed it counts as starting, not as a crashed run.
 LAUNCH_GRACE_SECONDS = 90
 
-LIST_TIMEOUT = 180          # `apt list` on a Pi Zero with Kali-size lists
+LIST_TIMEOUT = 20 * 60      # `apt list` on a swapping Pi Zero with Kali-size lists
+LIST_WAIT_SECONDS = 2.0     # how long a page load waits for a new list
+LIST_RETRY_SECONDS = 300    # after a failed one
 UPDATE_TIMEOUT = 20 * 60    # `apt-get update` over a slow uplink
 
 # An upgrade started this soon after a successful check uses the lists that
@@ -243,8 +246,53 @@ def _plan_key():
     return hashlib.sha256(repr(sorted(seen)).encode()).hexdigest()
 
 
-_list_lock = threading.Lock()
+_list_lock = threading.Lock()          # held while `apt list` runs
 _list_cache = {'key': None, 'result': None}
+_list_thread = [None]
+_list_thread_lock = threading.Lock()
+
+
+def _cached_list():
+    """(result, up to date?) without running anything; (None, False) if unknown.
+
+    The list is kept on disk, so a restart does not have to work it out again.
+    """
+    if _list_cache['result'] is None:
+        saved = _read_json(LIST_PATH)
+        if isinstance(saved.get('result'), dict):
+            _list_cache.update(key=tuple(saved.get('key') or ()), result=saved['result'])
+    result = _list_cache['result']
+    if result is None:
+        return None, False
+    current = _list_cache['key'] == _state_key()
+    if not result.get('ok') and time.time() - result.get('computed_at', 0) > LIST_RETRY_SECONDS:
+        current = False
+    return result, current
+
+
+def current_upgradable(wait=LIST_WAIT_SECONDS):
+    """The upgradable packages for a page load, which must never wait for apt.
+
+    When apt's state has changed the list is worked out in the background and
+    the last known one is returned, marked ``refreshing``.
+    """
+    result, current = _cached_list()
+    if current or (result is not None and is_running()):
+        return result
+    if not is_running():
+        with _list_thread_lock:
+            thread = _list_thread[0]
+            if thread is None or not thread.is_alive():
+                thread = threading.Thread(target=list_upgradable, name='apt-list', daemon=True)
+                _list_thread[0] = thread
+                thread.start()
+        thread.join(wait)
+        if not thread.is_alive():
+            result, _current = _cached_list()
+    if result is None:
+        return {'ok': False, 'error': '', 'packages': [], 'count': 0, 'security_count': 0,
+                'computed_at': None, 'refreshing': True}
+    return result if _cached_list()[1] else dict(result, refreshing=True)
 
 
 def list_upgradable(force=False):
@@ -255,14 +303,17 @@ def list_upgradable(force=False):
     on every poll and read a half-written state.
     """
     with _list_lock:
-        cached = _list_cache['result']
-        if cached is not None and not force:
-            if is_running() or _list_cache['key'] == _state_key():
-                return cached
+        cached, current = _cached_list()
+        if cached is not None and not force and (current or is_running()):
+            return cached
         key = _state_key()
         result = _compute_upgradable()
-        _list_cache['key'] = key
-        _list_cache['result'] = result
+        _list_cache.update(key=key, result=result)
+        if result['ok']:
+            try:
+                _write_json_atomic(LIST_PATH, {'key': key, 'result': result})
+            except OSError:
+                pass
         return result
 
 
@@ -634,7 +685,7 @@ def overview():
                                       'upgradable_now': 0, 'security_now': 0},
                         'tailscale': None, 'reboot_required': False, 'reboot_reason': ''})
         return payload
-    available = annotate_held(list_upgradable(), status.get('held_back'))
+    available = annotate_held(current_upgradable(), status.get('held_back'))
     payload['available'] = available
     ts = find_package(available.get('packages'), 'tailscale')
     payload['tailscale'] = ({'current': ts['current'], 'candidate': ts['candidate']}

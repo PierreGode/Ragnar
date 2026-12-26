@@ -14035,6 +14035,12 @@ def get_logs():
         return jsonify({'error': str(e)}), 500
 
 
+def _csv_rows(path):
+    """A CSV file's rows as dicts, without loading pandas."""
+    with open(path, 'r', newline='', encoding='utf-8', errors='replace') as fh:
+        return list(csv.DictReader(fh))
+
+
 @app.route('/api/logs/activity')
 def get_activity_logs():
     """Get detailed activity logs showing discoveries, attacks, and results"""
@@ -14045,10 +14051,8 @@ def get_activity_logs():
         # 1. Recent network discoveries
         if os.path.exists(shared_data.livestatusfile):
             try:
-                import pandas as pd
-                df = pd.read_csv(shared_data.livestatusfile)
-                alive_hosts = df[df['Alive'] == 1] if 'Alive' in df.columns else df
-                for _, row in alive_hosts.tail(15).iterrows():
+                hosts = _csv_rows(shared_data.livestatusfile)
+                for row in [r for r in hosts if r.get('Alive', '1') == '1'][-15:]:
                     ip = row.get('IP', 'Unknown')
                     hostname = row.get('Hostname', ip)
                     ports = row.get('Ports', '')
@@ -14094,11 +14098,9 @@ def get_activity_logs():
         for cred_file, service, icon in cred_sources:
             if os.path.exists(cred_file):
                 try:
-                    import pandas as pd
-                    df = pd.read_csv(cred_file)
-                    if not df.empty:
-                        recent_creds = df.tail(5)
-                        for _, row in recent_creds.iterrows():
+                    recent_creds = _csv_rows(cred_file)[-5:]
+                    if recent_creds:
+                        for row in recent_creds:
                             ip = row.get('ip', row.get('IP', 'Unknown'))
                             username = row.get('username', row.get('Username', 'Unknown'))
                             password = row.get('password', row.get('Password', '***'))
@@ -20967,9 +20969,8 @@ def reset_vulnerabilities():
         vuln_summary = os.path.join('data', 'output', 'vulnerabilities', 'vulnerability_summary.csv')
         if os.path.exists(vuln_summary):
             try:
-                import pandas as pd
-                df = pd.DataFrame(columns=["IP", "Hostname", "MAC Address", "Port", "Vulnerabilities"])
-                df.to_csv(vuln_summary, index=False)
+                with open(vuln_summary, 'w', newline='') as file:
+                    csv.writer(file).writerow(["IP", "Hostname", "MAC Address", "Port", "Vulnerabilities"])
                 logger.debug("Reset legacy vulnerability summary CSV file")
             except Exception as e:
                 logger.error(f"Error resetting vulnerability summary: {e}")
@@ -25203,10 +25204,8 @@ def handle_activity_request():
         # Recent discoveries
         if os.path.exists(shared_data.livestatusfile):
             try:
-                import pandas as pd
-                df = pd.read_csv(shared_data.livestatusfile)
-                alive_hosts = df[df['Alive'] == 1] if 'Alive' in df.columns else df
-                for _, row in alive_hosts.tail(10).iterrows():
+                hosts = _csv_rows(shared_data.livestatusfile)
+                for row in [r for r in hosts if r.get('Alive', '1') == '1'][-10:]:
                     ip = row.get('IP', 'Unknown')
                     hostname = row.get('Hostname', ip)
                     ports = row.get('Ports', '')

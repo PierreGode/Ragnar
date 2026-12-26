@@ -100,6 +100,7 @@ from logger import Logger
 import lazy_libs
 
 lazy_libs.install()   # before anything can import part of scapy
+lazy_libs.limit_malloc_arenas()
 
 try:
     from epd_helper import EPDHelper

@@ -62,3 +62,16 @@ def test_warm_up_only_with_memory_to_spare(monkeypatch, mb, starts):
     if thread:
         thread.join(10)
         assert not thread.is_alive()
+
+
+@pytest.mark.parametrize('mb, applies', [(416, True), (4000, False), (0, False)])
+def test_malloc_pools_are_limited_only_on_small_boards(monkeypatch, mb, applies):
+    seen = []
+
+    class Libc:
+        def __init__(self, _name):
+            self.mallopt = lambda what, value: seen.append((what, value)) or 1
+    monkeypatch.setattr(lazy_libs, 'total_ram_mb', lambda: mb)
+    monkeypatch.setattr(lazy_libs.ctypes, 'CDLL', Libc)
+    assert lazy_libs.limit_malloc_arenas() is applies
+    assert seen == ([(-8, 2)] if applies else [])
