@@ -2025,8 +2025,7 @@ class AdvancedVulnScanner:
                     # Update findings count from output file
                     if os.path.exists(output_path):
                         with open(output_path, 'r') as f:
-                            lines = f.readlines()
-                            progress.findings_count = len(lines)
+                            progress.findings_count = sum(1 for _ in f)
             finally:
                 errf.close()
                 self._session_leader_pids.discard(process.pid)

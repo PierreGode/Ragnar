@@ -4,6 +4,13 @@
 
 ### 2026-12-26
 
+#### fix: the console read every log file whole, using hundreds of MB per refresh
+*branch `fix/log-tail-memory`*
+
+- **`/api/logs` reads only the end of each log.** While the console is on screen the page asks for logs every 5 seconds, and each request loaded every recent log file completely to keep its last 10 or 20 lines. A 281 MB `nmap.log` alone took about 420 MB and 5 s per request on a Pi 5. The live console feed, the debug page and the kiosk log check had the same pattern and are fixed too.
+- The Nuclei progress check counts findings without loading the results file.
+- **Tests:** `tests/test_log_tail.py`.
+
 #### perf: faster start and about half the startup memory, compressed web pages, cheaper logging
 *branch `perf/startup-and-quick-wins`*
 
