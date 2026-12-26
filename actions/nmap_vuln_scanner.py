@@ -37,6 +37,8 @@ if parent_dir not in sys.path:
 import re
 import json
 import subprocess
+import functools
+import threading
 import logging
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Set, Tuple
@@ -59,6 +61,21 @@ b_status = "vuln_scan"
 b_port = None
 b_parent = None
 
+# The orchestrator, the web app and each manual scan have their own scanner
+# object. The history file is what they share: see load_scanned_ports_history.
+_history_lock = threading.RLock()
+
+
+def _with_history(method):
+    """Run with the history lock held and the file's latest contents loaded."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with _history_lock:
+            self.load_scanned_ports_history()
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class NmapVulnScanner:
     """
     This class handles the Nmap vulnerability scanning process with incremental port scanning.
@@ -74,20 +91,36 @@ class NmapVulnScanner:
         self.shared_data = shared_data
         self.scan_results = []
         
-        # Incremental scan tracking file
-        self.scanned_ports_file = os.path.join(
-            self.shared_data.vulnerabilities_dir, 
-            'scanned_ports_history.json'
-        )
+        # Incremental scan tracking
+        self.scanned_ports_history = {}
+        self._history_stamp = None
         
         # Initialize SQLite database manager (SINGLE SOURCE OF TRUTH)
         self.db = get_db(currentdir=shared_data.currentdir)
         
-        self.load_scanned_ports_history()
+        with _history_lock:
+            self.load_scanned_ports_history()
         logger.debug("NmapVulnScanner initialized with SQLite database and incremental scanning.")
+
+    @property
+    def scanned_ports_file(self):
+        """History of the network Ragnar is on now (each has its own folder)."""
+        return os.path.join(self.shared_data.vulnerabilities_dir,
+                            'scanned_ports_history.json')
+
+    def _history_file_stamp(self):
+        path = self.scanned_ports_file
+        try:
+            st = os.stat(path)
+            return path, st.st_mtime_ns, st.st_size, st.st_ino
+        except FileNotFoundError:
+            return path, None, None, None
 
     def load_scanned_ports_history(self):
         """
+        Read the history file again if it changed since this object last did, so
+        a reset or a scan by another scanner object is never undone from here.
+
         Load the history of which ports have been scanned for each MAC address.
         Format: {
             "4c:ed:fb:d5:fa:c9": {
@@ -104,6 +137,9 @@ class NmapVulnScanner:
             "4c:ed:fb:d5:fa:c9": ["135", "139", "445"]
         }
         """
+        stamp = self._history_file_stamp()
+        if stamp == self._history_stamp:
+            return
         try:
             if os.path.exists(self.scanned_ports_file):
                 with open(self.scanned_ports_file, 'r') as f:
@@ -132,6 +168,7 @@ class NmapVulnScanner:
         except Exception as e:
             logger.error(f"Error loading scanned ports history: {e}")
             self.scanned_ports_history = {}
+        self._history_stamp = stamp
     
     def save_scanned_ports_history(self):
         """
@@ -139,12 +176,18 @@ class NmapVulnScanner:
         """
         try:
             os.makedirs(self.shared_data.vulnerabilities_dir, exist_ok=True)
-            with open(self.scanned_ports_file, 'w') as f:
+            tmp = self.scanned_ports_file + '.tmp'
+            with open(tmp, 'w') as f:
                 json.dump(self.scanned_ports_history, f, indent=2)
+            os.replace(tmp, self.scanned_ports_file)
+            self._history_stamp = self._history_file_stamp()
             logger.debug(f"💾 Saved scanned ports history ({len(self.scanned_ports_history)} MACs tracked)")
         except Exception as e:
             logger.error(f"Error saving scanned ports history: {e}")
+            return False
+        return True
     
+    @_with_history
     def update_scanned_ports_for_mac(self, mac, scanned_ports):
         """
         Update the list of scanned ports for a given MAC address with timestamp.
@@ -182,6 +225,7 @@ class NmapVulnScanner:
         # Save to disk
         self.save_scanned_ports_history()
     
+    @_with_history
     def get_new_ports_to_scan(self, mac, current_ports):
         """
         Determine which ports are NEW and need scanning.
@@ -238,6 +282,7 @@ class NmapVulnScanner:
         
         return sorted(new_ports, key=lambda x: int(x) if x.isdigit() else 0)
     
+    @_with_history
     def reset_scan_history(self, mac=None):
         """
         Reset scan history for specific MAC or all MACs.
@@ -246,20 +291,20 @@ class NmapVulnScanner:
             mac: Specific MAC address to reset, or None to reset all
         """
         if mac:
-            if mac in self.scanned_ports_history:
-                del self.scanned_ports_history[mac]
-                self.save_scanned_ports_history()
-                logger.info(f"🔄 Reset scan history for MAC {mac}")
-                return True
-            else:
+            wanted = mac.strip().lower()
+            known = [m for m in self.scanned_ports_history if m.lower() == wanted]
+            if not known:
                 logger.warning(f"MAC {mac} not found in scan history")
                 return False
+            for m in known:
+                del self.scanned_ports_history[m]
+            logger.info(f"🔄 Reset scan history for MAC {mac}")
         else:
             self.scanned_ports_history = {}
-            self.save_scanned_ports_history()
             logger.info("🔄 Reset ALL scan history - next scan will be full rescan")
-            return True
-    
+        return self.save_scanned_ports_history()
+
+    @_with_history
     def get_scan_history_stats(self):
         """
         Get statistics about the scan history.

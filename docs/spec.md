@@ -480,7 +480,7 @@ _Ground truth: `webapp_modern.py` as of December 2025. Methods shown exactly as 
 | `/api/vulnerability-intel` | GET | Summarized remediation intelligence (AI-ready payload). |
 | `/api/vulnerability-report/<path:filename>` | GET | Download generated vulnerability/PDF reports. |
 | `/api/vulnerability-scan/history` | GET | Retrieve historical vuln scan metadata. |
-| `/api/vulnerability-scan/history/reset` | POST | Clear vuln scan history (DB + files). |
+| `/api/vulnerability-scan/history/reset` | POST | Forget which ports were scanned, so the next scan covers them again: `{"mac": "..."}` for one device, no body for all. Findings are kept. |
 | `/api/threat-intelligence/dashboard` | GET | Aggregated threat intel KPI cards (feed health, counts). |
 | `/api/threat-intelligence/enriched-findings` | GET | Per-source enriched findings (CISA/NVD/OTX). |
 | `/api/threat-intelligence/status` | GET | Feed status + last refresh info. |
