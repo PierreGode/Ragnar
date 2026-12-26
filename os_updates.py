@@ -42,6 +42,8 @@ Safety choices:
     needrestart), keeping the local version of any changed config file.
 """
 
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -61,6 +63,8 @@ PREV_LOG_PATH = os.path.join(LOG_DIR, 'os_update.prev.log')
 UNIT_NAME = 'ragnar-os-update'
 APT_LISTS_DIR = '/var/lib/apt/lists'
 DPKG_STATUS = '/var/lib/dpkg/status'
+APT_CONF_DIR = '/etc/apt'
+APT_EXTENDED_STATES = '/var/lib/apt/extended_states'
 REBOOT_FLAGS = ('/run/reboot-required', '/var/run/reboot-required')
 
 # apt's own "After this operation, N MB will be used" estimate is what the
@@ -79,6 +83,15 @@ LAUNCH_GRACE_SECONDS = 90
 
 LIST_TIMEOUT = 180          # `apt list` on a Pi Zero with Kali-size lists
 UPDATE_TIMEOUT = 20 * 60    # `apt-get update` over a slow uplink
+
+# An upgrade started this soon after a successful check uses the lists that
+# check just downloaded instead of refreshing them again.
+LISTS_FRESH_SECONDS = 15 * 60
+
+# While this file exists, installing any package that ships a man page makes
+# dpkg rebuild the whole manual index: minutes on a Pi Zero. It is set aside
+# during an install when the daily man-db.timer will rebuild the index anyway.
+MAN_DB_FLAG = '/var/lib/man-db/auto-update'
 
 MAX_PACKAGES = 64
 MAX_HELD = 20              # held-back packages analysed per run (one simulation each)
@@ -206,6 +219,28 @@ def _state_key():
     """Changes whenever apt's lists or the installed set change."""
     return (_mtime(APT_LISTS_DIR), _mtime(os.path.join(APT_LISTS_DIR, 'partial')),
             _mtime(DPKG_STATUS))
+
+
+def _plan_key():
+    """Everything apt's plan depends on: lists, installed set, configuration.
+
+    apt keeps the server's timestamp on each list, so a refresh that downloaded
+    nothing new leaves this unchanged.
+    """
+    seen = []
+    for top in (APT_LISTS_DIR, APT_CONF_DIR):
+        for folder, _dirs, files in os.walk(top):
+            for name in files:
+                path = os.path.join(folder, name)
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                if name != 'lock' and os.path.basename(folder) != 'partial':
+                    seen.append((path, st.st_size, st.st_mtime_ns))
+    for path in (DPKG_STATUS, APT_EXTENDED_STATES):
+        seen.append((path, _mtime(path)))
+    return hashlib.sha256(repr(sorted(seen)).encode()).hexdigest()
 
 
 _list_lock = threading.Lock()
@@ -349,13 +384,14 @@ def simulate_install(packages, simulate=_simulate):
     return rc, removes, new, versions, errors
 
 
-def analyze_held_back(simulate=_simulate, holds=None, limit=MAX_HELD):
+def analyze_held_back(simulate=_simulate, holds=None, limit=MAX_HELD, plan=None):
     """Which upgradable packages Upgrade All will skip, and why.
 
     Returns a list of {name, candidate, reason, removes, new, detail}, or None
     when the simulation itself failed (callers then keep what they knew).
+    ``plan`` is the output of an Upgrade All that apt has already worked out.
     """
-    rc, lines = simulate(['upgrade', '--with-new-pkgs'])
+    rc, lines = (0, plan) if plan is not None else simulate(['upgrade', '--with-new-pkgs'])
     if rc is None or rc != 0:
         return None
     holds = apt_holds() if holds is None else set(holds)
@@ -699,6 +735,7 @@ def launch(action, packages=None, allow_remove=None):
         'step': 'Starting', 'started': time.time(), 'pid': None, 'boot_id': boot_id(),
         'last_check': float(previous.get('last_check') or 0),
         'held_back': previous.get('held_back'),
+        'held_key': previous.get('held_key'),
     })
     # Keep the previous run's output: a quick follow-up run (a check right after
     # a big upgrade) used to overwrite the only record of how the upgrade went.
@@ -794,6 +831,32 @@ def _to_mb(value, unit):
     return number
 
 
+@contextlib.contextmanager
+def man_index_later(log=lambda line: None):
+    """Leave the manual index to man-db.timer during an install."""
+    aside = MAN_DB_FLAG + '.ragnar'
+    try:
+        timer = subprocess.run(['systemctl', 'is-enabled', '--quiet', 'man-db.timer'],
+                               capture_output=True, timeout=10).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        timer = False
+    try:
+        if timer and os.path.exists(MAN_DB_FLAG):
+            os.replace(MAN_DB_FLAG, aside)
+            log('manual page index: left to the daily man-db.timer')
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        # Also puts back one that a power cut left aside in an earlier run.
+        try:
+            if os.path.exists(aside):
+                os.replace(aside, MAN_DB_FLAG)
+        except OSError:
+            pass
+
+
 class Runner:
     """One check or upgrade, logging everything and keeping the status file current."""
 
@@ -819,6 +882,7 @@ class Runner:
             # What the last successful analysis found; replaced at the end of
             # this run, kept if this run fails before getting there.
             'held_back': previous.get('held_back'),
+            'held_key': previous.get('held_key'),
         }
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         self._log = open(log_path, 'a', buffering=1)
@@ -939,10 +1003,18 @@ class Runner:
             cmd += ['upgrade', '--with-new-pkgs']
         return cmd
 
-    def analyze_held(self):
-        """Refresh status['held_back']; on a failed analysis keep the last one."""
+    def analyze_held(self, plan=None):
+        """Refresh status['held_back']; on a failed analysis keep the last one.
+
+        Each apt plan takes minutes on a Pi Zero, so the last result stands
+        while nothing it depends on has changed.
+        """
+        key = _plan_key()
+        if self.status.get('held_back') is not None and self.status.get('held_key') == key:
+            self.log('held-back packages: nothing changed since the last analysis')
+            return self.status['held_back']
         self.step('Checking for held-back packages')
-        held = analyze_held_back()
+        held = analyze_held_back(plan=plan)
         if held is None:
             self.log('held-back analysis failed; keeping the previous result')
             return self.status.get('held_back')
@@ -952,6 +1024,9 @@ class Runner:
                 extra = f" (would remove: {', '.join(entry['removes'])})"
             self.log(f"held back: {entry['name']} - {entry['reason']}{extra}")
         self.status['held_back'] = held
+        # A phased update is let in by time, not by a change on this box.
+        phased = any(entry.get('reason') == 'phased' for entry in held)
+        self.status['held_key'] = None if phased else key
         self._save(force=True)
         return held
 
@@ -978,7 +1053,12 @@ class Runner:
                                'See the log for details.')
 
     def _execute(self):
-        failure = self.refresh_lists()
+        age = time.time() - self.status['last_check']
+        if self.action == 'upgrade' and 0 <= age < LISTS_FRESH_SECONDS:
+            self.log(f'package lists were refreshed {age / 60:.0f} min ago; using them')
+            failure = None
+        else:
+            failure = self.refresh_lists()
         if failure:
             code, error, hint = failure
             # A failed refresh still leaves usable lists from last time; an
@@ -1030,6 +1110,8 @@ class Runner:
                                'Nothing was installed. See the log for the exact error.',
                                code='apt_error')
 
+        # Upgrade All has just listed what it leaves alone; no need to plan again.
+        plan = None if self.packages else lines
         summary = _SUMMARY.search(text)
         total = 0
         if summary:
@@ -1045,7 +1127,7 @@ class Runner:
 
         if summary and total == 0:
             self.step('Nothing to install')
-            held = self.analyze_held()
+            held = self.analyze_held(plan)
             return self.finish('ok', upgraded=[], upgraded_count=0,
                                held_count=len(held or []))
 
@@ -1083,7 +1165,8 @@ class Runner:
                                                'current': m.group(1)}
                 self._save()
 
-        rc, lines = self.run_cmd(self.upgrade_command(), on_line=on_line)
+        with man_index_later(self.log):
+            rc, lines = self.run_cmd(self.upgrade_command(), on_line=on_line)
         upgraded = sorted(set(unpacked) | set(configured))
         self.status['removed'] = sorted(set(removed))
         if rc != 0:
@@ -1097,7 +1180,7 @@ class Runner:
         self.run_cmd(['apt-get', '-q', 'clean'], timeout=10 * 60)
 
         reboot = needs_reboot_for(upgraded) or reboot_required()[0]
-        held = self.analyze_held()
+        held = self.analyze_held(plan)
         return self.finish('ok', upgraded=upgraded, upgraded_count=len(upgraded),
                            reboot_recommended=reboot, held_count=len(held or []),
                            tailscale_upgraded='tailscale' in upgraded)

@@ -58,6 +58,7 @@ import git_updater
 import os_updates
 import distro_cve
 import lazy_libs
+import netquery
 from ups_hat import battery_source
 import cyd_node
 import cyd_serial_bridge
@@ -4322,7 +4323,7 @@ def _mesh_refresh_update_cache():
     self-guards against racing a running update and never raises.
     """
     try:
-        st = git_updater.check(RAGNAR_REPO_PATH, allow_fetch=True)
+        st = git_updater.check_shared(RAGNAR_REPO_PATH, max_age=240)
         data = {
             'available': bool(st.get('updates_available')),
             'commits_behind': int(st.get('commits_behind') or 0),
@@ -19582,9 +19583,17 @@ def check_updates():
     Every open dashboard tab polls this on a timer, so it is bounded, never
     raises, and never takes the update lock away from a user who is trying to
     update - when an update is running it answers from the refs already on disk.
+    ?max_age=N accepts an answer from upstream up to N seconds old; ?cached=1
+    returns the last answer without running git.
     """
     try:
-        status = git_updater.check(RAGNAR_REPO_PATH)
+        if request.args.get('cached'):
+            status = git_updater.last_check(RAGNAR_REPO_PATH)
+            if status is None:
+                return jsonify({'unknown': True})
+        else:
+            max_age = min(3600, max(0, request.args.get('max_age', 0, type=int)))
+            status = git_updater.check_shared(RAGNAR_REPO_PATH, max_age=max_age)
     except Exception as e:  # the engine catches its own errors; this is belt-and-braces
         logger.error(f"Error checking for updates: {e}")
         return jsonify({'error': str(e), 'code': 'git_error'}), 500
@@ -22149,6 +22158,7 @@ def _apply_display_mode(mode, epd_type=None, validate=True, restart=True):
     return True, 'display mode switching'
 
 
+@netquery.changes_network
 def _save_wifi_profile(ssid, password=None):
     """Persist a NetworkManager Wi-Fi profile (autoconnect) BEFORE the live
     connect attempt, so a flaky single-radio AP->client hand-off never loses the

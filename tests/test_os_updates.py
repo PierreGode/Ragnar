@@ -150,6 +150,12 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(os_updates, 'LOG_PATH', str(tmp_path / 'logs' / 'os_update.log'))
     monkeypatch.setattr(os_updates, 'PREV_LOG_PATH', str(tmp_path / 'logs' / 'os_update.prev.log'))
     monkeypatch.setattr(os_updates, 'supported', lambda: (True, ''))
+    monkeypatch.setattr(os_updates, 'MAN_DB_FLAG', str(tmp_path / 'man-auto-update'))
+    for name in ('APT_LISTS_DIR', 'APT_CONF_DIR'):
+        (tmp_path / name).mkdir()
+        monkeypatch.setattr(os_updates, name, str(tmp_path / name))
+    monkeypatch.setattr(os_updates, 'DPKG_STATUS', str(tmp_path / 'dpkg-status'))
+    monkeypatch.setattr(os_updates, 'APT_EXTENDED_STATES', str(tmp_path / 'extended'))
     monkeypatch.setattr(os_updates, '_unit_active', lambda: False)
     monkeypatch.setattr(os_updates, 'list_upgradable', lambda force=False: {
         'ok': True, 'packages': AVAILABLE, 'count': len(AVAILABLE), 'security_count': 3})
@@ -259,6 +265,8 @@ case " $* " in
 esac
 if [[ " $* " == *" -d "* ]]; then
   echo "Reading package lists..."
+  # apt lists what it leaves alone in a real run too, not only with -s.
+  if [[ " $* " == *" upgrade "* ]]; then printf '%b\n' "${FAKE_SIM_UPGRADE:-}"; fi
   echo "${FAKE_SUMMARY:-3 upgraded, 1 newly installed, 0 to remove and 2 not upgraded.}"
   echo "Need to get 41.5 MB of archives."
   echo "${FAKE_SPACE:-After this operation, 12.0 MB of additional disk space will be used.}"
@@ -582,3 +590,84 @@ def test_launch_keeps_previous_log(sandbox):
     assert open(os_updates.LOG_PATH).read() == ''
     assert open(monkeypatch_prev).read() == '328 upgraded\n'
     assert os_updates.read_log(previous=True) == '328 upgraded\n'
+
+
+# --- doing apt's slow work once ---------------------------------------------
+
+KEPT = ('The following packages have been kept back:\\n  rpd-common\\n'
+        '0 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.')
+
+
+def _plans(sandbox):
+    return [c for c in _calls(sandbox) if c.startswith('apt-get') and ' -s ' in c]
+
+
+def test_second_check_reuses_the_analysis_until_something_changes(sandbox, monkeypatch):
+    monkeypatch.setenv('FAKE_SIM_UPGRADE', KEPT)
+    monkeypatch.setenv('FAKE_SIM_INSTALL', SIM_INSTALL_RPD.replace('\n', '\\n'))
+    _runner(sandbox, 'check').execute()
+    first = _final(sandbox)['held_back']
+    assert len(_plans(sandbox)) == 2 and first[0]['name'] == 'rpd-common'
+    _runner(sandbox, 'check').execute()
+    assert len(_plans(sandbox)) == 2 and _final(sandbox)['held_back'] == first
+    for change in ('APT_LISTS_DIR/x_Packages', 'APT_CONF_DIR/preferences', 'dpkg-status'):
+        before = len(_plans(sandbox))
+        (sandbox / change).write_text('changed')
+        _runner(sandbox, 'check').execute()
+        assert len(_plans(sandbox)) == before + 2, change
+
+
+def test_phased_updates_are_always_looked_at_again(sandbox, monkeypatch):
+    monkeypatch.setenv('FAKE_SIM_UPGRADE', os_updates.PHASED_HEADER + '\\n  curl')
+    _runner(sandbox, 'check').execute()
+    _runner(sandbox, 'check').execute()
+    assert len(_plans(sandbox)) == 2
+
+
+def test_upgrade_right_after_a_check_uses_its_lists(sandbox):
+    def refreshes():
+        return sum(' update' in c for c in _calls(sandbox))
+    _runner(sandbox, 'check').execute()
+    _runner(sandbox, 'upgrade').execute()
+    assert refreshes() == 1 and _final(sandbox)['outcome'] == 'ok'
+    st = _final(sandbox)
+    st['last_check'] -= os_updates.LISTS_FRESH_SECONDS + 1
+    with open(os_updates.STATUS_PATH, 'w') as fh:
+        json.dump(st, fh)
+    _runner(sandbox, 'upgrade').execute()
+    assert refreshes() == 2
+    _runner(sandbox, 'check').execute()     # an explicit check always refreshes
+    assert refreshes() == 3
+
+
+def test_upgrade_all_does_not_plan_again_for_held_packages(sandbox):
+    _runner(sandbox, 'upgrade').execute()
+    assert _final(sandbox)['held_back'] == [] and not _plans(sandbox)
+
+
+@pytest.mark.parametrize('timer', [True, False])
+def test_manual_index_is_left_to_the_timer_and_the_flag_comes_back(sandbox, timer):
+    flag = sandbox / 'man-auto-update'
+    flag.write_text('')
+    _fake(sandbox / 'bin', 'systemctl', f'exit {0 if timer else 1}\n')
+    with pytest.raises(SystemExit), os_updates.man_index_later():
+        assert flag.exists() is not timer
+        raise SystemExit
+    assert flag.exists()
+    flag.rename(str(flag) + '.ragnar')      # a power cut during an earlier run
+    with os_updates.man_index_later():
+        pass
+    assert flag.exists()
+
+
+def test_scans_wait_for_a_package_run(monkeypatch):
+    import types
+    orchestrator = pytest.importorskip('orchestrator')
+    orch = object.__new__(orchestrator.Orchestrator)
+    orch.shared_data = types.SimpleNamespace(wardriving_session_active=False)
+    monkeypatch.setattr(os_updates, 'is_running', lambda: True)
+    assert 'OS package' in orch._pause_reason()
+    monkeypatch.setattr(os_updates, 'is_running', lambda: False)
+    assert orch._pause_reason() == ''
+    orch.shared_data.wardriving_session_active = True
+    assert 'Wardriving' in orch._pause_reason()
