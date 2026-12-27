@@ -3,7 +3,7 @@ import os
 import http.server
 import socket
 import threading
-import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,7 +25,7 @@ def free_port():
 
 def test_refused_is_answered_at_once_for_the_page_only(monkeypatch):
     naps = []
-    monkeypatch.setattr(avs.time, 'sleep', naps.append)
+    monkeypatch.setattr(avs, 'time', SimpleNamespace(sleep=naps.append))    # this module's only
     s = scanner(free_port())
     assert s._is_zap_running(wait_if_refused=False) is False and naps == []
     assert s._is_zap_running() is False and naps == [2]     # scans keep their second try
