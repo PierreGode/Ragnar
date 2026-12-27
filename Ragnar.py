@@ -480,6 +480,14 @@ if __name__ == "__main__":
         signal.signal(signal.SIGINT, lambda sig, frame: handle_exit(sig, frame, display_thread, ragnar_thread, web_thread))
         signal.signal(signal.SIGTERM, lambda sig, frame: handle_exit(sig, frame, display_thread, ragnar_thread, web_thread))
 
+        # Stay here until they end. Once the main thread is done Python counts
+        # as shutting down, and every ThreadPoolExecutor (ping sweep, TLS checks,
+        # recon) fails with "cannot schedule new futures after interpreter
+        # shutdown". The handlers above run while this waits.
+        for thread in (ragnar_thread, display_thread):
+            while thread is not None and thread.is_alive():
+                thread.join(timeout=60)
+
     except Exception as e:
         import traceback
         logger.error(f"An exception occurred during thread start: {e}")
