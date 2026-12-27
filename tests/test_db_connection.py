@@ -115,6 +115,21 @@ def test_after_close_the_file_is_complete_and_nothing_keeps_it_open(db, tmp_path
     assert not os.path.exists(db.db_path + '-wal')
 
 
+def test_closing_inside_a_running_call_closes_right_after_it(db):
+    with db.get_connection() as conn:
+        db.close()
+        conn.execute("INSERT INTO hosts (mac, ip) VALUES ('aa:aa:aa:aa:aa:aa', '10.0.0.5')")
+    assert db._conn is None and ips(db) == ['10.0.0.5']
+    assert not os.path.exists(db.db_path + '-wal')
+
+
+def test_a_handle_for_another_network_leaves_nothing_open(db, tmp_path):
+    add(db, 3)
+    other = DatabaseManager(db_path=db.db_path, currentdir=str(tmp_path), data_root=str(tmp_path),
+                            keep_open=False)
+    assert ips(other) == ['10.0.0.3'] and other._conn is None
+
+
 def test_the_journal_is_folded_in_while_writing(db, tmp_path, monkeypatch):
     monkeypatch.setattr(db_manager, 'WAL_FOLD_SECONDS', 0)
     add(db, 1)

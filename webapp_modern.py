@@ -9801,7 +9801,7 @@ def _network_db_handle(db_path, network_dir):
         handle = _network_db_handles.get(db_path)
         if handle is None:
             handle = DatabaseManager(db_path=db_path, currentdir=shared_data.currentdir,
-                                     data_root=network_dir)
+                                     data_root=network_dir, keep_open=False)
             _network_db_handles[db_path] = handle
         return handle
 

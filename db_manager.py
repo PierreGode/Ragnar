@@ -87,7 +87,8 @@ class DatabaseManager:
     - CSV migration and backward compatibility
     """
     
-    def __init__(self, db_path: str = None, currentdir: str = None, data_root: str = None):
+    def __init__(self, db_path: str = None, currentdir: str = None, data_root: str = None,
+                 keep_open: bool = True):
         """
         Initialize the database manager.
         
@@ -104,7 +105,7 @@ class DatabaseManager:
         
         self.db_path = db_path
         self.lock = threading.RLock()  # Reentrant lock for nested calls
-        self._keep_open = True
+        self._keep_open = keep_open    # False: a connection per call
         self._conn = None              # stays open between calls, see _shared_connection
         self._conn_file = None
         self._conn_busy = False
@@ -170,6 +171,8 @@ class DatabaseManager:
                 finally:
                     if shared:
                         self._conn_busy = False
+                        if not self._keep_open:         # close() was called meanwhile
+                            self._drop_connection()
                     else:
                         conn.close()
         except Exception as e:
