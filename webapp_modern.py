@@ -10959,6 +10959,11 @@ def _send_web(filename):
     return resp.make_conditional(request)
 
 
+# The page asks for most of its files as /web/..., which Flask's own static route
+# answers before serve_static() below. Send those compressed too.
+app.send_static_file = _send_web
+
+
 @app.route('/')
 def index():
     """Serve the main dashboard page or captive portal for AP clients"""

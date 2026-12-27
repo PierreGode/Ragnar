@@ -4,6 +4,7 @@ import gzip
 import io
 import logging
 import os
+import re
 import sys
 import uuid
 
@@ -36,6 +37,25 @@ def test_same_bytes_and_type_when_compressed(name):
     assert len(small_body) < len(raw) / 3
     assert small.content_type == plain.content_type
     assert small.headers['Vary'] == 'Accept-Encoding'
+
+
+def test_every_script_and_style_the_page_asks_for_arrives_compressed():
+    page = open(os.path.join(ROOT, 'web', 'index_modern.html'), encoding='utf-8').read()
+    urls = sorted(set(re.findall(r'(?:src|href)="(/[^"]+\.(?:js|css))(?:\?[^"]*)?"', page)))
+    assert '/web/scripts/ragnar_modern.js' in urls and len(urls) > 10
+    client, sent, full = webapp_modern.app.test_client(), 0, 0
+    for url in urls:
+        small, plain = client.get(url, headers=GZ), client.get(url)
+        assert small.status_code == plain.status_code == 200, url
+        body = small.get_data()
+        if small.headers.get('Content-Encoding') == 'gzip':
+            body = gzip.decompress(body)
+        else:
+            assert len(body) < 1024, url
+        assert body == plain.get_data() and small.content_type == plain.content_type, url
+        assert small.headers.get('Content-Security-Policy') == plain.headers.get('Content-Security-Policy')
+        sent, full = sent + len(small.get_data()), full + len(body)
+    assert sent < full / 3
 
 
 def test_unchanged_file_is_304_and_changed_file_is_resent(tmp_path, monkeypatch):
