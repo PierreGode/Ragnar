@@ -5,6 +5,7 @@ PATH, so the real subprocess, streaming, progress and failure-classification
 code runs without root and without touching the system's packages.
 """
 import json
+import threading
 import os
 import stat
 import textwrap
@@ -671,3 +672,71 @@ def test_scans_wait_for_a_package_run(monkeypatch):
     assert orch._pause_reason() == ''
     orch.shared_data.wardriving_session_active = True
     assert 'Wardriving' in orch._pause_reason()
+
+
+# --- the package list never holds up a page ---------------------------------
+
+@pytest.fixture
+def apt_list(sandbox, monkeypatch):
+    """The real list code with a fake, slow-able `apt list`."""
+    monkeypatch.undo()
+    root = sandbox
+    for name in ('lists', 'logs2'):
+        (root / name).mkdir()
+    monkeypatch.setattr(os_updates, 'APT_LISTS_DIR', str(root / 'lists'))
+    monkeypatch.setattr(os_updates, 'DPKG_STATUS', str(root / 'dpkg-status'))
+    monkeypatch.setattr(os_updates, 'STATUS_PATH', str(root / 'logs2' / 'status.json'))
+    monkeypatch.setattr(os_updates, 'LIST_PATH', str(root / 'logs2' / 'list.json'))
+    monkeypatch.setattr(os_updates, '_list_cache', {'key': None, 'result': None})
+    monkeypatch.setattr(os_updates, '_list_thread', [None])
+    state = {'gate': threading.Event(), 'runs': 0, 'ok': True}
+    state['gate'].set()
+
+    def compute():
+        state['runs'] += 1
+        assert state['gate'].wait(10)
+        return {'ok': state['ok'], 'error': '' if state['ok'] else 'boom', 'packages': [],
+                'count': state['runs'], 'security_count': 0, 'computed_at': time.time()}
+    monkeypatch.setattr(os_updates, '_compute_upgradable', compute)
+    state['root'] = root
+    return state
+
+
+def test_a_slow_list_is_worked_out_in_the_background(apt_list):
+    apt_list['gate'].clear()
+    first = os_updates.current_upgradable(wait=0.05)
+    assert first['refreshing'] and not first['ok'] and first['error'] == ''
+    os_updates.current_upgradable(wait=0.05)
+    assert apt_list['runs'] == 1                        # one apt, however many pages
+    apt_list['gate'].set()
+    os_updates._list_thread[0].join(5)
+    assert os_updates.current_upgradable() == {**os_updates._list_cache['result']}
+
+    apt_list['gate'].clear()                            # the installed set changed
+    (apt_list['root'] / 'dpkg-status').write_text('x')
+    stale = os_updates.current_upgradable(wait=0.05)
+    assert stale['refreshing'] and stale['count'] == 1  # last known list meanwhile
+    apt_list['gate'].set()
+    os_updates._list_thread[0].join(5)
+    assert os_updates.current_upgradable()['count'] == 2
+
+
+def test_the_list_survives_a_restart(apt_list, monkeypatch):
+    os_updates.current_upgradable()
+    monkeypatch.setattr(os_updates, '_list_cache', {'key': None, 'result': None})
+    assert os_updates.current_upgradable()['count'] == 1 and apt_list['runs'] == 1
+
+
+def test_a_failed_list_is_tried_again_later_not_at_once(apt_list, monkeypatch):
+    apt_list['ok'] = False
+    assert os_updates.current_upgradable()['error'] == 'boom'
+    os_updates.current_upgradable()
+    assert apt_list['runs'] == 1
+    monkeypatch.setattr(os_updates, 'LIST_RETRY_SECONDS', -1)
+    os_updates.current_upgradable()
+    assert apt_list['runs'] == 2
+
+
+def test_no_list_is_started_while_packages_are_installed(apt_list, monkeypatch):
+    monkeypatch.setattr(os_updates, 'is_running', lambda: True)
+    assert os_updates.current_upgradable()['refreshing'] and apt_list['runs'] == 0

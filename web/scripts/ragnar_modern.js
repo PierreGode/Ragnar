@@ -20606,6 +20606,8 @@ function renderOsUpdates(data) {
     if (running) {
         osUpdatesSetBadge(status.action === 'check' ? 'Checking...' : 'Upgrading...',
             'bg-blue-700 text-blue-200');
+    } else if (available.refreshing) {
+        osUpdatesSetBadge('Updating list...', 'bg-gray-700 text-gray-300');
     } else if (!available.ok && available.error) {
         osUpdatesSetBadge('Error', 'bg-red-900 text-red-300');
     } else if (count === 0) {
@@ -20620,7 +20622,9 @@ function renderOsUpdates(data) {
     const checked = `Package lists refreshed ${osUpdatesAgo(data.last_checked)}.`;
     const stale = data.last_checked && (Date.now() / 1000 - data.last_checked) > 7 * 86400
         ? ' Check for updates to see what is new.' : '';
-    if (!available.ok && available.error) {
+    if (available.refreshing && !available.ok) {
+        summary.textContent = 'Reading the package list. This can take a few minutes on a small board.';
+    } else if (!available.ok && available.error) {
         summary.textContent = `Could not read the package list: ${available.error}`;
     } else if (count === 0) {
         summary.textContent = `Everything apt manages is up to date. ${checked}${stale}`;
@@ -20826,6 +20830,11 @@ async function loadOsUpdates(opts = {}) {
     renderOsUpdates(data);
     renderMeshTailscaleUpdate(data);
 
+    // The package list is still being worked out: come back for it.
+    if (!data.running && data.available?.refreshing) {
+        scheduleOsUpdatesPoll(5000);
+        return data;
+    }
     if (data.running) {
         osUpdatesWatching = true;
         scheduleOsUpdatesPoll();

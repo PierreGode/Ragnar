@@ -6,6 +6,7 @@ startup. Boards with memory to spare load scapy and pandas in the background
 once the web UI is up (see warm_up), so first use is not slower there.
 """
 import builtins
+import ctypes
 import importlib
 import logging
 import threading
@@ -70,6 +71,21 @@ def total_ram_mb(path='/proc/meminfo'):
     except (OSError, ValueError, IndexError):
         pass
     return 0
+
+
+def limit_malloc_arenas(arenas=2):
+    """Keep glibc from giving most threads a memory pool of their own.
+
+    Ragnar runs about 50 threads. Each pool holds on to its own freed memory,
+    which a board with 512 MB ends up swapping. Returns True when applied; must
+    run before the threads start. Boards with memory to spare are left alone.
+    """
+    if not 0 < total_ram_mb() < WARM_UP_MIN_MB:
+        return False
+    try:
+        return ctypes.CDLL(None).mallopt(-8, arenas) == 1      # M_ARENA_MAX
+    except (OSError, AttributeError):                          # not glibc
+        return False
 
 
 def warm_up(delay=20.0, modules=WARM_UP_MODULES):

@@ -100,6 +100,7 @@ from logger import Logger
 import lazy_libs
 
 lazy_libs.install()   # before anything can import part of scapy
+lazy_libs.limit_malloc_arenas()
 
 try:
     from epd_helper import EPDHelper
@@ -2263,6 +2264,17 @@ class SharedData:
                 line = ''
                 while words and font.getlength(line + words[0]) <= max_width:
                     line = line + (words.pop(0) + ' ')
+                if not line:
+                    # The word alone is too wide: break it. At least one letter
+                    # goes on each line, or this would never end.
+                    word = words[0]
+                    fits = 1
+                    while fits < len(word) and font.getlength(word[:fits + 1]) <= max_width:
+                        fits += 1
+                    line = word[:fits]
+                    words[0] = word[fits:]
+                    if not words[0]:
+                        words.pop(0)
                 lines.append(line)
             return lines
         except Exception as e:
