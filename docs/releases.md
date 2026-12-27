@@ -4,6 +4,15 @@
 
 ### 2026-12-27
 
+#### fix: devices that are gone are marked offline
+*branch `fix/gone-devices-alive`*
+
+- **A device that stopped answering stayed "alive" in the database for ever.** Every scan recorded a successful ping for each device that was not offline yet, whether it had answered or not, so its failed pings never got past one. It is now marked degraded after `network_max_failed_pings` scans in a row (15 by default), and alive again as soon as it answers.
+- **Expect some devices to go offline after this update,** and an `ASSET-OFFLINE` event for each. Their ports, findings and history are kept.
+- **Vulnerability scans skip devices that are offline,** as intended, so they no longer spend time on ones that left weeks ago.
+- **Counted correctly:** MAC addresses in upper and lower case are one device, a device found by ping alone counts as answering, and with extra subnets a missed scan counts once.
+- **Tests:** `test_gone_hosts_go_offline.py`.
+
 #### docs: the December performance work in one table
 *branch `docs/performance27`*
 
