@@ -358,15 +358,15 @@ def handle_exit(sig, frame, display_thread, ragnar_thread, web_thread):
     """Handles the termination of the main, display, and web threads."""
     logger.info("Received exit signal, initiating clean shutdown...")
 
-    # Stop Ragnar instance first
-    if hasattr(shared_data, 'ragnar_instance') and shared_data.ragnar_instance:
-        shared_data.ragnar_instance.stop()
-
-    # Set all exit flags
+    # Tell everything at once, so nothing waits for its turn: systemd allows 5 s,
+    # and the database still has to be encrypted.
     shared_data.should_exit = True
     shared_data.orchestrator_should_exit = True
     shared_data.display_should_exit = True
     shared_data.webapp_should_exit = True
+
+    if hasattr(shared_data, 'ragnar_instance') and shared_data.ragnar_instance:
+        shared_data.ragnar_instance.stop()
 
     # Encrypt database on shutdown if auth is configured
     try:
