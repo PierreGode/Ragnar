@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+os.environ.setdefault('RAGNAR_HEADLESS', '1')       # never look for a real screen
+
 Image = pytest.importorskip('PIL.Image')
 
 import epd_helper

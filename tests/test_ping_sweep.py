@@ -1,4 +1,5 @@
 """The ping sweep asks the same addresses as before, several at a time."""
+import os
 import logging
 import threading
 import time
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+os.environ.setdefault('RAGNAR_HEADLESS', '1')       # never look for a real screen
 scanning = pytest.importorskip('actions.scanning')
 
 

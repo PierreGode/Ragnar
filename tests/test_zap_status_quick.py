@@ -1,4 +1,5 @@
 """The ZAP status page must not wait when nothing listens on ZAP's port."""
+import os
 import http.server
 import socket
 import threading
@@ -6,6 +7,7 @@ import time
 
 import pytest
 
+os.environ.setdefault('RAGNAR_HEADLESS', '1')       # never look for a real screen
 avs = pytest.importorskip('advanced_vuln_scanner')
 
 

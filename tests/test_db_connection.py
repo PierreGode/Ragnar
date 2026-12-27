@@ -12,6 +12,7 @@ import db_manager
 from db_manager import DatabaseManager
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault('RAGNAR_HEADLESS', '1')       # never look for a real screen
 
 
 @pytest.fixture

@@ -9,6 +9,7 @@ import time
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault('RAGNAR_HEADLESS', '1')       # never look for a real screen
 wifi_manager = pytest.importorskip('wifi_manager')
 
 

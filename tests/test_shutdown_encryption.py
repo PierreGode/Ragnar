@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+os.environ.setdefault('RAGNAR_HEADLESS', '1')       # never look for a real screen
 pytest.importorskip('cryptography')
 auth_manager = pytest.importorskip('auth_manager')
 import db_manager  # noqa: E402

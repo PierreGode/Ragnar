@@ -1,8 +1,10 @@
 """Updating many hosts at once gives the same table as one at a time."""
+import os
 from types import SimpleNamespace
 
 import pytest
 
+os.environ.setdefault('RAGNAR_HEADLESS', '1')       # never look for a real screen
 wm = pytest.importorskip('webapp_modern')
 
 HOSTS = [('10.0.0.1', 'a', 'aa:bb:cc:00:00:01', True),
