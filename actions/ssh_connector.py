@@ -4,7 +4,7 @@ ssh_connector.py - This script performs a brute force attack on SSH services (po
 
 import os
 import time
-import paramiko
+import lazy_libs
 import socket
 import logging
 from rich.console import Console
@@ -12,6 +12,8 @@ from rich.progress import Progress, BarColumn, TextColumn, SpinnerColumn
 from shared import SharedData
 from logger import Logger
 from actions.connector_utils import CredentialChecker
+
+paramiko = lazy_libs.LazyModule('paramiko')     # loaded at the first SSH login
 
 # Configure the logger
 logger = Logger(name="ssh_connector.py", level=logging.DEBUG)

@@ -8,9 +8,12 @@ once the web UI is up (see warm_up), so first use is not slower there.
 import builtins
 import ctypes
 import importlib
+import importlib.util
 import logging
+import sys
 import threading
 import time
+from contextlib import contextmanager
 
 log = logging.getLogger(__name__)
 
@@ -57,9 +60,93 @@ def install():
     so a replayed capture decodes as Raw with no error. Several watchers import
     scapy that way, which only worked because scapy.all was loaded at startup.
     The hook removes itself after that first import. Does not import scapy.
+
+    Also keeps two libraries that are loaded anyway from pulling in extras.
     """
+    _skip_unused_extras()
     if not _scapy_tried and builtins.__import__ is _real_import:
         builtins.__import__ = _import
+
+
+class LazyModule:
+    """Stands in for a module until something in it is used.
+
+    A library that is not installed raises ImportError here, like the import
+    statement this replaces.
+    """
+
+    def __init__(self, name):
+        if importlib.util.find_spec(name) is None:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        self.__dict__['_lazy_name'] = name
+
+    def __getattr__(self, attr):
+        return getattr(importlib.import_module(self._lazy_name), attr)
+
+
+@contextmanager
+def hidden(*names):
+    """Inside this block, optional libraries that are not loaded yet look as if
+    they were not installed."""
+    hide = [name for name in names if name not in sys.modules]
+    for name in hide:
+        sys.modules[name] = None
+    try:
+        yield
+    finally:
+        for name in hide:
+            if sys.modules.get(name) is None:
+                sys.modules.pop(name, None)
+
+
+_extras_done = False
+
+
+def _skip_unused_extras():
+    """Load requests and dnspython without parts Ragnar has no use for.
+
+    requests prefers chardet, whose language tables take 2.5 s to load on a Pi
+    Zero 2 W, over charset_normalizer, which is what it installs by default.
+    dnspython loads QUIC, HTTP/2 and trio for DNS over QUIC and over HTTPS.
+    """
+    global _extras_done
+    if _extras_done:
+        return
+    _extras_done = True
+    try:
+        from dns import _features
+        _features.force('doq', False)
+        _features.force('doh', False)
+    except (ImportError, AttributeError):
+        pass
+    try:
+        if importlib.util.find_spec('charset_normalizer') is not None:
+            with hidden('chardet'):
+                importlib.import_module('requests')
+    except ImportError:
+        pass
+
+
+def lazy_rule_class():
+    """A werkzeug Rule that makes its URL builder when a URL is first built.
+
+    werkzeug generates and compiles two Python functions per route for that. With
+    Ragnar's 840 routes it was seconds of every start on a small board, and
+    Ragnar never builds URLs from routes. Matching requests is not affected.
+    """
+    from werkzeug.routing import Rule
+
+    class LazyRule(Rule):
+        def _compile_builder(self, *args, **kwargs):
+            make, made = super()._compile_builder, []
+
+            def build(rule, **values):
+                if not made:
+                    made.append(make(*args, **kwargs))
+                return made[0](rule, **values)
+            return build
+
+    return LazyRule
 
 
 def total_ram_mb(path='/proc/meminfo'):

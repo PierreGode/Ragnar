@@ -41,7 +41,10 @@ from typing import Optional, Dict, List, Tuple
 from contextlib import contextmanager
 from email.utils import format_datetime
 from flask import Flask, render_template, jsonify, request, send_from_directory, send_file, Response, make_response, g, session, redirect
-from flask_socketio import SocketIO, emit, disconnect
+import lazy_libs
+lazy_libs.install()
+with lazy_libs.hidden('aiohttp', 'tornado'):    # only for its async servers and clients
+    from flask_socketio import SocketIO, emit, disconnect
 from werkzeug.utils import safe_join
 try:
     from flask_cors import CORS  # type: ignore
@@ -57,7 +60,6 @@ from init_shared import shared_data
 import git_updater
 import os_updates
 import distro_cve
-import lazy_libs
 import netquery
 from ups_hat import battery_source
 import cyd_node
@@ -93,6 +95,7 @@ auth_mgr = AuthManager(shared_data)
 app = Flask(__name__,
             static_folder='web',
             template_folder='web')
+app.url_rule_class = lazy_libs.lazy_rule_class()
 app.config['SECRET_KEY'] = auth_mgr.get_or_create_secret_key()
 # Cookie name must be unique per device: two Ragnar instances reached through
 # the same hostname (e.g. SSH tunnels on localhost:3000/3001) share one cookie

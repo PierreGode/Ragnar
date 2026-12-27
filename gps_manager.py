@@ -134,6 +134,27 @@ def _nmea_to_decimal(raw, direction):
         return None
 
 
+def usb_strings(device):
+    """(name, value) of the USB texts of a /sys device and everything it hangs
+    off, nearest first.
+
+    The same texts `udevadm info -a` prints, but that reads every attribute of
+    every parent: 1.6 s of CPU on a Pi Zero 2 W, for a question that is asked
+    every few seconds while a USB serial device is plugged in.
+    """
+    found = []
+    path = os.path.realpath(device)
+    while path.startswith('/sys/devices/'):
+        for name in ('manufacturer', 'product', 'serial', 'interface'):
+            try:
+                with open(os.path.join(path, name), errors='replace') as f:
+                    found.append((name, f.read().strip()))
+            except OSError:
+                continue
+        path = os.path.dirname(path)
+    return found
+
+
 def _port_is_espressif(port):
     """Return True iff udev reports an Espressif device on `port`.
 
@@ -141,18 +162,8 @@ def _port_is_espressif(port):
     devices that share USB-UART bridge chips (CP210x, CH340) — the chip alone
     isn't enough to identify ESP32, the device-level strings are.
     """
-    try:
-        import subprocess
-        r = subprocess.run(
-            ['udevadm', 'info', '-a', port],
-            capture_output=True, text=True, timeout=3
-        )
-        if r.returncode != 0:
-            return False
-        out = r.stdout.lower()
-        return 'espressif' in out
-    except Exception:
-        return False
+    device = f'/sys/class/tty/{os.path.basename(os.path.realpath(port))}/device'
+    return any('espressif' in value.lower() for _name, value in usb_strings(device))
 
 
 NMEA_BAUDS = (9600, 4800, 38400, 115200)

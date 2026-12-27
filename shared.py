@@ -1651,7 +1651,9 @@ class SharedData:
                         # b_class/b_status), so only flag if the count differs
                         # significantly — or specifically if critical modules
                         # like 'scanning' are absent.
-                        missing = py_modules - json_modules
+                        # Helpers without b_class never get an entry.
+                        missing = {m for m in py_modules - json_modules
+                                   if self._declares_action(m)}
                         if missing:
                             logger.info(f"actions.json missing modules {missing} — regenerating")
                             needs_regen = True
@@ -1668,6 +1670,15 @@ class SharedData:
             logger.debug(f"Actions freshness check failed, regenerating: {e}")
         # Fall through: regenerate
         self.generate_actions_json()
+
+    def _declares_action(self, module_name):
+        """True if an action file sets b_class, read without importing it."""
+        try:
+            with open(os.path.join(self.actions_dir, module_name + '.py'),
+                      encoding='utf-8', errors='replace') as f:
+                return re.search(r'^b_class\s*=', f.read(), re.M) is not None
+        except OSError:
+            return False
 
     def generate_actions_json(self):
         """Generate the actions JSON file, it will be used to store the actions configuration."""
