@@ -4,6 +4,11 @@
 
 ### 2026-12-27
 
+#### docs: the December performance work in one table
+*branch `docs/performance27`*
+
+- **[Performance and fixes, December 2026](performance27.md)** lists every speed-up and fix from 12 PRs (#1168, #1170 to #1172 and #1178 to #1185), with the figures before and after, the board they were measured on, and the full results of every test.
+
 #### fix: logging out no longer blocks the next login
 *branch `fix/logout-hang`*
 
