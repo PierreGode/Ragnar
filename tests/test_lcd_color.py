@@ -297,3 +297,24 @@ def test_netdiag_card_page_is_colour_on_the_lcd():
     one = Image.new('1', (128, 128), 255)
     d._render_netdiag_page(one, ImageDraw.Draw(one), 0)
     assert one.mode == '1' and one.histogram()[0] > 80
+
+
+def test_kept_icons_and_sprites_draw_the_same_picture(monkeypatch):
+    import time
+    sd = _sd()
+    kept, fresh = _display(sd), _display(sd)
+    fresh._derived = lambda art, key, make: make()
+    spent = {}
+    for name, d in (('fresh', fresh), ('kept', kept)):
+        frames, start = [], time.process_time()
+        for i in range(12):
+            sd.imagegen = sd.image_series[sd.status_list[i % 2]][i % 3]
+            sd.targetnbr = i
+            frames.append(_px(_main_screen(d)))
+        spent[name] = (frames, time.process_time() - start)
+    assert [list(f) for f in spent['kept'][0]] == [list(f) for f in spent['fresh'][0]]
+    assert len(kept._derived_art) <= 64
+    for n in range(200):                            # art that keeps changing stays bounded
+        kept._derived(Image.new('1', (2, 2)), 'x', object)
+    assert len(kept._derived_art) <= 64
+    print('ms per frame', {k: round(v[1] / 12 * 1000, 2) for k, v in spent.items()})

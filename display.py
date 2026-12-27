@@ -2043,13 +2043,27 @@ class Display:
         h = render_h if render_h is not None else getattr(self, 'render_h', self.shared_data.height)
         return w < 150 and h < 170
 
+    def _derived(self, art, key, make):
+        """make(), kept for as long as the same picture is drawn: the screen
+        shows the same icons and character frame after frame."""
+        cache = self.__dict__.setdefault('_derived_art', {})
+        hit = cache.get((id(art), key))
+        if hit is not None and hit[0] is art:       # holds art, so its id stays its own
+            return hit[1]
+        if len(cache) >= 64:
+            cache.clear()
+        result = make()
+        cache[(id(art), key)] = (art, result)
+        return result
+
     def _paste_ink(self, image, art, pos, color):
         """Paste a black-on-white icon. On a colour canvas its ink is used as
         a stencil and laid down in `color`; on a 1-bit canvas it is pasted
         as-is."""
         if getattr(image, 'mode', '1') == 'RGB' and color != 0:
             from PIL import ImageOps
-            image.paste(color, pos, mask=ImageOps.invert(art.convert('L')))
+            image.paste(color, pos, mask=self._derived(
+                art, 'stencil', lambda: ImageOps.invert(art.convert('L'))))
         else:
             image.paste(art, pos)
 
@@ -2071,7 +2085,8 @@ class Display:
             if size != sprite.size:
                 # Smooth when shrinking; keep the pixels crisp when enlarging.
                 resample = Image.LANCZOS if ratio < 1 else Image.NEAREST
-                sprite = sprite.resize(size, resample)
+                full = sprite
+                sprite = self._derived(full, size, lambda: full.resize(size, resample))
             return sprite
         except Exception as e:
             logger.debug(f"colour character unavailable: {e}")
@@ -2160,7 +2175,8 @@ class Display:
             try:
                 if icon.height > icon_h:
                     ratio = icon_h / icon.height
-                    return icon.resize((max(1, int(icon.width * ratio)), icon_h), Image.NEAREST)
+                    size = (max(1, int(icon.width * ratio)), icon_h)
+                    return self._derived(icon, size, lambda: icon.resize(size, Image.NEAREST))
             except Exception:
                 return icon
             return icon
