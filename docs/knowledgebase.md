@@ -56,6 +56,16 @@ A read-only view of radios, power and GPS, at the bottom of the **Wardriving** t
 Source: diagnostics.md
 <!-- proof: docs/diagnostics.md | bottom of the **Wardriving** tab -->
 
+### How do I run a continuous MTR?
+**Network → Diagnostics**, the **MTR** card: enter a target and press **Start live**. It keeps probing, over IPv4 or IPv6, until you press **Freeze**, which keeps the table as a numbered snapshot. **Resume** carries on, **Restart** sets the counters back to zero, and **Export CSV** saves the table.
+Source: mtr-live.md
+<!-- proof: docs/mtr-live.md | enter a target and press -->
+
+### How do I compare a network path before and after a change with MTR?
+Start a live MTR and **Freeze** it: that is snapshot 1. Make the change, press **Restart**, let it run about as long and **Freeze** again. **Export all CSV** saves both snapshots in one file, and its `view` column tells them apart.
+Source: mtr-live.md
+<!-- proof: docs/mtr-live.md | The `view` column tells the two apart -->
+
 ### Where do I find Watchtower?
 **Network → Diagnostics → Watchtower**.
 Source: watchtower.md

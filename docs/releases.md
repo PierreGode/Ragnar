@@ -4,6 +4,24 @@
 
 ### 2026-12-27
 
+#### feat: MTR Live, a continuous MTR with snapshots, IPv6 and CSV export
+*branch `feature/mtr-live`*
+
+- **Start live** on the **MTR** card (Network → Diagnostics) keeps probing every hop until you stop it. **Freeze** keeps the table as a numbered snapshot, **Resume** carries on with the same counters, **Restart** sets them back to zero and keeps the snapshots, and **Close** discards the trace. Guide: [MTR Live](mtr-live.md).
+- **Freezing waits for the probes already sent,** up to about 3 seconds, so none of them is counted as loss.
+- **Export CSV** saves the live table or the chosen snapshot. **Export all CSV** saves every snapshot in one file; the `view` column tells them apart, for a before-and-after comparison.
+- **IPv4 and IPv6,** with ICMP, UDP or TCP 443 probes, from any local address. The one-shot **Run** gets the same choices, and the start-point list now shows this host's IPv6 addresses too.
+- **Recent loss** covers each hop's last 60 probes, so a fault that starts hours into a trace stands out. **+N** marks a hop where more than one router answers, and a router that reports the target unreachable no longer hides a dead target.
+- **The trace runs on the box.** Closing the page leaves it running, and reopening Diagnostics picks it up again. Up to 4 traces can be open, each keeps its last 20 snapshots, and a forgotten one freezes itself after 24 hours. A service restart clears them, so export first.
+- **Terminal version:** `sudo python3 python/mtr_live.py <target>`. Keys: `f` freeze or resume, `r` restart, `e` export CSV, `q` quit. Use `-c 200 --csv file.csv` for a scripted run.
+- **Active tool:** it sends probes only while a trace you started is running, and raises no alerts. It uses `mtr-packet`, which comes with `mtr-tiny` (install and update already provide it).
+- **Tests:**
+  - Engine self-test 160/160.
+  - `tests/test_mtr_live.py` 14/14, on IPv4 and IPv6.
+  - The namespace lab (real `mtr-packet` through three Linux routers) 40/40 on IPv4 and IPv6.
+  - Ragnar's routes driven live: 61/61, over IPv4 to the internet and IPv6 across the lab routers.
+  - Of 30 code mutations, the tests caught 29. The one they missed blanks the CSV `other_hosts` column; that column was checked by hand on both IP versions.
+
 #### fix: devices that are gone are marked offline
 *branch `fix/gone-devices-alive`*
 
