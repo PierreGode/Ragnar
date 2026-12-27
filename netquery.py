@@ -106,6 +106,13 @@ def _listen_for_events():
         _changed_at = time.monotonic()
 
 
+def generation():
+    """A number that is different after every network change."""
+    with _state:
+        _listen_for_events()
+        return _generation
+
+
 def changed():
     """Forget every answer, after a change the kernel does not announce."""
     global _generation, _changed_at

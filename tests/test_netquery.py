@@ -175,3 +175,10 @@ def test_each_interface_gets_its_own_address_from_the_shared_listing():
                for n in ('eth0', 'eth0.10', 'eth1')}
     assert got == {'eth0': '10.0.0.5', 'eth0.10': '10.0.10.5', 'eth1': None}
     assert run.call_count == 1
+
+
+def test_generation_tells_that_the_network_changed(net):
+    before = netquery.generation()
+    assert netquery.generation() == before
+    netquery.changed()
+    assert netquery.generation() != before

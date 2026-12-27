@@ -631,11 +631,20 @@ class Display:
             logger.error(f"Error getting WiFi IP address: {e}")
             return None
 
+    def _hostapd_running(self):
+        """Looked up again when the network changed (an access point coming up or
+        going down changes a link), else every 20 s."""
+        generation, now = netquery.generation(), time.monotonic()
+        seen = self.__dict__.get('_hostapd_seen')
+        if seen is None or seen[0] != generation or now - seen[1] >= 20:
+            seen = self._hostapd_seen = (generation, now, _process_running('hostapd'))
+        return seen[2]
+
     def is_ap_mode_active(self):
         """Check if AP mode is currently active."""
         try:
             # Check if hostapd is running
-            if _process_running('hostapd'):
+            if self._hostapd_running():
                 return True
             
             # Alternative check: see if we're listening on AP interface

@@ -140,3 +140,15 @@ def test_process_check_matches_part_of_the_name():
         me = f.read().strip()
     assert display._process_running(me[:4])
     assert not display._process_running('no-such-process-name')
+
+
+def test_the_access_point_is_noticed_when_the_network_changes(monkeypatch):
+    d = display.Display.__new__(display.Display)
+    looked, up, gen = [], [False], [1]
+    monkeypatch.setattr(display, '_process_running', lambda name: looked.append(name) or up[0])
+    monkeypatch.setattr(display.netquery, 'generation', lambda: gen[0])
+    assert [d._hostapd_running() for _ in range(5)] == [False] * 5 and len(looked) == 1
+    up[0], gen[0] = True, 2                          # hostapd starts: its link changes
+    assert d._hostapd_running() is True and len(looked) == 2
+    d._hostapd_seen = (2, d._hostapd_seen[1] - 21, False)
+    assert d._hostapd_running() is True and len(looked) == 3
