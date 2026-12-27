@@ -998,7 +998,7 @@ class NetworkScanner:
             self.logger.error(f"Error in ip_key: {e}")
             return (0, 0, 0, 0)
 
-    def update_netkb(self, netkbfile, netkb_data, alive_macs):
+    def update_netkb(self, netkbfile, netkb_data, alive_macs, count_missed=True):
         """
         Updates the network knowledge base with scan results.
         
@@ -1009,9 +1009,14 @@ class NetworkScanner:
         # Only update_netkb() creates pseudo-MACs, and only via DB operations.
         
         netkbfile parameter kept for backward compatibility but CSV is no longer used.
+        count_missed=False: more hosts of this scan follow, so do not charge the
+        others a failed ping yet.
         """
         with self.lock:
             try:
+                # The database keeps MACs in lower case; nmap reports upper case.
+                alive_macs = {m.lower().strip() for m in alive_macs if m}
+                seen = set(alive_macs)      # answered this scan, by the MAC they are stored under
                 netkb_entries = {}
                 existing_action_columns = []
 
@@ -1082,6 +1087,7 @@ class NetworkScanner:
                     if not mac or mac == "STANDALONE" or ip == "STANDALONE" or hostname == "STANDALONE":
                         continue
 
+                    mac = mac.lower().strip()
                     hostname = self.db.sanitize_hostname(hostname)
                     
                     # MAC/host resolution: SQLITE DB ONLY - CSV logic removed
@@ -1124,11 +1130,11 @@ class NetworkScanner:
                                 netkb_entries[old_mac]['Alive'] = '0'
                                 self.logger.info(f"Old MAC {old_mac} marked offline after {current_failures} consecutive failed pings (IP reassigned to {mac})")
                             else:
-                                netkb_entries[old_mac]['Alive'] = '1'  # Keep alive per 30-ping rule
                                 self.logger.debug(f"Old MAC {old_mac} failed ping {current_failures}/{max_failed_pings} due to IP reassignment - keeping alive")
 
                     # Update or create entry for the new MAC
                     ip_to_mac[ip] = mac
+                    seen.add(mac)
                     if mac in netkb_entries:
                         netkb_entries[mac]['IPs'].add(ip)
                         netkb_entries[mac]['Hostnames'].add(hostname)
@@ -1154,7 +1160,7 @@ class NetworkScanner:
                         for action in existing_action_columns:
                             netkb_entries[mac][action] = ""
 
-                # Update all existing entries - implement 30-failed-pings rule instead of immediate death
+                # Update all existing entries - offline only after several failed pings, not at once
                 max_failed_pings = self.shared_data.config.get('network_max_failed_pings', 30)
                 # A scan that found nobody at all is a broken scan (no arp-scan
                 # binary, wrong interface, no sudo) — not the entire LAN going
@@ -1165,7 +1171,7 @@ class NetworkScanner:
                         "Scan returned 0 alive hosts — skipping failed-ping "
                         "accounting so existing hosts keep their status")
                 for mac in netkb_entries:
-                    if alive_macs and mac not in alive_macs:
+                    if count_missed and alive_macs and mac not in seen:
                         # Host not found in current scan - increment failure count
                         current_failures = netkb_entries[mac].get('Failed_Pings', 0)
                         netkb_entries[mac]['Failed_Pings'] = current_failures + 1
@@ -1175,8 +1181,7 @@ class NetworkScanner:
                             netkb_entries[mac]['Alive'] = '0'
                             self.logger.info(f"Host {mac} marked offline after {netkb_entries[mac]['Failed_Pings']} consecutive failed pings")
                         else:
-                            # Keep alive until threshold reached
-                            netkb_entries[mac]['Alive'] = '1'  # Keep alive per 30-ping rule
+                            # Its status stays as it was until the threshold is reached
                             self.logger.debug(f"Host {mac} failed ping {netkb_entries[mac]['Failed_Pings']}/{max_failed_pings} - keeping alive per {max_failed_pings}-ping rule")
 
                 # Remove entries with multiple IP addresses for a single MAC address
@@ -1232,8 +1237,10 @@ class NetworkScanner:
                             status='alive' if data.get('Alive') == '1' else 'degraded'
                         )
                         
-                        # Update ping status based on alive state
-                        if data.get('Alive') == '1':
+                        # Only a host that answered: this resets its failed pings,
+                        # so doing it for one that is merely not offline yet kept
+                        # hosts that were long gone alive for ever.
+                        if mac in seen and data.get('Failed_Pings', 0) == 0:
                             self.db.update_ping_status(mac, success=True)
                         elif data.get('Failed_Pings', 0) > 0:
                             # Don't call update_ping_status for failed pings here
@@ -1985,7 +1992,12 @@ class NetworkScanner:
                         alive = '1' if mac in alive_macs else '0'
                         writer.writerow([ip, hostname, alive, mac] + [str(port) if port in ports else '' for port in all_ports])
 
-            self.update_netkb(netkbfile, netkb_data, alive_macs)
+            extra_subnets = getattr(self.shared_data, 'scan_subnets', None) or []
+            if not extra_subnets:
+                extra_subnets = self.shared_data.config.get('scan_subnets', [])
+
+            # With extra subnets this runs again below: count a missed host once.
+            self.update_netkb(netkbfile, netkb_data, alive_macs, count_missed=not extra_subnets)
 
             # Log primary-subnet result
             primary_net = str(network) if network else None
@@ -2003,9 +2015,6 @@ class NetworkScanner:
             # ARP is Layer-2 and won't reach remote subnets, but nmap -Pn
             # works as long as a route exists (e.g. via the gateway).
             # ----------------------------------------------------------
-            extra_subnets = getattr(self.shared_data, 'scan_subnets', None) or []
-            if not extra_subnets:
-                extra_subnets = self.shared_data.config.get('scan_subnets', [])
             for extra_cidr in extra_subnets:
                 extra_cidr = str(extra_cidr).strip()
                 if not extra_cidr:

@@ -77,8 +77,9 @@ sources, so one unlucky sweep can't take the whole inventory down:
    `INCOMPLETE` do not.
 
 A host only drops to **degraded** after `network_max_failed_pings` (default 15)
-*consecutive* cycles in which neither source saw it. Two cases are explicitly
-**not** counted as a failed ping:
+*consecutive* cycles in which neither source saw it. One answer sets the count
+back to zero and the host to **alive**. A degraded host keeps its ports, findings
+and history. Two cases are explicitly **not** counted as a failed ping:
 
 - a discovery cycle that returned **zero** hosts — that is a broken sensor (no
   `arp-scan` binary, no `sudo`, wrong interface), not the whole LAN going down;
