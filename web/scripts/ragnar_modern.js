@@ -6503,7 +6503,9 @@ async function _ndRunText(inputId, resultId, endpoint, verb, rerunFnName) {
     out.classList.remove('hidden');
     out.textContent = verb + ' ' + target + '…';
     try {
-        const data = await postAPI(endpoint, { target });
+        // Cards with an IP version choice name it <card>-family (Ping).
+        const fam = document.getElementById(inputId.replace('-target', '-family'));
+        const data = await postAPI(endpoint, fam ? { target, family: fam.value } : { target });
         if (data.success) {
             out.textContent = data.output || '(no output)';
         } else if (data.missing_tool && rerunFnName) {
@@ -6519,7 +6521,7 @@ async function _ndRunText(inputId, resultId, endpoint, verb, rerunFnName) {
 }
 
 function runPing() { return _ndRunText('ping-target', 'ping-results', '/api/net/ping', 'Pinging', 'runPing'); }
-function runTraceroute() { return _ndRunText('trace-target', 'trace-results', '/api/net/traceroute', 'Tracing', 'runTraceroute'); }
+// runTraceroute() is in traceroute.js
 function runWhois() { return _ndRunText('whois-target', 'whois-results', '/api/net/whois', 'Looking up', 'runWhois'); }
 
 // ---- RDAP (structured successor to WHOIS, with WHOIS fallback) --------------
@@ -7192,7 +7194,7 @@ async function runPmtu() {
             : d.reduced
                 ? '<span class="text-amber-300">⚠ below 1500 — MTU black-hole / tunnel overhead likely</span>'
                 : '<span class="text-green-400">✓ full 1500-byte path</span>';
-        out.innerHTML = `<p class="mb-1">Path MTU: <strong>${escapeHtml(pmtu)}</strong> — ${verdict}</p>
+        out.innerHTML = `<p class="mb-1">Path MTU (IPv${d.family}): <strong>${escapeHtml(pmtu)}</strong> — ${verdict}</p>
             <p class="text-xs text-gray-400">${escapeHtml(d.note || '')}</p>`;
     } catch (e) {
         out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';

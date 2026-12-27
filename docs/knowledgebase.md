@@ -66,6 +66,26 @@ Start a live MTR and **Freeze** it: that is snapshot 1. Make the change, press *
 Source: mtr-live.md
 <!-- proof: docs/mtr-live.md | The `view` column tells the two apart -->
 
+### How do I trace a route over IPv6?
+**Network → Diagnostics**, the **Traceroute** card: set the IP version to **IPv6**, or to **IPv4 and IPv6** to trace both and compare them, enter a target and press **Trace**. **Export CSV** saves the hops. **TCP** (port 443 by default) gets through firewalls that drop the other probes and says whether the port is open.
+Source: traceroute.md
+<!-- proof: docs/traceroute.md | every feature works the same over IPv4 and IPv6, and both can be traced in one run -->
+
+### How do I find where the MTU drops on a path?
+On the **Traceroute** card, tick **Path MTU** and press **Trace**. It names the router where full-size packets have to shrink and the size that fits, or the hop after which they vanish without a word (an MTU black hole). The **Path MTU / Black-hole** card gives the path MTU alone, over IPv4 or IPv6.
+Source: traceroute.md
+<!-- proof: docs/traceroute.md | Each "too big" reply names the router and the size that fits -->
+
+### How do I find parallel or load-balanced paths?
+On the **Traceroute** card, tick **Parallel paths**: it traces 16 flows and lists every router seen at each hop, with how many flows went through it. It takes about 10 seconds and uses UDP or TCP, because many routers do not balance ICMP.
+Source: traceroute.md
+<!-- proof: docs/traceroute.md | Traces 16 flows to find parallel routers -->
+
+### How do I ping over IPv6?
+**Network → Diagnostics**, the **Ping** card: choose **IPv6** as the IP version, enter the address or name and press **Ping**. Run it once on **IPv4** and once on **IPv6** to check both sides of a dual-stack host. An IPv6 link-local address needs its interface, as in `fe80::1%eth0`.
+Source: ping.md
+<!-- proof: docs/ping.md | need the interface they are on: `fe80::1%eth0` -->
+
 ### Where do I find Watchtower?
 **Network → Diagnostics → Watchtower**.
 Source: watchtower.md

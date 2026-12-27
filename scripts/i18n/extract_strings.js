@@ -14,7 +14,7 @@ const LANGS = ['es', 'fr', 'de'];
 const HTML_FILES = ['web/index_modern.html', 'web/login.html', 'web/wifi_config.html',
     'web/captive_portal.html', 'web/wardrive_mobile.html', 'web/observatory.html'];
 const JS_FILES = ['web/scripts/ragnar_modern.js', 'web/scripts/ragnar_rtlsdr.js',
-    'web/scripts/skyview.js', 'web/scripts/skyview_vr.js'];
+    'web/scripts/skyview.js', 'web/scripts/skyview_vr.js', 'web/scripts/traceroute.js'];
 const JS_DIRS = ['web/rusense', 'web/observatory/js'];
 
 // Key rules below must stay identical to web/scripts/i18n.js.

@@ -4,6 +4,21 @@
 
 ### 2026-12-27
 
+#### feat: Traceroute over IPv4 and IPv6 with path MTU, parallel paths and CSV export; Ping and Path MTU over IPv6
+*branch `feature/netdiag-ipv6-tools`*
+
+- **Traceroute** (Network → Diagnostics) traces over **IPv4, IPv6 or both at once**, with ICMP, UDP or TCP probes; TCP also says whether the port is open. Every probe of a trace stays on one flow, so load-balancing routers keep it on one real path. Guide: [Traceroute](traceroute.md).
+- **Parallel paths** traces 16 flows and lists every router seen at each hop, with how many flows went through it. **Path MTU** names the router where the MTU drops, or the hop after which full-size packets vanish without a word (an MTU black hole). MPLS labels show when a router reports them.
+- **Export CSV** saves the hops, one row per router, for each IP version traced. **Plain text** shows the classic traceroute layout.
+- **Engine:** `python/trace_route.py`, Python standard library only. It is also a terminal command: `sudo python3 python/trace_route.py <target> [--both] [-P tcp] [--paths] [--mtu]`. Without raw sockets (a container without `NET_RAW`) the card uses the `traceroute` program instead.
+- **Ping** gets an IP version choice (Auto, IPv4, IPv6), so both sides of a dual-stack name can be tested. A failure says why in plain words: no AAAA record, no IPv6 route from this Ragnar, DNS not answering, or a link-local address without its interface (`fe80::1%eth0`). A missed reply shows as a `no answer yet` line. Ping now sends exactly the number of probes asked for, so one lost reply out of 4 reads 25 % loss; before, it kept sending until 4 replies came back. Guide: [Ping](ping.md).
+- **Path MTU over IPv6 was 20 bytes low.** The search used the IPv4 header size and floor, so a clean 1500-byte IPv6 path read as 1480 and a 1400-byte one as 1380. It now uses the 40-byte IPv6 header and the IPv6 minimum of 1280, looks a name up once and probes that one address, and says which IP version it measured.
+- **Tests:**
+  - Traceroute engine self-test 214/214. `tests/test_trace_route.py`, `test_ping.py` and `test_pmtu.py` 57/57.
+  - The traceroute router lab (7 network namespaces, compared with the `traceroute` program) 106/106 on IPv4 and IPv6. The Ping lab 24/24. The Path MTU lab 22/22; there the old code was wrong over IPv6 in 5 of 6 cases.
+  - All three cards driven in Chromium on a Raspberry Pi 5, at 1000 and 390 px wide: over IPv4 to the internet, and over IPv6 across the lab routers.
+  - Of 30 code mutations, the tests caught 28. The two they missed (ping without `-O`, the route ignoring `max_hops`) were checked by the Ping lab and by hand.
+
 #### feat: MTR Live, a continuous MTR with snapshots, IPv6 and CSV export
 *branch `feature/mtr-live`*
 
