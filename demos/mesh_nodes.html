@@ -678,12 +678,12 @@
       else if(wantNode&&!starting){ running=wantNode=false; nodeButton(); if(st.error&&!DEMO_ON) failed(st.error); }
       renderLink();
       updateSend();
-      if(det.available){ dt.className='tag '+(st.running?'live':'idle'); dt.textContent=(st.running?'connected · '+(st.host||shortPort(st.port)):(st.connecting||st.reconnecting?'waiting for node':'ready to connect'))+(st.running&&det.local_daemon?(st.gps_shared?' · GPS from Ragnar':' · waiting for GPS fix'):''); 
+      if(det.available){ dt.className='tag '+(st.running?'live':'idle'); dt.textContent=(st.running?String((st.info&&st.info.hw_model)||'connected').replace(/_/g,' ')+' · '+(st.host||shortPort(st.port)):(st.connecting||st.reconnecting?'waiting for node':(det.usb_desc||'Meshtastic')+' ready'))+(st.running&&det.local_daemon?(st.gps_shared?' · GPS from Ragnar':' · waiting for GPS fix'):'');
         if(running||mqttOn||(!wantNode&&!failText)) hideVeil(); }
       else { dt.className='tag idle'; dt.textContent=det.error?'no node':'detecting…';
         if(DEMO_ON){ if(!running&&!mqttOn) synthMode(); }
         else if(!wantNode&&!mqttOn&&!failText){ setMode('idle');
-          if(!(det.tools_installed===false&&installVeil(st.install))) showVeil('No Meshtastic node', (det.error||'Plug a Meshtastic device in via USB, or pick Wi-Fi address')+' — or connect ☁ MQTT to watch the mesh over the Internet with no node.', det.tools_installed===false); } }
+          if(!(det.tools_installed===false&&installVeil(st.install))) showVeil('No Meshtastic node', (function(e){return e.charAt(0).toUpperCase()+e.slice(1);})(det.error||'plug a Meshtastic device in via USB, or pick Wi-Fi address')+'. Or connect ☁ MQTT to watch the mesh over the Internet with no node.', det.tools_installed===false); } }
     }).catch(function(){ if(DEMO_ON) synthMode(); });
   }
 

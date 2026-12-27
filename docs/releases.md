@@ -2,6 +2,19 @@
 
 ## Releases
 
+### 2026-12-28
+
+#### fix: Meshtastic nodes connect during a wardrive, and the page helps when no board is found
+*branch `fix/meshtastic-wardrive-yield`*
+
+- **A node plugged in during a wardrive connects.** Wardriving opened every ESP32-looking board first, and **Mesh Nodes** then refused it as "in use by wardrive-companions". It now takes over a board that never identified itself as a wardriving board, and hands it back when **Node** is switched off. HuginnESP and Piglet boards stay with wardriving.
+- **A node just plugged in connects at once.** For up to 20 seconds Ragnar asks a new ESP32 board whether it is a Piglet with drives to import, and **Node** was refused as "in use by piglet-sync". The check now gives way until a Piglet has answered.
+- **A node that misses the first question is asked again.** The Meshtastic library asks for the node's data once and then waits 30 seconds. A Heltec V4 sometimes missed it right after another program had used the port, and the connection failed; asking again got the answer.
+- **The board's name is back** in the status label: "CP2102 (Heltec/others) ready" as soon as it is plugged in, and the model (HELTEC V4) once connected. The previous change had replaced it with "ready to connect", which looked as if no board was found.
+- **No board found:** the page suggests another USB cable, as many only charge. If the USB bus shows a board without a serial port, it says so, and names `brltty` when that program is installed (it is known to take the USB chip of a Heltec V3).
+- **One reader per port:** wardriving and the Meshtastic link keep a port reserved until it is really closed, in both directions.
+- **Tests:** `tests/test_meshtastic_connect.py` runs the wardriving monitor against fake boards. On a Heltec V4, the real monitor and the Meshtastic link passed the board back and forth. A Heltec V3 was not available.
+
 ### 2026-12-27
 
 #### fix: Meshtastic nodes connect, reconnect and show what they really hear

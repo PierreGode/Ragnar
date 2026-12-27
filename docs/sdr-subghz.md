@@ -214,6 +214,17 @@ qualify. The meshtastic library's own auto-detect would otherwise fall back to
   and follows the board when its port name changes.
 - **Lost connection** — after a bumped cable, a restart or lost Wi-Fi, Ragnar
   goes back to the same node by itself. **Cancel** stops that.
+- **During a wardrive** — wardriving opens every ESP32-looking board to see
+  whether it is one of its own. **Node** takes over a board that never identified
+  itself (it waits a few seconds while that is being checked), and wardriving gets
+  it back when **Node** is switched off. A HuginnESP or Piglet stays with
+  wardriving.
+- **Board not found** — if the USB bus does not show the board, try another cable:
+  many only charge, and the board then lights up without the Pi seeing it. If the
+  bus shows it but there is no serial port, the page says so. With a CP210x or
+  CH340 board (Heltec V3) the braille program `brltty` is a known cause:
+  `sudo apt remove brltty`. To check by hand: `lsusb` should list the board
+  (`10c4:ea60` for a Heltec V3), and `ls /dev/ttyUSB* /dev/ttyACM*` its port.
 - **Last packet** — when the mesh was last heard. The node keeps its node list
   for months, so a full table does not mean the radio hears anything. After 5
   quiet minutes the page says so and shows the node's region and preset: nodes

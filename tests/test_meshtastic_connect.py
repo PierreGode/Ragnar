@@ -276,3 +276,215 @@ def test_packets_queued_before_connecting_are_not_live(box):
     assert mn.heard_at(now - 7200, since=now - 1, now=now) == now - 7200    # it has a clock
     assert mn.heard_at(5, since=now - 1, now=now) is None                   # seconds since power-up
     assert mn.heard_at(None, since=now - 60, now=now) == now
+
+
+def test_the_board_is_named_before_and_after_connecting(box, monkeypatch):
+    monkeypatch.setattr(mn, "_run", lambda *a, **k: (0, "Bus 003 Device 004: ID 10c4:ea60 Silicon Labs", ""))
+    box.usb[:] = [dict(V3)]
+    d = mn.detect()
+    assert d["available"] and d["usb_desc"] == "CP2102 (Heltec/others)"
+    assert d["port_options"][0]["label"] == "CP2102 (Heltec/others)"
+    board = box.boards["/dev/ttyUSB0"] = FakeIface()
+    board.nodes["!00000001"] = {"num": 1, "user": {"id": "!00000001", "hwModel": "HELTEC_V3"}}
+    assert mn.start()["ok"] and box.link.status()["info"]["hw_model"] == "HELTEC_V3"
+
+
+# ---- a board that wardriving opened first ----
+
+class SilentSerial:
+    """A CP2102 board that says nothing wardriving understands (a Heltec V3)."""
+    said = b""
+    open_now = []
+
+    def __init__(self, *a, **k):
+        self.r, self.w = os.pipe()
+        self.buf = type(self).said
+        self.port = a[0]
+        SilentSerial.open_now.append(self)
+
+    in_waiting = property(lambda s: len(s.buf))
+
+    def fileno(self):
+        return self.r
+
+    def read(self, n=1):
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def readline(self):
+        time.sleep(0.05)
+        return b""
+
+    def write(self, b):
+        return len(b)
+
+    def reset_input_buffer(self):
+        self.buf = b""
+
+    def close(self):
+        if self in SilentSerial.open_now:
+            SilentSerial.open_now.remove(self)
+            os.close(self.r)
+            os.close(self.w)
+
+
+@pytest.fixture
+def drive(monkeypatch, box):
+    """A running drive whose USB monitor sees the box's boards."""
+    serial = pytest.importorskip("serial")
+    import serial_claims
+    import wardriving
+    monkeypatch.setattr(serial_claims, "_providers", {})
+    monkeypatch.setattr(serial_claims, "_boards", {})
+    monkeypatch.setattr(serial_claims, "_reservations", {})
+    monkeypatch.setattr(serial, "Serial", SilentSerial)
+    monkeypatch.setattr(SilentSerial, "said", b"")
+    SilentSerial.open_now.clear()
+    monkeypatch.setattr(mn, "_foreign_ports", REAL_FOREIGN)
+    monkeypatch.setattr(wardriving.os.path, "exists", lambda p, _e=os.path.exists: p.startswith("/dev/tty") or _e(p))
+    eng = wardriving.WardrivingEngine(types.SimpleNamespace(config={}))
+    eng._managed_devices = {}
+    eng._gps = None
+    monkeypatch.setattr(eng, "_enumerate_serial_devices",
+                        lambda: {u["serial"]: u["device"] for u in box.usb})
+    monkeypatch.setattr(eng, "_classify_serial_port", lambda n: "companion")
+    monkeypatch.setattr(eng, "_piglet_sync", lambda *a, **k: None)
+    monkeypatch.setattr(eng, "_trigger_wifi_reconnect_on_disconnect", lambda *a: None)
+    serial_claims.register("meshtastic", box.link.claimed_port)
+    eng._running = True
+    t = threading.Thread(target=eng._device_monitor_loop, daemon=True)
+    t.start()
+    yield eng
+    eng._running = False
+    t.join(4)
+    until(lambda: not SilentSerial.open_now, 6)
+
+
+REAL_FOREIGN = mn._foreign_ports
+V3 = {"vid": 0x10C4, "pid": 0xEA60, "serial": "0001", "location": "1-1", "device": "/dev/ttyUSB0"}
+NAMES[0x10C4] = "Silicon Labs CP2102 USB to UART Bridge Controller"
+
+
+def test_a_silent_board_moves_from_wardriving_to_meshtastic(box, drive, monkeypatch):
+    box.usb[:] = [dict(V3)]
+    readers = lambda: sum(x.port == "/dev/ttyUSB0" for x in SilentSerial.open_now)  # noqa: E731
+    assert until(readers, 6)
+    still_open = []
+    build = box.link._build
+    monkeypatch.setattr(box.link, "_build",
+                        lambda *a: still_open.append(readers()) or build(*a))
+    assert mn.port_options()[0]["note"].startswith("in use by wardriving, which is still checking")
+    res = mn.start()                    # waits for the check, then takes the board over
+    assert res.get("port") == "/dev/ttyUSB0", res
+    assert still_open == [0]            # never two readers on one port
+    time.sleep(2)
+    assert drive._companions == {} and box.link.status()["running"]
+    mn.stop()                           # and wardriving gets it back
+    assert until(lambda: "/dev/ttyUSB0" in drive._companions, 5)
+
+
+def test_a_node_that_missed_the_question_is_asked_again():
+    board, done, asked = FakeIface(silent=True), threading.Event(), []
+    board.myInfo = None
+
+    def answer():
+        asked.append(1)
+        if len(asked) == 2:
+            board.myInfo = object()
+    board._startConfig = answer
+    t = threading.Thread(target=mn.MeshLink._ask_again, args=(board, done, 0.01), daemon=True)
+    t.start()
+    t.join(2)
+    assert not t.is_alive() and len(asked) == 2      # and not once it has started answering
+
+
+def test_the_connect_uses_it(box, monkeypatch):
+    seen = []
+    monkeypatch.setattr(mn.MeshLink, "_ask_again", staticmethod(lambda i, d: seen.append((i, d))))
+    assert mn.start()["ok"]
+    assert seen[0][0] is box.last and seen[0][1].is_set()
+
+
+def test_the_port_is_ours_until_it_is_closed(box):
+    assert mn.start()["ok"]
+    held = []
+    box.last.close = lambda: held.append(box.link.claimed_port())
+    mn.stop()
+    assert held == ["/dev/ttyACM0"] and box.link.claimed_port() is None
+
+
+def test_a_known_wardriving_board_stays_with_wardriving(box, drive, monkeypatch):
+    monkeypatch.setattr(SilentSerial, "said", b'{"device":"HuginnESP"}\r\n')
+    box.usb[:] = [dict(HUGINN)]
+    assert until(lambda: drive._known_boards().get("/dev/ttyACM1") == "Huginn", 6)
+    assert "in use by wardriving (Huginn)" in mn.start()["error"]
+    assert mn.port_options()[0]["usable"] is False and box.opened == []
+
+
+def test_a_quiet_board_that_delivers_networks_is_known():
+    import wardriving
+    eng = wardriving.WardrivingEngine(types.SimpleNamespace(config={}))
+    c = eng._companions["/dev/ttyUSB0"] = wardriving._CompanionState("/dev/ttyUSB0")
+    assert eng._known_boards() == {"/dev/ttyUSB0": None}
+    c.identifying, c.name = False, "Piglet"
+    assert eng._known_boards() == {}
+    c.networks = 1
+    assert eng._known_boards() == {"/dev/ttyUSB0": "Piglet"}
+
+
+def test_the_piglet_check_gives_way_until_a_piglet_answers(monkeypatch, tmp_path):
+    serial = pytest.importorskip("serial")
+    import piglet_sync
+    import serial_claims
+    monkeypatch.setattr(serial_claims, "_providers", {"piglet-sync": lambda: "/dev/ttyACM0"})
+    found = {}
+    monkeypatch.setattr(serial_claims, "_boards", {"piglet-sync": lambda: found})
+    assert "/dev/ttyACM0" not in REAL_FOREIGN(allow_soft=True)      # may be asked for
+    assert "/dev/ttyACM0" in REAL_FOREIGN()                         # but not open yet
+    found["/dev/ttyACM0"] = "Piglet"
+    assert "Piglet" in REAL_FOREIGN(allow_soft=True)["/dev/ttyACM0"]
+
+    class Port:
+        closed = 0
+        timeout = 0
+
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): Port.closed += 1
+        def write(self, b): return len(b)
+        def readline(self):
+            time.sleep(0.01)
+            return b""
+    monkeypatch.setattr(serial, "Serial", Port)
+    t0 = time.time()
+    with pytest.raises(piglet_sync.PortWanted):
+        piglet_sync.sync_port("/dev/ttyACM0", str(tmp_path), hello_wait_s=10,
+                              wanted=lambda: time.time() - t0 > 0.1)
+    assert time.time() - t0 < 2 and Port.closed == 1
+
+    # Once a Piglet has answered, its import is not interrupted.
+    told = []
+
+    def answered_then_read(link, data_dir, wait, on_hello=None):
+        on_hello()
+        return {"line": link._readline(0.1) if hasattr(link, "_readline") else b""}
+    monkeypatch.setattr(piglet_sync, "sync", answered_then_read)
+    piglet_sync.sync_port("/dev/ttyACM0", str(tmp_path), wanted=lambda: True, on_hello=lambda: told.append(1))
+    assert told == [1]
+
+
+# ---- nothing to connect to: say what to do ----
+
+def test_a_board_without_a_serial_port_is_explained(box, monkeypatch):
+    box.usb.clear()
+    monkeypatch.setattr(mn, "_run", lambda *a, **k: (0, "Bus 003 Device 004: ID 10c4:ea60 Silicon Labs", ""))
+    exists = os.path.exists
+    for has, want in ((False, "plug it in again"), (True, "sudo apt remove brltty")):
+        monkeypatch.setattr(mn.os.path, "exists", lambda p: has if "brltty" in str(p) else exists(p))
+        d = mn.detect()
+        assert d["available"] is False and "no serial port" in d["error"] and want in d["error"]
+        assert want in mn.pick_serial_port()[1]
+    monkeypatch.setattr(mn, "_run", lambda *a, **k: (0, "Bus 003 Device 004: ID 1915:1025 Nordic", ""))
+    assert "try another USB cable" in mn.detect()["error"]
+    monkeypatch.setattr(mn, "_run", lambda *a, **k: (0, "Bus 001 Device 001: ID 1d6b:0002 hub", ""))
+    assert "try another USB cable" in mn.detect()["error"]

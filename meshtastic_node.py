@@ -126,10 +126,14 @@ _NOT_MESH_VIDS = {0x1546, 0x067B}
 _GPS_WORDS = ('gps', 'gnss', 'u-blox', 'ublox', 'nmea')
 
 
+_CHECKING = 'wardriving, which is still checking what it is'
+
+
 def _foreign_ports(allow_wardrive_companions=False, allow_soft=False):
     """Ports other Ragnar components hold (see serial_claims.py).
     ``allow_soft`` leaves out soft holders (a CYD bridge still listening for a
-    CYD), which hand the port back once connect() reserves it."""
+    CYD, a silent board wardriving opened), which hand the port back once
+    connect() reserves it."""
     try:
         import serial_claims
         excl = ('meshtastic',)
@@ -137,7 +141,20 @@ def _foreign_ports(allow_wardrive_companions=False, allow_soft=False):
             excl += ('wardrive-companions',)
         if allow_soft:
             excl += tuple(serial_claims.SOFT_OWNERS)
-        return serial_claims.claims(exclude_owner=excl)
+        held = serial_claims.claims(exclude_owner=excl)
+        if allow_soft:
+            # Wardriving opens every ESP32-looking board, and the Piglet import asks
+            # each new one whether it is a Piglet. They hand it back when it never
+            # said it was; a known one stays with them.
+            boards = serial_claims.boards()
+            for real, owner in list(held.items()):
+                if owner not in ('wardrive-companions', 'piglet-sync'):
+                    continue
+                if real not in boards:
+                    del held[real]
+                else:
+                    held[real] = ('wardriving (%s)' % boards[real] if boards[real] else _CHECKING)
+        return held
     except Exception:
         return {}
 
@@ -225,7 +242,8 @@ def port_options():
         for w in (desc.get(dev) or "").split():      # maker/product/description repeat each other
             if w not in words and w != "n/a":
                 words.append(w)
-        label = " ".join(words)[:44].strip() or "USB serial"
+        label = (_MESH_USB_IDS.get("%04x:%04x" % (ident.get("vid") or 0, ident.get("pid") or 0))
+                 or " ".join(words)[:44].strip() or "USB serial")
         if ident.get("serial") and len(ident["serial"]) > 4:
             label += " (…%s)" % ident["serial"][-5:]
         # An unlisted chip may still be a node, so it stays selectable by hand.
@@ -294,6 +312,24 @@ def explain_open_error(exc, where):
     return "could not connect to %s: %s" % (where, exc)
 
 
+CABLE_HINT = ("if one is plugged in, try another USB cable: many only charge, and the board "
+              "then lights up without the computer seeing it")
+
+
+def missing_port_hint(usb_id):
+    """Why a board the USB bus shows (``usb_id``) has no serial port; None when it
+    is not a board that should have one."""
+    if not usb_id or usb_id == "1915:":      # Nordic: also mice and keyboards
+        return None
+    text = "a board (USB chip %s) is plugged in, but the system made no serial port for it - " % (
+        _MESH_USB_IDS.get(usb_id, usb_id).split(" (")[0].replace(" native USB", ""))
+    if usb_id in ("10c4:ea60", "1a86:7523") and any(
+            os.path.exists(p) for p in ("/usr/bin/brltty", "/bin/brltty", "/sbin/brltty")):
+        return text + ("the brltty program (for braille displays) is known to take this chip; without a "
+                       "braille display, remove it with: sudo apt remove brltty, then plug the board in again")
+    return text + "plug it in again, or restart the Pi if that does not help"
+
+
 def pick_serial_port():
     """Auto-pick the Meshtastic node's port -> (port, error).
 
@@ -306,8 +342,8 @@ def pick_serial_port():
         return cands[0], None
     if not cands:
         why = '; '.join('%s: %s' % s for s in skipped)
-        if not skipped and parse_lsusb_for_mesh(_run(["lsusb"], timeout=4)[1])[0]:
-            why = 'a board is plugged in, but the system made no serial port for it'
+        if not skipped:
+            why = missing_port_hint(parse_lsusb_for_mesh(_run(["lsusb"], timeout=4)[1])[0]) or CABLE_HINT
         return None, 'no free Meshtastic node on USB' + (' (%s)' % why if why else '')
     return None, 'several possible Meshtastic ports (%s) - pick one' % ', '.join(cands)
 
@@ -390,7 +426,7 @@ def detect():
     mqtt_extra.update(port_options=options, choice=choice)
     # A GPS receiver is not a node; a node on the network counts once picked.
     only_gps = bool(options) and all(o["note"] == "GPS receiver" for o in options)
-    device_present = (bool(usb_id) or (bool(ports) and not only_gps) or daemon
+    device_present = ((bool(ports) and not only_gps) or daemon
                       or choice["conn"] == "wifi")
     if not have_pkg:
         return {"available": False, "tools_installed": False,
@@ -398,6 +434,12 @@ def detect():
                 "ports": ports,
                 "error": "meshtastic Python package not installed "
                          "(pip install meshtastic)", **mqtt_extra}
+    missing = missing_port_hint(usb_id) if not daemon and choice["conn"] != "wifi" and all(
+        o["note"] == "GPS receiver" for o in options) else None
+    if missing:
+        return {"available": False, "tools_installed": True, "device_present": True,
+                "usb_id": usb_id, "usb_desc": usb_desc, "ports": ports,
+                "error": missing, **mqtt_extra}
     if not device_present:
         return {"available": False, "tools_installed": True,
                 "device_present": False, "usb_id": None, "ports": ports,
@@ -405,7 +447,7 @@ def detect():
                                               "(Heltec / RAK / T-Beam …), or pick Wi-Fi address"
                                               if only_gps else None)
                 or "no Meshtastic device on USB — plug a node in "
-                         "(Heltec / RAK / T-Beam …) via USB", **mqtt_extra}
+                         "(Heltec / RAK / T-Beam …) via USB; " + CABLE_HINT, **mqtt_extra}
     return {"available": True, "tools_installed": True, "device_present": True,
             "usb_id": usb_id, "usb_desc": usb_desc, "ports": ports, **mqtt_extra}
 
@@ -846,13 +888,31 @@ class MeshLink:
             if self._gen != gen:
                 return "cancelled"
             self._pending = iface
+        done = threading.Event()
+        threading.Thread(target=self._ask_again, args=(iface, done), daemon=True,
+                         name="mesh-ask-again").start()
         try:
             iface.connect()
             iface.waitForConfig()
         except Exception as exc:
             self._close(iface)
             return exc
+        finally:
+            done.set()
         return None
+
+    @staticmethod
+    def _ask_again(iface, done, every=4.0):
+        """The library asks the node for its data once and then waits 30 s. A node
+        that was just opened by someone else, or is still booting, can miss that
+        question; repeat it for as long as nothing at all has come back."""
+        while not done.wait(every):
+            try:
+                if iface.isConnected.is_set() or iface.myInfo is not None:
+                    return
+                iface._startConfig()
+            except Exception:
+                return
 
     def _open(self, port, host, owner, gen):
         if not _have_meshtastic():
@@ -865,6 +925,12 @@ class MeshLink:
         else:
             if not port:
                 port, err = pick_serial_port()
+                # Just plugged in during a drive: wardriving needs a few seconds.
+                end = time.time() + 12
+                while not port and _CHECKING in err and time.time() < end and self._gen == gen:
+                    if self._stop.wait(0.5):
+                        break
+                    port, err = pick_serial_port()
                 if not port:
                     return {"ok": False, "error": err}
             real, where = os.path.realpath(port), port
@@ -878,7 +944,7 @@ class MeshLink:
                 if self._gen != gen:
                     return {"ok": False, "cancelled": True}
                 self._reserved = real
-            for _ in range(12):
+            for _ in range(24):
                 if real not in _foreign_ports():
                     break
                 if self._stop.wait(0.5):
@@ -909,6 +975,8 @@ class MeshLink:
             my_num = getattr(getattr(iface, "myInfo", None), "my_node_num", None)
             info = {"firmware": getattr(getattr(iface, "metadata", None), "firmware_version", None)}
             info.update(radio_settings(iface))
+            mine = next((n for n in (iface.nodes or {}).values() if n.get("num") == my_num), {})
+            info["hw_model"] = (mine.get("user") or {}).get("hwModel")
         except Exception:
             pass
         with self._lock:
@@ -1153,7 +1221,9 @@ class MeshLink:
             iface, pending = self._iface, self._pending
             self._iface = None
             self._connected = False
-            self._port = self._host = self._reserved = self._owner = None
+            # Still ours until it is closed: wardriving opens a free port at once.
+            closing = self._reserved = self._port or self._reserved
+            self._port = self._host = self._owner = None
             self._shared = self._usb = self._reconnecting = self._error = None
             self._connecting = None
             self._packets, self._last_packet, self._heard = 0, 0.0, {}
@@ -1171,6 +1241,9 @@ class MeshLink:
             except Exception:
                 pass
         self._close(iface)
+        with self._lock:
+            if self._reserved == closing and not self._connecting and not self._port:
+                self._reserved = None
         try:
             if _position_release is not None:
                 _position_release()
@@ -1607,7 +1680,7 @@ def start(port=None, host=None, owner="user", conn=None):
         if not port and not d.get("available"):
             return {"ok": False, "error": d.get("error", "meshtastic unavailable")}
         # No port asked for and no USB node, but a daemon on this machine: use it.
-        if (not port and d.get("local_daemon") and not d.get("usb_id")
+        if (not port and d.get("local_daemon")
                 and not any(o["usable"] for o in d.get("port_options") or [])):
             return _link.start(host=LOCAL_DAEMON_HOST, owner=owner)
         res = _link.start(port=port, owner=owner)

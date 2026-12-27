@@ -290,10 +290,12 @@ def import_csv_bytes(data, data_dir, source):
     return sid, result
 
 
-def sync(link, data_dir, hello_wait_s=20.0):
+def sync(link, data_dir, hello_wait_s=20.0, on_hello=None):
     """Pull and import every finished CSV this Piglet has that Ragnar hasn't.
     Returns a summary dict. Safe to call on every connect."""
     info = link.hello(hello_wait_s)
+    if info and on_hello:
+        on_hello()
     if not info:
         return {'supported': False}
     summary = {'supported': True, 'piglet': info, 'imported': [], 'skipped': 0,
@@ -351,14 +353,25 @@ def sync(link, data_dir, hello_wait_s=20.0):
     return summary
 
 
-def sync_port(port, data_dir, hello_wait_s=20.0):
-    """Open `port` directly (when the wardriving engine isn't running) and sync."""
+class PortWanted(Exception):
+    """Someone else asked for the port before any Piglet answered on it."""
+
+
+def sync_port(port, data_dir, hello_wait_s=20.0, wanted=None, on_hello=None):
+    """Open `port` directly (when the wardriving engine isn't running) and sync.
+
+    ``wanted()`` -> True gives the port up (PortWanted); it is asked until
+    a Piglet has answered, which ``on_hello`` reports."""
+    answered = []
     import serial
     with serial.Serial(port, 115200, timeout=0.2, write_timeout=2) as ser:
         def readline(timeout_s):
+            if wanted and not answered and wanted():
+                raise PortWanted(port)
             ser.timeout = min(timeout_s, 1.0)
             return ser.readline()
-        return sync(PigletLink(ser.write, readline), data_dir, hello_wait_s)
+        return sync(PigletLink(ser.write, readline), data_dir, hello_wait_s,
+                    on_hello=lambda: answered.append(True) or (on_hello and on_hello()))
 
 
 # ── plug-in watcher ──────────────────────────────────────────────────────────
