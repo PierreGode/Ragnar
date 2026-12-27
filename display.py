@@ -305,16 +305,6 @@ class Display:
             except Exception as e:
                 logger.error(f"An error occurred in update_main_image: {e}")
 
-    def get_open_files(self):
-        """Get the number of open FD files on the system."""
-        try:
-            open_files = len(glob.glob('/proc/*/fd/*'))
-            logger.debug(f"FD : {open_files}")
-            return open_files
-        except Exception as e:
-            logger.error(f"Error getting open files: {e}")
-            return None
-        
     def _read_livestatus(self):
         """(columns, rows) of the live status file; ([], []) if it has none.
 
@@ -419,8 +409,6 @@ class Display:
                 wifi_status_text = self.get_wifi_status_text()
                 self.shared_data.ragnarstatustext2 = wifi_status_text
                 logger.info(f"[DISPLAY] WiFi status text: '{wifi_status_text}'")
-                
-                self.get_open_files()
 
             except FileNotFoundError as e:
                 logger.error(f"Error: {e}")

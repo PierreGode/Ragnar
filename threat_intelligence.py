@@ -26,6 +26,10 @@ from logger import Logger
 import logging
 
 
+# How often a long round of enrichment is saved.
+ENRICH_SAVE_SECONDS = 60
+
+
 @dataclass
 class ThreatIntelligenceSource:
     """Configuration for a threat intelligence source"""
@@ -379,16 +383,25 @@ class ThreatIntelligenceFusion:
         try:
             findings_data = {
                 finding_id: self.serialize_enriched_finding(finding) 
-                for finding_id, finding in self.enriched_findings.items()
+                for finding_id, finding in list(self.enriched_findings.items())
             }
-            with open(self.enriched_findings_file, 'w') as f:
-                json.dump(findings_data, f, indent=2)
+            # Replaced in one step: a restart in the middle of writing this left
+            # a cut-off file, and every finding had to be enriched again.
+            tmp = f"{self.enriched_findings_file}.tmp"
+            with open(tmp, 'w') as f:
+                f.write(json.dumps(findings_data, indent=2))
+            os.replace(tmp, self.enriched_findings_file)
             self.logger.debug("Enriched findings saved")
         except Exception as e:
             self.logger.error(f"Error saving enriched findings: {e}")
     
-    async def enrich_finding_with_threat_intelligence(self, finding: Dict[str, Any]) -> EnrichedFinding:
-        """Enrich a vulnerability or credential finding with threat intelligence"""
+    async def enrich_finding_with_threat_intelligence(self, finding: Dict[str, Any],
+                                                      save: bool = True) -> EnrichedFinding:
+        """Enrich a vulnerability or credential finding with threat intelligence.
+
+        Saving writes every finding, so a caller with many passes save=False
+        and saves once itself.
+        """
         try:
             finding_id = finding.get('id', hashlib.md5(str(finding).encode()).hexdigest()[:12])
             
@@ -427,7 +440,8 @@ class ThreatIntelligenceFusion:
             
             # Store enriched finding
             self.enriched_findings[finding_id] = enriched_finding
-            self.save_enriched_findings()
+            if save:
+                self.save_enriched_findings()
             
             self.logger.info(f"Successfully enriched finding {finding_id} with threat intelligence")
             return enriched_finding
@@ -838,25 +852,28 @@ class ThreatIntelligenceFusion:
     
     def process_pending_enrichments(self):
         """Process findings that need threat intelligence enrichment"""
+        pending = 0
+        saved_at = time.monotonic()
         try:
             # Get findings from network intelligence
             if hasattr(self.shared_data, 'network_intelligence'):
                 active_findings = self.shared_data.network_intelligence.get_active_findings_for_dashboard()
                 
-                # Process vulnerabilities
-                for vuln_id, vuln_data in active_findings.get('vulnerabilities', {}).items():
-                    if vuln_id not in self.enriched_findings:
-                        # Schedule for enrichment
-                        asyncio.run(self.enrich_finding_with_threat_intelligence(vuln_data))
-                
-                # Process credentials
-                for cred_id, cred_data in active_findings.get('credentials', {}).items():
-                    if cred_id not in self.enriched_findings:
-                        # Schedule for enrichment
-                        asyncio.run(self.enrich_finding_with_threat_intelligence(cred_data))
+                for kind in ('vulnerabilities', 'credentials'):
+                    for finding_id, finding in active_findings.get(kind, {}).items():
+                        if finding_id in self.enriched_findings:
+                            continue
+                        asyncio.run(self.enrich_finding_with_threat_intelligence(finding, save=False))
+                        pending += 1
+                        if time.monotonic() - saved_at >= ENRICH_SAVE_SECONDS:
+                            self.save_enriched_findings()
+                            pending, saved_at = 0, time.monotonic()
                         
         except Exception as e:
             self.logger.error(f"Error processing pending enrichments: {e}")
+        finally:
+            if pending:
+                self.save_enriched_findings()
     
     def update_threat_feeds(self):
         """Update threat intelligence feeds"""

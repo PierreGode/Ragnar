@@ -486,6 +486,32 @@ def restore_ownership(repo_path, warnings=None):
     return changed
 
 
+def _foreign_paths(git_dir, uid, gid):
+    """Paths under .git that do not belong to uid:gid.
+
+    find does this in a fraction of a second. Asking for thousands of files one
+    by one from inside the busy web app took over 20 s on a Pi Zero 2 W.
+    """
+    try:
+        proc = subprocess.run(
+            ['find', git_dir, '(', '!', '-uid', str(uid), '-o', '!', '-gid', str(gid), ')',
+             '-print0'], capture_output=True, timeout=GIT_LOCAL_TIMEOUT, stdin=subprocess.DEVNULL)
+        if proc.returncode == 0:
+            return [os.fsdecode(p) for p in proc.stdout.split(b'\0') if p]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    foreign = []
+    for root, dirs, files in os.walk(git_dir):
+        for path in [root] + [os.path.join(root, name) for name in files + dirs]:
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if (st.st_uid != uid or st.st_gid != gid) and path not in foreign:
+                foreign.append(path)
+    return foreign
+
+
 def restore_git_ownership(repo_path, warnings=None):
     """Give .git back to the checkout's owner. Returns the number of paths fixed.
 
@@ -500,18 +526,14 @@ def restore_git_ownership(repo_path, warnings=None):
     uid, gid, name = owner
     git_dir = os.path.join(repo_path, '.git')
     changed = denied = 0
-    for root, dirs, files in os.walk(git_dir):
-        for entry in [''] + dirs + files:
-            path = os.path.join(root, entry) if entry else root
-            try:
-                st = os.lstat(path)
-                if st.st_uid != uid or st.st_gid != gid:
-                    os.lchown(path, uid, gid)
-                    changed += 1
-            except PermissionError:
-                denied += 1
-            except OSError:
-                continue
+    for path in _foreign_paths(git_dir, uid, gid):
+        try:
+            os.lchown(path, uid, gid)
+            changed += 1
+        except PermissionError:
+            denied += 1
+        except OSError:
+            continue
     if changed:
         _note(warnings, f"Gave {changed} file(s) in the git data back to user {name} "
                         "(they belonged to another user, usually from a run with sudo)")

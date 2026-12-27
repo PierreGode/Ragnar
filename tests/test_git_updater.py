@@ -895,6 +895,13 @@ def test_git_ownership_fix_changes_only_what_is_wrong(box, monkeypatch):
     assert gu.restore_git_ownership(str(box)) == 0 and calls == []   # all correct already
     foreign = str(box / '.git' / 'HEAD')
     real_lstat = os.lstat
+    real_run = subprocess.run
+
+    def no_find(cmd, *a, **kw):
+        if cmd[0] == 'find':
+            raise FileNotFoundError('find')
+        return real_run(cmd, *a, **kw)
+    monkeypatch.setattr(gu.subprocess, 'run', no_find)      # the fallback reads lstat
 
     class Stat:
         def __init__(self, st):
@@ -1013,3 +1020,18 @@ def test_a_repeat_check_runs_no_git_until_something_changes(box, git_calls):
     assert not any('ls-remote' in c for c in git_calls)
     git_calls.clear()
     assert gu.check_shared(str(box), max_age=60)['commits_ahead'] == 1 and not git_calls
+
+
+def test_foreign_paths_are_found_with_and_without_find(box, monkeypatch):
+    git_dir = str(box / '.git')
+    me = os.getuid(), os.getgid()
+    everything = {git_dir} | {os.path.join(r, n) for r, d, f in os.walk(git_dir) for n in d + f}
+    assert gu._foreign_paths(git_dir, *me) == []
+    assert set(gu._foreign_paths(git_dir, 12345, me[1])) == everything
+    assert set(gu._foreign_paths(git_dir, me[0], 12345)) == everything
+
+    def broken(*_a, **_kw):
+        raise FileNotFoundError('find')
+    monkeypatch.setattr(gu.subprocess, 'run', broken)
+    assert gu._foreign_paths(git_dir, *me) == []
+    assert set(gu._foreign_paths(git_dir, 12345, me[1])) == everything

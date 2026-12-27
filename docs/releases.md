@@ -9,9 +9,12 @@
 
 - **pandas stays out of memory on boards with a screen.** The display read a few small CSV files with it every 5 seconds, so it was always loaded there: more than 40 MB on a board with 416 MB. The activity log no longer loads it either.
 - **Memory pools are capped on boards under 2 GB**, so Ragnar's threads do not each hold on to freed memory.
+- **The screen no longer hangs on a long word.** A word wider than the space next to the character, such as "vulnerabilities." on a 128x128 LCD HAT, put the display in an endless loop: the screen froze, one CPU core stayed busy and memory kept growing until Ragnar was restarted. Such a word is now split over lines.
+- **Threat intelligence saves once per round instead of after every finding**, and replaces its file in one step. A restart during a save used to cut the file off, and every finding had to be processed again.
+- **Handing git files back to their owner takes one quick command.** It took over 20 s in a busy Ragnar on a Zero, on every check that downloaded something.
 - **The OS package list is worked out in the background.** Opening Config no longer waits for `apt list`, which took over 3 minutes on a busy Zero and then failed. The last known list is shown meanwhile and is kept across restarts.
 - **A repeat Ragnar update check runs no git at all** until a commit, fetch or update changes something. A slow connection to GitHub gets 90 seconds instead of 30.
-- **Tests:** `tests/test_display_status_files.py`, plus cases in `test_os_updates.py`, `test_git_updater.py` and `test_lazy_libs.py`.
+- **Tests:** `tests/test_wrap_text.py`, `tests/test_threat_enrichment_saves.py` and `tests/test_display_status_files.py`, plus cases in `test_os_updates.py`, `test_git_updater.py` and `test_lazy_libs.py`.
 
 #### fix: resetting the vulnerability scan history always failed
 *branch `fix/scan-history-reset`*

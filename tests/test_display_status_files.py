@@ -27,7 +27,7 @@ def screen(tmp_path):
         create_livestatusfile=create, update_stats=lambda: None,
         **{n: str(tmp_path / n) for n in ('crackedpwddir', 'datastolendir', 'zombiesdir', 'actions_dir')})
     for name, value in dict(is_manual_mode=False, is_wifi_connected=False, is_ap_mode_active=False,
-                            is_usb_connected=False, get_wifi_status_text='', get_open_files=0).items():
+                            is_usb_connected=False, get_wifi_status_text='').items():
         setattr(scr, name, lambda value=value: value)
     return SimpleNamespace(scr=scr, live=live, summary=summary, dir=tmp_path)
 
@@ -65,6 +65,6 @@ def test_empty_status_file_is_replaced_and_passwords_counted(screen):
 
 def test_display_does_not_load_pandas():
     code = ("import os, sys; os.environ['RAGNAR_HEADLESS'] = '1'; import display; "
-            "print('pandas' in sys.modules, 'numpy' in sys.modules)")
+            "print('LOADED', [m for m in ('pandas', 'numpy') if m in sys.modules])")
     out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=120)
-    assert out.stdout.strip().endswith('False False'), out.stdout + out.stderr[-500:]
+    assert 'LOADED []' in out.stdout, out.stdout[-500:] + out.stderr[-500:]
