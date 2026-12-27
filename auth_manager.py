@@ -56,6 +56,7 @@ class AuthManager:
         self.encrypted_db_path = os.path.join(self.datadir, 'ragnar.db.enc')
         self._lock = threading.RLock()
         self._fernet_key = None  # Cached in memory after login
+        self._encrypted_at_shutdown = False
         self._secret_key = None
 
         os.makedirs(self.datadir, exist_ok=True)
@@ -877,6 +878,8 @@ class AuthManager:
         """Called on application shutdown to encrypt the database."""
         if not self.is_configured():
             return
+        if self._encrypted_at_shutdown:
+            return
         if not self._fernet_key:
             logger.warning("No Fernet key at shutdown - DB may not be encrypted")
             return
@@ -886,6 +889,10 @@ class AuthManager:
             time.sleep(0.2)
             if os.path.exists(self.main_db_path):
                 self.encrypt_database()
+                # This is called from the stop handler and again at exit. By then
+                # a thread may have made a new, empty ragnar.db: encrypting that
+                # would replace the real one.
+                self._encrypted_at_shutdown = True
                 logger.info("Database encrypted on shutdown")
         except Exception as e:
             logger.error(f"Shutdown encryption failed: {e}")

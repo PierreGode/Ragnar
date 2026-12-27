@@ -143,6 +143,7 @@ def test_process_check_matches_part_of_the_name():
 
 
 def test_the_access_point_is_noticed_when_the_network_changes(monkeypatch):
+    display = pytest.importorskip('display')
     d = display.Display.__new__(display.Display)
     looked, up, gen = [], [False], [1]
     monkeypatch.setattr(display, '_process_running', lambda name: looked.append(name) or up[0])
