@@ -3180,6 +3180,11 @@
                             <p class="text-sm text-gray-400 mb-3">ICMP reachability &amp; round-trip time.</p>
                             <div class="flex flex-col sm:flex-row gap-2">
                                 <input id="ping-target" type="text" inputmode="url" autocomplete="off" placeholder="IP or hostname" class="w-full flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm" onkeydown="if(event.key==='Enter')runPing()">
+                                <select id="ping-family" title="IP version" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
+                                    <option value="">Auto</option>
+                                    <option value="4">IPv4</option>
+                                    <option value="6">IPv6</option>
+                                </select>
                                 <button onclick="runPing()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Ping</button>
                             </div>
                             <pre id="ping-results" class="hidden mt-3 text-xs font-mono bg-slate-900/70 rounded p-3 overflow-x-auto whitespace-pre-wrap"></pre>
@@ -3187,11 +3192,32 @@
                         <!-- Traceroute -->
                         <div class="glass rounded-xl p-4 sm:p-6">
                             <h3 class="text-lg font-semibold mb-1">Traceroute</h3>
-                            <p class="text-sm text-gray-400 mb-3">Path (hops) to a destination.</p>
+                            <p class="text-sm text-gray-400 mb-3">Path (hops) to a destination, over IPv4, IPv6 or both. Sends a few probes, then stops.</p>
                             <div class="flex flex-col sm:flex-row gap-2">
                                 <input id="trace-target" type="text" inputmode="url" autocomplete="off" placeholder="IP or hostname" class="w-full flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm" onkeydown="if(event.key==='Enter')runTraceroute()">
-                                <button onclick="runTraceroute()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Trace</button>
+                                <button id="trace-run" onclick="runTraceroute()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Trace</button>
                             </div>
+                            <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 mt-2">
+                                <select id="trace-family" title="IP version" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
+                                    <option value="">IPv4 or IPv6: auto</option>
+                                    <option value="4">IPv4</option>
+                                    <option value="6">IPv6</option>
+                                    <option value="both">IPv4 and IPv6</option>
+                                </select>
+                                <select id="trace-protocol" title="Probe protocol" onchange="traceProtocolChanged()" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
+                                    <option value="icmp">ICMP</option>
+                                    <option value="udp">UDP</option>
+                                    <option value="tcp">TCP</option>
+                                </select>
+                                <input id="trace-port" type="number" min="1" max="65535" placeholder="Port 443" title="Destination port" class="hidden w-full sm:w-32 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-200">
+                                <select id="trace-iface" title="Interface to send the probes from" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
+                                    <option value="">Interface: auto</option>
+                                </select>
+                                <label class="flex items-center gap-2 text-sm text-gray-400 whitespace-nowrap" title="Look for parallel routers by tracing 16 flows. Takes about 10 seconds"><input id="trace-paths" type="checkbox" onchange="tracePathsChanged()">Parallel paths</label>
+                                <label class="flex items-center gap-2 text-sm text-gray-400 whitespace-nowrap" title="Find the path MTU and the router where it drops"><input id="trace-mtu" type="checkbox">Path MTU</label>
+                                <label class="flex items-center gap-2 text-sm text-gray-400 whitespace-nowrap" title="Look up router names in reverse DNS"><input id="trace-names" type="checkbox" checked>Names</label>
+                            </div>
+                            <div id="trace-table" class="hidden mt-3"></div>
                             <pre id="trace-results" class="hidden mt-3 text-xs font-mono bg-slate-900/70 rounded p-3 overflow-x-auto whitespace-pre-wrap"></pre>
                         </div>
                         <!-- MTR -->
@@ -3236,7 +3262,7 @@
                         <!-- Path MTU -->
                         <div class="glass rounded-xl p-4 sm:p-6">
                             <h3 class="text-lg font-semibold mb-1">Path MTU / Black-hole</h3>
-                            <p class="text-sm text-gray-400 mb-3">Finds the path MTU and the hop that silently drops full-size packets (the "ping works but big transfers hang" fault).</p>
+                            <p class="text-sm text-gray-400 mb-3">Finds the path MTU over IPv4 or IPv6, and whether full-size packets get through (the "ping works but big transfers hang" fault). Traceroute with Path MTU names the router where the MTU drops.</p>
                             <div class="flex flex-col sm:flex-row gap-2">
                                 <input id="pmtu-target" type="text" inputmode="url" autocomplete="off" placeholder="IP or hostname" class="w-full flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm" onkeydown="if(event.key==='Enter')runPmtu()">
                                 <button onclick="runPmtu()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Discover</button>
@@ -10341,7 +10367,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261227-mtr-live"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261227-netdiag-ipv6"></script>
     <script src="/web/scripts/forseti_tab.js?v=20261224-forseti-tab11"></script>
 
 
@@ -10397,6 +10423,7 @@ runBatteryTelemetry();
 setInterval(runBatteryTelemetry, 60000);
 </script>
 
+    <script src="/web/scripts/traceroute.js?v=20261227-netdiag-ipv6"></script>
     <script src="/web/scripts/kiosk_keyboard.js?v=20261203-osk"></script>
 </body>
 </html>

@@ -386,14 +386,48 @@ configurable (1–15). A 100 % loss result is still reported as a successful
 *run* — the summary tells the story, so you can distinguish "tool failed" from
 "host is down".
 
+Works over IPv4 and IPv6. **Auto** uses whichever this host prefers for the target;
+pick **IPv4** or **IPv6** (`family`: `4` or `6`) to test one side of a dual-stack
+name. The first output line shows the address that was pinged. An IPv6 link-local
+address needs its interface: `fe80::1%eth0`. Full guide: [ping.md](ping.md).
+
 - Endpoint: `POST /api/net/ping` · binary: `ping` (`iputils-ping`)
 
 ### Traceroute
-Hop-by-hop path to a target (numeric, one probe per hop, bounded wait), up to a
-configurable max-hops (1–30). Useful for finding where along the path a
-connection breaks or slows down.
+Hop-by-hop path to a target over **IPv4, IPv6 or both at once**: three probes per
+hop, then it stops. For loss and jitter over time use [MTR](#mtr).
 
-- Endpoint: `POST /api/net/traceroute` · binary: `traceroute`
+All probes of a trace belong to **one flow** (same addresses, ports, ICMP checksum
+and IPv6 flow label), so load-balancing routers keep them on one real path. Classic
+traceroute changes the port on every probe and can mix parallel paths into a route
+that does not exist.
+
+| Option | What it does |
+|---|---|
+| **IP version** | Auto uses the one this node would use. *IPv4 and IPv6* traces both, so the two paths can be compared. |
+| **Protocol** | ICMP reaches most targets. TCP (443, or any port) gets through firewalls that drop the rest, and says whether the port is open. |
+| **Interface** | Sends from one interface. It needs its own gateway for targets beyond the local network. |
+| **Parallel paths** | Traces 16 flows and lists every router seen at each hop, with the number of flows through it. Takes about 10 seconds. Use UDP or TCP: many routers do not balance ICMP. |
+| **Path MTU** | Sends full-size packets that may not be fragmented. Names the router where the MTU drops, or the hop after which they vanish without a word (an MTU black hole). |
+| **Names** | Reverse DNS for each router, 2 seconds at most. |
+
+Reading the table:
+
+- `*` is a probe that got no answer. Stars at a middle hop with answers after it
+  normally mean that router limits its ICMP replies, not lost traffic.
+- **MPLS** labels appear when a router reports them (RFC 4950).
+- A refusal on the way is named with the router that sent it, for example *host
+  unreachable* or *blocked by a filter*, and so is a routing loop.
+- Only the forward path is shown. The replies may come back another way.
+
+It is an **active** tool: it sends probes when run and raises no findings.
+
+- Endpoint: `POST /api/net/traceroute` `{target, family: 4|6|"both", protocol, port,
+  interface, paths, mtu, names, max_hops}` → `{traces, output}`; `output` is plain text
+- Engine: `python/trace_route.py`, no packages needed. Needs raw sockets; without
+  them (a container without `NET_RAW`) it falls back to the `traceroute` binary
+- Terminal: `sudo python3 python/trace_route.py <target> [-4|-6|--both] [-P tcp] [--paths] [--mtu]`
+- Full guide: [traceroute.md](traceroute.md)
 
 ### MTR
 A traceroute + ping hybrid that samples every hop over several cycles and
@@ -2056,14 +2090,20 @@ the monitor is off); the extended scanners run on the background rotation.
   `net_integrity_realert_hours`
 
 ### Path MTU / Black-hole
-Discovers the **path MTU** to a target and flags an **MTU black hole** — a hop
-that silently drops full-size packets, the classic "ping works but big
-transfers / HTTPS / VPN hang" fault. A PMTU below 1500 points at tunnel
-overhead (PPPoE/VPN) or a misconfigured hop. Measured with a `ping -M do`
+Discovers the **path MTU** to a target over **IPv4 or IPv6** and flags a path that
+does not pass full-size packets, the classic "ping works but big transfers /
+HTTPS / VPN hang" fault (an **MTU black hole**). A PMTU below 1500 points at
+tunnel overhead (PPPoE/VPN) or a misconfigured hop; [Traceroute](#traceroute) with
+**Path MTU** names the router where the MTU drops. Measured with a `ping -M do`
 (don't-fragment) binary search — no extra tool, and it won't stall on
 unresponsive hops the way a full path trace can.
 
-- Endpoint: `POST /api/net/pmtu` `{target}` · binary: `ping`
+A hostname is looked up once and tested over the IP version this node prefers for
+it; enter an address to choose the other one. The search runs from 1500 down to
+576 for IPv4, or 1280 for IPv6 (the smallest MTU IPv6 allows).
+
+- Endpoint: `POST /api/net/pmtu` `{target}` → `{family, pmtu, reduced, reachable,
+  note}`; `family` is `4` or `6` · binary: `ping`
 
 ### Captive Portal Check
 Detects hotel / guest-WiFi **HTTP interception** by probing the same

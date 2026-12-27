@@ -151,20 +151,66 @@ def _have_scapy():
 # Diagnostics: ping / traceroute / mtr / whois / speedtest
 # --------------------------------------------------------------------------
 
-def do_ping(target, count=4, interface=None):
+def _valid_ping_target(t):
+    """_valid_target, plus an IPv6 link-local address with its zone (fe80::1%eth0)."""
+    if not isinstance(t, str) or '%' not in t:
+        return _valid_target(t)
+    addr, _, zone = t.partition('%')
+    try:
+        return ipaddress.IPv6Address(addr).is_link_local and _valid_iface(zone)
+    except ValueError:
+        return False
+
+
+def _ping_hint(err, target, family):
+    """Plain-language reason ping could not send anything, or None."""
+    if re.search(r'Address family for hostname not supported|'
+                 r'No address associated with hostname', err):
+        if ':' in target or re.fullmatch(r'[\d.]+', target):
+            return f'{target} is not an IPv{family} address.' if family else None
+        if family:
+            return f"{target} has no IPv{family} address ({'AAAA' if family == 6 else 'A'} record)."
+        return f'{target} exists but has no IP address.'
+    if 'Name or service not known' in err:
+        return f'Cannot resolve {target}: no such name.'
+    if 'Temporary failure in name resolution' in err:
+        return f'Cannot resolve {target}: the DNS server did not answer.'
+    if 'Network is unreachable' in err:
+        v = family or (6 if ':' in target else 4 if re.fullmatch(r'[\d.]+', target) else None)
+        return f"This Ragnar has no {f'IPv{v} ' if v else ''}route to {target}."
+    return None
+
+
+def do_ping(target, count=4, interface=None, family=None):
     """Ping `target`. `interface`, if given, pins the probes to that NIC
     (ping -I <device>), so a multi-homed box tests the link the caller chose
-    rather than whatever holds the default route."""
+    rather than whatever holds the default route. `family` is 4, 6 or None
+    (whichever this host prefers for the target)."""
     count = _clamp_int(count, 4, 1, 15)
-    deadline = count + 3
-    cmd = ['ping', '-n', '-c', str(count), '-w', str(deadline)]
+    try:
+        ip = ipaddress.IPv6Address(target)
+    except ValueError:
+        ip = None
+    if ip is not None and ip.is_link_local and '%' not in target and not interface:
+        return {'success': False, 'output': '', 'summary': {},
+                'error': f'{target} is link-local, so it needs an interface: {target}%eth0'}
+    # -c with -W, not -w: with a -w deadline ping keeps sending until `count`
+    # replies arrive, so lost replies inflate the number of probes.
+    # -O prints a line for a probe that got no answer.
+    cmd = ['ping', '-n', '-O', '-c', str(count), '-W', '3']
+    if family in (4, 6):
+        cmd.append(f'-{family}')
     if interface:
         if not _valid_iface(interface) or interface not in _list_iface_names(include_virtual=True):
             return {'success': False, 'output': '', 'summary': {},
                     'error': f'Unknown interface: {interface}'}
         cmd += ['-I', interface]
-    res = _run(cmd + [target], timeout=deadline + 5)
+    res = _run(cmd + [target], timeout=count + 11)
     out = res['out'] or res['err']
+    if not res['out']:
+        hint = _ping_hint(res['err'], target, family)
+        if hint:
+            out = f'{hint}\n{out}'
     summary = {}
     m = re.search(r'(\d+) packets transmitted, (\d+) received.*?([\d.]+)% packet loss', out, re.S)
     if m:
@@ -185,9 +231,34 @@ def do_ping(target, count=4, interface=None):
     return {'success': True, 'output': out.strip(), 'summary': summary, 'error': None}
 
 
-def do_traceroute(target, max_hops=20):
+def do_trace(target, family=None, protocol='icmp', port=None, max_hops=30, paths=False,
+             mtu=False, names=True, interface=None):
+    """Trace the path to `target` over IPv4, IPv6 or 'both' (engine:
+    python/trace_route.py, stdlib only). Returns {success, traces, output};
+    `output` is the plain-text form. Without raw-socket rights (a container
+    without NET_RAW) it falls back to the traceroute binary, text only."""
+    if _RDAP_PY_DIR not in sys.path:
+        sys.path.insert(0, _RDAP_PY_DIR)
+    import trace_route as engine
+    try:
+        traces = engine.trace(target, family=family, protocol=protocol, port=port,
+                              max_hops=max_hops, paths=paths, mtu=mtu, names=names,
+                              interface=interface)
+    except engine.TraceError as e:
+        if e.no_raw:
+            if family != 'both':
+                return do_traceroute(target, max_hops, family)
+            v4, v6 = (do_traceroute(target, max_hops, f) for f in (4, 6))
+            return {**v4, 'output': f"{v4['output']}\n\n{v6['output']}".strip()}
+        return {'success': False, 'output': '', 'error': str(e)}
+    return {'success': True, 'error': None, 'traces': traces,
+            'output': '\n\n'.join(engine.render_text(t) for t in traces)}
+
+
+def do_traceroute(target, max_hops=20, family=None):
     max_hops = _clamp_int(max_hops, 20, 1, 30)
-    res = _run(['traceroute', '-n', '-q', '1', '-w', '2', '-m', str(max_hops), target],
+    only = [f'-{family}'] if family in (4, 6) else []
+    res = _run(['traceroute', *only, '-n', '-q', '1', '-w', '2', '-m', str(max_hops), target],
                timeout=max_hops * 3 + 10)
     if res['rc'] == 127:
         return {'success': False, 'output': '',
@@ -5898,39 +5969,51 @@ def _tcp_reachable(host, port, timeout=4):
 
 
 def do_pmtu(target):
-    """Discover the path MTU to `target` and flag an MTU black hole (a hop that
-    silently drops full-size packets -- the classic 'ping works, big transfers
-    hang' fault).
+    """Discover the path MTU to `target` over IPv4 or IPv6, and flag a path that
+    does not pass full-size packets (the classic 'ping works, big transfers hang'
+    fault). It does not say which hop is responsible.
 
     Uses a `ping -M do` (don't-fragment) binary search: the largest payload that
     gets through without fragmentation gives the path MTU. This needs no extra
-    tool and, unlike a full tracepath, doesn't stall on unresponsive hops."""
+    tool and, unlike a full tracepath, doesn't stall on unresponsive hops.
+
+    `family` in the result is 4 or 6. A name is looked up once and that address
+    is used for every probe, so the search never mixes two paths."""
     target = (target or '').strip()
     if not target:
         return {'success': False, 'error': 'target required'}
     if not _have('ping'):
         return {'success': False, 'missing_tool': 'ping',
                 'error': 'ping is not installed. Click Install to add it.'}
+    try:
+        af, _, _, _, sa = socket.getaddrinfo(target, None, type=socket.SOCK_DGRAM)[0]
+        # getnameinfo keeps the %interface of a link-local address
+        addr = socket.getnameinfo(sa, socket.NI_NUMERICHOST | socket.NI_NUMERICSERV)[0]
+    except (OSError, UnicodeError):
+        return {'success': False, 'error': f'Could not resolve {target}'}
+    # overhead = IP header (20 or 40 bytes) + 8-byte ICMP header;
+    # floor = 576 for IPv4, the minimum MTU of 1280 for IPv6
+    family, overhead, floor = (6, 48, 1280) if af == socket.AF_INET6 else (4, 28, 576)
+    ping = ['ping', f'-{family}', '-n', '-c', '1', '-W', '2']
 
     def fits(mtu):
-        # payload = MTU - 28 (20-byte IP header + 8-byte ICMP header)
-        r = _run(['ping', '-n', '-c', '1', '-W', '2', '-M', 'do', '-s', str(mtu - 28), target],
-                 timeout=6)
+        r = _run(ping + ['-M', 'do', '-s', str(mtu - overhead), addr], timeout=6)
         return r['rc'] == 0
 
     if fits(1500):
         pmtu = 1500
-    elif not fits(576):
-        # Even a 576-byte DF probe fails: the path likely filters ICMP or blocks
+    elif not fits(floor):
+        # Even the smallest DF probe fails: the path likely filters ICMP or blocks
         # DF. Fall back to a plain ping to say whether the host is reachable.
-        reach = _run(['ping', '-n', '-c', '1', '-W', '2', target], timeout=6)['rc'] == 0
-        return {'success': True, 'target': target, 'pmtu': None, 'reduced': False,
+        reach = _run(ping + [addr], timeout=6)['rc'] == 0
+        return {'success': True, 'target': target, 'family': family,
+                'pmtu': None, 'reduced': False,
                 'reachable': reach,
                 'note': 'Could not measure PMTU — the path filters ICMP or blocks '
                         'don\'t-fragment probes. ' + ('Host answers normal pings.'
                         if reach else 'Host did not answer normal pings either.')}
     else:
-        lo, hi = 576, 1500
+        lo, hi = floor, 1500
         while lo < hi:
             mid = (lo + hi + 1) // 2
             if fits(mid):
@@ -5940,8 +6023,8 @@ def do_pmtu(target):
         pmtu = lo
 
     reduced = pmtu < 1500
-    return {'success': True, 'target': target, 'pmtu': pmtu, 'reduced': reduced,
-            'reachable': True,
+    return {'success': True, 'target': target, 'family': family,
+            'pmtu': pmtu, 'reduced': reduced, 'reachable': True,
             'note': (f'Largest unfragmented packet is {pmtu} bytes — below the standard '
                      '1500, which points to tunnel overhead (PPPoE/VPN) or an MTU-mismatched '
                      'hop.' if reduced else 'Full 1500-byte path — no MTU black hole.')}
@@ -39488,10 +39571,11 @@ def register_network_diagnostics(app, logger=None):
     def net_ping():
         data = request.get_json(silent=True) or {}
         target = (data.get('target') or '').strip()
-        if not _valid_target(target):
+        if not _valid_ping_target(target):
             return _bad('Invalid target')
         _log(f"net/ping {target}")
-        return jsonify(do_ping(target, data.get('count', 4)))
+        family = {'4': 4, '6': 6}.get(str(data.get('family') or ''))
+        return jsonify(do_ping(target, data.get('count', 4), family=family))
 
     @app.route('/api/net/traceroute', methods=['POST'])
     def net_traceroute():
@@ -39499,8 +39583,21 @@ def register_network_diagnostics(app, logger=None):
         target = (data.get('target') or '').strip()
         if not _valid_target(target):
             return _bad('Invalid target')
-        _log(f"net/traceroute {target}")
-        return jsonify(do_traceroute(target, data.get('max_hops', 20)))
+        iface = str(data.get('interface') or '').strip() or None
+        if iface and not _valid_iface(iface):
+            return _bad('Invalid interface')
+        protocol = str(data.get('protocol') or 'icmp').lower()
+        if protocol not in ('icmp', 'udp', 'tcp'):
+            return _bad('Invalid protocol')
+        family = {'4': 4, '6': 6, 'both': 'both'}.get(str(data.get('family') or ''))
+        port = data.get('port')
+        _log(f"net/traceroute {target} {protocol} v{family or ' auto'}")
+        return jsonify(do_trace(
+            target, family=family, protocol=protocol,
+            port=_clamp_int(port, None, 1, 65535) if port else None,
+            max_hops=_clamp_int(data.get('max_hops'), 30, 1, 64),
+            paths=bool(data.get('paths')), mtu=bool(data.get('mtu')),
+            names=bool(data.get('names', True)), interface=iface))
 
     @app.route('/api/net/mtr', methods=['POST'])
     def net_mtr():

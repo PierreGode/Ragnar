@@ -22,6 +22,9 @@ browse than search.
 - [Traffic Analysis](traffic-analysis.md) — passive `tcpdump` analyzer + C2 / scan / tunnel detection
 - [AI Integration](AI_INTEGRATION.md) — hosted or self-hosted LLM analysis
 - [IP Attribution](ip-intel.md) — geo / ASN / reputation, and what isn't knowable
+- [Traceroute](traceroute.md) — the path to a target over IPv4 and IPv6, path MTU, parallel routers
+- [Ping](ping.md) — reachability over IPv4 or IPv6, and what each failure means
+- [MTR Live](mtr-live.md) — continuous MTR over IPv4 or IPv6, with snapshots and CSV export
 
 ## Network defense & watchers
 - [Authority Verification & network tools](nettools.md) — Diagnostics (every module by OSI layer, with the module visibility matrix) and Interfaces + the detection-only L2→L7 watcher suite
