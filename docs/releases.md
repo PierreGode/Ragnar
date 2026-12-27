@@ -4,6 +4,16 @@
 
 ### 2026-12-27
 
+#### fix: logging out no longer blocks the next login
+*branch `fix/logout-hang`*
+
+- **Logging out hung in the background.** With login enabled, the logout waited for a lock it already held. `ragnar.db` was not encrypted, and the next login never finished unlocking until Ragnar was restarted.
+- **Scans go on while you are logged out,** into the current network's own database, as they do after a start before the first login.
+- **Logging in while a logout is still encrypting** now waits for it, and logging out before the unlock is done keeps the encrypted copy as it is.
+- **fix: a second login could bring back old data.** Logging in on another device replaced `data/ragnar.db` with the encrypted copy from the last stop or logout.
+- **fix: an unlock that failed could cost the encrypted copy.** The next logout or stop encrypted the empty database made at the start over it.
+- **Tests:** `test_shutdown_encryption.py` now covers login, logout and stopping in every order.
+
 #### perf: Ragnar at its lightest on a Pi Zero 2 W, and clean stops
 *branch `perf/zero-round-two`*
 

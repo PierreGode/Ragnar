@@ -56,7 +56,10 @@ class AuthManager:
         self.encrypted_db_path = os.path.join(self.datadir, 'ragnar.db.enc')
         self._lock = threading.RLock()
         self._fernet_key = None  # Cached in memory after login
-        self._encrypted_at_shutdown = False
+        # True while ragnar.db holds the real data: unlocked, or never encrypted.
+        # Every start makes an empty one next to ragnar.db.enc, and encrypting
+        # that would replace the real data.
+        self._plaintext_is_real = False
         self._secret_key = None
 
         os.makedirs(self.datadir, exist_ok=True)
@@ -433,6 +436,7 @@ class AuthManager:
 
             # Cache the Fernet key so shutdown/logout can re-encrypt the DB.
             self._fernet_key = fernet_key
+            self._plaintext_is_real = True
 
             # Create the initial encrypted snapshot (keep plaintext for the running session).
             # This ensures ragnar.db.enc exists immediately so the next startup
@@ -499,14 +503,7 @@ class AuthManager:
                 except InvalidToken:
                     return {'success': False, 'error': 'Failed to decrypt encryption key'}
 
-                self._fernet_key = fernet_key
-
-                # If encrypted DB exists, decrypt in background so this response returns fast
-                if os.path.exists(self.encrypted_db_path):
-                    self._db_ready = False
-                    threading.Thread(target=self._background_decrypt, daemon=True).start()
-                else:
-                    self._db_ready = True
+                self._unlock(fernet_key)
 
                 logger.info(f"User '{username}' logged in successfully")
                 return {'success': True}
@@ -515,41 +512,56 @@ class AuthManager:
             logger.error(f"Login failed: {e}")
             return {'success': False, 'error': f'Login failed: {str(e)}'}
 
+    def _unlock(self, fernet_key):
+        """Keep the key and, if needed, decrypt the DB in the background."""
+        with self._lock:                        # waits for a logout still encrypting
+            self._fernet_key = fernet_key
+            if self._plaintext_is_real:         # another device is logged in already
+                self._db_ready = True
+            elif os.path.exists(self.encrypted_db_path):
+                self._db_ready = False
+                threading.Thread(target=self._background_decrypt, daemon=True).start()
+            else:
+                self._plaintext_is_real = self._db_ready = True
+
     def _background_decrypt(self):
         """Decrypt DB and reinitialize in a background thread."""
         try:
             logger.info("Background DB decryption starting...")
-            self._close_db()
-            time.sleep(0.2)
-            self.decrypt_database()
-            self._reinit_db()
-            self._db_ready = True
+            with self._lock:
+                if self._fernet_key and not self._plaintext_is_real:
+                    closed = self._close_db()
+                    self.decrypt_database()
+                    self._plaintext_is_real = True
+                    if closed:
+                        self._reinit_db()
             logger.info("Background DB decryption complete - DB ready")
         except Exception as e:
             logger.error(f"Background decrypt failed: {e}")
-            self._db_ready = True  # Mark ready anyway so the system isn't stuck
+        finally:
+            self._db_ready = True  # Also after a failure, so the system isn't stuck
 
     def logout(self) -> dict:
         """Encrypt database and clear session data."""
         try:
-            if self.is_configured() and self._fernet_key:
-                # Acquire the DB lock to prevent other threads from creating
-                # new DB connections during the encrypt window
-                from db_manager import _db_lock
-                with _db_lock:
-                    # Close existing DB connections
-                    self._close_db()
-                    # Give a moment for connections to close
-                    time.sleep(0.2)
-                    # Encrypt the database
-                    if os.path.exists(self.main_db_path):
-                        self.encrypt_database()
-                self._fernet_key = None
-
+            with self._lock:
+                if self.is_configured() and self._fernet_key:
+                    self._encrypt_real_database()
+                    self._fernet_key = None
             return {'success': True}
         except Exception as e:
             logger.error(f"Logout encryption failed: {e}")
             return {'success': False, 'error': str(e)}
+
+    def _encrypt_real_database(self):
+        """Encrypt ragnar.db, unless it is only the empty one made at the start."""
+        with self._lock:
+            if self._plaintext_is_real and os.path.exists(self.main_db_path):
+                self._close_db()
+                self.encrypt_database()
+                self._plaintext_is_real = False
+                return True
+        return False
 
     # =========================================================================
     # PUBLIC API - PASSWORD CHANGE
@@ -703,12 +715,7 @@ class AuthManager:
                 conn.commit()
 
                 # Decrypt database in background
-                self._fernet_key = fernet_key
-                if os.path.exists(self.encrypted_db_path):
-                    self._db_ready = False
-                    threading.Thread(target=self._background_decrypt, daemon=True).start()
-                else:
-                    self._db_ready = True
+                self._unlock(fernet_key)
 
                 # Count remaining codes
                 cursor.execute("SELECT COUNT(*) FROM recovery_codes WHERE used = 0")
@@ -817,9 +824,7 @@ class AuthManager:
                     enc_file.write(encrypted)
 
                 # Replace the encrypted file
-                if os.path.exists(self.encrypted_db_path):
-                    os.remove(self.encrypted_db_path)
-                os.rename(temp_path, self.encrypted_db_path)
+                os.replace(temp_path, self.encrypted_db_path)
 
                 # Remove plaintext database
                 os.remove(self.main_db_path)
@@ -878,21 +883,13 @@ class AuthManager:
         """Called on application shutdown to encrypt the database."""
         if not self.is_configured():
             return
-        if self._encrypted_at_shutdown:
-            return
         if not self._fernet_key:
             logger.warning("No Fernet key at shutdown - DB may not be encrypted")
             return
 
         try:
-            self._close_db()
-            time.sleep(0.2)
-            if os.path.exists(self.main_db_path):
-                self.encrypt_database()
-                # This is called from the stop handler and again at exit. By then
-                # a thread may have made a new, empty ragnar.db: encrypting that
-                # would replace the real one.
-                self._encrypted_at_shutdown = True
+            # Also called at exit, when there is nothing left to do.
+            if self._encrypt_real_database():
                 logger.info("Database encrypted on shutdown")
         except Exception as e:
             logger.error(f"Shutdown encryption failed: {e}")
@@ -956,13 +953,21 @@ class AuthManager:
     # DB HELPER METHODS
     # =========================================================================
 
-    def _close_db(self):
-        """Close the main database connections via shared_data."""
+    def _close_db(self) -> bool:
+        """Close the live database if it is ragnar.db itself. True if it was.
+
+        Normally the live one belongs to the current network
+        (data/networks/<name>/db): that stays open, and scans go on into it.
+        """
         try:
-            from db_manager import close_db
-            close_db()
+            import db_manager
+            live = db_manager._db_instance
+            if live is not None and os.path.abspath(live.db_path) != os.path.abspath(self.main_db_path):
+                return False
+            db_manager.close_db()
         except Exception as e:
             logger.error(f"Failed to close DB: {e}")
+        return True
 
     def _reinit_db(self):
         """Reinitialize the database connection after decryption."""

@@ -69,6 +69,8 @@ Click the **Logout** button in the navigation bar or go to **Config > Security >
 - The database is encrypted back to `ragnar.db.enc`.
 - The plaintext `ragnar.db` is deleted.
 
+Scanning goes on while you are logged out. Hosts are stored in the current network's own database, `data/networks/<name>/db/`, and are there when you log in again. The encryption covers `ragnar.db`; the network databases are stored unencrypted.
+
 ## Technical details
 
 | Component | Detail |
