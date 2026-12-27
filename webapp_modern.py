@@ -25726,7 +25726,7 @@ def background_health_monitor():
             # Check ARP thread - runs every ARP_SCAN_INTERVAL
             if background_thread_health['arp_last_run'] > 0:
                 time_since_arp = current_time - background_thread_health['arp_last_run']
-                if time_since_arp > 2 * ARP_SCAN_INTERVAL + 30:  # missed one, plus its timeout
+                if time_since_arp > 3 * ARP_SCAN_INTERVAL:  # one skipped scan is not stuck
                     logger.warning(f"⚠️ Background ARP scan thread appears stuck! Last run was {time_since_arp:.0f}s ago")
                     background_thread_health['arp_alive'] = False
                 else:
