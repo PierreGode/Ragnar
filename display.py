@@ -5453,7 +5453,7 @@ def handle_exit_display(signum, frame, display_thread, exit_process=True):
         logger.error(f"Error while closing the display: {e}")
 
     if display_thread and display_thread.is_alive():
-        display_thread.join()
+        display_thread.join(None if exit_process else 1)
 
     logger.info("Main loop finished. Clean exit.")
 

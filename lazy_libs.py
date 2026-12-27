@@ -5,11 +5,13 @@ scapy, pandas, openai and sqlalchemy cost about 90 MB and several seconds. On a
 startup. Boards with memory to spare load scapy and pandas in the background
 once the web UI is up (see warm_up), so first use is not slower there.
 """
+import atexit
 import builtins
 import ctypes
 import importlib
 import importlib.util
 import logging
+import os
 import sys
 import threading
 import time
@@ -195,3 +197,22 @@ def warm_up(delay=20.0, modules=WARM_UP_MODULES):
     thread = threading.Thread(target=run, name='lib-warm-up', daemon=True)
     thread.start()
     return thread
+
+
+def end_process(code=0):
+    """Leave now, after a clean shutdown: run the exit hooks (close and encrypt
+    the database, release the GPIO pins, flush the logs) and go.
+
+    sys.exit() would first wait for every thread, and one that is in the middle
+    of a scan takes longer than the 5 s systemd allows. It then killed Ragnar
+    before the hooks had run.
+    """
+    try:
+        atexit._run_exitfuncs()
+    finally:
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (AttributeError, OSError, ValueError):
+                pass
+        os._exit(code)
