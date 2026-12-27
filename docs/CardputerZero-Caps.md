@@ -194,7 +194,8 @@ journalctl -u meshtasticd -n 40          # the daemon's own log
   a position broadcasts it to the mesh; switch the hand-over off with
   `meshtastic_share_gps: false` in the config if you do not want that.
 - The **Mesh Nodes** button only appears once a Meshtastic source is available
-  (the daemon running, or a USB node plugged in).
+  (the daemon running, a USB node plugged in, or a Wi-Fi node picked on the page).
+  The page also opens from the RF Waterfall page.
 - `cardputer_lora_meshtastic.sh remove` is remembered: updates do not set it up
   again until you run `install` or press the button yourself.
 - The Mesh Nodes page itself needs the `meshtastic` Python package, and its MQTT

@@ -172,6 +172,128 @@ def _list_usb_serial():
         return [(d, None, '') for d in _serial_ports()]
 
 
+def _usb_identity(dev):
+    """What identifies the board on this port across a replug (the port name
+    does not: a rebooting board can come back as another ttyACM), or None."""
+    try:
+        from serial.tools import list_ports
+        real = os.path.realpath(dev)
+        for p in list_ports.comports():
+            if p.vid is not None and os.path.realpath(p.device) == real:
+                return {"vid": p.vid, "pid": p.pid, "serial": p.serial_number or None,
+                        "location": (p.location or "").split(":")[0] or None, "device": p.device}
+    except Exception:
+        pass
+    return None
+
+
+def _all_identities():
+    try:
+        from serial.tools import list_ports
+        return [i for i in (_usb_identity(p.device) for p in list_ports.comports()) if i]
+    except Exception:
+        return []
+
+
+def match_identity(want, present):
+    """Pure: the port the board ``want`` is on now, or None.
+
+    Same chip and serial number. Cheap CP210x/CH340 boards share one serial
+    number (often "0001") or have none, so with several equals only the one in
+    the same USB socket counts."""
+    if not want:
+        return None
+    same = [p for p in present if (p["vid"], p["pid"], p["serial"]) ==
+            (want.get("vid"), want.get("pid"), want.get("serial"))]
+    if len(same) == 1 and want.get("serial"):
+        return same[0]["device"]
+    here = [p for p in same if p["location"] and p["location"] == want.get("location")]
+    return here[0]["device"] if len(here) == 1 else None
+
+
+def port_options():
+    """Every USB serial port for the page's picker, usable ones first:
+    [{port, label, usable, note}]. Opens nothing."""
+    listed = _list_usb_serial()
+    cands, skipped = classify_mesh_candidates(listed, _foreign_ports(allow_soft=True))
+    why, desc = dict(skipped), {d: t for d, _v, t in listed}
+    out = []
+    for dev in cands + [d for d, _ in skipped]:
+        note = why.get(dev, "")
+        ident = _usb_identity(dev) or {}
+        words = []
+        for w in (desc.get(dev) or "").split():      # maker/product/description repeat each other
+            if w not in words and w != "n/a":
+                words.append(w)
+        label = " ".join(words)[:44].strip() or "USB serial"
+        if ident.get("serial") and len(ident["serial"]) > 4:
+            label += " (…%s)" % ident["serial"][-5:]
+        # An unlisted chip may still be a node, so it stays selectable by hand.
+        out.append({"port": dev, "label": label, "note": note,
+                    "usable": not note or note.startswith("not a "), "likely": not note})
+    return sorted(out, key=lambda o: (not o["likely"], not o["usable"], o["port"]))
+
+
+# The connection picked on the page, kept on the box so every browser, the map
+# page and the next start use it.
+CHOICE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "meshtastic_link.json")
+
+
+def load_choice():
+    """{"conn": "auto"} | {"conn": "usb", "port", "usb"} | {"conn": "wifi", "host"}"""
+    try:
+        with open(CHOICE_FILE, encoding="utf-8") as fh:
+            c = json.load(fh)
+        if c.get("conn") == "wifi" and parse_host(c.get("host"))[0]:
+            return {"conn": "wifi", "host": str(c["host"])}
+        if c.get("conn") == "usb" and str(c.get("port") or "").startswith("/dev/"):
+            return {"conn": "usb", "port": str(c["port"]),
+                    "usb": c["usb"] if isinstance(c.get("usb"), dict) else None}
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return {"conn": "auto"}
+
+
+def save_choice(choice):
+    if choice == load_choice():
+        return
+    try:
+        os.makedirs(os.path.dirname(CHOICE_FILE), exist_ok=True)
+        tmp = CHOICE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(choice, fh)
+        os.replace(tmp, CHOICE_FILE)
+    except OSError:
+        pass
+
+
+def choice_port(choice):
+    """The saved USB board's port now -> (port, error)."""
+    if choice.get("usb"):
+        port = match_identity(choice["usb"], _all_identities())
+    else:
+        port = choice["port"] if os.path.exists(choice["port"]) else None
+    if port:
+        return port, None
+    return None, ("the board you picked (%s) is not plugged in - plug it in, or pick another "
+                  "connection" % choice["port"])
+
+
+def explain_open_error(exc, where):
+    """The library's connect errors in plain words (pure)."""
+    low = str(exc).lower()
+    if "timed out" in low and ("connection completion" in low or "config" in low):
+        return ("%s is not answering as a Meshtastic node - check that the board runs Meshtastic "
+                "firmware, or pick another connection" % where)
+    if "exclusively lock" in low or "resource busy" in low or "errno 16" in low:
+        return "%s is open in another program - close it there and try again" % where
+    if "no such file" in low or "errno 2]" in low or "errno 19" in low:
+        return "nothing is plugged in at %s" % where
+    if "permission denied" in low:
+        return "Ragnar is not allowed to open %s" % where
+    return "could not connect to %s: %s" % (where, exc)
+
+
 def pick_serial_port():
     """Auto-pick the Meshtastic node's port -> (port, error).
 
@@ -184,6 +306,8 @@ def pick_serial_port():
         return cands[0], None
     if not cands:
         why = '; '.join('%s: %s' % s for s in skipped)
+        if not skipped and parse_lsusb_for_mesh(_run(["lsusb"], timeout=4)[1])[0]:
+            why = 'a board is plugged in, but the system made no serial port for it'
         return None, 'no free Meshtastic node on USB' + (' (%s)' % why if why else '')
     return None, 'several possible Meshtastic ports (%s) - pick one' % ', '.join(cands)
 
@@ -258,7 +382,16 @@ def detect():
     ports = _serial_ports()
     daemon = local_daemon()
     mqtt_extra["local_daemon"] = daemon
-    device_present = bool(usb_id) or bool(ports) or daemon
+    known = {o["port"]: o for o in port_options()} if ports else {}
+    options = [known.get(p) or {"port": p, "label": "USB serial", "usable": True,
+                                "likely": False, "note": ""} for p in ports]
+    options.sort(key=lambda o: (not o["likely"], not o["usable"], o["port"]))
+    choice = load_choice()
+    mqtt_extra.update(port_options=options, choice=choice)
+    # A GPS receiver is not a node; a node on the network counts once picked.
+    only_gps = bool(options) and all(o["note"] == "GPS receiver" for o in options)
+    device_present = (bool(usb_id) or (bool(ports) and not only_gps) or daemon
+                      or choice["conn"] == "wifi")
     if not have_pkg:
         return {"available": False, "tools_installed": False,
                 "device_present": device_present, "usb_id": usb_id,
@@ -267,8 +400,11 @@ def detect():
                          "(pip install meshtastic)", **mqtt_extra}
     if not device_present:
         return {"available": False, "tools_installed": True,
-                "device_present": False, "usb_id": None, "ports": [],
-                "error": _lora_cap_hint() or "no Meshtastic device on USB — plug a node in "
+                "device_present": False, "usb_id": None, "ports": ports,
+                "error": _lora_cap_hint() or ("only a GPS receiver is on USB — plug a node in "
+                                              "(Heltec / RAK / T-Beam …), or pick Wi-Fi address"
+                                              if only_gps else None)
+                or "no Meshtastic device on USB — plug a node in "
                          "(Heltec / RAK / T-Beam …) via USB", **mqtt_extra}
     return {"available": True, "tools_installed": True, "device_present": True,
             "usb_id": usb_id, "usb_desc": usb_desc, "ports": ports, **mqtt_extra}
@@ -371,6 +507,34 @@ def _metres(lat1, lon1, lat2, lon2):
     return math.hypot(dx, (lat2 - lat1) * k)
 
 
+# On connect a node first hands over the packets it queued while nobody was
+# connected; they can be hours old.
+QUEUE_SECONDS = 5
+
+
+def heard_at(rx_time, since, now=None):
+    """Pure: when a packet was heard, or None if that can't be known.
+
+    A node whose clock was never set (no phone synced it since power-up) sends
+    no time; a live packet then gets Ragnar's own."""
+    now = time.time() if now is None else now
+    if now - since >= QUEUE_SECONDS:
+        return now
+    return rx_time if rx_time and 1577836800 < rx_time <= now + 60 else None
+
+
+def radio_settings(iface):
+    """{"region", "preset"} the node is set to; {} when it doesn't say."""
+    try:
+        lora = iface.localNode.localConfig.lora
+        f = lora.DESCRIPTOR.fields_by_name
+        return {"region": f["region"].enum_type.values_by_number[lora.region].name,
+                "preset": (f["modem_preset"].enum_type.values_by_number[lora.modem_preset].name
+                           if lora.use_preset else "custom")}
+    except Exception:
+        return {}
+
+
 class MeshLink:
     def __init__(self):
         self._shared = None      # last position handed to the node: {lat, lon, alt, ts}
@@ -391,6 +555,16 @@ class MeshLink:
         self._local_stats = {}   # latest LocalStats telemetry from our own node
         self._local_stats_ts = 0.0
         self._traceroutes = {}   # dest node id -> latest traceroute result
+        self._conn_lock = threading.Lock()   # one connection attempt at a time
+        self._gen = 0            # bumped by every start/stop; older attempts give up
+        self._pending = None     # interface still being opened (stop() aborts it)
+        self._connecting = None  # {"to", "since"} while an attempt runs
+        self._reconnecting = None    # {"to", "since", "tries"} after a lost link
+        self._usb = None         # identity of the USB board we are connected to
+        self._since = 0.0        # connected since
+        self._last_packet = 0.0  # last packet from another node, by our clock
+        self._packets = 0
+        self._heard = {}         # node num -> when we got a packet from it
 
     def status(self):
         with self._lock:
@@ -401,6 +575,10 @@ class MeshLink:
                     "info": self._info,
                     "port": self._port, "host": self._host, "owner": self._owner,
                     "gps_shared": dict(self._shared) if self._shared else None,
+                    "connecting": dict(self._connecting) if self._connecting else None,
+                    "reconnecting": dict(self._reconnecting) if self._reconnecting else None,
+                    "connected_since": self._since if self._connected else None,
+                    "last_packet": self._last_packet or None, "packets": self._packets,
                     "error": self._error}
 
     def _on_this_machine(self):
@@ -474,19 +652,80 @@ class MeshLink:
         except Exception:
             pass
 
-    def _on_lost(self, interface=None):  # pragma: no cover - hw
-        if interface is not None and interface is not self._iface:
-            return
+    def _on_lost(self, interface=None):
         with self._lock:
+            if not self._connected or (interface is not None and interface is not self._iface):
+                return
             self._connected = False
             self._error = "connection to the Meshtastic node lost"
+            iface, owner, gen = self._iface, self._owner, self._gen
+            target = ("tcp", self._host) if self._host else ("serial", self._port)
+            usb = self._usb
             self._port = None
+            # Wardrift's own worker reconnects the links it opens.
+            again = owner == "user" and not self._stop.is_set()
+            if again:
+                self._reconnecting = {"to": target[1], "since": time.time(), "tries": 0}
+            else:
+                self._reserved = None
+        # Called on the library's publishing thread: never block it.
+        threading.Thread(target=self._after_lost, args=(iface, target, usb, gen, again),
+                         daemon=True, name="mesh-reconnect").start()
+
+    def _after_lost(self, iface, target, usb, gen, again):
+        self._close(iface)
+        if again:
+            self._reconnect(target, usb, gen)
+
+    def _reconnect(self, target, usb, gen, wait=2.0, slowest=15.0):
+        """Go back to the same node until it answers, or start()/stop() is called."""
+        kind, where = target
+        while not self._stop.wait(wait) and self._gen == gen:
+            port = where
+            if kind == "serial":
+                # Only ever the same board: another one may have taken the name.
+                port = match_identity(usb, _all_identities()) if usb else (
+                    where if os.path.exists(where) else None)
+                if not port:
+                    with self._lock:      # give the name back if something else has it now
+                        if self._gen == gen and os.path.exists(where):
+                            self._reserved = None
+                    wait = min(wait * 1.2, 5.0)
+                    continue
+            with self._lock:
+                if self._gen != gen or not self._reconnecting:
+                    return
+                self._reconnecting["tries"] += 1
+            kw = {"host": where} if kind == "tcp" else {"port": port}
+            res = self._attempt(owner="user", gen=gen, **kw)
+            if res.get("ok") or self._gen != gen:
+                return
+            with self._lock:
+                if self._gen == gen:
+                    self._error = res.get("error")
+            wait = min(wait * 1.5, slowest)
+
+    @staticmethod
+    def _close(iface):
+        try:
+            if iface is not None:
+                iface.close()
+        except Exception:
+            pass
 
     def _on_receive(self, packet=None, interface=None):  # pragma: no cover - hw
         if interface is not None and self._iface is not None and interface is not self._iface:
             return
         self._take_local_stats(packet)
         try:
+            frm = (packet or {}).get("from")
+            if frm and frm != self._my_num:
+                with self._lock:
+                    when = heard_at(packet.get("rxTime"), self._since)
+                    if when:
+                        self._heard[frm] = when
+                        self._last_packet = max(self._last_packet, when)
+                        self._packets += 1
             dec = (packet or {}).get("decoded") or {}
             portnum = dec.get("portnum")
             # A traceroute reply ("see the jumps"): the responder is the node we
@@ -516,52 +755,119 @@ class MeshLink:
             raw = getattr(self._iface, "nodes", None) or {}
             nn = normalize_nodes(raw, my_num=self._my_num)
             with self._lock:
+                # For a node without a set clock the library blanks "last heard"
+                # on every packet; Ragnar's own receive time fills that in.
+                for n in nn:
+                    seen = self._heard.get(n.get("num"))
+                    if seen and seen > (n.get("last_heard") or 0):
+                        n["last_heard"] = int(seen)
                 self._nodes = nn
         except Exception as exc:
             with self._lock:
                 self._error = "node refresh failed: %s" % exc
 
-    def start(self, port=None, host=None, owner="user"):  # pragma: no cover - hardware path
+    def start(self, port=None, host=None, owner="user"):
         """Connect to a node over USB serial (``port``; None = safe auto-pick)
         or over WiFi/TCP (``host`` = 'ip' or 'ip:port', default port 4403)."""
         with self._lock:
             if self._connected:
                 return {"ok": True, "already": True}
+            if self._reconnecting and owner != "user":
+                return {"ok": False, "error": "reconnecting to %s" % self._reconnecting["to"]}
+            busy = self._connecting
+            if busy:
+                return {"ok": False, "connecting": True,
+                        "error": "already connecting to %s" % busy["to"]}
+            self._gen += 1
+            gen = self._gen
+            self._reconnecting = None
+        return self._attempt(port=port, host=host, owner=owner, gen=gen)
+
+    def _attempt(self, port=None, host=None, owner="user", gen=0):
+        """One connection attempt. stop() can cut it short at any point."""
+        if not self._conn_lock.acquire(timeout=10):
+            return {"ok": False, "connecting": True, "error": "already connecting"}
+        try:
+            with self._lock:
+                if self._gen != gen:
+                    return {"ok": False, "cancelled": True}
+                self._stop.clear()
+                self._error = None
+                self._connecting = {"to": host or port or "USB node", "since": time.time()}
+                old, self._iface = self._iface, None
+            self._close(old)             # a dead link (connection lost) - release it
+            res = self._open(port, host, owner, gen)
+            if not res.get("ok"):
+                with self._lock:
+                    if self._gen == gen and not self._reconnecting:
+                        self._reserved = None
+                        self._error = res.get("error")
+            return res
+        finally:
+            with self._lock:
+                self._connecting = self._pending = None
+            self._conn_lock.release()
+
+    def _build(self, port, host_port):  # pragma: no cover - hardware path
+        """The library's interface, not connected yet, so stop() can abort it."""
+        import inspect
+        import socket
+        import meshtastic.serial_interface
+        import meshtastic.stream_interface
+        import meshtastic.tcp_interface
+        if port:
+            cls, kw = meshtastic.serial_interface.SerialInterface, {"devPath": port}
+        else:
+            class _Tcp(meshtastic.tcp_interface.TCPInterface):
+                def myConnect(self):
+                    # The library waits minutes for an address that never answers,
+                    # and never notices a node that silently left the network.
+                    self.socket = socket.create_connection((self.hostname, self.portNumber), timeout=8)
+                    self.socket.settimeout(None)
+                    for opt, val in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+                        if hasattr(socket, opt):
+                            self.socket.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+                    self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+
+                def connect(self):
+                    if self.socket is None:
+                        self.myConnect()
+                    meshtastic.stream_interface.StreamInterface.connect(self)
+            cls, kw = _Tcp, {"hostname": host_port[0], "portNumber": host_port[1]}
+        kw["connectNow"] = False
+        if "timeout" in inspect.signature(cls.__mro__[1].__init__ if cls.__name__ == "_Tcp"
+                                          else cls.__init__).parameters:
+            kw["timeout"] = 60
+        return cls(**kw)
+
+    def _handshake(self, iface, gen):
+        """Connect a built interface -> error or None."""
+        with self._lock:
+            if self._gen != gen:
+                return "cancelled"
+            self._pending = iface
+        try:
+            iface.connect()
+            iface.waitForConfig()
+        except Exception as exc:
+            self._close(iface)
+            return exc
+        return None
+
+    def _open(self, port, host, owner, gen):
         if not _have_meshtastic():
             return {"ok": False, "error": "meshtastic package not installed"}
-        try:
-            import meshtastic
-            import meshtastic.serial_interface
-            import meshtastic.tcp_interface
-            from pubsub import pub
-        except Exception as exc:
-            return {"ok": False, "error": "meshtastic import failed: %s" % exc}
-        self._stop.clear()
-        self._error = None
-        old = self._iface            # a dead link (connection lost) - release it
-        self._iface = None
-        if old is not None:
-            try:
-                old.close()
-            except Exception:
-                pass
         if host:
             h, hp = parse_host(host)
             if not h:
                 return {"ok": False, "error": "bad host (use ip or ip:port)"}
-            try:
-                self._iface = meshtastic.tcp_interface.TCPInterface(hostname=h, portNumber=hp, timeout=20)
-            except Exception as exc:
-                self._iface = None
-                return {"ok": False, "error": "could not reach Meshtastic node at %s:%s: %s" % (h, hp, exc)}
-            with self._lock:
-                self._host, self._port = "%s:%s" % (h, hp), None
+            where, real, usb = "%s:%s" % (h, hp), None, None
         else:
             if not port:
                 port, err = pick_serial_port()
                 if not port:
                     return {"ok": False, "error": err}
-            real = os.path.realpath(port)
+            real, where = os.path.realpath(port), port
             # GPS / CYD ports are never taken. A wardriving companion listener,
             # or a CYD bridge still listening for a CYD that isn't there, yields:
             # reserve the port, then give it a moment to drop it before we open.
@@ -569,45 +875,68 @@ class MeshLink:
             if real in hard:
                 return {"ok": False, "error": "%s is in use by %s" % (port, hard[real])}
             with self._lock:
+                if self._gen != gen:
+                    return {"ok": False, "cancelled": True}
                 self._reserved = real
             for _ in range(12):
                 if real not in _foreign_ports():
                     break
-                time.sleep(0.5)
+                if self._stop.wait(0.5):
+                    return {"ok": False, "cancelled": True}
             else:
-                with self._lock:
-                    self._reserved = None
                 return {"ok": False, "error": "%s is still held by another reader" % port}
-            try:
-                self._iface = meshtastic.serial_interface.SerialInterface(devPath=port)
-            except Exception as exc:
-                self._iface = None
-                with self._lock:
-                    self._reserved = None
-                return {"ok": False, "error": "could not open Meshtastic node: %s" % exc}
-            with self._lock:
-                self._port, self._host = real, None
-        # our own node number + basic info
+            usb = _usb_identity(port)
+        with self._lock:
+            if self._connecting:
+                self._connecting["to"] = where
+        iface = None
         try:
-            mine = getattr(self._iface, "myInfo", None)
-            self._my_num = getattr(mine, "my_node_num", None) if mine else None
-            meta = getattr(self._iface, "metadata", None)
-            self._info = {"firmware": getattr(meta, "firmware_version", None) if meta else None}
+            iface = self._build(None if host else port, (h, hp) if host else None)
+            err = self._handshake(iface, gen)
+        except Exception as exc:
+            err = exc
+        if self._gen != gen:
+            self._close(iface)
+            return {"ok": False, "cancelled": True}
+        if err is not None:
+            if host and isinstance(err, OSError):
+                return {"ok": False, "error": "no Meshtastic node answers at %s - check the address, and "
+                                              "that Wi-Fi is on in the node's settings (%s)" % (where, err)}
+            return {"ok": False, "error": explain_open_error(err, where)}
+        # our own node number + basic info
+        my_num, info = None, {}
+        try:
+            my_num = getattr(getattr(iface, "myInfo", None), "my_node_num", None)
+            info = {"firmware": getattr(getattr(iface, "metadata", None), "firmware_version", None)}
+            info.update(radio_settings(iface))
         except Exception:
             pass
+        with self._lock:
+            if self._gen == gen:
+                if my_num != self._my_num:     # another node: its own history
+                    self._heard = {}
+                    self._packets, self._last_packet = 0, 0.0
+                self._iface, self._my_num, self._info = iface, my_num, info
+                self._port, self._host, self._usb = real, (where if host else None), usb
+                self._connected, self._owner, self._since = True, owner, time.time()
+                self._reconnecting = self._error = None
+                self._local_stats, self._local_stats_ts = {}, 0.0
+                iface_ok = True
+            else:
+                iface_ok = False
+        if not iface_ok:
+            self._close(iface)
+            return {"ok": False, "cancelled": True}
         try:
+            from pubsub import pub
             pub.subscribe(self._on_receive, "meshtastic.receive")
             pub.subscribe(self._on_lost, "meshtastic.connection.lost")
         except Exception:
             pass
-        with self._lock:
-            self._connected = True
-            self._owner = owner
-            self._local_stats, self._local_stats_ts = {}, 0.0
         self._refresh_nodes()
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="mesh-link")
+        self._thread = threading.Thread(target=self._loop, args=(iface,), daemon=True, name="mesh-link")
         self._thread.start()
-        return {"ok": True, "port": self._port, "host": self._host}
+        return {"ok": True, "port": real, "host": where if host else None}
 
     def request_local_stats(self):  # pragma: no cover - hardware path
         """Ask our own node for fresh LocalStats (non-blocking; the reply lands
@@ -669,11 +998,14 @@ class MeshLink:
             "local_stats_age": (now - ls_ts) if ls_ts else None,
         }
 
-    def _loop(self):  # pragma: no cover - hardware path
-        while not self._stop.is_set():
-            time.sleep(5)
-            if self._stop.is_set():
-                break
+    def _loop(self, iface):  # pragma: no cover - hardware path
+        while not self._stop.wait(5) and self._iface is iface and self._connected:
+            # The reader ends when the link dies; its "lost" message can be
+            # missed when that happens right as we connect.
+            reader = getattr(iface, "_rxThread", None)
+            if reader is not None and not reader.is_alive():
+                self._on_lost(iface)
+                return
             self._refresh_nodes()
             self.share_position()
 
@@ -816,16 +1148,29 @@ class MeshLink:
 
     def stop(self):
         self._stop.set()
-        try:
-            if self._iface:
-                self._iface.close()
-        except Exception:
-            pass
         with self._lock:
+            self._gen += 1
+            iface, pending = self._iface, self._pending
             self._iface = None
             self._connected = False
             self._port = self._host = self._reserved = self._owner = None
-            self._shared = None
+            self._shared = self._usb = self._reconnecting = self._error = None
+            self._connecting = None
+            self._packets, self._last_packet, self._heard = 0, 0.0, {}
+        if pending is not None:          # wake an attempt waiting for a silent board
+            try:
+                pending.failure = RuntimeError("cancelled")
+                pending.isConnected.set()
+            except Exception:
+                pass
+            # A socket still dialling or reading ends when it is closed.
+            sock = getattr(pending, "socket", None)
+            try:
+                if sock is not None:
+                    sock.close()
+            except Exception:
+                pass
+        self._close(iface)
         try:
             if _position_release is not None:
                 _position_release()
@@ -1236,18 +1581,41 @@ _link = MeshLink()
 _mqtt = MeshMqtt()
 
 
-def start(port=None, host=None, owner="user"):
+def start(port=None, host=None, owner="user", conn=None):
+    """Connect the shared link. With no port or host, the connection picked on
+    the page is used; ``conn="auto"`` forgets that pick."""
+    explicit = {"conn": "wifi", "host": host} if host else (
+        {"conn": "usb", "port": port} if port else None)
+    if conn == "auto" and not explicit:
+        save_choice({"conn": "auto"})
+    elif not explicit and owner == "user":
+        saved = load_choice()
+        if saved["conn"] == "wifi":
+            host = saved["host"]
+        elif saved["conn"] == "usb":
+            port, err = choice_port(saved)
+            if not port:
+                return {"ok": False, "error": err}
+    if port and not str(port).startswith("/dev/"):
+        return {"ok": False, "error": "port must be a /dev path"}
     if host:
         if not _have_meshtastic():
             return {"ok": False, "error": "meshtastic package not installed"}
-        return _link.start(host=host, owner=owner)
-    d = detect()
-    if not d.get("available"):
-        return {"ok": False, "error": d.get("error", "meshtastic unavailable")}
-    # No port asked for and no USB node, but a daemon on this machine: use it.
-    if not port and d.get("local_daemon") and not d.get("usb_id") and not d.get("ports"):
-        return _link.start(host=LOCAL_DAEMON_HOST, owner=owner)
-    return _link.start(port=port, owner=owner)
+        res = _link.start(host=host, owner=owner)
+    else:
+        d = detect()
+        if not port and not d.get("available"):
+            return {"ok": False, "error": d.get("error", "meshtastic unavailable")}
+        # No port asked for and no USB node, but a daemon on this machine: use it.
+        if (not port and d.get("local_daemon") and not d.get("usb_id")
+                and not any(o["usable"] for o in d.get("port_options") or [])):
+            return _link.start(host=LOCAL_DAEMON_HOST, owner=owner)
+        res = _link.start(port=port, owner=owner)
+    if explicit and owner == "user" and res.get("ok") and not res.get("already"):
+        if not explicit.get("host"):
+            explicit["usb"] = _usb_identity(port)
+        save_choice(explicit)
+    return res
 
 
 def link():

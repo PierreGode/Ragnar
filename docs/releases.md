@@ -4,6 +4,17 @@
 
 ### 2026-12-27
 
+#### fix: Meshtastic nodes connect, reconnect and show what they really hear
+*branch `fix/meshtastic-connect`*
+
+- **Pick the node.** **Mesh Nodes** (Network → Signal Intelligence) has a list next to **Node**: Automatic, each USB board, or **Wi-Fi address…**. With two possible boards on USB (a Heltec and a HuginnESP, say) Ragnar asked you to pick one, and the page had nowhere to do it. The choice is kept on the box, used by the map page too, and follows the board to another USB port name.
+- **It reconnects by itself** after a bumped cable, a node restart or lost Wi-Fi, and only to the same board, also when another board has taken its port name.
+- **Connecting is visible and can be cancelled.** A board that does not answer gets a plain message instead of "Timed out waiting for connection completion", and pressing **Node** twice no longer ends in "could not exclusively lock port".
+- **"Heard" works on a node whose clock is not set.** Until a phone has synced it, a node reports no time for what it hears, and the node list lost its "last heard" for exactly the nodes that were active. Ragnar now uses its own time.
+- **Last packet** shows when the mesh was last heard. After 5 quiet minutes the page says that the list is what the node has stored, and names the node's region and preset to compare with the nodes nearby.
+- **A GPS receiver on USB** no longer counts as a Meshtastic node.
+- **Tests:** `tests/test_meshtastic_connect.py`, and both pages driven in Chromium at 1100 and 390 px wide against a Heltec V4: connect, USB disconnect and return (back in about 3 seconds), cancel, and an address where nothing answers. The Wi-Fi path ran against the same node through a network bridge, including losing it and coming back. Of 12 code mutations, the tests caught all 12.
+
 #### feat: Traceroute over IPv4 and IPv6 with path MTU, parallel paths and CSV export; Ping and Path MTU over IPv6
 *branch `feature/netdiag-ipv6-tools`*
 
