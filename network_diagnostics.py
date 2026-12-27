@@ -196,36 +196,50 @@ def do_traceroute(target, max_hops=20):
     return {'success': True, 'output': (res['out'] or res['err']).strip(), 'error': None}
 
 
-def _local_ipv4_addrs():
-    """Set of this host's IPv4 addresses (no CIDR), across all interfaces.
+def _local_addrs():
+    """Set of this host's IPv4 and IPv6 addresses (no CIDR), across all interfaces.
     Used to validate an mtr source ('start point') binding."""
     addrs = set()
     for name in _list_iface_names(include_virtual=True):
-        v4, _ = _iface_addrs(name)
-        for a in v4:
-            addrs.add(a.split('/')[0])
+        for family in _iface_addrs(name):
+            for a in family:
+                addrs.add(str(ipaddress.ip_address(a.split('/')[0].split('%')[0])))
     return addrs
 
 
-def do_mtr(target, count=5, source=None):
+def _mtr_source_error(source):
+    """None when `source` is one of this host's addresses, else why not."""
+    try:
+        src = str(ipaddress.ip_address(source))
+    except ValueError:
+        return f'Invalid source IP: {source}'
+    local = _local_addrs()
+    if src in local:
+        return None
+    return (f'Source {source} is not a local address on this host '
+            f"(mtr can only originate from a local IP). Valid: {', '.join(sorted(local)) or 'none'}")
+
+
+def do_mtr(target, count=5, source=None, family=None, protocol='icmp'):
     """Snapshot per-hop loss/latency from this host to `target` over `count`
     probe cycles. `source`, if given, binds the trace to one of this host's
-    local IPv4 addresses (mtr -a) so a multi-homed box can choose which
-    interface/path the probes leave from."""
+    local addresses (mtr -a) so a multi-homed box can choose which
+    interface/path the probes leave from. `family` is 4, 6 or None (auto);
+    `protocol` is icmp, udp or tcp. For a continuous trace see mtr_live."""
     count = _clamp_int(count, 5, 1, 20)
     cmd = ['mtr', '-n', '-r', '-c', str(count)]
     if source:
-        try:
-            ipaddress.ip_address(source)
-        except ValueError:
-            return {'success': False, 'error': f'Invalid source IP: {source}'}
-        local = _local_ipv4_addrs()
-        if source not in local:
-            valid = ', '.join(sorted(local)) or 'none'
-            return {'success': False,
-                    'error': f'Source {source} is not a local address on this host '
-                             f'(mtr can only originate from a local IP). Valid: {valid}'}
+        err = _mtr_source_error(source)
+        if err:
+            return {'success': False, 'error': err}
+        family = ipaddress.ip_address(source).version
         cmd += ['-a', source]
+    if family in (4, 6):
+        cmd.append(f'-{family}')
+    if protocol == 'udp':
+        cmd.append('-u')
+    elif protocol == 'tcp':
+        cmd += ['-T', '-P', '443']
     cmd += ['-j', target]
     res = _run(cmd, timeout=count * 3 + 15)
     if res['rc'] == 127:
@@ -251,6 +265,71 @@ def do_mtr(target, count=5, source=None):
     except (ValueError, KeyError) as e:
         return {'success': False, 'error': f'could not parse mtr output: {e}',
                 'output': res['out'] or res['err']}
+
+
+# --------------------------------------------------------------------------
+# MTR Live — the continuous version of do_mtr, with freeze (snapshot), resume,
+# restart and CSV export. Engine at python/mtr_live.py (stdlib only; drives the
+# mtr-packet helper that ships with mtr). Active tool: it sends probes from the
+# moment a trace is started until it is frozen or closed.
+_MTR_LIVE = None
+_MTR_LIVE_LOCK = threading.Lock()
+
+
+def _mtr_live():
+    """(module, the one Manager holding this unit's live traces)."""
+    global _MTR_LIVE
+    if _RDAP_PY_DIR not in sys.path:
+        sys.path.insert(0, _RDAP_PY_DIR)
+    import mtr_live
+    with _MTR_LIVE_LOCK:
+        if _MTR_LIVE is None:
+            _MTR_LIVE = mtr_live.Manager()
+    return mtr_live, _MTR_LIVE
+
+
+def do_mtr_live(action, data):
+    """Run one MTR Live action and return its JSON-ready result.
+    action: start, status, freeze, resume, restart, close, list, csv."""
+    mod, mgr = _mtr_live()
+    data = data or {}
+    snap = data.get('snap')
+    try:
+        if action == 'list':
+            return {'success': True, 'traces': mgr.list()}
+        if action == 'start':
+            target = str(data.get('target') or '').strip()
+            if not _valid_target(target):
+                raise mod.TraceError('Invalid target')
+            source = str(data.get('source') or '').strip() or None
+            if source and _mtr_source_error(source):
+                raise mod.TraceError(_mtr_source_error(source))
+            family = {'4': 4, '6': 6}.get(str(data.get('family') or ''))
+            port = data.get('port')
+            t = mgr.start(target, family=family, source=source,
+                          protocol=str(data.get('protocol') or 'icmp').lower(),
+                          port=_clamp_int(port, 443, 1, 65535) if port else None,
+                          interval=_clamp_int(data.get('interval'), 1, 1, 60))
+            return {'success': True, **t.status()}
+        t = mgr.get(str(data.get('id') or ''))
+        if action == 'csv':
+            what = snap if snap in ('all', 'live') else _clamp_int(snap, 0, 0, 10 ** 9) or 'live'
+            return {'success': True, 'csv': t.to_csv(what), 'target': t.target}
+        if action == 'close':
+            mgr.close(t.id)
+            return {'success': True}
+        if action in ('freeze', 'resume', 'restart'):
+            if action == 'freeze':
+                t.freeze(wait=False)
+            else:
+                getattr(t, action)()
+            return {'success': True, **t.status()}
+        return {'success': True, **t.status(int(snap) if str(snap or '').isdigit() else None)}
+    except mod.TraceError as e:
+        out = {'success': False, 'error': str(e)}
+        if e.missing_tool:
+            out['missing_tool'] = e.missing_tool
+        return out
 
 
 def do_whois(target):
@@ -39433,7 +39512,35 @@ def register_network_diagnostics(app, logger=None):
         if source is not None and not _valid_target(source):
             return _bad('Invalid source')
         _log(f"net/mtr {target}" + (f" from {source}" if source else ""))
-        return jsonify(do_mtr(target, data.get('count', 5), source))
+        family = {'4': 4, '6': 6}.get(str(data.get('family') or ''))
+        return jsonify(do_mtr(target, data.get('count', 5), source, family,
+                              str(data.get('protocol') or 'icmp').lower()))
+
+    @app.route('/api/net/mtr/live', methods=['GET'])
+    def net_mtr_live_status():
+        """?id= [&snap=N]: one trace (live table or a snapshot). No id: list them."""
+        return jsonify(do_mtr_live('status' if request.args.get('id') else 'list',
+                                   request.args))
+
+    @app.route('/api/net/mtr/live/<action>', methods=['POST'])
+    def net_mtr_live_action(action):
+        if action not in ('start', 'freeze', 'resume', 'restart', 'close'):
+            return _bad('Unknown action', 404)
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mtr/live {action} {str(data.get('target') or data.get('id') or '')[:80]}")
+        return jsonify(do_mtr_live(action, data))
+
+    @app.route('/api/net/mtr/live/csv', methods=['GET'])
+    def net_mtr_live_csv():
+        """?id=&snap=live|N|all as a CSV download."""
+        from flask import Response
+        res = do_mtr_live('csv', request.args)
+        if not res['success']:
+            return _bad(res['error'], 404)
+        name = re.sub(r'[^A-Za-z0-9.-]', '_', res['target'])
+        resp = Response(res['csv'], mimetype='text/csv')
+        resp.headers['Content-Disposition'] = f'attachment; filename="ragnar_mtr_{name}.csv"'
+        return resp
 
     @app.route('/api/net/whois', methods=['POST'])
     def net_whois():

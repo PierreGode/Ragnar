@@ -1592,6 +1592,7 @@ function showNetworkSubtab(name, layer) {
         // Pick the layer panel first so a failing picker fill can't leave it blank.
         showNetLayer(layer || _netLayerSaved());
         populateMtrSources();
+        mtrLiveAttach();
         syncNetDiagDisplayFromServer();
         syncNetIntegrityFromServer();
         syncWatchtowerFromServer();
@@ -6445,7 +6446,8 @@ function exportInterfacesCsv() {
             (i.ipv6 || []).join(' '), i.mac, i.vlan_id, i.vlan_proto]));
 }
 
-function exportMtrCsv() {
+function exportMtrCsv(which) {
+    if (_mtrLive.id) { return _mtrLiveCsv(which || _mtrLive.view || 'live'); }
     const d = _ndLastMtr;
     if (!d) { addConsoleMessage('Run MTR first', 'warning'); return; }
     const base = 'mtr_' + String(d.target || 'target').replace(/[^a-z0-9._-]/gi, '_');
@@ -6795,7 +6797,8 @@ async function runEmailDomainCheck() {
     }
 }
 
-// Fill the MTR start-point dropdown with this host's local IPv4 addresses.
+// Fill the MTR start-point dropdown with this host's local addresses (link-local
+// IPv6 left out: it cannot source a routed trace).
 async function populateMtrSources() {
     const sel = document.getElementById('mtr-source');
     if (!sel || sel.dataset._loaded) return;
@@ -6804,9 +6807,9 @@ async function populateMtrSources() {
         if (!data || !data.success) return;
         const seen = new Set();
         (data.interfaces || []).forEach(i => {
-            (i.ipv4 || []).forEach(cidr => {
+            (i.ipv4 || []).concat(i.ipv6 || []).forEach(cidr => {
                 const ip = String(cidr).split('/')[0];
-                if (!ip || seen.has(ip)) return;
+                if (!ip || seen.has(ip) || /^fe[89ab]/i.test(ip)) return;
                 seen.add(ip);
                 const opt = document.createElement('option');
                 opt.value = ip;
@@ -6818,6 +6821,207 @@ async function populateMtrSources() {
     } catch (e) { /* leave just the auto option */ }
 }
 
+function _mtrOptions() {
+    const v = (id) => ((document.getElementById(id) || {}).value || '').trim();
+    const body = { target: v('mtr-target'), protocol: v('mtr-protocol') || 'icmp' };
+    if (v('mtr-source')) body.source = v('mtr-source');
+    if (v('mtr-family')) body.family = v('mtr-family');
+    return body;
+}
+
+// Hop table shared by the one-shot run and the live trace. The live trace also
+// has the loss over each hop's last 60 probes, so a fault that starts hours in
+// is not averaged away.
+function _mtrTable(hops) {
+    // Severity colours (per-hop RTT in ms). Thresholds are generous so only
+    // genuinely bad hops light up.
+    const latColor = (ms) => (ms > 150) ? 'text-red-400' : (ms > 60) ? 'text-yellow-400' : '';
+    const jitColor = (ms) => (ms > 30) ? 'text-red-400' : (ms > 10) ? 'text-yellow-400' : '';
+    const lossColor = (p) => (p >= 50) ? 'text-red-400' : (p > 0) ? 'text-yellow-400' : '';
+    const n = (v, unit) => (v == null) ? '\u2014' : v + (unit || '');
+    const live = hops.some(h => h.recent_loss_pct !== undefined);
+    const td = (cls, v) => `<td class="px-3 py-1.5 text-right ${cls}">${v}</td>`;
+    const rows = hops.map(h => {
+        const others = h.other_hosts || [];
+        return `<tr class="border-t border-slate-800">
+            <td class="px-3 py-1.5 text-gray-400">${h.hop}</td>
+            <td class="px-3 py-1.5 font-mono"><span translate="no">${escapeHtml(String(h.host || '???'))}</span>${
+                others.length ? ` <span class="text-gray-500" title="${escapeHtml(others.join(', '))}">+${others.length}</span>` : ''}${
+                h.unreachable_from ? ` <span class="text-red-400" title="${escapeHtml(h.unreachable_from)}">unreachable</span>` : ''}</td>
+            ${td(lossColor(h.loss_pct), n(h.loss_pct, '%'))}
+            ${live ? td(lossColor(h.recent_loss_pct), n(h.recent_loss_pct, '%')) + td('', h.sent) + td('', n(h.last)) : ''}
+            ${td(latColor(h.avg), n(h.avg))}${td('', n(h.best))}${td(latColor(h.worst), n(h.worst))}${td(jitColor(h.stdev), n(h.stdev))}
+        </tr>`;
+    }).join('');
+    return `<table class="min-w-full text-sm whitespace-nowrap">
+        <thead><tr class="text-left text-xs uppercase text-gray-500">
+            <th class="px-3 py-1.5">Hop</th><th class="px-3 py-1.5">Host</th>
+            <th class="px-3 py-1.5 text-right">Loss</th>${live
+                ? '<th class="px-3 py-1.5 text-right" title="Loss over the last 60 probes">Recent loss</th><th class="px-3 py-1.5 text-right">Sent</th><th class="px-3 py-1.5 text-right">Last</th>' : ''}
+            <th class="px-3 py-1.5 text-right">Avg ms</th>
+            <th class="px-3 py-1.5 text-right">Best</th><th class="px-3 py-1.5 text-right">Worst</th>
+            <th class="px-3 py-1.5 text-right">Jitter</th>
+        </tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// MTR Live: a continuous trace that runs on the node, so closing the page does
+// not stop it. view is '' for the live table or a snapshot number.
+const _mtrLive = { id: null, state: null, view: '', timer: null };
+
+async function mtrLiveStart() {
+    const body = _mtrOptions();
+    if (!body.target) { document.getElementById('mtr-target').focus(); return; }
+    const out = document.getElementById('mtr-results');
+    const btn = document.getElementById('mtr-live-start');
+    _ndBusy(btn, true, 'Starting…');
+    try {
+        const d = await postAPI('/api/net/mtr/live/start', body);
+        if (!d.success) {
+            out.classList.remove('hidden');
+            out.innerHTML = d.missing_tool ? _ndMissingTool(d, 'mtrLiveStart')
+                : '<p class="text-sm text-red-400">Error: ' + escapeHtml(d.error || 'failed') + '</p>';
+            return;
+        }
+        _mtrLive.id = d.id;
+        _mtrLive.view = '';
+        _mtrLiveShow(d);
+    } catch (e) {
+        out.classList.remove('hidden');
+        out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
+    } finally {
+        _ndBusy(btn, false);
+    }
+}
+
+function _mtrLiveShow(d) {
+    if (d.id !== _mtrLive.id) return;               // answer for a trace since closed
+    _mtrLive.state = d.state;
+    const bar = document.getElementById('mtr-live-bar');
+    bar.classList.remove('hidden');
+    bar.classList.add('flex');
+    document.getElementById('mtr-live-start').classList.add('hidden');
+    const fz = document.getElementById('mtr-live-freeze');
+    fz.disabled = d.state === 'freezing' || d.state === 'error';
+    fz.classList.toggle('opacity-60', fz.disabled);
+    fz.textContent = d.state === 'frozen' ? 'Resume' : d.state === 'freezing' ? 'Freezing…' : 'Freeze';
+    const sel = document.getElementById('mtr-live-view');
+    const key = d.snapshots.map(s => s.n).join();
+    if (sel.dataset.key !== d.id + key) {
+        sel.dataset.key = d.id + key;
+        sel.innerHTML = '<option value="">Live table</option>' + d.snapshots.map(s =>
+            `<option value="${s.n}">Snapshot ${s.n} · ${escapeHtml(s.captured_at.slice(11, 19))}</option>`).join('');
+    }
+    sel.value = _mtrLive.view;
+    document.getElementById('mtr-live-all').classList.toggle('hidden', !d.snapshots.length);
+    const v = d.data;
+    const m = Math.floor(v.probing_seconds / 60);
+    document.getElementById('mtr-live-note').textContent = d.target
+        + (d.target_ip !== d.target ? ' (' + d.target_ip + ')' : '')
+        + ' · ' + d.protocol.toUpperCase() + (d.port ? ' ' + d.port : '')
+        + ' · ' + v.cycles + ' cycles · ' + (m ? m + 'm ' : '') + (v.probing_seconds % 60) + 's';
+    const out = document.getElementById('mtr-results');
+    out.classList.remove('hidden');
+    const msg = (cls, t) => `<p class="text-sm ${cls} mb-2">${escapeHtml(t)}</p>`;
+    out.innerHTML = (d.error ? msg('text-red-400', d.error) : '')
+        + (d.local_error ? msg('text-red-400', d.local_error) : '')
+        + (v.cycles && !v.reached ? msg('text-yellow-400', 'The target has not answered.') : '')
+        + _mtrTable(v.hops);
+    clearTimeout(_mtrLive.timer);
+    // A frozen table does not change, so stop asking for it.
+    if (d.state === 'running' || d.state === 'freezing') _mtrLive.timer = setTimeout(_mtrLivePoll, 1000);
+}
+
+async function _mtrLivePoll() {
+    if (!_mtrLive.id) return;
+    const card = document.getElementById('mtr-live-bar');
+    if (document.hidden || !card.offsetParent) {     // nobody is looking
+        clearTimeout(_mtrLive.timer);
+        _mtrLive.timer = setTimeout(_mtrLivePoll, 1000);
+        return;
+    }
+    const id = _mtrLive.id, view = _mtrLive.view;
+    try {
+        const d = await fetchAPI('/api/net/mtr/live?id=' + encodeURIComponent(id) + (view ? '&snap=' + view : ''));
+        if (id !== _mtrLive.id || view !== _mtrLive.view) return;
+        if (!d.success) { _mtrLiveReset(d.error); return; }
+        _mtrLiveShow(d);
+    } catch (e) {
+        clearTimeout(_mtrLive.timer);                // node busy or unreachable: keep trying
+        if (_mtrLive.id) _mtrLive.timer = setTimeout(_mtrLivePoll, 3000);
+    }
+}
+
+async function mtrLiveAct(action) {
+    if (!_mtrLive.id) return;
+    _mtrLive.view = '';
+    try {
+        const d = await postAPI('/api/net/mtr/live/' + action, { id: _mtrLive.id });
+        if (!d.success) { _mtrLiveReset(d.error); return; }
+        _mtrLiveShow(d);
+    } catch (e) {
+        addConsoleMessage('MTR: ' + e.message, 'error');
+    }
+}
+
+function mtrLiveToggle() { return mtrLiveAct(_mtrLive.state === 'frozen' ? 'resume' : 'freeze'); }
+
+function mtrLiveView(v) { _mtrLive.view = v; return _mtrLivePoll(); }
+
+async function mtrLiveClose() {
+    const id = _mtrLive.id;
+    if (!id) return;
+    try { await postAPI('/api/net/mtr/live/close', { id }); } catch (e) {
+        addConsoleMessage('MTR: ' + e.message, 'error');
+        return;
+    }
+    _mtrLiveReset();
+}
+
+function _mtrLiveReset(error) {
+    clearTimeout(_mtrLive.timer);
+    Object.assign(_mtrLive, { id: null, state: null, view: '' });
+    const bar = document.getElementById('mtr-live-bar');
+    bar.classList.add('hidden');
+    bar.classList.remove('flex');
+    document.getElementById('mtr-live-start').classList.remove('hidden');
+    const out = document.getElementById('mtr-results');
+    out.classList.toggle('hidden', !error);
+    out.innerHTML = error ? '<p class="text-sm text-red-400">' + escapeHtml(error) + '</p>' : '';
+}
+
+// Pick up a trace that is still open on this node (page reloaded, other device).
+async function mtrLiveAttach() {
+    if (_mtrLive.id) return;
+    try {
+        const d = await fetchAPI('/api/net/mtr/live');
+        const t = (d.traces || []).pop();
+        if (!t || _mtrLive.id) return;
+        _mtrLive.id = t.id;
+        const s = await fetchAPI('/api/net/mtr/live?id=' + encodeURIComponent(t.id));
+        if (!s.success) { _mtrLiveReset(); return; }
+        document.getElementById('mtr-target').value = s.target;
+        _mtrLiveShow(s);
+    } catch (e) { /* the card still works without it */ }
+}
+
+async function _mtrLiveCsv(which) {
+    try {
+        const r = await networkAwareFetch('/api/net/mtr/live/csv?id=' + encodeURIComponent(_mtrLive.id) + '&snap=' + which);
+        if (!r.ok) throw errorFromResponse(r, await extractErrorBody(r));
+        const url = URL.createObjectURL(await r.blob());
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'ragnar_mtr_' + document.getElementById('mtr-live-note').textContent.split(' ')[0].replace(/[^a-z0-9.-]/gi, '_')
+            + '_' + (which === 'all' ? 'all' : which === 'live' ? 'live' : 'snapshot' + which)
+            + '_' + new Date(Date.now() - new Date().getTimezoneOffset() * 60000)   // local time
+                .toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.csv';
+        a.click();
+        URL.revokeObjectURL(url);
+    } catch (e) {
+        addConsoleMessage('MTR CSV export failed: ' + e.message, 'error');
+    }
+}
+
 async function runMtr() {
     const target = (document.getElementById('mtr-target').value || '').trim();
     const source = (document.getElementById('mtr-source').value || '').trim();
@@ -6826,14 +7030,14 @@ async function runMtr() {
     count = Math.max(1, Math.min(20, count));
     const out = document.getElementById('mtr-results');
     if (!target) return;
+    if (_mtrLive.id) { addConsoleMessage('Close the live trace first', 'warning'); return; }
     const btn = event && event.target ? event.target : null;
     _ndBusy(btn, true, 'Running…');
     out.classList.remove('hidden');
     out.innerHTML = '<p class="text-sm text-gray-400">Running MTR to ' + escapeHtml(target)
         + (source ? ' from ' + escapeHtml(source) : '') + ' (' + count + ' cycles)…</p>';
     try {
-        const body = { target, count };
-        if (source) body.source = source;
+        const body = Object.assign(_mtrOptions(), { count });
         const data = await postAPI('/api/net/mtr', body);
         if (!data.success) {
             out.innerHTML = data.missing_tool
@@ -6842,28 +7046,7 @@ async function runMtr() {
             return;
         }
         _ndLastMtr = { target: target, source: source, count: count, hops: data.hops || [] };
-        // Severity colour helpers (per-hop RTT in ms). Thresholds are generous
-        // so only genuinely bad hops light up.
-        const latColor = (ms) => (ms > 150) ? 'text-red-400' : (ms > 60) ? 'text-yellow-400' : '';
-        const jitColor = (ms) => (ms > 30) ? 'text-red-400' : (ms > 10) ? 'text-yellow-400' : '';
-        const lossColor = (p) => (p >= 50) ? 'text-red-400' : (p > 0) ? 'text-yellow-400' : '';
-        let rows = (data.hops || []).map(h => `
-            <tr class="border-t border-slate-800">
-                <td class="px-3 py-1.5 text-gray-400">${h.hop}</td>
-                <td class="px-3 py-1.5 font-mono">${escapeHtml(String(h.host || '???'))}</td>
-                <td class="px-3 py-1.5 text-right ${lossColor(h.loss_pct)}">${h.loss_pct}%</td>
-                <td class="px-3 py-1.5 text-right ${latColor(h.avg)}">${h.avg}</td>
-                <td class="px-3 py-1.5 text-right">${h.best}</td>
-                <td class="px-3 py-1.5 text-right ${latColor(h.worst)}">${h.worst}</td>
-                <td class="px-3 py-1.5 text-right ${jitColor(h.stdev)}">${h.stdev != null ? h.stdev : '\u2014'}</td>
-            </tr>`).join('');
-        out.innerHTML = `<table class="min-w-full text-sm whitespace-nowrap">
-            <thead><tr class="text-left text-xs uppercase text-gray-500">
-                <th class="px-3 py-1.5">Hop</th><th class="px-3 py-1.5">Host</th>
-                <th class="px-3 py-1.5 text-right">Loss</th><th class="px-3 py-1.5 text-right">Avg ms</th>
-                <th class="px-3 py-1.5 text-right">Best</th><th class="px-3 py-1.5 text-right">Worst</th>
-                <th class="px-3 py-1.5 text-right">Jitter</th>
-            </tr></thead><tbody>${rows}</tbody></table>`;
+        out.innerHTML = _mtrTable(_ndLastMtr.hops);
     } catch (e) {
         out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
     } finally {

@@ -127,7 +127,7 @@ when it is one (see HTTP-086 under [HTTP Watch](#http-watch)). The status of eac
 | [SR-MPLS Watch](#sr-mpls-watch) | Diagnostics · L3 | `GET /api/net/srmpls-watch` |
 | [Ping](#ping) | Diagnostics · L3 | `POST /api/net/ping` |
 | [Traceroute](#traceroute) | Diagnostics · L3 | `POST /api/net/traceroute` |
-| [MTR](#mtr) | Diagnostics · L3 | `POST /api/net/mtr` |
+| [MTR](#mtr) | Diagnostics · L3 | `POST /api/net/mtr`, `/api/net/mtr/live` |
 | [Path MTU / Black-hole](#path-mtu--black-hole) | Diagnostics · L3 | `POST /api/net/pmtu` |
 | [IPv6 RA Guard](#ipv6-ra-guard) | Diagnostics · L3 | `GET /api/net/raguard`, `POST /api/net/raguard` `{action: harden}` |
 | [MAC Watch](#mac-watch) | Diagnostics · L2 | `GET /api/net/mac-watch`, `POST /api/net/mac-watch-reset` |
@@ -403,11 +403,52 @@ on a path is dropping packets or adding jitter. Results are shown as a table
 severity.
 
 On a multi-homed box you can pick the **start point** — a dropdown of this
-host's local IPv4 addresses — to force the probes out of a specific
+host's local IPv4 and IPv6 addresses — to force the probes out of a specific
 interface/path (`mtr -a`). The source is validated against the host's real
-addresses before use.
+addresses before use. IP version (auto, IPv4, IPv6) and probe protocol (ICMP,
+UDP, TCP 443) can be chosen too.
 
 - Endpoint: `POST /api/net/mtr` · binary: `mtr` (`mtr-tiny`)
+
+#### MTR Live (continuous)
+
+**Start live** keeps probing, one cycle a second, until you freeze or close it.
+It is an **active** tool: it sends probes while it runs and raises no findings.
+Full guide, CSV columns and terminal options: [mtr-live.md](mtr-live.md).
+
+| Button | What it does |
+|---|---|
+| **Freeze** | Stops probing and keeps the table as a numbered snapshot. Takes up to 3 seconds, because probes already sent get their full time to answer and are never miscounted as loss. |
+| **Resume** | Carries on with the same counters. |
+| **Restart** | Sets the counters back to zero. Snapshots are kept, so before and after can be compared. |
+| **Close** | Stops and discards the trace and its snapshots. |
+| **Export CSV** | Saves the table on screen: live, or the chosen snapshot. |
+| **Export all CSV** | Saves every snapshot in one file, told apart by the `view` column. |
+
+Reading the table:
+
+- **Recent loss** covers each hop's last 60 probes. In a long trace it shows a new
+  fault that the overall figure would average away.
+- **+N** beside a host means other routers have answered at that hop (load
+  balancing or a path change). Hover to see them.
+- Loss at a middle hop that does not carry on to the target is normally that
+  router limiting its ICMP replies, not lost traffic.
+- **unreachable** means a router reported that it could not deliver. Those probes
+  count as loss, so a dead target is not hidden by the router in front of it.
+
+The trace runs on the node, so it goes on when the page is closed and is picked
+up again when Diagnostics is reopened. Up to 4 can be open, each keeps its last
+20 snapshots, and one left alone freezes itself after 24 hours of probing. They
+are held in memory: restarting the Ragnar service clears them, so export what you
+need. Only the forward path is measured.
+
+- Endpoints: `GET /api/net/mtr/live` (list), `GET /api/net/mtr/live?id=&snap=N`,
+  `POST /api/net/mtr/live/start` `{target, source, family, protocol, port, interval}`,
+  `POST /api/net/mtr/live/{freeze,resume,restart,close}` `{id}`,
+  `GET /api/net/mtr/live/csv?id=&snap=live|N|all`
+- Binary: `mtr-packet`, installed with `mtr` (`mtr-tiny`)
+- Terminal version: `sudo python3 python/mtr_live.py <target>`; `f` freezes and
+  resumes, `r` restarts, `e` exports CSV, `q` quits
 
 ### RDAP
 Registration data for a **domain, IP address, CIDR prefix or ASN** — the structured
