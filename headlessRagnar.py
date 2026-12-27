@@ -213,7 +213,7 @@ def handle_exit(sig, frame, ragnar_thread, web_thread):
     if web_thread and web_thread.is_alive():
         logger.info("Waiting for web server thread to stop...")
         # We don't have a direct stop hook; letting it die with process exit
-        web_thread.join(timeout=1)
+        web_thread.join(timeout=0.2)      # it only ends with the process
 
     logger.info("Main loop finished. Clean exit.")
     lazy_libs.end_process()

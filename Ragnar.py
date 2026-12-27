@@ -385,7 +385,7 @@ def handle_exit(sig, frame, display_thread, ragnar_thread, web_thread):
     if ragnar_thread and ragnar_thread.is_alive():
         ragnar_thread.join(timeout=1)
     if web_thread and web_thread.is_alive():
-        web_thread.join(timeout=1)
+        web_thread.join(timeout=0.2)      # it only ends with the process
 
     logger.info("Main loop finished. Clean exit.")
     lazy_libs.end_process()
