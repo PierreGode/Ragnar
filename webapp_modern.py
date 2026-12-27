@@ -10924,7 +10924,7 @@ def _no_store(resp):
 
 _GZIP_TYPES = ('.html', '.js', '.css', '.svg', '.json')
 _gzip_cache = {}          # path -> (mtime_ns, size, compressed bytes)
-_gzip_cache_lock = threading.Lock()
+_gzip_locks = collections.defaultdict(threading.Lock)   # path -> lock: once per file, files side by side
 
 
 def _send_web(filename):
@@ -10941,11 +10941,11 @@ def _send_web(filename):
         st = os.stat(path)
         if not _stat.S_ISREG(st.st_mode) or st.st_size < 1024:
             return make_response(send_from_directory('web', filename))
-        with _gzip_cache_lock:
+        with _gzip_locks[path]:
             hit = _gzip_cache.get(path)
             if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
                 with open(path, 'rb') as fh:
-                    hit = (st.st_mtime_ns, st.st_size, gzip.compress(fh.read(), 6))
+                    hit = (st.st_mtime_ns, st.st_size, gzip.compress(fh.read(), 4))
                 _gzip_cache[path] = hit
     except OSError:
         return make_response(send_from_directory('web', filename))
