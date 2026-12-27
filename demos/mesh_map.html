@@ -79,7 +79,7 @@
 <script>
 (function(){
   "use strict";
-  var DEMO_ON=false, running=false, mqttOn=false, showLinks=true;
+  var DEMO_ON=false, starting=false, running=false, mqttOn=false, showLinks=true;
   var nodesById={}, markers={}, links=[], selfLL=null, firstFit=false;
 
   var map=L.map('map',{zoomControl:true, attributionControl:true}).setView([59.33,18.07],11);
@@ -157,11 +157,12 @@
   // ---- source controls ----
   document.getElementById('node-btn').addEventListener('click',function(){
     var b=this;
-    if(running){ running=false; b.setAttribute('aria-pressed','false'); b.innerHTML='&#9654;&nbsp;Node'; fetch('/api/net/mesh/stop',{method:'POST'}).catch(function(){}); return; }
+    if(running){ running=false; starting=false; b.setAttribute('aria-pressed','false'); b.innerHTML='&#9654;&nbsp;Node'; fetch('/api/net/mesh/stop',{method:'POST'}).catch(function(){}); return; }
     running=true; b.setAttribute('aria-pressed','true'); b.innerHTML='&#10074;&#10074;&nbsp;Node';
     if(DEMO_ON){ demoSeed(); return; }
+    starting=true;
     fetch('/api/net/mesh/start',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-      .then(function(r){return r.json();}).then(function(res){ if(res&&res.error){ running=false; b.setAttribute('aria-pressed','false'); b.innerHTML='&#9654;&nbsp;Node'; showVeil('Could not connect node: '+esc(res.error)); } }).catch(function(){});
+      .then(function(r){return r.json();}).then(function(res){ starting=false; if(res&&res.error&&!res.connecting){ running=false; b.setAttribute('aria-pressed','false'); b.innerHTML='&#9654;&nbsp;Node'; showVeil('Could not connect node: '+esc(res.error)+'. <a href="/mesh-nodes">Mesh Nodes</a> has the list of connections.'); } }).catch(function(){ starting=false; });
   });
   document.getElementById('mqtt-btn').addEventListener('click',function(){
     var b=this;
@@ -234,8 +235,9 @@
   function poll(){
     fetch('/api/net/mesh/status').then(function(r){return r.json();}).then(function(st){
       if(!st) return; var det=st.detect||{}, mq=st.mqtt||{};
-      var nt=document.getElementById('nodetag'); nt.className='tag '+(st.running?'live':'idle'); nt.textContent=st.running?'node live':(det.error?'no node':'node idle');
-      if(st.running){ running=true; document.getElementById('node-btn').setAttribute('aria-pressed','true'); document.getElementById('node-btn').innerHTML='&#10074;&#10074;&nbsp;Node'; }
+      var nt=document.getElementById('nodetag'); nt.className='tag '+(st.running?'live':'idle'); nt.textContent=st.running?'node live':(st.reconnecting?'reconnecting':(st.connecting?'connecting':(det.error?'no node':'node idle')));
+      if(running&&!starting&&!DEMO_ON&&!st.running&&!st.connecting&&!st.reconnecting){ running=false; document.getElementById('node-btn').setAttribute('aria-pressed','false'); document.getElementById('node-btn').innerHTML='&#9654;&nbsp;Node'; }
+      if(st.running||st.reconnecting){ running=true; document.getElementById('node-btn').setAttribute('aria-pressed','true'); document.getElementById('node-btn').innerHTML='&#10074;&#10074;&nbsp;Node'; }
       var mt=document.getElementById('mqtttag'); mt.className='tag '+(mq.connected?'live':'idle'); mt.textContent=mq.connected?'MQTT on':(det.mqtt_available===false?'MQTT n/a':'MQTT off');
       if(mq.connected){ mqttOn=true; document.getElementById('mqtt-btn').setAttribute('aria-pressed','true'); document.getElementById('mqtt-btn').innerHTML='&#10074;&#10074;&nbsp;MQTT'; }
       if(det.mqtt_defaults&&det.mqtt_defaults.topic){ document.getElementById('mqtt-topic').placeholder=det.mqtt_defaults.topic; }

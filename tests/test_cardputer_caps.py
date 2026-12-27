@@ -440,6 +440,7 @@ def test_local_meshtastic_daemon_counts_as_a_node(monkeypatch):
     monkeypatch.setattr(mn, "_have_meshtastic", lambda: True)
     monkeypatch.setattr(mn, "_run", lambda *a, **k: (1, "", ""))
     monkeypatch.setattr(mn, "_serial_ports", lambda: [])
+    monkeypatch.setattr(mn, "load_choice", lambda: {"conn": "auto"})    # not this box's own pick
     monkeypatch.setattr(mn, "local_daemon", lambda: True)
     assert mn.detect()["available"] is True and mn.detect()["local_daemon"] is True
     started = []

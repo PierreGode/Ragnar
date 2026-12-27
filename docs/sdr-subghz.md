@@ -206,6 +206,20 @@ qualify. The meshtastic library's own auto-detect would otherwise fall back to
 *any* serial port, so it isn't used. The same link feeds the
 [Wardrift mesh reporter](wardriving.md#wardrift-mesh-node-meshtastic):
 
+- **Picking the node** — the list next to **Node** has *Automatic*, every USB
+  serial port (with the last characters of its serial number, to tell two ESP32
+  boards apart) and *Wi-Fi address…* (`ip` or `ip:port`; Wi-Fi must be on in the
+  node's settings). The choice is saved on the box
+  (`data/meshtastic_link.json`) once it connects, is shared with the map page,
+  and follows the board when its port name changes.
+- **Lost connection** — after a bumped cable, a restart or lost Wi-Fi, Ragnar
+  goes back to the same node by itself. **Cancel** stops that.
+- **Last packet** — when the mesh was last heard. The node keeps its node list
+  for months, so a full table does not mean the radio hears anything. After 5
+  quiet minutes the page says so and shows the node's region and preset: nodes
+  only hear each other on the same region and preset. *Heard* times also work on
+  a node whose clock no phone has set.
+
 - **Node DB** — id, long/short name, hardware model, role, SNR, hops away,
   battery/voltage, GPS position, last-heard. Plotted on a compact node radar
   (self at centre, links coloured by SNR) plus a full table.
@@ -626,7 +640,7 @@ timestamp), **Mic-E**, messages/acks, objects, status and best-effort weather �
 | `POST /api/net/adsb/install` | One-click install of dump1090 (fixed package set) |
 | `…/rtl/record/{start,stop,status,list,get,delete}` | Session record & replay of the power sweep |
 | `GET  /api/net/mesh/status` · `/nodes` · `/messages` | Mesh Nodes: serial + MQTT link state + merged nodes/messages (src-tagged) |
-| `POST /api/net/mesh/start` · `/stop` | Connect / disconnect the USB Meshtastic node |
+| `POST /api/net/mesh/start` `{port?\|host?\|conn?}` · `/stop` | Connect / disconnect the Meshtastic node. `{port:"/dev/ttyACM0"}` or `{host:"ip[:port]"}` is remembered once it connects; `{}` uses the remembered one; `{conn:"auto"}` forgets it |
 | `POST /api/net/mesh/install` · `GET` | Start installing meshtastic + paho-mqtt in the background · its progress: `running`, `stage`, `ok`, `error`, `warning`, `restart_needed` (also in `/status` as `install`) |
 | `POST /api/net/mesh/mqtt/connect` `{host?,port?,user?,password?,topic?}` · `/mqtt/disconnect` | Connect/disconnect the Meshtastic MQTT Internet feed (no node needed) |
 | `POST /api/net/mesh/send` `{text,to?,channel?,via?}` | Send a mesh text message via the node (LoRa) or MQTT (`via`=auto\|serial\|mqtt) |

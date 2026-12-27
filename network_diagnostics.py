@@ -42040,7 +42040,8 @@ def register_network_diagnostics(app, logger=None):
     def net_mesh_start():
         data = request.get_json(silent=True) or {}
         _log("net/mesh/start")
-        return jsonify(meshtastic_node.start(port=data.get('port'), host=data.get('host')))
+        return jsonify(meshtastic_node.start(port=data.get('port'), host=data.get('host'),
+                                             conn=data.get('conn')))
 
     @app.route('/api/net/mesh/stop', methods=['POST'])
     def net_mesh_stop():

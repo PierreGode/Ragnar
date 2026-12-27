@@ -65,6 +65,10 @@
   .snrbadge{font-family:var(--mono);font-size:10px}
   input.tin,select.tin{font-family:var(--mono);font-size:12px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 7px}
   select.tin{max-width:170px;cursor:pointer}
+  #node-src{max-width:min(260px,100%)}
+  .quiet{margin-bottom:16px;padding:10px 14px;border:1px solid rgba(245,185,66,.4);background:rgba(245,185,66,.08);border-radius:var(--radius);color:var(--ink-dim);font-size:13px;line-height:1.5}
+  .quiet b{color:var(--accent)} .quiet[hidden]{display:none}
+  .bar .grp{flex-wrap:wrap;max-width:100%}
   .nodefilter{display:flex;flex-wrap:wrap;gap:7px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line-soft);background:var(--panel-2)}
   .nodeact{padding:12px 14px;border-bottom:1px solid var(--line-soft);background:rgba(123,140,210,.05)}
   .nodeact .na-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-bottom:8px}
@@ -93,6 +97,7 @@
     <div style="display:flex;gap:16px;align-items:flex-end">
       <div class="stat"><span class="k">Nodes</span><span class="v" id="s-count">—</span></div>
       <div class="stat"><span class="k">Messages</span><span class="v" id="s-msgs">—</span></div>
+      <div class="stat" title="When the connected node last passed on a packet from another node"><span class="k">Last packet</span><span class="v" id="s-last">—</span></div>
       <div class="stat"><span class="k">Link</span><span class="v"><span class="tag idle" id="s-mode">idle</span></span></div>
     </div>
   </header>
@@ -101,13 +106,17 @@
     <div class="grp"><a href="/#network/wifi" class="ctl back">&#8592;&nbsp;Ragnar</a></div>
     <div class="grp"><a href="/rf-waterfall" class="ctl" title="LoRa spectrum overlay (energy view)">〜&nbsp;RF Waterfall</a></div>
     <div class="grp"><a href="/mesh-map" class="ctl" title="Full-screen map of the mesh (Leaflet)" style="border-color:rgba(123,140,210,.5);color:var(--mesh)">&#128506;&nbsp;Full map view</a></div>
-    <div class="grp"><button class="ctl go" id="startbtn" aria-pressed="false" title="Connect to the USB Meshtastic node (real LoRa RF)">&#9654;&nbsp;Node</button></div>
+    <div class="grp"><button class="ctl go" id="startbtn" aria-pressed="false" title="Connect to the Meshtastic node (real LoRa RF)">&#9654;&nbsp;Node</button>
+      <select class="tin" id="node-src" aria-label="Which node to connect to" title="Which node to connect to: a USB board, or a node on your Wi-Fi"><option value="auto">Automatic</option></select>
+      <input class="tin" id="node-host" style="width:150px" placeholder="192.168.1.50" title="The node's address on your network: ip or ip:port" aria-label="Node's Wi-Fi address" autocapitalize="off" autocorrect="off" spellcheck="false" hidden></div>
     <div class="grp"><button class="ctl go" id="mqtt-btn" aria-pressed="false" title="Connect the Meshtastic MQTT Internet feed (no node needed)">&#9729;&nbsp;MQTT</button></div>
     <div class="grp"><span class="lbl">Region</span><select class="tin" id="mqtt-region" title="Which region of the public Meshtastic MQTT feed to show"><option value="">All regions</option><option value="__custom">Custom topic…</option></select></div>
     <div class="grp"><span class="lbl">Topic</span><input class="tin" id="mqtt-topic" style="width:148px" placeholder="msh/+/2/#" title="MQTT topic filter (set by Region, or type your own)"></div>
     <div class="grp"><span class="tag idle" id="devtag">detecting…</span></div>
     <div class="grp"><span class="tag idle" id="mqtttag">MQTT off</span></div>
   </div>
+
+  <div class="quiet" id="quiet" role="status" hidden></div>
 
   <div class="layout">
     <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
@@ -541,22 +550,84 @@
       .then(function(r){return r.json();}).then(function(res){ if(res&&res.ok){ document.getElementById('m-text').value=''; pollLive(); } else if(res&&res.error){ document.getElementById('m-hint').textContent=res.error; } }).catch(function(){});
   });
 
-  var poll=null;
+  var poll=null, linkSt=null, wantNode=false, starting=false, actSeq=0;
+  // ---- Which node: automatic, one USB board, or a Wi-Fi address. The box keeps
+  // the choice, so the map page and other browsers use the same one. ----
+  var srcSel=document.getElementById('node-src'), hostIn=document.getElementById('node-host'), srcTouched=false, srcSig='';
+  function shortPort(p){ return String(p||'').replace('/dev/',''); }
+  function loadSources(det){
+    var opts=det.port_options||[], ch=det.choice||{conn:'auto'};
+    var sig=JSON.stringify([opts,ch]); if(sig===srcSig||document.activeElement===srcSel) return; srcSig=sig;
+    var keep=srcSel.value, h='<option value="auto">Automatic</option>', have={};
+    opts.forEach(function(o){ have[o.port]=1;
+      h+='<option value="'+esc(o.port)+'"'+(o.usable?'':' disabled')+'>'+esc(shortPort(o.port)+' · '+o.label+(o.note?' — '+o.note:''))+'</option>'; });
+    if(ch.conn==='usb'&&!have[ch.port]) h+='<option value="'+esc(ch.port)+'">'+esc(shortPort(ch.port))+' — your last pick</option>';
+    srcSel.innerHTML=h+'<option value="wifi">Wi-Fi address…</option>';
+    if(!srcTouched){ keep=ch.conn==='wifi'?'wifi':(ch.conn==='usb'?ch.port:'auto'); if(ch.host&&!hostIn.value) hostIn.value=ch.host; }
+    srcSel.value=keep; if(srcSel.selectedIndex<0) srcSel.value='auto';
+    hostIn.hidden=srcSel.value!=='wifi';
+  }
+  function startBody(){ var v=srcSel.value;
+    if(!srcTouched&&!srcSig) return {};
+    return v==='wifi'?{host:hostIn.value.trim()}:(v==='auto'?{conn:'auto'}:{port:v}); }
+  srcSel.addEventListener('change',function(){ srcTouched=true; hostIn.hidden=srcSel.value!=='wifi';
+    if(srcSel.value==='wifi'&&!hostIn.value){ hostIn.focus(); return; }
+    if(wantNode) switchRun(); });
+  hostIn.addEventListener('change',function(){ srcTouched=true; if(wantNode&&hostIn.value.trim()) switchRun(); });
+  hostIn.addEventListener('keydown',function(e){ if(e.key==='Enter'&&!wantNode){ e.preventDefault(); startRun(); } });
+  function nodeButton(){ var b=document.getElementById('startbtn');
+    b.setAttribute('aria-pressed',wantNode?'true':'false');
+    b.innerHTML=wantNode?(running?'&#10074;&#10074;&nbsp;Node':'&#10005;&nbsp;Cancel'):'&#9654;&nbsp;Node'; }
+  function connectingVeil(st){ var c=st&&st.connecting, r=st&&st.reconnecting, now=Date.now()/1000;
+    if(mqttOn) return;                        // the map keeps showing the MQTT feed
+    if(r){ showVeil('Reconnecting…','Lost the connection to '+shortPort(r.to)+' '+ago(r.since)+' ago. It comes back by itself when the node answers.'+(st.error&&r.tries?' Last try: '+st.error+'.':'')); return; }
+    var secs=c?Math.max(0,Math.round(now-c.since)):0;
+    showVeil('Connecting…',(c?'Waiting for '+shortPort(c.to)+' to answer'+(secs>3?' ('+secs+' s)':'')+'. ':'')+'This usually takes a few seconds, and up to half a minute if the board does not answer.'); }
   function startRun(){
-    running=true; var b=document.getElementById('startbtn'); b.setAttribute('aria-pressed','true'); b.innerHTML='&#10074;&#10074;&nbsp;Node';
-    fetch('/api/net/mesh/start',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-      .then(function(r){return r.json();}).then(function(res){ if(res&&res.error){ if(DEMO_ON)synthMode(); else showVeil('Could not connect',res.error); } }).catch(function(){});
-    updateSend(); if(poll)clearInterval(poll); poll=setInterval(pollLive,2000); pollLive();
-  }
-  function stopRun(){
-    running=false; var b=document.getElementById('startbtn'); b.setAttribute('aria-pressed','false'); b.innerHTML='&#9654;&nbsp;Node';
-    fetch('/api/net/mesh/stop',{method:'POST'}).catch(function(){});
+    var body=startBody(); if(srcSel.value==='wifi'&&!body.host){ hostIn.focus(); showVeil('Which address?','Type the node’s Wi-Fi address, for example 192.168.1.50.'); return; }
+    wantNode=true; starting=true; running=false; var seq=++actSeq; nodeButton();
+    if(!DEMO_ON) connectingVeil(null);
+    fetch('/api/net/mesh/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+      .then(function(r){return r.json();}).then(function(res){ if(seq!==actSeq) return; starting=false;
+        if(res&&res.ok){ srcTouched=false; srcSig=''; running=true; nodeButton(); hideVeil(); ensurePoll(); pollLive(); }
+        else if(res&&res.connecting){ /* another page started it: the status check follows it */ }
+        else { wantNode=false; nodeButton(); if(DEMO_ON)synthMode(); else failed((res&&res.error)||'Ragnar gave no reason'); }
+        updateSend(); checkStatus();
+      }).catch(function(){ if(seq!==actSeq) return; starting=false; wantNode=false; nodeButton(); updateSend();
+        if(DEMO_ON)synthMode(); else failed('Ragnar did not answer'); });
     updateSend();
-    if(mqttOn){ pollLive(); }   // MQTT feed keeps running
-    else if(poll){clearInterval(poll);poll=null;}
-    if(!mqttOn){ if(DEMO_ON) synthMode(); else { setMode('idle'); nodes=[]; msgs=[]; renderTable(); renderMsgs(); } }
   }
-  document.getElementById('startbtn').addEventListener('click',function(){ running?stopRun():startRun(); });
+  // A failure stays on screen until the next action; the status check leaves it.
+  var failText='';
+  function failed(t){ failText=t; setMode('idle'); showVeil('Could not connect',t.charAt(0).toUpperCase()+t.slice(1)+'.'); }
+  function stopRun(quiet){
+    running=wantNode=starting=false; failText=''; actSeq++; nodeButton();
+    var done=fetch('/api/net/mesh/stop',{method:'POST'}).catch(function(){});
+    if(quiet) return done;
+    updateSend(); linkSt=null; renderLink();
+    if(mqttOn){ pollLive(); }   // MQTT feed keeps running
+    else { if(poll){clearInterval(poll);poll=null;} hideVeil();
+      if(DEMO_ON) synthMode(); else { setMode('idle'); nodes=[]; msgs=[]; renderTable(); renderMsgs(); } }
+    return done;
+  }
+  function switchRun(){ stopRun(true).then(startRun); }
+  document.getElementById('startbtn').addEventListener('click',function(){ failText=''; wantNode?stopRun():startRun(); });
+
+  // ---- What the link is hearing right now ----
+  // The node keeps its node list for months, so a full table alone says nothing
+  // about the radio: show the last packet, and say so when none arrives.
+  function renderLink(){
+    var el=document.getElementById('s-last'), q=document.getElementById('quiet'), st=linkSt;
+    if(!st||!st.running){ el.textContent='—'; q.hidden=true; return; }
+    el.textContent=st.last_packet?ago(st.last_packet)+' ago':'none yet';
+    var now=Date.now()/1000, from=Math.max(st.last_packet||0,st.connected_since||0), quiet=now-from;
+    if(quiet<300){ q.hidden=true; return; }
+    var newest=0; nodes.forEach(function(n){ if(!n.is_self&&n.src!=='mqtt'&&n.last_heard>newest) newest=n.last_heard; });
+    var i=st.info||{}, set=[i.region,i.preset].filter(Boolean).join(' · ');
+    q.innerHTML='<b>'+(st.last_packet?'No packet for '+ago(from):'Nothing heard since connecting '+ago(from)+' ago')+'.</b> The list below is what the node has stored'
+      +(newest?'; the newest entry was heard '+ago(newest)+' ago':'')+'. Check the antenna, and that nodes nearby use the same region and preset'+(set?' (this node: '+esc(set)+')':'')+'.';
+    q.hidden=false;
+  }
 
   function pollLive(){
     if(!(running||mqttOn)) return;
@@ -566,7 +637,6 @@
         if(!nd) return;
         nodes=nd.nodes||[]; msgs=(mg&&mg.messages)||[];
         if(nd.connected||mqttOn){ hideVeil(); setMode('live'); renderTable(); renderMsgs(); }
-        else if(nd.error && running){ if(DEMO_ON)synthMode(); else showVeil('Mesh link error',nd.error); }
       });
   }
 
@@ -591,7 +661,7 @@
       if(msgs.length>200)msgs=msgs.slice(-200); } }
 
   function refreshConfig(){ return fetch('/api/config').then(function(r){return r.json();}).then(function(c){ DEMO_ON=!!(c&&(c.sdr_demo===true||c.sdr_demo==='true')); }).catch(function(){}); }
-  function checkStatus(){
+  function checkStatus(){ var seq=actSeq;
     fetch('/api/net/mesh/status').then(function(r){return r.json();}).then(function(st){
       var det=(st&&st.detect)||{}; var dt=document.getElementById('devtag');
       if(det.mqtt_defaults&&det.mqtt_defaults.topic&&!document.getElementById('mqtt-topic').value){ document.getElementById('mqtt-topic').placeholder=det.mqtt_defaults.topic; }
@@ -600,18 +670,25 @@
       var mq=(st&&st.mqtt)||{}, mt=document.getElementById('mqtttag'), mb=document.getElementById('mqtt-btn');
       if(mq.connected){ mqttOn=true; mt.className='tag live'; mt.textContent='MQTT on'; mb.setAttribute('aria-pressed','true'); mb.innerHTML='&#10074;&#10074;&nbsp;MQTT'; ensurePoll(); }
       else { mt.className='tag idle'; mt.textContent=det.mqtt_available===false?'MQTT n/a':'MQTT off'; }
-      if(st&&st.running){ running=true; var b=document.getElementById('startbtn'); b.setAttribute('aria-pressed','true'); b.innerHTML='&#10074;&#10074;&nbsp;Node'; ensurePoll(); }
+      if(!st||seq!==actSeq) return;      // asked before the last press of Node
+      loadSources(det); linkSt=st;
+      if(st.running){ running=wantNode=true; starting=false; failText=''; nodeButton(); setMode('live'); ensurePoll(); }
+      else if(st.connecting||st.reconnecting){ running=false; wantNode=true; nodeButton(); setMode('idle');
+        document.getElementById('s-mode').textContent=st.reconnecting?'reconnecting':'connecting'; if(!DEMO_ON) connectingVeil(st); }
+      else if(wantNode&&!starting){ running=wantNode=false; nodeButton(); if(st.error&&!DEMO_ON) failed(st.error); }
+      renderLink();
       updateSend();
-      if(det.available){ dt.className='tag live'; dt.textContent=(det.usb_desc||'Meshtastic')+' ready'+(st.running&&det.local_daemon?(st.gps_shared?' · GPS from Ragnar':' · waiting for GPS fix'):''); if(running||mqttOn)hideVeil(); }
+      if(det.available){ dt.className='tag '+(st.running?'live':'idle'); dt.textContent=(st.running?'connected · '+(st.host||shortPort(st.port)):(st.connecting||st.reconnecting?'waiting for node':'ready to connect'))+(st.running&&det.local_daemon?(st.gps_shared?' · GPS from Ragnar':' · waiting for GPS fix'):''); 
+        if(running||mqttOn||(!wantNode&&!failText)) hideVeil(); }
       else { dt.className='tag idle'; dt.textContent=det.error?'no node':'detecting…';
         if(DEMO_ON){ if(!running&&!mqttOn) synthMode(); }
-        else if(!running&&!mqttOn){ setMode('idle');
-          if(!(det.tools_installed===false&&installVeil(st.install))) showVeil('No Meshtastic node', (det.error||'Plug a Meshtastic device in via USB')+' — or connect ☁ MQTT to watch the mesh over the Internet with no node.', det.tools_installed===false); } }
+        else if(!wantNode&&!mqttOn&&!failText){ setMode('idle');
+          if(!(det.tools_installed===false&&installVeil(st.install))) showVeil('No Meshtastic node', (det.error||'Plug a Meshtastic device in via USB, or pick Wi-Fi address')+' — or connect ☁ MQTT to watch the mesh over the Internet with no node.', det.tools_installed===false); } }
     }).catch(function(){ if(DEMO_ON) synthMode(); });
   }
 
   ensureSize(); window.addEventListener('resize',ensureSize); requestAnimationFrame(anim);
-  refreshConfig().then(function(){ checkStatus(); setInterval(function(){ if(!running) refreshConfig().then(checkStatus); },5000); });
+  refreshConfig().then(function(){ checkStatus(); setInterval(function(){ if(document.hidden) return; if(running) checkStatus(); else refreshConfig().then(checkStatus); },3000); });
 })();
 </script>
 </body>
