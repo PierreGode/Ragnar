@@ -2622,11 +2622,13 @@ class AdvancedVulnScanner:
     # OWASP ZAP Integration
     # =========================================================================
 
-    def _is_zap_running(self) -> bool:
+    def _is_zap_running(self, wait_if_refused: bool = True) -> bool:
         """Check if ZAP daemon is running and responsive.
 
         Uses two attempts with generous timeouts to tolerate Java GC pauses
         on ARM/Raspberry Pi where ZAP can be temporarily unresponsive.
+        The status pages pass wait_if_refused=False: a refused connection means
+        nothing is listening, so they need not wait 2 s to say so.
         """
         for attempt in range(2):
             try:
@@ -2639,7 +2641,10 @@ class AdvancedVulnScanner:
                 if e.code in (401, 403):
                     return True
                 return False
-            except Exception:
+            except Exception as e:
+                if (not wait_if_refused
+                        and isinstance(getattr(e, 'reason', e), ConnectionRefusedError)):
+                    return False
                 if attempt == 0:
                     time.sleep(2)  # Brief pause before retry
                     continue
@@ -3393,7 +3398,7 @@ class AdvancedVulnScanner:
             'watchdog_paused': self._zap_user_stopped,
         }
 
-        if not self._is_zap_running():
+        if not self._is_zap_running(wait_if_refused=False):
             return status
 
         status['running'] = True
@@ -6427,7 +6432,7 @@ class AdvancedVulnScanner:
             'details': None
         }
 
-        if not self._is_zap_running():
+        if not self._is_zap_running(wait_if_refused=False):
             auth_status['error'] = 'ZAP is not running'
             return auth_status
 

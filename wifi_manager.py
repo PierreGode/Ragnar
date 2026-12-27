@@ -83,7 +83,20 @@ def find_wifi_profile_uuid(ssid, interface=None):
 class WiFiManager:
     """Manages Wi-Fi connections, AP mode, and configuration for Ragnar"""
     
+    @property
+    def should_exit(self):
+        return self._stopping.is_set()
+
+    @should_exit.setter
+    def should_exit(self, value):
+        # An event, so the loops' waits below end at once when it is set.
+        if value:
+            self._stopping.set()
+        else:
+            self._stopping.clear()
+
     def __init__(self, shared_data):
+        self._stopping = threading.Event()
         self.shared_data = shared_data
         self.logger = Logger(name="WiFiManager", level=logging.INFO)
         
@@ -209,7 +222,6 @@ class WiFiManager:
         self._wardrive_ap_lent_iface = None
         
         # Control flags
-        self.should_exit = False
         self.monitoring_thread = None
         self.startup_complete = False
 
@@ -854,8 +866,7 @@ class WiFiManager:
     def _usb_interface_monitor_loop(self):
         """Poll /sys/class/net/ every 5 s; trigger reconnect when a WiFi interface vanishes."""
         prev_ifaces = self._get_wifi_interfaces_sysfs()
-        while not self.should_exit:
-            time.sleep(5)
+        while not self._stopping.wait(5):
             try:
                 current_ifaces = self._get_wifi_interfaces_sysfs()
                 disappeared = prev_ifaces - current_ifaces
@@ -1016,7 +1027,8 @@ class WiFiManager:
         elapsed = 0
         
         while elapsed < timeout and not self.should_exit:
-            time.sleep(check_interval)
+            if self._stopping.wait(check_interval):
+                return False            # Ragnar is stopping: not a reason for AP mode
             elapsed += check_interval
             
             if self.check_wifi_connection():
@@ -1100,7 +1112,7 @@ class WiFiManager:
                 
                 # Wait for endless loop to be active
                 if not self.endless_loop_active:
-                    time.sleep(5)
+                    self._stopping.wait(5)
                     continue
                 
                 # Check current connection status
@@ -1190,11 +1202,11 @@ class WiFiManager:
                 # Keep web portal in sync with wardriving + WiFi state
                 self._sync_web_portal_for_wardriving()
 
-                time.sleep(self.connection_check_interval)
+                self._stopping.wait(self.connection_check_interval)
                 
             except Exception as e:
                 self.logger.error(f"Error in endless loop monitoring: {e}")
-                time.sleep(5)
+                self._stopping.wait(5)
 
     def _perform_wifi_validation(self):
         """Perform 5 WiFi validation checks, 10 seconds apart. All 5 must fail to trigger AP mode."""
@@ -1210,7 +1222,8 @@ class WiFiManager:
             
             # Don't wait after the last check
             if i < self.wifi_validation_retries - 1:
-                time.sleep(self.wifi_validation_retry_interval)
+                if self._stopping.wait(self.wifi_validation_retry_interval):
+                    return              # Ragnar is stopping: not a reason for AP mode
         
         # Update validation time
         self.last_wifi_validation = time.time()

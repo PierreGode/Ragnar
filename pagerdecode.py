@@ -39,8 +39,10 @@ import sys
 import threading
 import time
 
+import lazy_libs
+
 try:
-    import numpy as np                 # QCII tone decode is DSP; POCSAG/FLEX don't need it
+    np = lazy_libs.LazyModule('numpy')  # QCII tone decode is DSP; POCSAG/FLEX don't need it
 except Exception:                       # pragma: no cover - numpy is a base dep here
     np = None
 

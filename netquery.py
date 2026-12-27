@@ -7,7 +7,8 @@ far more on a Pi Zero 2 W. ``run()`` hands every caller the same answer until
 * the kernel reports a link, IPv4 address or route change. It queues those
   before the command that made the change returns, so nothing older is reused;
 * Ragnar is itself changing the network (``live``): nothing is reused then; or
-* the answer is MAX_AGE old, for changes the kernel does not announce.
+* the answer is MAX_AGE old (nmcli: NMCLI_MAX_AGE), for changes the kernel does
+  not announce.
 
 NetworkManager settles a moment after the kernel does, so for SETTLE seconds
 after a change an answer is only reused for SETTLE_AGE.
@@ -23,6 +24,7 @@ import time
 from contextlib import contextmanager
 
 MAX_AGE = 20.0
+NMCLI_MAX_AGE = 60.0           # costs the most, and its changes reach the kernel too
 SETTLE = 10.0
 SETTLE_AGE = 1.0
 NO_EVENTS_AGE = 2.0            # no netlink here: just a short cache
@@ -104,6 +106,13 @@ def _listen_for_events():
         _changed_at = time.monotonic()
 
 
+def generation():
+    """A number that is different after every network change."""
+    with _state:
+        _listen_for_events()
+        return _generation
+
+
 def changed():
     """Forget every answer, after a change the kernel does not announce."""
     global _generation, _changed_at
@@ -141,7 +150,9 @@ def _reusable(key):
     if _live or hit is None or hit[0] != _generation:
         return None
     now = time.monotonic()
-    age = NO_EVENTS_AGE if _sock is None else MAX_AGE
+    age = NMCLI_MAX_AGE if key[0] == 'nmcli' else MAX_AGE
+    if _sock is None:
+        age = NO_EVENTS_AGE
     if now - _changed_at < SETTLE:
         age = min(age, SETTLE_AGE)
     return hit[2] if now - hit[1] < age else None

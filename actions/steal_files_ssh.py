@@ -3,7 +3,7 @@ steal_files_ssh.py - This script connects to remote SSH servers using provided c
 """
 
 import os
-import paramiko
+import lazy_libs
 import logging
 import time
 import json
@@ -13,6 +13,8 @@ from threading import Timer
 from shared import SharedData
 from logger import Logger
 from actions.connector_utils import FileTracker
+
+paramiko = lazy_libs.LazyModule('paramiko')     # loaded at the first SSH login
 
 # Configure the logger
 logger = Logger(name="steal_files_ssh.py", level=logging.DEBUG)

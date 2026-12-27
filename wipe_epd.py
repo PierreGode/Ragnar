@@ -8,11 +8,6 @@ import os
 import sys
 from pathlib import Path
 
-try:
-    from shared import DEFAULT_EPD_TYPE  # type: ignore
-except Exception:
-    DEFAULT_EPD_TYPE = "epd2in13_V4"
-
 from epd_helper import EPDHelper
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -38,6 +33,12 @@ def resolve_epd_type() -> str | None:
     config_value = _read_epd_type_from_config()
     if config_value:
         return config_value
+    # Only now: `shared` loads most of Ragnar, seconds on a small board, and this
+    # runs before every start.
+    try:
+        from shared import DEFAULT_EPD_TYPE  # type: ignore
+    except Exception:
+        return "epd2in13_V4"
     return DEFAULT_EPD_TYPE
 
 

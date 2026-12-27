@@ -4,6 +4,24 @@
 
 ### 2026-12-27
 
+#### perf: Ragnar at its lightest on a Pi Zero 2 W, and clean stops
+*branch `perf/zero-round-two`*
+
+- **The host database keeps one connection open.** Opening one for every call made SQLite sync the SD card each time: saving one ARP scan of 31 hosts took 99 seconds on a Zero, and the first scan after a start 117. That scan now takes about 20. The journal is folded into the database file once a minute and when Ragnar stops.
+- **The ping sweep asks 12 addresses at a time** instead of one. The same addresses, the same 2 second wait.
+- **Starts sooner.** Unused parts of libraries, numpy, paramiko and the MQTT client load on first use, USB device names are read from sysfs instead of `udevadm`, and clearing the screen before a start no longer loads all of Ragnar.
+- **Fewer writes to the SD card.** The CISA catalog of exploited vulnerabilities is fetched once a day instead of for every finding, threat data is saved once per round, and the screen's web picture is saved only when it changed.
+- **Cheaper screen.** Small colour LCDs get a frame only when it changed (and every 30 s), without numpy, and icons and characters are scaled once. The picture is pixel for pixel the same.
+- **Forced memory clean-ups cost less.** Above 55 % memory use Ragnar forces a garbage collection every few minutes. That walked every object and pulled the whole program back in from swap: use rose by 7 to 20 points each time. What the start created is now left out of collections, and freed memory goes back to the system: the rise was 5 to 7 points in a 94 minute run, which ended at 187 MB instead of 211.
+- **`nmcli` answers are shared for up to a minute.** A network change still discards them at once.
+- **All of the web page's files are sent compressed:** 1.1 MB instead of 3.7 MB for the first load. Flask's own handler answered the `/web/...` addresses before the compression added on 2026-12-26 was reached, so that covered only the page itself and a few files.
+- **The ZAP status page answers at once** when ZAP is not running, instead of after 2 seconds.
+- **Ragnar stops cleanly within systemd's 5 seconds.** On a Zero every stop ended in a kill, before the database was closed or, with login enabled, encrypted. The Wi-Fi monitor now wakes up when asked to stop, and a running scan no longer holds up the exit.
+- **fix: stopping could wipe the encrypted database.** With login enabled it is encrypted by the stop handler and again at exit. If a background thread had created a new, empty `data/ragnar.db` in between, the second time replaced the real data. It is now encrypted once.
+- **fix: thread pools on boxes with a screen.** The main thread ended after the start, and Python 3.14 then refuses new thread pools ("cannot schedule new futures after interpreter shutdown"). It now stays.
+- **fix: false "Background ARP scan thread appears stuck!" warnings.** The limit was as long as the scan interval.
+- **Tests:** `test_db_connection.py`, `test_ping_sweep.py`, `test_quick_stop.py`, `test_main_thread_stays.py`, `test_shutdown_encryption.py`, `test_lcd_frames.py`, `test_netkb_batch.py`, `test_usb_strings.py`, `test_wipe_epd.py` and `test_zap_status_quick.py`, plus cases in `test_lazy_libs.py`, `test_lcd_color.py`, `test_netquery.py`, `test_quick_wins.py` and `test_threat_enrichment_saves.py`.
+
 #### perf: less memory and no more timeouts on a Pi Zero 2 W
 *branch `perf/zero-memory-and-updates`*
 
@@ -64,7 +82,7 @@
   - Boards with about 2 GB of RAM or more load scapy and pandas in the background 20 s after the web server starts, so first use is not slower there. Smaller boards load each one on first use, so the first tool that needs it takes longer, once per start.
   - Any first import of scapy loads all of its protocol decoders (`lazy_libs.py`). Several watchers import only a part of it, which would otherwise decode captures as raw bytes without an error.
   - The scanner's live-status counts use the csv module instead of pandas, with the same results.
-- **The web UI's files are sent compressed** and kept compressed in memory: about 1 MB instead of 4.6 MB for the first page load.
+- **The web UI's files are sent compressed** and kept compressed in memory. (At first this reached only the page itself and a few files; the rest followed on 2026-12-27.)
 - **`update_stats` no longer counts the whole scan history.** It ran on every dashboard update and ignored the answer.
 - **Service logs are plain text.** Colour formatting cost about 2.6 ms a line and wrapped messages at 80 columns in the journal. A terminal still gets colour, and the files in `data/logs` are unchanged.
 - **`nmap.log` is rotated** at 10 MB with two older files kept. An existing larger file becomes `nmap.log.1` and is dropped after two more rotations.

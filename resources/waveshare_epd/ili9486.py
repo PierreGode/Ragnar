@@ -51,6 +51,8 @@ import os
 import time
 import struct
 
+from resources.waveshare_epd.rgb565 import pack
+
 logger = logging.getLogger(__name__)
 
 
@@ -99,6 +101,7 @@ class EPD:
         self._spi  = None
         self._gpio = {}
         self._initialized = False
+        self.shown = None       # the buffer on the panel, once known
 
     # ------------------------------------------------------------------
     # Public EPD-compatible interface
@@ -134,6 +137,7 @@ class EPD:
             px = bytes([r & 0xFC, g & 0xFC, b & 0xFC])
         buf = px * (self.width * self.height)
         self._set_window(0, 0, self.width - 1, self.height - 1)
+        self.shown = None
         self._write_data_bulk(buf)
         logger.info("%s cleared", self.controller.upper())
 
@@ -142,8 +146,7 @@ class EPD:
 
         Ragnar renders 1-bit ('1') PIL images internally; this converts any PIL
         mode to RGB565 (ILI9486) or RGB666 (ILI9488), resizing to the panel
-        size if needed. Uses numpy when available for speed (320x480 is ~154k
-        pixels — a pure-Python loop is the fallback)."""
+        size if needed."""
         img = image.convert("RGB")
 
         if img.width != self.width or img.height != self.height:
@@ -153,50 +156,19 @@ class EPD:
             )
             img = img.resize((self.width, self.height))
 
-        try:
-            import numpy as np
-            arr = np.asarray(img, dtype=np.uint16)  # (H, W, 3)
-            r = arr[:, :, 0]
-            g = arr[:, :, 1]
-            b = arr[:, :, 2]
-            if self._bpp == 2:
-                rgb565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
-                out = np.empty((rgb565.size, 2), dtype=np.uint8)
-                out[:, 0] = (rgb565 >> 8).ravel() & 0xFF
-                out[:, 1] = rgb565.ravel() & 0xFF
-                return out.tobytes()
-            # RGB666 — high 6 bits of each channel, one byte each.
-            out = np.empty((r.size, 3), dtype=np.uint8)
-            out[:, 0] = r.ravel().astype(np.uint8) & 0xFC
-            out[:, 1] = g.ravel().astype(np.uint8) & 0xFC
-            out[:, 2] = b.ravel().astype(np.uint8) & 0xFC
-            return out.tobytes()
-        except Exception:
-            pass  # numpy missing or failed — fall back to the pure-Python path
-
-        pixels = img.getdata()
-        buf = bytearray(self.width * self.height * self._bpp)
-        idx = 0
         if self._bpp == 2:
-            for r, g, b in pixels:
-                rgb565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
-                buf[idx]     = (rgb565 >> 8) & 0xFF
-                buf[idx + 1] = rgb565 & 0xFF
-                idx += 2
-        else:
-            for r, g, b in pixels:
-                buf[idx]     = r & 0xFC
-                buf[idx + 1] = g & 0xFC
-                buf[idx + 2] = b & 0xFC
-                idx += 3
-        return bytes(buf)
+            return pack(img)
+        # RGB666: the high 6 bits of each channel, one byte each.
+        return img.point([v & 0xFC for v in range(256)] * 3).tobytes()
 
     def display(self, buf):
         """Write a full-screen pixel buffer to the display."""
         if not self._initialized:
             self.init()
         self._set_window(0, 0, self.width - 1, self.height - 1)
+        self.shown = None
         self._write_data_bulk(buf)
+        self.shown = buf
 
     def displayPartial(self, buf):
         """TFT supports instant full-frame updates; treated same as display()."""
@@ -204,6 +176,7 @@ class EPD:
 
     def sleep(self):
         """Enter sleep mode and turn off the backlight."""
+        self.shown = None
         try:
             self._write_cmd(0x28)   # DISPOFF
             self._write_cmd(0x10)   # SLPIN

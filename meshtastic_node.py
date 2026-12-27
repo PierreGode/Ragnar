@@ -41,8 +41,10 @@ import sys
 import threading
 import time
 
+import lazy_libs
+
 try:
-    import paho.mqtt.client as _mqtt_client       # Meshtastic MQTT source/transmit
+    _mqtt_client = lazy_libs.LazyModule('paho.mqtt.client')   # Meshtastic MQTT source/transmit
 except Exception:                                  # pragma: no cover - optional dep
     _mqtt_client = None
 

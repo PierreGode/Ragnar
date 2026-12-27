@@ -11,6 +11,7 @@ import signal
 import threading
 import time
 import atexit
+import lazy_libs
 try:
     import fcntl  # Unix only
 except ImportError:
@@ -239,7 +240,8 @@ class Ragnar:
         if self.orchestrator_thread is not None and self.orchestrator_thread.is_alive():
             logger.info("Stopping Orchestrator thread...")
             self.shared_data.orchestrator_should_exit = True
-            self.orchestrator_thread.join(timeout=3)
+            # When Ragnar itself is stopping, a running scan ends with it.
+            self.orchestrator_thread.join(timeout=1 if self.shared_data.should_exit else 3)
             logger.info("Orchestrator thread stopped.")
             self.shared_data.ragnarorch_status = "IDLE"
             self.shared_data.ragnarstatustext2 = ""
@@ -358,15 +360,15 @@ def handle_exit(sig, frame, display_thread, ragnar_thread, web_thread):
     """Handles the termination of the main, display, and web threads."""
     logger.info("Received exit signal, initiating clean shutdown...")
 
-    # Stop Ragnar instance first
-    if hasattr(shared_data, 'ragnar_instance') and shared_data.ragnar_instance:
-        shared_data.ragnar_instance.stop()
-
-    # Set all exit flags
+    # Tell everything at once, so nothing waits for its turn: systemd allows 5 s,
+    # and the database still has to be encrypted.
     shared_data.should_exit = True
     shared_data.orchestrator_should_exit = True
     shared_data.display_should_exit = True
     shared_data.webapp_should_exit = True
+
+    if hasattr(shared_data, 'ragnar_instance') and shared_data.ragnar_instance:
+        shared_data.ragnar_instance.stop()
 
     # Encrypt database on shutdown if auth is configured
     try:
@@ -383,10 +385,10 @@ def handle_exit(sig, frame, display_thread, ragnar_thread, web_thread):
     if ragnar_thread and ragnar_thread.is_alive():
         ragnar_thread.join(timeout=1)
     if web_thread and web_thread.is_alive():
-        web_thread.join(timeout=1)
+        web_thread.join(timeout=0.2)      # it only ends with the process
 
     logger.info("Main loop finished. Clean exit.")
-    sys.exit(0)
+    lazy_libs.end_process()
 
 
 
@@ -479,6 +481,14 @@ if __name__ == "__main__":
 
         signal.signal(signal.SIGINT, lambda sig, frame: handle_exit(sig, frame, display_thread, ragnar_thread, web_thread))
         signal.signal(signal.SIGTERM, lambda sig, frame: handle_exit(sig, frame, display_thread, ragnar_thread, web_thread))
+
+        # Stay here until they end. Once the main thread is done Python counts
+        # as shutting down, and every ThreadPoolExecutor (ping sweep, TLS checks,
+        # recon) fails with "cannot schedule new futures after interpreter
+        # shutdown". The handlers above run while this waits.
+        for thread in (ragnar_thread, display_thread):
+            while thread is not None and thread.is_alive():
+                thread.join(timeout=60)
 
     except Exception as e:
         import traceback

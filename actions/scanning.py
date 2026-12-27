@@ -52,6 +52,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from shared import SharedData
 from logger import Logger
 import ipaddress
+import itertools
 try:
     import nmap
 except ImportError:
@@ -781,6 +782,47 @@ class NetworkScanner:
         
         return nmap_results
 
+    # They only wait for an answer, so this many cost a small board little.
+    PING_SWEEP_WORKERS = 12
+
+    def _ping_sweep_host(self, ip_str):
+        """Ping one address. Returns its host record, or None if it is silent."""
+        try:
+            result = subprocess.run(
+                ['ping', '-c', '1', '-W', '2', ip_str],
+                capture_output=True, text=True, timeout=5
+            )
+
+            if result.returncode == 0:
+                mac = self.get_mac_address(ip_str, "")
+                if not mac or mac == "00:00:00:00:00:00":
+                    # MAC/host resolution: SQLITE DB ONLY
+                    # Check if this IP already exists in database with a real MAC
+                    existing_hosts = self.db.get_all_hosts()
+                    existing_mac = next((h['mac'] for h in existing_hosts if h.get('ip') == ip_str and not h['mac'].startswith('00:00:c0:a8')), None)
+
+                    if existing_mac:
+                        mac = existing_mac
+                        self.logger.debug(f"✅ Ping sweep {ip_str}: Found existing MAC {mac} from DB, skipping pseudo-MAC")
+                    else:
+                        # Pseudo-MAC generation: temporary, will be reconciled in update_netkb()
+                        ip_parts = ip_str.split('.')
+                        pseudo_mac = f"00:00:{int(ip_parts[0]):02x}:{int(ip_parts[1]):02x}:{int(ip_parts[2]):02x}:{int(ip_parts[3]):02x}"
+                        mac = pseudo_mac
+                        self.logger.debug(f"⚠️ Ping sweep {ip_str}: Creating temporary pseudo-MAC {mac} (will be reconciled in update_netkb)")
+
+                self.logger.info(f"📡 Ping sweep found host: {ip_str} (MAC: {mac})")
+                return {
+                    "mac": mac,
+                    "vendor": "Unknown (discovered by ping)"
+                }
+
+        except subprocess.TimeoutExpired:
+            self.logger.debug(f"Ping sweep: {ip_str} timed out")
+        except Exception as e:
+            self.logger.debug(f"Ping sweep: {ip_str} failed ({e})")
+        return None
+
     def _ping_sweep_missing_hosts(self, arp_hosts, target_cidrs=None, priority_targets=None):
         """Ping sweep to find hosts that don't respond to arp-scan but are alive."""
         ping_discovered = {}
@@ -852,47 +894,20 @@ class NetworkScanner:
                 except Exception as e:
                     self.logger.error(f"💥 Priority target {priority_ip} ping failed: {e}")
 
-            # Then scan the rest of the network
-            for ip in network.hosts():  # skips network/broadcast
-                ip_str = str(ip)
-                if ip_str in known_ips or ip_str in priority_targets:
-                    continue
-
-                try:
-                    result = subprocess.run(
-                        ['ping', '-c', '1', '-W', '2', ip_str],
-                        capture_output=True, text=True, timeout=5
-                    )
-
-                    if result.returncode == 0:
-                        mac = self.get_mac_address(ip_str, "")
-                        if not mac or mac == "00:00:00:00:00:00":
-                            # MAC/host resolution: SQLITE DB ONLY
-                            # Check if this IP already exists in database with a real MAC
-                            existing_hosts = self.db.get_all_hosts()
-                            existing_mac = next((h['mac'] for h in existing_hosts if h.get('ip') == ip_str and not h['mac'].startswith('00:00:c0:a8')), None)
-                            
-                            if existing_mac:
-                                mac = existing_mac
-                                self.logger.debug(f"✅ Ping sweep {ip_str}: Found existing MAC {mac} from DB, skipping pseudo-MAC")
-                            else:
-                                # Pseudo-MAC generation: temporary, will be reconciled in update_netkb()
-                                ip_parts = ip_str.split('.')
-                                pseudo_mac = f"00:00:{int(ip_parts[0]):02x}:{int(ip_parts[1]):02x}:{int(ip_parts[2]):02x}:{int(ip_parts[3]):02x}"
-                                mac = pseudo_mac
-                                self.logger.debug(f"⚠️ Ping sweep {ip_str}: Creating temporary pseudo-MAC {mac} (will be reconciled in update_netkb)")
-
-                        ping_discovered[ip_str] = {
-                            "mac": mac,
-                            "vendor": "Unknown (discovered by ping)"
-                        }
-                        self.logger.info(f"📡 Ping sweep found host: {ip_str} (MAC: {mac})")
-
-                except subprocess.TimeoutExpired:
-                    self.logger.debug(f"Ping sweep: {ip_str} timed out")
-                except Exception as e:
-                    self.logger.debug(f"Ping sweep: {ip_str} failed ({e})")
-                    continue
+            # Then scan the rest of the network. Several at a time: nearly every
+            # address is empty and costs the full 2 s wait, so one by one a /24
+            # took over four minutes.
+            silent = (str(ip) for ip in network.hosts()   # skips network/broadcast
+                      if str(ip) not in known_ips and str(ip) not in priority_targets)
+            with ThreadPoolExecutor(max_workers=self.PING_SWEEP_WORKERS,
+                                    thread_name_prefix='ping-sweep') as pool:
+                while True:
+                    batch = list(itertools.islice(silent, 256))   # a /8 is 16 million
+                    if not batch:
+                        break
+                    for ip_str, host in zip(batch, pool.map(self._ping_sweep_host, batch)):
+                        if host:
+                            ping_discovered[ip_str] = host
 
         if ping_discovered:
             self.logger.info(f"🎊 PING SWEEP COMPLETE: Discovered {len(ping_discovered)} additional hosts not found by arp-scan")

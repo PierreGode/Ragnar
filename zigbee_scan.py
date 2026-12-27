@@ -52,13 +52,6 @@ def _port_is_espressif(port):
         import gps_manager
         return gps_manager._port_is_espressif(port)
     except Exception:
-        pass
-    try:
-        import subprocess
-        r = subprocess.run(["udevadm", "info", "-a", port],
-                           capture_output=True, text=True, timeout=3)
-        return r.returncode == 0 and "espressif" in r.stdout.lower()
-    except Exception:
         return False
 
 

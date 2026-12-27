@@ -75,3 +75,85 @@ def test_malloc_pools_are_limited_only_on_small_boards(monkeypatch, mb, applies)
     monkeypatch.setattr(lazy_libs.ctypes, 'CDLL', Libc)
     assert lazy_libs.limit_malloc_arenas() is applies
     assert seen == ([(-8, 2)] if applies else [])
+
+
+def test_the_web_app_starts_without_the_optional_extras():
+    out = _py("import sys, webapp_modern\n"
+              "print([m for m in ('scapy','pandas','sqlalchemy','openai','numpy','paramiko','chardet',"
+              "'aiohttp','tornado','aioquic','trio','httpx','paho.mqtt.client') if m in sys.modules])")
+    assert out == '[]'
+
+
+def test_lazy_module_loads_on_use_and_reports_a_missing_library():
+    out = _py("import sys, lazy_libs\n"
+              "m = lazy_libs.LazyModule('colorsys')\n"
+              "before = 'colorsys' in sys.modules\n"
+              "print(before, m.rgb_to_hsv(0, 0, 0), 'colorsys' in sys.modules)")
+    assert out == 'False (0.0, 0.0, 0) True' or out == 'False (0.0, 0.0, 0.0) True'
+    with pytest.raises(ImportError):
+        lazy_libs.LazyModule('no_such_module_x')
+    with pytest.raises(ImportError):
+        lazy_libs.LazyModule('no_such_package_x.sub')
+
+
+def test_hidden_libraries_are_importable_again_afterwards():
+    out = _py("import lazy_libs\n"
+              "import json\n"
+              "with lazy_libs.hidden('colorsys', 'json'):\n"
+              "    try: import colorsys; a = 'loaded'\n"
+              "    except ImportError: a = 'hidden'\n"
+              "    import json\n"
+              "import colorsys\n"
+              "print(a, colorsys.__name__)")
+    assert out == 'hidden colorsys'
+
+
+def test_requests_still_detects_an_encoding():
+    pytest.importorskip('charset_normalizer')
+    out = _py("import lazy_libs; lazy_libs.install(); import requests, sys\n"
+              "r = requests.Response(); r._content = 'Räksmörgås är gott på svenska. '.encode('utf-8') * 5\n"
+              "print(r.apparent_encoding.lower().replace('_', '-'), 'chardet' in sys.modules)")
+    assert out == 'utf-8 False'
+
+
+def test_routes_match_and_build_as_before():
+    flask = pytest.importorskip('flask')
+    results = []
+    for lazy in (False, True):
+        app = flask.Flask('t')
+        if lazy:
+            app.url_rule_class = lazy_libs.lazy_rule_class()
+        app.add_url_rule('/a/<int:n>/<path:p>', 'a', lambda n, p: f'{n}|{p}')
+        app.add_url_rule('/b', 'b', lambda: 'b', defaults={}, methods=['GET', 'POST'])
+        page = lambda page: str(page)                                   # noqa: E731
+        app.add_url_rule('/c/', 'c', page, defaults={'page': 1})
+        app.add_url_rule('/c/<int:page>', 'c', page)
+        client = app.test_client()
+        got = [(r.status_code, r.data) for r in (
+            client.get('/a/7/x/y'), client.get('/a/q/x'), client.post('/b'), client.put('/b'),
+            client.get('/c/'), client.get('/c'), client.get('/c/1'), client.get('/c/4'))]
+        with app.test_request_context():
+            got += [flask.url_for('a', n=3, p='q/r s', z='1 2'), flask.url_for('c'),
+                    flask.url_for('c', page=5), flask.url_for('b', k=[1, 2])]
+            with pytest.raises(Exception) as exc:
+                flask.url_for('a', n=3)
+            got.append(type(exc.value).__name__)
+        results.append(got)
+    assert results[0] == results[1]
+
+
+def test_settled_objects_are_left_out_of_collections_and_garbage_is_still_found():
+    code = '''
+import gc, time, weakref, lazy_libs
+class Node: pass
+keep = [[i] for i in range(200000)]
+gc.collect(); t = time.perf_counter(); gc.collect(); before = time.perf_counter() - t
+lazy_libs.settle_heap(delay=0).join(); frozen = gc.get_freeze_count()
+t = time.perf_counter(); gc.collect(); after = time.perf_counter() - t
+a, b = Node(), Node(); a.b, b.a = b, a; gone = weakref.ref(a); del a, b
+gc.collect(); lazy_libs.release_free_memory()
+k = Node(); keep.append(k); plain = weakref.ref(k); keep.clear(); del k
+print(frozen > 200000, after < before / 5, gone() is None, plain() is None)
+'''
+    out = subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ['True'] * 4, out.stdout + out.stderr

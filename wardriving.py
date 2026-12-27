@@ -3191,11 +3191,8 @@ class WardrivingEngine:
     def _port_is_espressif(port):
         """Return True if udev says the device on `port` is an Espressif USB-serial."""
         try:
-            result = subprocess.run(
-                ['udevadm', 'info', '-a', port],
-                capture_output=True, text=True, timeout=3
-            )
-            return 'Espressif' in result.stdout or 'espressif' in result.stdout.lower()
+            from gps_manager import _port_is_espressif
+            return _port_is_espressif(port)
         except Exception:
             return False
 
@@ -3384,21 +3381,14 @@ class WardrivingEngine:
             info['is_usb'] = '/usb' in device_path
             # Manufacturer from udev
             try:
-                result = subprocess.run(
-                    ['udevadm', 'info', '-a', f'/sys/class/net/{iface}'],
-                    capture_output=True, text=True, timeout=3
-                )
-                for line in result.stdout.split('\n'):
-                    line = line.strip()
-                    if line.startswith('ATTRS{manufacturer}=='):
-                        val = line.split('==', 1)[1].strip('"')
-                        if val and val.lower() not in ('linux', 'usb', ''):
+                from gps_manager import usb_strings
+                for name, val in usb_strings(f'/sys/class/net/{iface}/device'):
+                    if name == 'manufacturer':
+                        if val and val.lower() not in ('linux', 'usb'):
                             info['manufacturer'] = val
                             break
-                    elif line.startswith('ATTRS{product}==') and not info.get('product'):
-                        val = line.split('==', 1)[1].strip('"')
-                        if val:
-                            info['product'] = val
+                    elif name == 'product' and val and not info.get('product'):
+                        info['product'] = val
             except Exception:
                 pass
             # Supported bands from iw phy

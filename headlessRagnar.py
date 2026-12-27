@@ -10,6 +10,7 @@ hbp0_ragnar by DezusAZ  (DZ_AZ)
 import os
 import signal
 import threading
+import lazy_libs
 import time
 import sys
 import subprocess
@@ -134,7 +135,8 @@ class Ragnar:
         if self.orchestrator_thread is not None and self.orchestrator_thread.is_alive():
             logger.info("Stopping Orchestrator thread...")
             self.shared_data.orchestrator_should_exit = True
-            self.orchestrator_thread.join(timeout=10)
+            # When Ragnar itself is stopping, a running scan ends with it.
+            self.orchestrator_thread.join(timeout=1 if self.shared_data.should_exit else 10)
             logger.info("Orchestrator thread stopped.")
             self.shared_data.ragnarorch_status = "IDLE"
             self.shared_data.ragnarstatustext2 = ""
@@ -191,31 +193,30 @@ def handle_exit(sig, frame, ragnar_thread, web_thread):
     """Handles clean shutdown of Ragnar and the web server."""
     logger.info("Received exit signal, initiating clean shutdown...")
 
-    # Stop Ragnar instance first
+    # Tell everything at once: systemd allows 5 s
+    shared_data.should_exit = True
+    shared_data.orchestrator_should_exit = True
+    shared_data.display_should_exit = True
+    shared_data.webapp_should_exit = True
+
     if hasattr(shared_data, "ragnar_instance") and shared_data.ragnar_instance:
         try:
             shared_data.ragnar_instance.stop()
         except Exception as e:
             logger.error(f"Error while stopping Ragnar instance: {e}")
 
-    # Set global flags
-    shared_data.should_exit = True
-    shared_data.orchestrator_should_exit = True
-    shared_data.display_should_exit = True
-    shared_data.webapp_should_exit = True
-
     # Join threads
     if ragnar_thread and ragnar_thread.is_alive():
         logger.info("Waiting for Ragnar thread to stop...")
-        ragnar_thread.join(timeout=10)
+        ragnar_thread.join(timeout=1)
 
     if web_thread and web_thread.is_alive():
         logger.info("Waiting for web server thread to stop...")
         # We don't have a direct stop hook; letting it die with process exit
-        web_thread.join(timeout=5)
+        web_thread.join(timeout=0.2)      # it only ends with the process
 
     logger.info("Main loop finished. Clean exit.")
-    sys.exit(0)
+    lazy_libs.end_process()
 
 
 if __name__ == "__main__":

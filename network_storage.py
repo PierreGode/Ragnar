@@ -141,7 +141,10 @@ class NetworkStorageManager:
 
         legacy_db = os.path.join(self.base_data_dir, 'ragnar.db')
         if os.path.exists(legacy_db) and not os.path.exists(default_db_path):
-            shutil.move(legacy_db, default_db_path)
+            # With its journal: after a hard stop that holds the newest data.
+            for part in ('-wal', '-shm', ''):
+                if os.path.exists(legacy_db + part):
+                    shutil.move(legacy_db + part, default_db_path + part)
 
         legacy_intel = os.path.join(self.base_data_dir, 'intelligence')
         self._migrate_directory_contents(legacy_intel, default_intel_dir)

@@ -16,6 +16,7 @@ def intel(tmp_path, monkeypatch):
     obj = object.__new__(cls)
     obj.logger = logging.getLogger('test')
     obj.enriched_findings = {}
+    obj._hold_cache_saves = obj._cache_dirty = False
     obj.enriched_findings_file = str(tmp_path / 'enriched.json')
     obj.serialize_enriched_finding = lambda f: f
     found = {'vulnerabilities': {f'v{i}': {'id': f'v{i}'} for i in range(50)},
@@ -56,3 +57,62 @@ def test_a_failed_save_keeps_the_old_file(intel):
     intel.save_enriched_findings()
     assert open(intel.enriched_findings_file).read() == before
     assert not os.path.exists(intel.enriched_findings_file + '.tmp') or before
+
+
+class Reply:
+    status_code = 200
+
+    def __init__(self, data):
+        self._data = data
+
+    def json(self):
+        return self._data
+
+
+CATALOG = {'vulnerabilities': [
+    {'cveID': 'CVE-2024-1', 'dateAdded': '2024-05-01', 'vulnerabilityName': 'Bad thing'}]}
+
+
+@pytest.fixture
+def lookup(tmp_path):
+    import asyncio
+    import threading
+    cls = next(v for v in vars(ti).values() if isinstance(v, type) and hasattr(v, 'query_cisa_kev'))
+    obj = object.__new__(cls)
+    obj.logger = logging.getLogger('test')
+    obj.threat_cache = {}
+    obj.threat_cache_file = str(tmp_path / 'cache.json')
+    obj._hold_cache_saves = obj._cache_dirty = False
+    obj._kev_index, obj._kev_fetched_at, obj._kev_lock = None, 0.0, threading.Lock()
+    obj.asked = []
+    obj.reply = Reply(CATALOG)
+
+    def get(url):
+        obj.asked.append(url)
+        if isinstance(obj.reply, Exception):
+            raise obj.reply
+        return obj.reply
+    obj._get = get
+    source = SimpleNamespace(url='https://example.test/kev.json')
+    obj.ask = lambda cve: asyncio.run(obj.query_cisa_kev(source, {'cve_id': cve}))
+    return obj
+
+
+def test_the_cisa_catalog_is_fetched_once_for_many_findings(lookup):
+    hit = lookup.ask('CVE-2024-1')
+    assert (hit.source, hit.first_seen, hit.description) == ('CISA_KEV', '2024-05-01', 'CISA KEV: Bad thing')
+    assert all(lookup.ask(f'CVE-2020-{i}') is None for i in range(30))
+    assert len(lookup.asked) == 1
+    with open(lookup.threat_cache_file) as fh:
+        assert list(json.load(fh)) == ['cisa_kev_CVE-2024-1']
+
+
+def test_a_failed_catalog_fetch_is_tried_again_and_an_old_copy_still_serves(lookup, monkeypatch):
+    lookup.reply = OSError('offline')
+    assert lookup.ask('CVE-2024-1') is None
+    lookup.reply = Reply(CATALOG)
+    assert lookup.ask('CVE-2024-1') is not None and len(lookup.asked) == 2
+    lookup.threat_cache.clear()
+    monkeypatch.setattr(ti, 'KEV_MAX_AGE', -1)
+    lookup.reply = OSError('offline')
+    assert lookup.ask('CVE-2024-1') is not None and len(lookup.asked) == 3

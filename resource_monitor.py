@@ -323,7 +323,9 @@ class ResourceMonitor:
         """Force Python garbage collection to free memory"""
         try:
             import gc
+            import lazy_libs
             collected = gc.collect()
+            lazy_libs.release_free_memory()
             self.logger.info(f"Garbage collection freed {collected} objects")
         except Exception as e:
             self.logger.error(f"Error during garbage collection: {e}")

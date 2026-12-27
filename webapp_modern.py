@@ -41,7 +41,10 @@ from typing import Optional, Dict, List, Tuple
 from contextlib import contextmanager
 from email.utils import format_datetime
 from flask import Flask, render_template, jsonify, request, send_from_directory, send_file, Response, make_response, g, session, redirect
-from flask_socketio import SocketIO, emit, disconnect
+import lazy_libs
+lazy_libs.install()
+with lazy_libs.hidden('aiohttp', 'tornado'):    # only for its async servers and clients
+    from flask_socketio import SocketIO, emit, disconnect
 from werkzeug.utils import safe_join
 try:
     from flask_cors import CORS  # type: ignore
@@ -57,7 +60,6 @@ from init_shared import shared_data
 import git_updater
 import os_updates
 import distro_cve
-import lazy_libs
 import netquery
 from ups_hat import battery_source
 import cyd_node
@@ -93,6 +95,7 @@ auth_mgr = AuthManager(shared_data)
 app = Flask(__name__,
             static_folder='web',
             template_folder='web')
+app.url_rule_class = lazy_libs.lazy_rule_class()
 app.config['SECRET_KEY'] = auth_mgr.get_or_create_secret_key()
 # Cookie name must be unique per device: two Ragnar instances reached through
 # the same hostname (e.g. SSH tunnels on localhost:3000/3001) share one cookie
@@ -8995,16 +8998,24 @@ def update_vulnerability_output(ip, hostname, mac, is_alive):
 
 
 def update_netkb_entry(ip, hostname, mac, is_alive):
+    rows = update_netkb_entries([(ip, hostname, mac, is_alive)])
+    return rows[0] if rows else None
+
+
+def update_netkb_entries(hosts):
+    """Update several (ip, hostname, mac, is_alive) hosts, reading and writing
+    the table once. Returns the row of each host, or None on failure."""
     try:
         # Update vulnerability output files
-        update_vulnerability_output(ip, hostname, mac, is_alive)
+        for host in hosts:
+            update_vulnerability_output(*host)
         
         netkb_path = shared_data.netkbfile
         os.makedirs(os.path.dirname(netkb_path), exist_ok=True)
 
         rows = []
         headers: list[str] = []
-        updated_row = None
+        updated = []
 
         if os.path.exists(netkb_path) and os.path.getsize(netkb_path) > 0:
             with open(netkb_path, 'r', encoding='utf-8', errors='ignore') as f:
@@ -9019,53 +9030,56 @@ def update_netkb_entry(ip, hostname, mac, is_alive):
             if column not in headers:
                 headers.append(column)
 
-        alive_value = '1' if is_alive else '0'
-        mac_to_store = _normalize_mac(mac) if mac else ''
+        for ip, hostname, mac, is_alive in hosts:
+            updated_row = None
+            alive_value = '1' if is_alive else '0'
+            mac_to_store = _normalize_mac(mac) if mac else ''
 
-        for row in rows:
-            existing_ips = [entry.strip() for entry in row.get('IPs', '').split(';') if entry.strip()]
-            if ip in existing_ips:
+            for row in rows:
+                existing_ips = [entry.strip() for entry in row.get('IPs', '').split(';') if entry.strip()]
+                if ip in existing_ips:
+                    if mac_to_store:
+                        row['MAC Address'] = mac_to_store
+                    # Don't generate pseudo MAC - let ARP cache provide real MAC addresses
+
+                    if hostname:
+                        existing_hostnames = [h.strip() for h in row.get('Hostnames', '').split(';') if h.strip()]
+                        existing_hostnames.append(hostname)
+                        row['Hostnames'] = ';'.join(sorted(set(existing_hostnames)))
+
+                    row['Alive'] = alive_value
+                    # CRITICAL: NEVER clear the Ports field here!
+                    # Ports are managed by scanning.py - we only update Alive/MAC/Hostname
+                    # Preserve existing ports to prevent data loss
+                    updated_row = row
+                    break
+
+            if updated_row is None:
+                new_row = {header: '' for header in headers}
+                new_row['IPs'] = ip
+                new_row['Hostnames'] = hostname or ''
                 if mac_to_store:
-                    row['MAC Address'] = mac_to_store
-                # Don't generate pseudo MAC - let ARP cache provide real MAC addresses
-
-                if hostname:
-                    existing_hostnames = [h.strip() for h in row.get('Hostnames', '').split(';') if h.strip()]
-                    existing_hostnames.append(hostname)
-                    row['Hostnames'] = ';'.join(sorted(set(existing_hostnames)))
-
-                row['Alive'] = alive_value
-                # CRITICAL: NEVER clear the Ports field here!
-                # Ports are managed by scanning.py - we only update Alive/MAC/Hostname
-                # Preserve existing ports to prevent data loss
-                updated_row = row
-                break
-
-        if updated_row is None:
-            new_row = {header: '' for header in headers}
-            new_row['IPs'] = ip
-            new_row['Hostnames'] = hostname or ''
-            if mac_to_store:
-                new_row['MAC Address'] = mac_to_store
-            else:
-                # Don't generate pseudo MAC - let ARP cache provide real MAC addresses
-                new_row['MAC Address'] = ''
-            new_row['Alive'] = alive_value
-            # CRITICAL: Don't set Ports to '' - preserve existing ports if they exist
-            # The Ports field should only be updated by scanning.py during actual port scans
-            # Leave it empty for new entries, but scanning.py will populate it
-            new_row['Ports'] = new_row.get('Ports', '')  # Preserve if exists, empty if new
-            rows.append(new_row)
-            updated_row = new_row
+                    new_row['MAC Address'] = mac_to_store
+                else:
+                    # Don't generate pseudo MAC - let ARP cache provide real MAC addresses
+                    new_row['MAC Address'] = ''
+                new_row['Alive'] = alive_value
+                # CRITICAL: Don't set Ports to '' - preserve existing ports if they exist
+                # The Ports field should only be updated by scanning.py during actual port scans
+                # Leave it empty for new entries, but scanning.py will populate it
+                new_row['Ports'] = new_row.get('Ports', '')  # Preserve if exists, empty if new
+                rows.append(new_row)
+                updated_row = new_row
+            updated.append(updated_row)
 
         with open(netkb_path, 'w', newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=headers)
             writer.writeheader()
             writer.writerows(rows)
 
-        return updated_row
+        return updated
     except Exception as e:
-        logger.error(f"Error updating netkb entry for {ip}: {e}")
+        logger.error(f"Error updating netkb entries for {[h[0] for h in hosts]}: {e}")
         return None
 
 def broadcast_status_update():
@@ -9787,7 +9801,7 @@ def _network_db_handle(db_path, network_dir):
         handle = _network_db_handles.get(db_path)
         if handle is None:
             handle = DatabaseManager(db_path=db_path, currentdir=shared_data.currentdir,
-                                     data_root=network_dir)
+                                     data_root=network_dir, keep_open=False)
             _network_db_handles[db_path] = handle
         return handle
 
@@ -10910,7 +10924,7 @@ def _no_store(resp):
 
 _GZIP_TYPES = ('.html', '.js', '.css', '.svg', '.json')
 _gzip_cache = {}          # path -> (mtime_ns, size, compressed bytes)
-_gzip_cache_lock = threading.Lock()
+_gzip_locks = collections.defaultdict(threading.Lock)   # path -> lock: once per file, files side by side
 
 
 def _send_web(filename):
@@ -10927,11 +10941,11 @@ def _send_web(filename):
         st = os.stat(path)
         if not _stat.S_ISREG(st.st_mode) or st.st_size < 1024:
             return make_response(send_from_directory('web', filename))
-        with _gzip_cache_lock:
+        with _gzip_locks[path]:
             hit = _gzip_cache.get(path)
             if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
                 with open(path, 'rb') as fh:
-                    hit = (st.st_mtime_ns, st.st_size, gzip.compress(fh.read(), 6))
+                    hit = (st.st_mtime_ns, st.st_size, gzip.compress(fh.read(), 4))
                 _gzip_cache[path] = hit
     except OSError:
         return make_response(send_from_directory('web', filename))
@@ -10943,6 +10957,11 @@ def _send_web(filename):
     resp.last_modified = st.st_mtime
     resp.set_etag(f'{st.st_mtime_ns:x}-{st.st_size:x}-gz')
     return resp.make_conditional(request)
+
+
+# The page asks for most of its files as /web/..., which Flask's own static route
+# answers before serve_static() below. Send those compressed too.
+app.send_static_file = _send_web
 
 
 @app.route('/')
@@ -25639,11 +25658,9 @@ def background_arp_scan_loop():
                 background_thread_health['arp_last_run'] = current_time
                 
                 # Update network knowledge base
-                for ip, data in arp_hosts.items():
-                    try:
-                        update_netkb_entry(ip, data.get('hostname', ''), data.get('mac', ''), True)
-                    except Exception as e:
-                        logger.error(f"Error updating netkb for {ip}: {e}")
+                if arp_hosts:
+                    update_netkb_entries([(ip, data.get('hostname', ''), data.get('mac', ''), True)
+                                          for ip, data in arp_hosts.items()])
                 
                 # Update WiFi network data to sync ARP discoveries
                 try:
@@ -25706,10 +25723,10 @@ def background_health_monitor():
                 else:
                     background_thread_health['sync_alive'] = True
             
-            # Check ARP thread - should run every 10 seconds  
+            # Check ARP thread - runs every ARP_SCAN_INTERVAL
             if background_thread_health['arp_last_run'] > 0:
                 time_since_arp = current_time - background_thread_health['arp_last_run']
-                if time_since_arp > 60:  # No ARP scan for 60 seconds
+                if time_since_arp > 3 * ARP_SCAN_INTERVAL:  # one skipped scan is not stuck
                     logger.warning(f"⚠️ Background ARP scan thread appears stuck! Last run was {time_since_arp:.0f}s ago")
                     background_thread_health['arp_alive'] = False
                 else:
@@ -33302,6 +33319,7 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
         # Boards with memory to spare load scapy/pandas now, so the first tool
         # that needs them is not slow; a Pi Zero 2 W loads them on demand.
         lazy_libs.warm_up()
+        lazy_libs.settle_heap()
 
         socketio.start_background_task(broadcast_status_updates)
         socketio.start_background_task(background_sync_loop)

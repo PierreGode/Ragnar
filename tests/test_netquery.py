@@ -102,20 +102,22 @@ def test_change_while_the_command_runs_outdates_its_answer(net, monkeypatch):
     assert len(net.calls) == 2
 
 
-def test_answers_expire_sooner_right_after_a_change(net, monkeypatch):
+@pytest.mark.parametrize('cmd,age', [(['iw', 'dev', 'wlan0', 'link'], netquery.MAX_AGE),
+                                     (['nmcli', 'dev'], netquery.NMCLI_MAX_AGE)])
+def test_answers_expire_sooner_right_after_a_change(net, monkeypatch, cmd, age):
     clock = [1000.0]
     monkeypatch.setattr(netquery.time, 'monotonic', lambda: clock[0])
-    netquery.run(CMD)
-    clock[0] += netquery.MAX_AGE - 1
-    netquery.run(CMD)
+    netquery.run(cmd)
+    clock[0] += age - 1
+    netquery.run(cmd)
     assert len(net.calls) == 1
     clock[0] += 2
-    netquery.run(CMD)
+    netquery.run(cmd)
     assert len(net.calls) == 2
     netquery.changed()
-    netquery.run(CMD)
+    netquery.run(cmd)
     clock[0] += netquery.SETTLE_AGE + 0.1
-    netquery.run(CMD)
+    netquery.run(cmd)
     assert len(net.calls) == 4
 
 
@@ -173,3 +175,10 @@ def test_each_interface_gets_its_own_address_from_the_shared_listing():
                for n in ('eth0', 'eth0.10', 'eth1')}
     assert got == {'eth0': '10.0.0.5', 'eth0.10': '10.0.10.5', 'eth1': None}
     assert run.call_count == 1
+
+
+def test_generation_tells_that_the_network_changed(net):
+    before = netquery.generation()
+    assert netquery.generation() == before
+    netquery.changed()
+    assert netquery.generation() != before

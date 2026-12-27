@@ -31,6 +31,7 @@
 # On first run, automatically migrates data from netkb.csv to SQLite.
 # CSV file is kept for backward compatibility but becomes read-only.
 
+import atexit
 import os
 import sys
 import sqlite3
@@ -38,6 +39,7 @@ import json
 import csv
 import logging
 import threading
+import time
 import re
 import unicodedata
 from datetime import datetime, timedelta
@@ -52,6 +54,10 @@ if parent_dir not in sys.path:
 from logger import Logger
 
 logger = Logger(name="db_manager.py", level=logging.INFO)
+
+# How often the journal is folded into the database file while it is being written.
+WAL_FOLD_SECONDS = 60
+
 
 class DatabaseManager:
     """
@@ -81,7 +87,8 @@ class DatabaseManager:
     - CSV migration and backward compatibility
     """
     
-    def __init__(self, db_path: str = None, currentdir: str = None, data_root: str = None):
+    def __init__(self, db_path: str = None, currentdir: str = None, data_root: str = None,
+                 keep_open: bool = True):
         """
         Initialize the database manager.
         
@@ -98,6 +105,12 @@ class DatabaseManager:
         
         self.db_path = db_path
         self.lock = threading.RLock()  # Reentrant lock for nested calls
+        self._keep_open = keep_open    # False: a connection per call
+        self._conn = None              # stays open between calls, see _shared_connection
+        self._conn_file = None
+        self._conn_busy = False
+        self._folded_at = 0.0
+        self._folded_changes = 0
         
         # Legacy CSV paths for migration
         self.netkb_csv = os.path.join(self.datadir, 'netkb.csv')
@@ -136,33 +149,112 @@ class DatabaseManager:
                 cursor = conn.cursor()
                 cursor.execute("SELECT * FROM hosts")
         """
+        # A call from inside another one's block gets a connection of its own.
+        shared = False
         conn = None
         try:
             with self.lock:
-                # timeout: wait up to 30s for a lock instead of erroring instantly.
-                conn = sqlite3.connect(self.db_path, check_same_thread=False,
-                                       timeout=30)
-                conn.row_factory = sqlite3.Row  # Enable dict-like access
-                # WAL lets readers (the dashboard) run concurrently with the
-                # writer (the scanner) instead of blocking — this is what fixes
-                # the recurring "database is locked" on /api/dashboard/stats.
-                # WAL is persisted in the DB header, so this converts the file
-                # once and stays; setting it per-connection is a cheap no-op.
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA busy_timeout=30000")
-                conn.execute("PRAGMA synchronous=NORMAL")  # safe under WAL, less fsync
-                conn.execute("PRAGMA foreign_keys = ON")  # Enable foreign keys
-                yield conn
-                conn.commit()
+                shared = self._keep_open and not self._conn_busy
+                if shared:
+                    conn = self._shared_connection()
+                    self._conn_busy = True
+                else:
+                    conn = self._open()
+                try:
+                    yield conn
+                    conn.commit()
+                    if shared:
+                        self._fold_in_wal(conn)
+                except BaseException:
+                    conn.rollback()
+                    raise
+                finally:
+                    if shared:
+                        self._conn_busy = False
+                        if not self._keep_open:         # close() was called meanwhile
+                            self._drop_connection()
+                    else:
+                        conn.close()
         except Exception as e:
-            if conn:
-                conn.rollback()
+            if shared and isinstance(e, sqlite3.Error):
+                with self.lock:
+                    if not self._conn_busy:
+                        self._drop_connection()     # start clean next time
             logger.error(f"Database error: {e}")
             raise
-        finally:
-            if conn:
+
+    def _open(self):
+        # timeout: wait up to 30s for a lock instead of erroring instantly.
+        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30)
+        try:
+            conn.row_factory = sqlite3.Row  # Enable dict-like access
+            # WAL lets readers (the dashboard) run concurrently with the
+            # writer (the scanner) instead of blocking — this is what fixes
+            # the recurring "database is locked" on /api/dashboard/stats.
+            # WAL is persisted in the DB header, so this converts the file
+            # once and stays; setting it per-connection is a cheap no-op.
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("PRAGMA synchronous=NORMAL")  # safe under WAL, less fsync
+            conn.execute("PRAGMA foreign_keys = ON")  # Enable foreign keys
+        except BaseException:
+            conn.close()
+            raise
+        return conn
+
+    def _file_id(self):
+        try:
+            st = os.stat(self.db_path)
+        except OSError:
+            return None
+        return self.db_path, st.st_dev, st.st_ino
+
+    def _shared_connection(self):
+        """The connection that stays open. Call with self.lock held.
+
+        Opening one for every call made SQLite copy its journal into the
+        database and sync the SD card each time the last one closed. Writing one
+        ARP scan (31 hosts) took 99 s on a Pi Zero 2 W. It is opened again when
+        the path changed or the file was replaced.
+        """
+        if self._conn is not None and self._conn_file != self._file_id():
+            self._drop_connection()
+        if self._conn is None:
+            self._conn = self._open()
+            self._conn_file = self._file_id()
+            self._folded_at = time.monotonic()
+            self._folded_changes = self._conn.total_changes
+        return self._conn
+
+    def _drop_connection(self):
+        conn, self._conn, self._conn_file = self._conn, None, None
+        if conn is not None:
+            try:
                 conn.close()
-    
+            except sqlite3.Error as e:
+                logger.debug(f"Closing the database: {e}")
+
+    def _fold_in_wal(self, conn):
+        """Now and then copy the journal (-wal) into the database file, so that a
+        power cut or a copy of the .db file alone misses a minute at most."""
+        now = time.monotonic()
+        if (now - self._folded_at < WAL_FOLD_SECONDS
+                or conn.total_changes == self._folded_changes):
+            return
+        self._folded_at, self._folded_changes = now, conn.total_changes
+        try:
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+        except sqlite3.Error as e:
+            logger.debug(f"Database checkpoint: {e}")
+
+    def close(self):
+        """Close the database file. Whoever still holds this object can go on
+        using it, with a connection per call, so nothing keeps the file open."""
+        with self.lock:
+            self._keep_open = False
+            if not self._conn_busy:
+                self._drop_connection()
+
     def _init_database(self):
         """
         Initialize database schema and perform migrations.
@@ -2854,15 +2946,32 @@ def close_db():
     """Close the singleton database instance. Used before encrypting the DB file."""
     global _db_instance
     with _db_lock:
-        _db_instance = None
+        instance, _db_instance = _db_instance, None
+        if instance is not None:
+            instance.close()
 
 
 def reinit_db(currentdir: str = None) -> DatabaseManager:
     """Reinitialize the singleton database instance. Used after decrypting the DB file."""
     global _db_instance
     with _db_lock:
+        if _db_instance is not None:
+            _db_instance.close()
         _db_instance = DatabaseManager(currentdir=currentdir)
     return _db_instance
+
+
+def _close_at_exit():
+    # Not close_db(): its lock may be held by a thread that is being stopped.
+    instance = _db_instance
+    if instance is not None and instance.lock.acquire(timeout=2):
+        try:
+            instance.close()
+        finally:
+            instance.lock.release()
+
+
+atexit.register(_close_at_exit)
 
 
 if __name__ == "__main__":

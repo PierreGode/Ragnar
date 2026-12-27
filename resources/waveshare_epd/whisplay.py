@@ -22,6 +22,8 @@ import logging
 import time
 import struct
 
+from resources.waveshare_epd.rgb565 import pack
+
 logger = logging.getLogger(__name__)
 
 EPD_WIDTH  = 240
@@ -51,6 +53,7 @@ class EPD:
         self._gpio = {}
         self._rgb  = {}
         self._initialized = False
+        self.shown = None       # the buffer on the panel, once known
 
     # ------------------------------------------------------------------
     # Public EPD-compatible interface
@@ -79,6 +82,7 @@ class EPD:
         lo = color & 0xFF
         buf = bytes([hi, lo]) * (self.width * self.height)
         self._set_window(0, 0, self.width - 1, self.height - 1)
+        self.shown = None
         self._write_data_bulk(buf)
         logger.info("Whisplay cleared")
 
@@ -96,22 +100,16 @@ class EPD:
             )
             img = img.resize((self.width, self.height))
 
-        pixels = img.getdata()
-        buf = bytearray(self.width * self.height * 2)
-        idx = 0
-        for r, g, b in pixels:
-            rgb565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
-            buf[idx]     = (rgb565 >> 8) & 0xFF
-            buf[idx + 1] = rgb565 & 0xFF
-            idx += 2
-        return bytes(buf)
+        return pack(img)
 
     def display(self, buf):
         """Write a full-screen RGB565 buffer to the display."""
         if not self._initialized:
             self.init()
         self._set_window(0, 0, self.width - 1, self.height - 1)
+        self.shown = None
         self._write_data_bulk(buf)
+        self.shown = buf
 
     def displayPartial(self, buf):
         """TFT supports instant full-frame updates; treated same as display()."""
@@ -119,6 +117,7 @@ class EPD:
 
     def sleep(self):
         """Enter sleep mode and turn off backlight."""
+        self.shown = None
         self._write_cmd(0x10)   # SLPIN
         time.sleep(0.005)
         if "bl" in self._gpio:

@@ -177,6 +177,8 @@ data/output/zombies/
 
 # Runtime data files (generated during execution)
 data/ragnar.db
+data/*.db-wal
+data/*.db-shm
 data/livestatus.csv
 data/vpn_ip_ranges.txt
 data/netkb.csv
@@ -187,6 +189,8 @@ data/netkb.csv
 data/*.json
 data/logs/temp_log.txt
 data/networks/*/db/*.db
+data/networks/*/db/*.db-wal
+data/networks/*/db/*.db-shm
 data/networks/*/intelligence/*.json
 data/networks/*/threat_intelligence/*.json
 data/networks/*/loot/data_stolen/

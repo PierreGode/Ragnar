@@ -26,6 +26,9 @@ KNOWN_EPD_TYPES = [
     "max7219_8panel",
 ]
 
+# How long an unchanged picture is trusted to still be on an LCD.
+LCD_RESEND_SECONDS = 30
+
 class EPDHelper:
     def __init__(self, epd_type):
         self.epd_type = epd_type
@@ -38,6 +41,7 @@ class EPDHelper:
         self._last_buf = None
         self._last_refresh = None
         self._asleep = False
+        self._lcd_frame = None          # (picture, buffer, when) last sent to an LCD
 
     @property
     def slow_panel(self):
@@ -140,6 +144,17 @@ class EPDHelper:
                 self._slow_refresh(image)
                 return
 
+            # An LCD keeps its picture, so an unchanged one need not be converted
+            # and sent again. 'shown' is None after anything else drew on the
+            # panel; now and then the picture is sent anyway, in case it was lost.
+            key = None
+            if hasattr(self.epd, 'shown'):
+                key = (image.mode, image.size, image.tobytes())
+                last = self._lcd_frame
+                if (last and self.epd.shown is last[1] and key == last[0]
+                        and time.monotonic() - last[2] < LCD_RESEND_SECONDS):
+                    return
+
             buf = self.epd.getbuffer(image)
 
             if hasattr(self.epd, 'displayPartial'):
@@ -154,6 +169,8 @@ class EPDHelper:
                     self.epd.display_Partial(buf)
             else:
                 self.epd.display(buf)
+            if key is not None:
+                self._lcd_frame = (key, buf, time.monotonic())
             logger.info("Partial display update complete.")
         except Exception as e:
             logger.error(f"Error during partial display update: {e} (image={image.size if hasattr(image,'size') else '?'}, epd={self.epd.width}x{self.epd.height}, buf_len={len(buf) if 'buf' in dir() else '?'})")
