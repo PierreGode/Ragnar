@@ -20,6 +20,7 @@ import time
 _lock = threading.Lock()
 _providers = {}
 _reservations = {}   # realpath -> owner, set by take() / reserve()
+_boards = {}         # owner -> provider of the boards it has identified
 
 # Soft holders open a port only to find out whether it is theirs. The CYD bridge
 # listens on every free CP210x/CH340 for a first CYD frame, so it would otherwise
@@ -38,6 +39,27 @@ def register(owner, provider):
 def unregister(owner):
     with _lock:
         _providers.pop(owner, None)
+
+
+def register_boards(owner, provider):
+    """``provider() -> {port: name}``: what ``owner`` knows about the boards on the
+    ports it holds. A name = the board identified itself; None = still being
+    checked. A held port that is left out is only a guess, and may be handed over."""
+    with _lock:
+        _boards[owner] = provider
+
+
+def boards():
+    """{realpath: name or None} from every register_boards() provider."""
+    with _lock:
+        fns = list(_boards.values())
+    out = {}
+    for fn in fns:
+        try:
+            out.update({_real(p): n for p, n in (fn() or {}).items()})
+        except Exception:
+            continue
+    return out
 
 
 def reserve(port, owner):

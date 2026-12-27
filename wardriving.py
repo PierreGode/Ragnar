@@ -251,6 +251,10 @@ class _CompanionState:
         self.networks_5: int = 0
         # Identity: 'Huginn' | 'Piglet' | 'Piglet Core' | 'Piglet Coordinator' | 'Companion'
         self.name: str = ''
+        # The board said what it is. `name` alone can be a guess: a silent board is
+        # called 'Piglet', and a Meshtastic node on a CP2102 is silent here.
+        self.proven: bool = False
+        self.identifying: bool = True
         self.mesh_node_count: int = 0
         self.coordinator_nodes: dict = {}
         self.coordinator_board: str = ''
@@ -2295,11 +2299,14 @@ class WardrivingEngine:
         # Multi-companion support: one _CompanionState per USB-serial port.
         # Keyed by port path (e.g. '/dev/ttyACM0').
         self._companions: dict[str, _CompanionState] = {}
+        self._closing: list = []      # stopped listeners that may still have the port open
+        self._classifying = None      # port the USB monitor is probing right now
         # Publish the serial ports this engine holds so the CYD bridge and the
         # Meshtastic link never open them (see serial_claims.py).
         try:
             import serial_claims
-            serial_claims.register('wardrive-companions', lambda: list(self._companions.keys()))
+            serial_claims.register('wardrive-companions', self._held_companion_ports)
+            serial_claims.register_boards('wardrive-companions', self._known_boards)
             serial_claims.register('wardrive-gps', self._held_gps_ports)
         except Exception:
             pass
@@ -2394,6 +2401,26 @@ class WardrivingEngine:
         if pinned and os.path.exists(pinned):
             ports.append(pinned)
         return ports
+
+    def _held_companion_ports(self):
+        """Every port a companion listener has open, or the USB monitor is probing.
+        A stopped listener still counts until its thread has let go of the port."""
+        self._closing = [c for c in self._closing if c.thread and c.thread.is_alive()]
+        return [p for p in [*list(self._companions), *(c.port for c in self._closing),
+                            self._classifying] if p]
+
+    def _known_boards(self):
+        """{port: name} for boards that identified themselves, {port: None} while
+        that is being found out. A board that only stays silent is left out, so the
+        Meshtastic link may take it (see serial_claims.register_boards)."""
+        out = {self._classifying: None} if self._classifying else {}
+        for port, c in list(self._companions.items()):
+            seen = c.networks or c.esp_ble_count or c.esp_zigbee_count
+            if c.identifying and not seen:
+                out[port] = None
+            elif c.proven or seen:
+                out[port] = c.name or 'companion'
+        return out
 
     @staticmethod
     def _foreign_ports():
@@ -3008,10 +3035,12 @@ class WardrivingEngine:
             c = self._companions.pop(port, None)
             if c:
                 c.connected = False
+                self._closing.append(c)
             return {'success': True, 'stopped': port}
         # Stop all
         for c in list(self._companions.values()):
             c.connected = False
+            self._closing.append(c)
         self._companions.clear()
         return {'success': True, 'stopped': 'all'}
 
@@ -3349,7 +3378,11 @@ class WardrivingEngine:
                 for dev_id, node in present.items():
                     cur = managed.get(dev_id)
                     if cur is None:
-                        role = self._classify_serial_port(node)
+                        self._classifying = node
+                        try:
+                            role = self._classify_serial_port(node)
+                        finally:
+                            self._classifying = None
                         if role == 'unknown':
                             # Record so we don't re-probe an unrelated gadget every tick.
                             managed[dev_id] = {'role': 'unknown', 'node': node}
@@ -4905,6 +4938,7 @@ class WardrivingEngine:
                 #   Piglet Core        → {"device":"PigletCore",...} or [CORE] messages
                 #   Piglet (standard)  → WigleWifi-x.y banner or brand=Piglet
                 companion.name = ''
+                companion.proven, companion.identifying = True, True
                 companion.huginn_handshake_pushed = False
                 try:
                     boot_buf = ''
@@ -4966,6 +5000,7 @@ class WardrivingEngine:
                             companion.name = 'Piglet'
                         else:
                             companion.name = 'Piglet'  # passive CSV fallback
+                            companion.proven = False
                     logger.warning(
                         f"[wardriving] {companion.port}: identified as '{companion.name}' "
                         f"(boot_buf_len={len(boot_buf)})"
@@ -4981,6 +5016,8 @@ class WardrivingEngine:
                 except Exception as e:
                     logger.warning(f"[wardriving] Companion identify error on {companion.port}: {e!r}")
                     companion.name = 'Companion'
+                    companion.proven = False
+                companion.identifying = False
 
                 # Push runtime config to Huginn at handshake.
                 if companion.name == 'Huginn':
@@ -5057,7 +5094,7 @@ class WardrivingEngine:
                 ser.close()
                 logger.warning(f"[wardriving] {companion.port}: unhandled companion type '{companion.name}' — reopening")
             except Exception as e:
-                companion.connected = False
+                companion.connected = companion.identifying = False
                 logger.warning(f"[wardriving] Listener iteration died ({companion.port}): {e!r}")
                 # Companion unplugged — try to reconnect to known WiFi if not connected
                 self._trigger_wifi_reconnect_on_disconnect("companion", companion.port)

@@ -18092,10 +18092,17 @@ def _piglet_sync_on_port(port, hello_wait_s=20.0):
             return None
         _piglet_sync_port = port
     serial_claims.register('piglet-sync', lambda: _piglet_sync_port)
+    # Until a Piglet answers, any new ESP32 is only being asked whether it is one:
+    # the Meshtastic link may have the port (see serial_claims.register_boards).
+    found = {}
+    serial_claims.register_boards('piglet-sync', lambda: found)
     try:
         engine.piglet_sync_status = {'state': 'running', 'port': port, 'at': time.time()}
         try:
-            summary = piglet_sync.sync_port(port, engine.data_dir, hello_wait_s=hello_wait_s)
+            summary = piglet_sync.sync_port(
+                port, engine.data_dir, hello_wait_s=hello_wait_s,
+                wanted=lambda: serial_claims.is_claimed(port, exclude_owner='piglet-sync'),
+                on_hello=lambda: found.update({port: 'Piglet'}))
         except Exception as e:
             summary = {'supported': False, 'error': str(e)}
         if summary.get('supported'):
