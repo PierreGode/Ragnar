@@ -33319,6 +33319,7 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
         # Boards with memory to spare load scapy/pandas now, so the first tool
         # that needs them is not slow; a Pi Zero 2 W loads them on demand.
         lazy_libs.warm_up()
+        lazy_libs.settle_heap()
 
         socketio.start_background_task(broadcast_status_updates)
         socketio.start_background_task(background_sync_loop)

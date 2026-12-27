@@ -8,6 +8,7 @@ once the web UI is up (see warm_up), so first use is not slower there.
 import atexit
 import builtins
 import ctypes
+import gc
 import importlib
 import importlib.util
 import logging
@@ -197,6 +198,33 @@ def warm_up(delay=20.0, modules=WARM_UP_MODULES):
     thread = threading.Thread(target=run, name='lib-warm-up', daemon=True)
     thread.start()
     return thread
+
+
+
+def settle_heap(delay=90.0):
+    """Once the start is over, take what it created out of garbage collection.
+
+    That is modules, routes and tables, which stay until the end. Walking them
+    all took 0.2 s on a Pi Zero 2 W and pulled the whole program back in from
+    swap, so a collection meant to free memory used up to 20 % more. Objects
+    are still freed as before when nothing refers to them.
+    """
+    def run():
+        time.sleep(delay)
+        gc.collect()
+        gc.freeze()
+
+    thread = threading.Thread(target=run, name='heap-settle', daemon=True)
+    thread.start()
+    return thread
+
+
+def release_free_memory():
+    """Give memory that is already free back to the system."""
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):                          # not glibc
+        pass
 
 
 def end_process(code=0):

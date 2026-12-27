@@ -140,3 +140,20 @@ def test_routes_match_and_build_as_before():
             got.append(type(exc.value).__name__)
         results.append(got)
     assert results[0] == results[1]
+
+
+def test_settled_objects_are_left_out_of_collections_and_garbage_is_still_found():
+    code = '''
+import gc, time, weakref, lazy_libs
+class Node: pass
+keep = [[i] for i in range(200000)]
+gc.collect(); t = time.perf_counter(); gc.collect(); before = time.perf_counter() - t
+lazy_libs.settle_heap(delay=0).join(); frozen = gc.get_freeze_count()
+t = time.perf_counter(); gc.collect(); after = time.perf_counter() - t
+a, b = Node(), Node(); a.b, b.a = b, a; gone = weakref.ref(a); del a, b
+gc.collect(); lazy_libs.release_free_memory()
+k = Node(); keep.append(k); plain = weakref.ref(k); keep.clear(); del k
+print(frozen > 200000, after < before / 5, gone() is None, plain() is None)
+'''
+    out = subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ['True'] * 4, out.stdout + out.stderr
