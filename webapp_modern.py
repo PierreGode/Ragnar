@@ -8995,16 +8995,24 @@ def update_vulnerability_output(ip, hostname, mac, is_alive):
 
 
 def update_netkb_entry(ip, hostname, mac, is_alive):
+    rows = update_netkb_entries([(ip, hostname, mac, is_alive)])
+    return rows[0] if rows else None
+
+
+def update_netkb_entries(hosts):
+    """Update several (ip, hostname, mac, is_alive) hosts, reading and writing
+    the table once. Returns the row of each host, or None on failure."""
     try:
         # Update vulnerability output files
-        update_vulnerability_output(ip, hostname, mac, is_alive)
+        for host in hosts:
+            update_vulnerability_output(*host)
         
         netkb_path = shared_data.netkbfile
         os.makedirs(os.path.dirname(netkb_path), exist_ok=True)
 
         rows = []
         headers: list[str] = []
-        updated_row = None
+        updated = []
 
         if os.path.exists(netkb_path) and os.path.getsize(netkb_path) > 0:
             with open(netkb_path, 'r', encoding='utf-8', errors='ignore') as f:
@@ -9019,53 +9027,56 @@ def update_netkb_entry(ip, hostname, mac, is_alive):
             if column not in headers:
                 headers.append(column)
 
-        alive_value = '1' if is_alive else '0'
-        mac_to_store = _normalize_mac(mac) if mac else ''
+        for ip, hostname, mac, is_alive in hosts:
+            updated_row = None
+            alive_value = '1' if is_alive else '0'
+            mac_to_store = _normalize_mac(mac) if mac else ''
 
-        for row in rows:
-            existing_ips = [entry.strip() for entry in row.get('IPs', '').split(';') if entry.strip()]
-            if ip in existing_ips:
+            for row in rows:
+                existing_ips = [entry.strip() for entry in row.get('IPs', '').split(';') if entry.strip()]
+                if ip in existing_ips:
+                    if mac_to_store:
+                        row['MAC Address'] = mac_to_store
+                    # Don't generate pseudo MAC - let ARP cache provide real MAC addresses
+
+                    if hostname:
+                        existing_hostnames = [h.strip() for h in row.get('Hostnames', '').split(';') if h.strip()]
+                        existing_hostnames.append(hostname)
+                        row['Hostnames'] = ';'.join(sorted(set(existing_hostnames)))
+
+                    row['Alive'] = alive_value
+                    # CRITICAL: NEVER clear the Ports field here!
+                    # Ports are managed by scanning.py - we only update Alive/MAC/Hostname
+                    # Preserve existing ports to prevent data loss
+                    updated_row = row
+                    break
+
+            if updated_row is None:
+                new_row = {header: '' for header in headers}
+                new_row['IPs'] = ip
+                new_row['Hostnames'] = hostname or ''
                 if mac_to_store:
-                    row['MAC Address'] = mac_to_store
-                # Don't generate pseudo MAC - let ARP cache provide real MAC addresses
-
-                if hostname:
-                    existing_hostnames = [h.strip() for h in row.get('Hostnames', '').split(';') if h.strip()]
-                    existing_hostnames.append(hostname)
-                    row['Hostnames'] = ';'.join(sorted(set(existing_hostnames)))
-
-                row['Alive'] = alive_value
-                # CRITICAL: NEVER clear the Ports field here!
-                # Ports are managed by scanning.py - we only update Alive/MAC/Hostname
-                # Preserve existing ports to prevent data loss
-                updated_row = row
-                break
-
-        if updated_row is None:
-            new_row = {header: '' for header in headers}
-            new_row['IPs'] = ip
-            new_row['Hostnames'] = hostname or ''
-            if mac_to_store:
-                new_row['MAC Address'] = mac_to_store
-            else:
-                # Don't generate pseudo MAC - let ARP cache provide real MAC addresses
-                new_row['MAC Address'] = ''
-            new_row['Alive'] = alive_value
-            # CRITICAL: Don't set Ports to '' - preserve existing ports if they exist
-            # The Ports field should only be updated by scanning.py during actual port scans
-            # Leave it empty for new entries, but scanning.py will populate it
-            new_row['Ports'] = new_row.get('Ports', '')  # Preserve if exists, empty if new
-            rows.append(new_row)
-            updated_row = new_row
+                    new_row['MAC Address'] = mac_to_store
+                else:
+                    # Don't generate pseudo MAC - let ARP cache provide real MAC addresses
+                    new_row['MAC Address'] = ''
+                new_row['Alive'] = alive_value
+                # CRITICAL: Don't set Ports to '' - preserve existing ports if they exist
+                # The Ports field should only be updated by scanning.py during actual port scans
+                # Leave it empty for new entries, but scanning.py will populate it
+                new_row['Ports'] = new_row.get('Ports', '')  # Preserve if exists, empty if new
+                rows.append(new_row)
+                updated_row = new_row
+            updated.append(updated_row)
 
         with open(netkb_path, 'w', newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=headers)
             writer.writeheader()
             writer.writerows(rows)
 
-        return updated_row
+        return updated
     except Exception as e:
-        logger.error(f"Error updating netkb entry for {ip}: {e}")
+        logger.error(f"Error updating netkb entries for {[h[0] for h in hosts]}: {e}")
         return None
 
 def broadcast_status_update():
@@ -25639,11 +25650,9 @@ def background_arp_scan_loop():
                 background_thread_health['arp_last_run'] = current_time
                 
                 # Update network knowledge base
-                for ip, data in arp_hosts.items():
-                    try:
-                        update_netkb_entry(ip, data.get('hostname', ''), data.get('mac', ''), True)
-                    except Exception as e:
-                        logger.error(f"Error updating netkb for {ip}: {e}")
+                if arp_hosts:
+                    update_netkb_entries([(ip, data.get('hostname', ''), data.get('mac', ''), True)
+                                          for ip, data in arp_hosts.items()])
                 
                 # Update WiFi network data to sync ARP discoveries
                 try:

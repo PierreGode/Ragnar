@@ -28,6 +28,21 @@ import logging
 
 # How often a long round of enrichment is saved.
 ENRICH_SAVE_SECONDS = 60
+# The CISA catalog is fetched again after a day.
+KEV_MAX_AGE = 24 * 3600
+
+
+def _write_json(path, data):
+    """Replace a JSON file in one step.
+
+    A restart in the middle of writing one left a cut-off file, and every
+    finding had to be enriched again. Without indent json uses its C encoder,
+    which is many times faster and makes the file a third smaller.
+    """
+    tmp = f"{path}.tmp"
+    with open(tmp, 'w') as f:
+        f.write(json.dumps(data))
+    os.replace(tmp, path)
 
 
 @dataclass
@@ -97,6 +112,12 @@ class ThreatIntelligenceFusion:
         # Configuration
         self.threat_sources: Dict[str, ThreatIntelligenceSource] = {}
         self.threat_cache: Dict[str, Dict] = {}
+        self._hold_cache_saves = False      # True while a round saves once itself
+        self._cache_dirty = False
+        self._http = None                   # reuses connections between lookups
+        self._kev_index = None              # cveID -> (dateAdded, vulnerabilityName)
+        self._kev_fetched_at = 0.0
+        self._kev_lock = threading.Lock()
         self.enriched_findings: Dict[str, EnrichedFinding] = {}
         
         # ML and analysis components
@@ -323,11 +344,17 @@ class ThreatIntelligenceFusion:
             self.logger.error(f"Error loading threat intelligence cache: {e}")
             self.threat_cache = {}
     
+    def _threat_cache_changed(self):
+        """Save the cache, or leave that to the round that is running."""
+        self._cache_dirty = True
+        if not self._hold_cache_saves:
+            self.save_threat_cache()
+
     def save_threat_cache(self):
         """Save threat intelligence cache"""
         try:
-            with open(self.threat_cache_file, 'w') as f:
-                json.dump(self.threat_cache, f, indent=2)
+            self._cache_dirty = False
+            _write_json(self.threat_cache_file, self.threat_cache)
             self.logger.debug("Threat intelligence cache saved")
         except Exception as e:
             self.logger.error(f"Error saving threat intelligence cache: {e}")
@@ -385,12 +412,7 @@ class ThreatIntelligenceFusion:
                 finding_id: self.serialize_enriched_finding(finding) 
                 for finding_id, finding in list(self.enriched_findings.items())
             }
-            # Replaced in one step: a restart in the middle of writing this left
-            # a cut-off file, and every finding had to be enriched again.
-            tmp = f"{self.enriched_findings_file}.tmp"
-            with open(tmp, 'w') as f:
-                f.write(json.dumps(findings_data, indent=2))
-            os.replace(tmp, self.enriched_findings_file)
+            _write_json(self.enriched_findings_file, findings_data)
             self.logger.debug("Enriched findings saved")
         except Exception as e:
             self.logger.error(f"Error saving enriched findings: {e}")
@@ -526,6 +548,37 @@ class ThreatIntelligenceFusion:
             self.logger.error(f"Error querying threat source {source.name}: {e}")
             return None
     
+    def _get(self, url):
+        """GET over a kept-open connection: setting up TLS for every lookup is
+        a large part of its cost on a small board."""
+        if self._http is None:
+            self._http = requests.Session()
+        return self._http.get(url, timeout=30)
+
+    def _kev_catalog(self, url):
+        """The CISA catalog as {cveID: (dateAdded, vulnerabilityName)}.
+
+        It is one file of over a megabyte, so it is fetched once a day, not for
+        every finding that has a CVE. If it cannot be fetched, yesterday's copy
+        is used; without one the next finding tries again.
+        """
+        with self._kev_lock:
+            now = time.monotonic()
+            if self._kev_index is not None and now - self._kev_fetched_at < KEV_MAX_AGE:
+                return self._kev_index
+            try:
+                response = self._get(url)
+                if response.status_code != 200:
+                    raise ValueError(f"HTTP {response.status_code}")
+                index = {}
+                for vuln in response.json().get('vulnerabilities', []):
+                    index.setdefault(vuln.get('cveID'), (
+                        vuln.get('dateAdded', ''), vuln.get('vulnerabilityName', 'Unknown')))
+                self._kev_index, self._kev_fetched_at = index, now
+            except Exception as e:
+                self.logger.error(f"Error fetching the CISA KEV catalog: {e}")
+            return self._kev_index or {}
+
     async def query_cisa_kev(self, source: ThreatIntelligenceSource, identifiers: Dict[str, Any]) -> Optional[ThreatContext]:
         """Query CISA Known Exploited Vulnerabilities catalog"""
         try:
@@ -540,37 +593,31 @@ class ThreatIntelligenceFusion:
                 if datetime.now() - datetime.fromisoformat(cached_data['cached_at']) < timedelta(hours=24):
                     return ThreatContext(**cached_data['context'])
             
-            # Query CISA KEV
-            response = requests.get(source.url, timeout=30)
-            if response.status_code == 200:
-                kev_data = response.json()
-                
-                # Search for the CVE
-                for vuln in kev_data.get('vulnerabilities', []):
-                    if vuln.get('cveID') == cve_id:
-                        context = ThreatContext(
-                            source="CISA_KEV",
-                            threat_type="known_exploited_vulnerability",
-                            severity="HIGH",
-                            confidence=0.9,
-                            first_seen=vuln.get('dateAdded', ''),
-                            last_seen=vuln.get('dateAdded', ''),
-                            description=f"CISA KEV: {vuln.get('vulnerabilityName', 'Unknown')}",
-                            references=[source.url],
-                            tags=["known_exploited", "cisa_kev"],
-                            iocs={"cve_id": cve_id}
-                        )
-                        
-                        # Cache the result
-                        self.threat_cache[cache_key] = {
-                            'context': asdict(context),
-                            'cached_at': datetime.now().isoformat()
-                        }
-                        self.save_threat_cache()
-                        
-                        return context
+            entry = self._kev_catalog(source.url).get(cve_id)
+            if entry is None:
+                return None
+            date_added, name = entry
+            context = ThreatContext(
+                source="CISA_KEV",
+                threat_type="known_exploited_vulnerability",
+                severity="HIGH",
+                confidence=0.9,
+                first_seen=date_added,
+                last_seen=date_added,
+                description=f"CISA KEV: {name}",
+                references=[source.url],
+                tags=["known_exploited", "cisa_kev"],
+                iocs={"cve_id": cve_id}
+            )
             
-            return None
+            # Cache the result
+            self.threat_cache[cache_key] = {
+                'context': asdict(context),
+                'cached_at': datetime.now().isoformat()
+            }
+            self._threat_cache_changed()
+            
+            return context
             
         except Exception as e:
             self.logger.error(f"Error querying CISA KEV: {e}")
@@ -592,7 +639,7 @@ class ThreatIntelligenceFusion:
             
             # Query NVD CVE API
             url = f"{source.url}?cveId={cve_id}"
-            response = requests.get(url, timeout=30)
+            response = self._get(url)
             
             if response.status_code == 200:
                 nvd_data = response.json()
@@ -646,7 +693,7 @@ class ThreatIntelligenceFusion:
                         'context': asdict(context),
                         'cached_at': datetime.now().isoformat()
                     }
-                    self.save_threat_cache()
+                    self._threat_cache_changed()
                     
                     return context
             
@@ -703,7 +750,7 @@ class ThreatIntelligenceFusion:
                 'context': asdict(context),
                 'cached_at': datetime.now().isoformat()
             }
-            self.save_threat_cache()
+            self._threat_cache_changed()
             
             return context
             
@@ -854,6 +901,7 @@ class ThreatIntelligenceFusion:
         """Process findings that need threat intelligence enrichment"""
         pending = 0
         saved_at = time.monotonic()
+        self._hold_cache_saves = True
         try:
             # Get findings from network intelligence
             if hasattr(self.shared_data, 'network_intelligence'):
@@ -867,13 +915,18 @@ class ThreatIntelligenceFusion:
                         pending += 1
                         if time.monotonic() - saved_at >= ENRICH_SAVE_SECONDS:
                             self.save_enriched_findings()
+                            if self._cache_dirty:
+                                self.save_threat_cache()
                             pending, saved_at = 0, time.monotonic()
                         
         except Exception as e:
             self.logger.error(f"Error processing pending enrichments: {e}")
         finally:
+            self._hold_cache_saves = False
             if pending:
                 self.save_enriched_findings()
+            if self._cache_dirty:
+                self.save_threat_cache()
     
     def update_threat_feeds(self):
         """Update threat intelligence feeds"""

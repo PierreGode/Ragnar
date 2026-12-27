@@ -28,6 +28,7 @@ from init_shared import shared_data
 from comment import Commentaireia
 from logger import Logger
 import subprocess  
+import netquery
 from shared import detect_wifi_interface
 from ups_hat import battery_source
 
@@ -182,6 +183,19 @@ class _NullEPDHelper:
 
     def __getattr__(self, _name):
         return lambda *args, **kwargs: None
+
+
+def _process_running(name):
+    """True if a process name contains `name`: pgrep, without starting one."""
+    for entry in os.listdir('/proc'):
+        if entry.isdigit():
+            try:
+                with open(f'/proc/{entry}/comm', errors='replace') as f:
+                    if name in f.read():
+                        return True
+            except OSError:
+                continue
+    return False
 
 
 class Display:
@@ -443,22 +457,22 @@ class Display:
         """Check if WiFi is connected by checking the current SSID and network connectivity."""
         try:
             # Method 1: Try iwgetid first
-            result = subprocess.Popen(['iwgetid', '-r'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            ssid, error = result.communicate()
+            result = netquery.run(['iwgetid', '-r'])
+            ssid = result.stdout
             if result.returncode == 0 and ssid.strip():
                 logger.debug(f"WiFi connected via iwgetid: SSID={ssid.strip()}")
                 return True
             
             # Method 2: Check if we have an active network interface with IP
-            result = subprocess.Popen(['ip', 'route', 'get', '8.8.8.8'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            route_output, error = result.communicate()
+            result = netquery.run(['ip', 'route', 'get', '8.8.8.8'])
+            route_output = result.stdout
             if result.returncode == 0 and 'via' in route_output:
                 logger.debug(f"WiFi connected via ip route check")
                 return True
             
             # Method 3: Check for wlan interface with IP
-            result = subprocess.Popen(['ip', 'addr', 'show'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            addr_output, error = result.communicate()
+            result = netquery.run(['ip', 'addr', 'show'])
+            addr_output = result.stdout
             if result.returncode == 0:
                 # Look for wlan interfaces with inet addresses
                 for line in addr_output.split('\n'):
@@ -485,7 +499,7 @@ class Display:
         """Return a tuple (signal_dbm, quality_percent) if available."""
         # Primary method: use `iw dev wlan0 link`
         try:
-            result = subprocess.run(['iw', 'dev', self._wifi_iface, 'link'], capture_output=True, text=True, timeout=2)
+            result = netquery.run(['iw', 'dev', self._wifi_iface, 'link'])
             if result.returncode == 0:
                 for line in result.stdout.split('\n'):
                     if 'signal:' in line:
@@ -505,7 +519,7 @@ class Display:
 
         # Fallback: use `iwconfig`
         try:
-            result = subprocess.run(['iwconfig', self._wifi_iface], capture_output=True, text=True, timeout=2)
+            result = netquery.run(['iwconfig', self._wifi_iface])
             if result.returncode == 0:
                 quality = None
                 signal_dbm = None
@@ -598,8 +612,7 @@ class Display:
         """Get the last octet of the WiFi IP address (e.g., '.211' from '192.168.1.211')."""
         try:
             # Get IP address of wlan0 interface
-            result = subprocess.run(['ip', '-4', 'addr', 'show', self._wifi_iface], 
-                                  capture_output=True, text=True, timeout=2)
+            result = netquery.run(['ip', '-4', 'addr', 'show', self._wifi_iface])
             if result.returncode == 0:
                 # Parse the output to find the IP address
                 for line in result.stdout.split('\n'):
@@ -622,12 +635,11 @@ class Display:
         """Check if AP mode is currently active."""
         try:
             # Check if hostapd is running
-            result = subprocess.run(['pgrep', 'hostapd'], capture_output=True, text=True)
-            if result.returncode == 0:
+            if _process_running('hostapd'):
                 return True
             
             # Alternative check: see if we're listening on AP interface
-            result = subprocess.run(['ip', 'addr', 'show', self._wifi_iface], capture_output=True, text=True)
+            result = netquery.run(['ip', 'addr', 'show', self._wifi_iface])
             if result.returncode == 0 and '192.168.4.1' in result.stdout:
                 return True
                 
@@ -666,7 +678,7 @@ class Display:
             # FIRST: Try system-level WiFi detection (most reliable)
             # Method 1: Try iwgetid first (get SSID if available)
             try:
-                result = subprocess.run(['iwgetid', '-r'], capture_output=True, text=True, timeout=2)
+                result = netquery.run(['iwgetid', '-r'])
                 if result.returncode == 0 and result.stdout.strip():
                     ssid = result.stdout.strip()
                     logger.debug(f"[STATUS] WiFi connected via iwgetid: SSID={ssid}")
@@ -676,8 +688,7 @@ class Display:
             
             # Method 2: Check if we have network connectivity (WiFi without SSID)
             try:
-                result = subprocess.run(['ip', 'route', 'get', '8.8.8.8'], 
-                                      capture_output=True, text=True, timeout=2)
+                result = netquery.run(['ip', 'route', 'get', '8.8.8.8'])
                 if result.returncode == 0 and 'via' in result.stdout:
                     logger.debug(f"[STATUS] WiFi connected via ip route check")
                     return "WiFi: Connected"
@@ -686,8 +697,7 @@ class Display:
             
             # Method 3: Check for wlan interface with IP
             try:
-                result = subprocess.run(['ip', 'addr', 'show'], 
-                                      capture_output=True, text=True, timeout=2)
+                result = netquery.run(['ip', 'addr', 'show'])
                 if result.returncode == 0:
                     # Look for wlan interfaces with inet addresses
                     for line in result.stdout.split('\n'):
@@ -1828,20 +1838,48 @@ class Display:
         if note:
             self._draw_wrapped_note(draw, y + int(3 * sy), note)
 
+    # What _save_web_frame wrote last.
+    _web_frame = None
+    _web_frame_at = 0.0
+    _web_frame_mtime = None
+
+    def _save_web_frame(self, image):
+        """Write the web preview (screen.png), only when the picture changed.
+
+        This ran for every frame and forced each one onto the SD card.
+        """
+        web_img = _apply_web_rotation(image, self.web_screen_reversed)
+        path = os.path.join(self.shared_data.webdir, "screen.png")
+        frame = (web_img.mode, web_img.size, web_img.tobytes())
+        now = time.monotonic()
+        try:
+            # Did something else (the camera, another screen mode) write it since?
+            untouched = os.stat(path).st_mtime_ns == self._web_frame_mtime
+        except OSError:
+            untouched = False
+        try:
+            if untouched and frame == self._web_frame:
+                if now - self._web_frame_at >= 30:      # the page shows its time
+                    os.utime(path)
+                    self._web_frame_mtime = os.stat(path).st_mtime_ns
+                    self._web_frame_at = now
+                return
+            tmp = path + ".tmp"
+            with open(tmp, 'wb') as img_file:
+                web_img.save(img_file, format='PNG')
+            os.replace(tmp, path)
+            self._web_frame, self._web_frame_at = frame, now
+            self._web_frame_mtime = os.stat(path).st_mtime_ns
+        except OSError as e:
+            logger.debug(f"Could not write the web preview: {e}")
+
     def _commit_netdiag_frame(self, image):
         """Push a rendered netdiag frame to the panel and the web mirror."""
         self._cardputer_overlays(image)
         epd_img = _apply_epd_rotation(image, self.screen_reversed)
         self.epd_helper.display_partial(epd_img)
         self.epd_helper.display_partial(epd_img)
-        web_img = _apply_web_rotation(image, self.web_screen_reversed)
-        try:
-            with open(os.path.join(self.shared_data.webdir, "screen.png"), 'wb') as img_file:
-                web_img.save(img_file)
-                img_file.flush()
-                os.fsync(img_file.fileno())
-        except Exception:
-            pass
+        self._save_web_frame(image)
 
     # ── Camera screen (CardputerZero: P key) ─────────────────────────────
     CAMERA_WEB_MIRROR_SECONDS = 1.0
@@ -5223,11 +5261,7 @@ class Display:
                     epd_img = _apply_epd_rotation(image, self.screen_reversed)
                     self.epd_helper.display_partial(epd_img)
                     self.epd_helper.display_partial(epd_img)
-                    web_img = _apply_web_rotation(image, self.web_screen_reversed)
-                    with open(os.path.join(self.shared_data.webdir, "screen.png"), 'wb') as img_file:
-                        web_img.save(img_file)
-                        img_file.flush()
-                        os.fsync(img_file.fileno())
+                    self._save_web_frame(image)
                     self._sleep_interruptible(current_page)
                     continue
 
@@ -5254,11 +5288,7 @@ class Display:
                     epd_img = _apply_epd_rotation(image, self.screen_reversed)
                     self.epd_helper.display_partial(epd_img)
                     self.epd_helper.display_partial(epd_img)
-                    web_img = _apply_web_rotation(image, self.web_screen_reversed)
-                    with open(os.path.join(self.shared_data.webdir, "screen.png"), 'wb') as img_file:
-                        web_img.save(img_file)
-                        img_file.flush()
-                        os.fsync(img_file.fileno())
+                    self._save_web_frame(image)
                     self._sleep_interruptible(PAGE_MAIN)
                     continue
                 if render_w < 150 and 100 <= render_h < 170:
@@ -5274,11 +5304,7 @@ class Display:
                     epd_img = _apply_epd_rotation(image, self.screen_reversed)
                     self.epd_helper.display_partial(epd_img)
                     self.epd_helper.display_partial(epd_img)
-                    web_img = _apply_web_rotation(image, self.web_screen_reversed)
-                    with open(os.path.join(self.shared_data.webdir, "screen.png"), 'wb') as img_file:
-                        web_img.save(img_file)
-                        img_file.flush()
-                        os.fsync(img_file.fileno())
+                    self._save_web_frame(image)
                     self._sleep_interruptible(PAGE_MAIN)
                     continue
                 # A small e-paper rotated 90°/270° is now wide-and-short (the
@@ -5294,11 +5320,7 @@ class Display:
                     epd_img = _apply_epd_rotation(image, self.screen_reversed)
                     self.epd_helper.display_partial(epd_img)
                     self.epd_helper.display_partial(epd_img)
-                    web_img = _apply_web_rotation(image, self.web_screen_reversed)
-                    with open(os.path.join(self.shared_data.webdir, "screen.png"), 'wb') as img_file:
-                        web_img.save(img_file)
-                        img_file.flush()
-                        os.fsync(img_file.fileno())
+                    self._save_web_frame(image)
                     self._sleep_interruptible(PAGE_MAIN)
                     continue
                 ref_w = self.shared_data.config.get('ref_width', 122)
@@ -5413,11 +5435,7 @@ class Display:
                 self.epd_helper.display_partial(epd_img)
                 self.epd_helper.display_partial(epd_img)
 
-                web_img = _apply_web_rotation(image, self.web_screen_reversed)
-                with open(os.path.join(self.shared_data.webdir, "screen.png"), 'wb') as img_file:
-                    web_img.save(img_file)
-                    img_file.flush()
-                    os.fsync(img_file.fileno())
+                self._save_web_frame(image)
 
                 self._sleep_interruptible(PAGE_MAIN)
             except Exception as e:

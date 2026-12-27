@@ -46,6 +46,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -947,7 +948,8 @@ def detect():
 
 
 def _have(path):
-    return _run([path, "-h"])[0] != 127 or os.path.exists(path)
+    # Asked all the time by the self-heal loop, so do not start the program.
+    return shutil.which(path) is not None or os.path.exists(path)
 
 
 # --------------------------------------------------------------------------
