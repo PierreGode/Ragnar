@@ -1907,7 +1907,6 @@
  "Disconnected from server": "Desconectado del servidor",
  "Disconnected. Press Reconnect for a new shell.": "Desconectado. Pulsa Reconectar para una nueva shell.",
  "Discover": "Descubrir",
- "Discover live hosts on the local segment via ARP.": "Descubre hosts activos en el segmento local mediante ARP.",
  "Discover on": "Descubrir en",
  "Discover web services, fingerprint them, validate with nuclei.": "Descubre servicios web, les toma la huella y los valida con nuclei.",
  "Discoverable over Bluetooth": "Visible por Bluetooth",
@@ -3254,7 +3253,6 @@
  "Interface": "Interfaz",
  "Interface carrying the LoRaWAN gateway backhaul (udp/1700), or a SPAN/mirror of it": "Interfaz que transporta el backhaul de la pasarela LoRaWAN (udp/1700), o un SPAN/espejo de ella",
  "Interface for passive discovery": "Interfaz para el descubrimiento pasivo",
- "Interface for the ARP scan — pick your WiFi or LAN NIC to scan that segment": "Interfaz para el escaneo ARP — elige tu NIC WiFi o LAN para escanear ese segmento",
  "Interface for the BFD capture — a routed uplink or a SPAN/mirror of one": "Interfaz para la captura BFD — un uplink enrutado o un SPAN/espejo de uno",
  "Interface for the BGP capture — pick the inline/uplink NIC or a SPAN/mirror port": "Interfaz para la captura BGP — elige la NIC en línea/uplink o un puerto SPAN/espejo",
  "Interface for the BPDU capture — pick the switch-facing NIC you want to audit": "Interfaz para la captura BPDU — elige la NIC orientada al switch que quieres auditar",
@@ -11246,5 +11244,13 @@
  "🩹 Self-heal: {0} {1}": "🩹 Autorreparación: {0} {1}",
  "🩹 Self-heal: {0} {1} {2}": "🩹 Autorreparación: {0} {1} {2}",
  "🩺 Checking SDR — USB bus, drivers, tools, power…": "🩺 Comprobando SDR — bus USB, controladores, herramientas, alimentación…",
- "🩺 SDR check": "🩺 Comprobación SDR"
+ "🩺 SDR check": "🩺 Comprobación SDR",
+ "ARP / NDP Scan": "Escaneo ARP / NDP",
+ "NDP Scan": "Escaneo NDP",
+ "IPv4 hosts": "Equipos IPv4",
+ "IPv6 hosts. Takes about 10 seconds.": "Equipos IPv6. Tarda unos 10 segundos.",
+ "Discover live hosts on the local segment: ARP for IPv4, NDP for IPv6.": "Descubre hosts activos en el segmento local: ARP para IPv4, NDP para IPv6.",
+ "Interface for the scan — pick your WiFi or LAN NIC to scan that segment": "Interfaz para el escaneo — elige tu NIC WiFi o LAN para escanear ese segmento",
+ "No IPv6 hosts responded on {0}.": "Ningún host IPv6 respondió en {0}.",
+ "{0} IPv6 host(s), {1} address(es) on {2}": "{0} host(s) IPv6, {1} dirección(es) en {2}"
 }

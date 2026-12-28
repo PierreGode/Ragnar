@@ -66,6 +66,11 @@ Start a live MTR and **Freeze** it: that is snapshot 1. Make the change, press *
 Source: mtr-live.md
 <!-- proof: docs/mtr-live.md | The `view` column tells the two apart -->
 
+### How do I find the IPv6 hosts on my network?
+**Network → Diagnostics → L2**, the **ARP / NDP Scan** card: press **ARP Scan**, then **NDP Scan**. The ARP scan's MAC addresses help the NDP scan reach quiet hosts. A host that ignores multicast and has a random address is not found.
+Source: arp-ndp-scan.md
+<!-- proof: docs/arp-ndp-scan.md | **Run ARP Scan first.** -->
+
 ### How do I trace a route over IPv6?
 **Network → Diagnostics**, the **Traceroute** card: set the IP version to **IPv6**, or to **IPv4 and IPv6** to trace both and compare them, enter a target and press **Trace**. **Export CSV** saves the hops. **TCP** (port 443 by default) gets through firewalls that drop the other probes and says whether the port is open.
 Source: traceroute.md

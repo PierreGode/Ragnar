@@ -1907,7 +1907,6 @@
  "Disconnected from server": "Déconnecté du serveur",
  "Disconnected. Press Reconnect for a new shell.": "Déconnecté. Cliquez sur Reconnecter pour un nouveau shell.",
  "Discover": "Découvrir",
- "Discover live hosts on the local segment via ARP.": "Découvre les hôtes actifs sur le segment local via ARP.",
  "Discover on": "Découvrir sur",
  "Discover web services, fingerprint them, validate with nuclei.": "Découvrez les services web, prenez leur empreinte, validez avec nuclei.",
  "Discoverable over Bluetooth": "Visible par Bluetooth",
@@ -3254,7 +3253,6 @@
  "Interface": "Interface",
  "Interface carrying the LoRaWAN gateway backhaul (udp/1700), or a SPAN/mirror of it": "Interface transportant le backhaul de la passerelle LoRaWAN (udp/1700), ou un SPAN/miroir de celle-ci",
  "Interface for passive discovery": "Interface pour la découverte passive",
- "Interface for the ARP scan — pick your WiFi or LAN NIC to scan that segment": "Interface pour l'analyse ARP — choisissez votre carte Wi-Fi ou LAN pour analyser ce segment",
  "Interface for the BFD capture — a routed uplink or a SPAN/mirror of one": "Interface pour la capture BFD — une liaison montante routée ou un SPAN/miroir de celle-ci",
  "Interface for the BGP capture — pick the inline/uplink NIC or a SPAN/mirror port": "Interface pour la capture BGP — choisissez la carte en ligne/liaison montante ou un port SPAN/miroir",
  "Interface for the BPDU capture — pick the switch-facing NIC you want to audit": "Interface pour la capture BPDU — choisissez la carte côté commutateur que vous voulez auditer",
@@ -11246,5 +11244,13 @@
  "🩹 Self-heal: {0} {1}": "🩹 Auto-réparation: {0} {1}",
  "🩹 Self-heal: {0} {1} {2}": "🩹 Auto-réparation: {0} {1} {2}",
  "🩺 Checking SDR — USB bus, drivers, tools, power…": "🩺 Vérification du SDR — bus USB, pilotes, outils, alimentation…",
- "🩺 SDR check": "🩺 Vérification SDR"
+ "🩺 SDR check": "🩺 Vérification SDR",
+ "ARP / NDP Scan": "Analyse ARP / NDP",
+ "NDP Scan": "Analyse NDP",
+ "IPv4 hosts": "Hôtes IPv4",
+ "IPv6 hosts. Takes about 10 seconds.": "Hôtes IPv6. Prend environ 10 secondes.",
+ "Discover live hosts on the local segment: ARP for IPv4, NDP for IPv6.": "Découvre les hôtes actifs sur le segment local : ARP pour IPv4, NDP pour IPv6.",
+ "Interface for the scan — pick your WiFi or LAN NIC to scan that segment": "Interface pour l'analyse — choisissez votre carte Wi-Fi ou LAN pour analyser ce segment",
+ "No IPv6 hosts responded on {0}.": "Aucun hôte IPv6 n'a répondu sur {0}.",
+ "{0} IPv6 host(s), {1} address(es) on {2}": "{0} hôte(s) IPv6, {1} adresse(s) sur {2}"
 }

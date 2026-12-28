@@ -49,6 +49,13 @@
     "handler": "net_arp_scan"
   },
   {
+    "route": "/api/net/ndp-scan",
+    "methods": [
+      "GET"
+    ],
+    "handler": "net_ndp_scan"
+  },
+  {
     "route": "/api/net/interfaces",
     "methods": [
       "GET"

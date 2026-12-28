@@ -1074,6 +1074,12 @@ def _parse_lldp_iface(local_if, info):
     }
 
 
+# interface -> (time, [(ip, mac)]) of the last ARP scan: known MACs give the NDP
+# scan more addresses to ask for.
+_arp_scan_last = {}
+_ARP_SCAN_SEED_AGE = 600
+
+
 def do_arp_scan(interface=None):
     if not _have('arp-scan'):
         return {'success': False,
@@ -1093,7 +1099,31 @@ def do_arp_scan(interface=None):
         if m:
             hosts.append({'ip': m.group(1), 'mac': m.group(2),
                           'vendor': m.group(3).strip() or None})
+    _arp_scan_last[interface] = (time.monotonic(), [(h['ip'], h['mac']) for h in hosts])
     return {'success': True, 'hosts': hosts, 'count': len(hosts), 'interface': interface}
+
+
+def do_ndp_scan(interface=None):
+    """The IPv6 side of the ARP scan (python/ndp_scan.py, stdlib only). Returns
+    the same shape as do_arp_scan, one row per address; `count` is devices."""
+    if _RDAP_PY_DIR not in sys.path:
+        sys.path.insert(0, _RDAP_PY_DIR)
+    import ndp_scan as engine
+    interface = _capture_iface(interface)
+    if not interface:
+        return {'success': False, 'hosts': [],
+                'error': 'No suitable interface found — pick one explicitly.'}
+    when, seeds = _arp_scan_last.get(interface, (0, []))
+    if time.monotonic() - when > _ARP_SCAN_SEED_AGE:
+        seeds = []
+    try:
+        res = engine.scan(interface, seeds=seeds)
+    except engine.ScanError as e:
+        return {'success': False, 'error': str(e), 'hosts': [], 'interface': interface}
+    for h in res['hosts']:
+        h['vendor'] = (_vendor_for_prefix(h['mac'].replace(':', '')[:6])
+                       or ('(Unknown: locally administered)' if _is_laa(h['mac']) else None))
+    return dict(res, success=True)
 
 
 # --------------------------------------------------------------------------
@@ -39706,6 +39736,14 @@ def register_network_diagnostics(app, logger=None):
             return _bad('Invalid interface')
         _log(f"net/arp-scan {iface or 'auto'}")
         return jsonify(do_arp_scan(iface or None))
+
+    @app.route('/api/net/ndp-scan', methods=['GET'])
+    def net_ndp_scan():
+        iface = (request.args.get('interface') or '').strip()
+        if iface and not _valid_iface(iface):
+            return _bad('Invalid interface')
+        _log(f"net/ndp-scan {iface or 'auto'}")
+        return jsonify(do_ndp_scan(iface or None))
 
     @app.route('/api/net/arp-check', methods=['GET'])
     def net_arp_check():

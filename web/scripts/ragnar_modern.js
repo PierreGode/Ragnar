@@ -6402,7 +6402,7 @@ async function wifidefProbePortal(ssid) {
 // ============================================================================
 
 // Last-fetched payloads for each net panel, so "Export CSV" has data to dump.
-let _ndLastLldp = [], _ndLastArp = null, _ndLastIfaces = [],
+let _ndLastLldp = [], _ndLastArp = null, _ndLastNdp = null, _ndLastIfaces = [],
     _ndLastMtr = null, _ndLastIdentity = null, _ndLastIsp = [],
     _ndLastMacWatch = null;
 
@@ -6430,11 +6430,18 @@ function exportLldpCsv() {
             n.switch_descr, (n.port_descr || n.port_id), n.vlan_id, n.vlan_name, _poeText(n.poe), n.mgmt_ip]));
 }
 
+// Both scans in one file, whichever were run.
 function exportArpCsv() {
-    const d = _ndLastArp;
-    _ndDownloadCsv('arp_scan' + (d && d.interface ? '_' + d.interface : ''),
-        ['IP', 'MAC', 'Vendor'],
-        (d && d.hosts || []).map(h => [h.ip, h.mac, h.vendor]));
+    const rows = [];
+    [['ARP', _ndLastArp], ['NDP', _ndLastNdp]].forEach(([proto, d]) => {
+        (d && d.hosts || []).forEach(h => rows.push(
+            [h.ip, h.mac, h.vendor, proto, d.interface, proto === 'NDP' ? _ndpHostType(h) : '']));
+    });
+    _ndDownloadCsv('arp_ndp_scan', ['IP', 'MAC', 'Vendor', 'Protocol', 'Interface', 'Type'], rows);
+}
+
+function _ndpHostType(h) {
+    return [h.scope, h.router ? 'router' : '', h.duplicate ? 'duplicate' : ''].filter(Boolean).join(', ');
 }
 
 function exportInterfacesCsv() {
@@ -7463,6 +7470,47 @@ async function runArpScan() {
             <thead><tr class="text-left text-xs uppercase text-gray-500">
                 <th class="px-3 py-1.5">IP</th><th class="px-3 py-1.5">MAC</th><th class="px-3 py-1.5">Vendor</th>
             </tr></thead><tbody>${rows}</tbody></table>`;
+    } catch (e) {
+        out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
+    } finally {
+        _ndBusy(btn, false);
+    }
+}
+
+async function runNdpScan() {
+    const ifaceEl = document.getElementById('arp-iface');
+    const out = document.getElementById('ndp-scan-results');
+    const iface = ifaceEl && ifaceEl.value ? ifaceEl.value : '';
+    const btn = event && event.target ? event.target : null;
+    _ndBusy(btn, true, 'Scanning…');
+    out.classList.remove('hidden');
+    out.innerHTML = '<p class="text-sm text-gray-400">Scanning ' + (iface ? escapeHtml(iface) : 'the default segment') + '…</p>';
+    try {
+        _arpScanFillIfaces();
+        const data = await fetchAPI('/api/net/ndp-scan' + (iface ? '?interface=' + encodeURIComponent(iface) : ''));
+        if (!data.success) {
+            _ndLastNdp = null;
+            out.innerHTML = '<p class="text-sm text-red-400">Error: ' + escapeHtml(data.error || 'failed') + '</p>';
+            return;
+        }
+        _ndLastNdp = data;
+        const notes = data.notes.map(n => `<p class="text-xs text-amber-300 mt-2 whitespace-normal">${escapeHtml(n)}</p>`).join('');
+        if (!data.hosts.length) {
+            out.innerHTML = '<p class="text-sm text-gray-400">No IPv6 hosts responded on ' + escapeHtml(data.interface) + '.</p>' + notes;
+            return;
+        }
+        const rows = data.hosts.map(h => `
+            <tr class="border-t border-slate-800">
+                <td class="px-3 py-1.5 font-mono">${escapeHtml(h.ip)}</td>
+                <td class="px-3 py-1.5 font-mono">${escapeHtml(h.mac)}</td>
+                <td class="px-3 py-1.5">${escapeHtml(String(h.vendor || '—'))}</td>
+                <td class="px-3 py-1.5${h.duplicate ? ' text-amber-300' : ''}">${escapeHtml(_ndpHostType(h))}</td>
+            </tr>`).join('');
+        out.innerHTML = `<p class="text-xs text-gray-500 mb-2">${data.count} IPv6 host(s), ${data.addresses} address(es) on ${escapeHtml(data.interface)}</p>
+            <table class="min-w-full text-sm text-gray-300 whitespace-nowrap">
+            <thead><tr class="text-left text-xs uppercase text-gray-500">
+                <th class="px-3 py-1.5">IP</th><th class="px-3 py-1.5">MAC</th><th class="px-3 py-1.5">Vendor</th><th class="px-3 py-1.5">Type</th>
+            </tr></thead><tbody>${rows}</tbody></table>${notes}`;
     } catch (e) {
         out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
     } finally {
