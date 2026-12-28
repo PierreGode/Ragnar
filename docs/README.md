@@ -22,6 +22,7 @@ browse than search.
 - [Traffic Analysis](traffic-analysis.md) — passive `tcpdump` analyzer + C2 / scan / tunnel detection
 - [AI Integration](AI_INTEGRATION.md) — hosted or self-hosted LLM analysis
 - [IP Attribution](ip-intel.md) — geo / ASN / reputation, and what isn't knowable
+- [ARP / NDP Scan](arp-ndp-scan.md) — live IPv4 and IPv6 hosts on the local segment
 - [Traceroute](traceroute.md) — the path to a target over IPv4 and IPv6, path MTU, parallel routers
 - [Ping](ping.md) — reachability over IPv4 or IPv6, and what each failure means
 - [MTR Live](mtr-live.md) — continuous MTR over IPv4 or IPv6, with snapshots and CSV export

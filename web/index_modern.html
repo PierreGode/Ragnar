@@ -3576,17 +3576,19 @@
                         <h3 class="md:col-span-2 text-xs font-semibold uppercase tracking-wider text-gray-400">Active tools</h3>
                         <div class="glass rounded-xl p-4 sm:p-6 md:col-span-2">
                             <div class="mb-3">
-                                <h3 class="text-lg font-semibold">ARP Scan</h3>
-                                <p class="text-sm text-gray-400">Discover live hosts on the local segment via ARP.</p>
+                                <h3 class="text-lg font-semibold">ARP / NDP Scan</h3>
+                                <p class="text-sm text-gray-400">Discover live hosts on the local segment: ARP for IPv4, NDP for IPv6.</p>
                             </div>
                             <div class="flex flex-wrap items-center gap-2">
-                                <select id="arp-iface" title="Interface for the ARP scan — pick your WiFi or LAN NIC to scan that segment" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
+                                <select id="arp-iface" title="Interface for the scan — pick your WiFi or LAN NIC to scan that segment" class="w-full sm:w-auto bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
                                     <option value="">Auto (LAN only)</option>
                                 </select>
-                                <button onclick="runArpScan()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Scan</button>
+                                <button onclick="runArpScan()" title="IPv4 hosts" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">ARP Scan</button>
+                                <button onclick="runNdpScan()" title="IPv6 hosts. Takes about 10 seconds." class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">NDP Scan</button>
                                 <button onclick="exportArpCsv()" class="w-full sm:w-auto bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-2 rounded text-sm whitespace-nowrap">Export CSV</button>
                             </div>
                             <div id="arp-scan-results" class="hidden mt-3 overflow-x-auto"></div>
+                            <div id="ndp-scan-results" class="hidden mt-3 overflow-x-auto"></div>
                         </div>
                     </div>
                 </div>
@@ -10367,7 +10369,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261227-netdiag-ipv6"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261227-arp-ndp-scan"></script>
     <script src="/web/scripts/forseti_tab.js?v=20261224-forseti-tab11"></script>
 
 

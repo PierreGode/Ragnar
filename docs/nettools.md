@@ -146,7 +146,7 @@ when it is one (see HTTP-086 under [HTTP Watch](#http-watch)). The status of eac
 | [OAM Watch](#oam-watch) | Diagnostics · L2 | `GET /api/net/oam-watch`, `POST /api/net/oam-reset` |
 | [CFM Watch](#cfm-watch) | Diagnostics · L2 | `GET /api/net/cfm-watch`, `POST /api/net/cfm-reset`, `GET|POST /api/net/cfm-ring`, `GET|POST /api/net/cfm-evc` |
 | [L2 Link Health](#l2-link-health) | Diagnostics · L2 | `POST /api/net/l2-health` |
-| [ARP Scan](#arp-scan) | Diagnostics · L2 | `GET /api/net/arp-scan` |
+| [ARP / NDP Scan](#arp--ndp-scan) | Diagnostics · L2 | `GET /api/net/arp-scan`, `/ndp-scan` |
 | [Locate Port](#locate-port) | Diagnostics · L1 | `POST /api/net/locate-port` |
 | [Cellular Uplink Fallback](cellular-uplink.md) | Interfaces | `GET /api/cellular/status` |
 | [Interfaces](#interface-list) | Interfaces | `GET /api/net/interfaces` |
@@ -2934,15 +2934,18 @@ column showing:
 > off, won't advertise it — so a blank PoE column means "not advertised", not a
 > guaranteed "no power".
 
-### ARP Scan
-Sweeps the local segment with ARP to enumerate **live hosts**, returning IP,
-MAC and (where known) NIC vendor for each responder. The fastest way to
-inventory a subnet you're attached to. An **interface selector**
-(Auto / WiFi / LAN) targets the sweep at a chosen segment — Auto prefers a
-link-up wired port, falling back to the default-route interface. Results
-export to CSV.
+### ARP / NDP Scan
+Enumerates the **live hosts** on the local segment, returning IP, MAC and
+(where known) NIC vendor for each responder. The fastest way to inventory a
+subnet you're attached to. **ARP Scan** sweeps IPv4; **NDP Scan** finds IPv6
+hosts, one row per address, and marks routers and duplicate addresses. An
+**interface selector** (Auto / WiFi / LAN) targets the scan at a chosen
+segment — Auto prefers a link-up wired port, falling back to the default-route
+interface. Both results export to one CSV.
 
-- Endpoint: `GET /api/net/arp-scan[?interface=<iface>]` · binary: `arp-scan`
+- Endpoints: `GET /api/net/arp-scan[?interface=<iface>]` · binary: `arp-scan`;
+  `GET /api/net/ndp-scan[?interface=<iface>]` · `python/ndp_scan.py`, nothing to install
+- Full guide: [arp-ndp-scan.md](arp-ndp-scan.md)
 
 > This is an **inventory** sweep, not a security check. For ARP **spoofing /
 > poisoning** detection (gateway-MAC watch + subnet impersonation), see
@@ -6710,11 +6713,11 @@ alert.
   lookups) are always explicit, button-triggered actions. The single background
   poller is the opt-in [Network Integrity Monitor](#-network-integrity-monitor),
   which is off unless you enable it.
-- **CSV export** is available for the Switch Discovery, ARP Scan, MAC Watch,
+- **CSV export** is available for the Switch Discovery, ARP / NDP Scan, MAC Watch,
   Interfaces, Network Identity and ISP / WAN tables.
 - **Offline-capable.** Everything except the internet-facing tools (Speed Test,
   ISP/WAN detection, DoH/DoT reachability) works with no internet at all —
-  ping/MTR to local hosts, DNS against local resolvers, LLDP/PoE, ARP scan,
+  ping/MTR to local hosts, DNS against local resolvers, LLDP/PoE, ARP / NDP scan,
   L2 health, interfaces, PMTU, iperf3, flow telemetry, PTP and Locate Port are
   all local to the segment, which is the whole point of a field tool.
 

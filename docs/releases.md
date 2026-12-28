@@ -4,6 +4,22 @@
 
 ### 2026-12-28
 
+#### feat: NDP Scan, the IPv6 side of ARP Scan, on the same card
+*branch `feature/arp-ndp-scan`*
+
+- **The ARP Scan card is now ARP / NDP Scan** (Network → Diagnostics → L2), with a button for each. NDP Scan lists IPv6 hosts with MAC, vendor and address type, and marks routers and duplicate addresses. Guide: [ARP / NDP Scan](arp-ndp-scan.md).
+- **Export CSV** saves both results in one file. `IP, MAC, Vendor` stay first; `Protocol`, `Interface` and `Type` are added.
+- **ARP Scan itself is unchanged.** The MACs it finds help the next NDP scan reach quiet hosts.
+- **Engine:** `python/ndp_scan.py`, Python standard library only, also a terminal command. `GET /api/net/ndp-scan`.
+- **Validation:**
+  - Engine self-test 86/86; `tests/test_ndp_scan.py` 5/5.
+  - Lab 31/31 on a 7.0 kernel: real hosts, radvd, ndppd as a proxy, every MAC confirmed with `ndisc6`, packets checked with tshark. It found one bug, now fixed: a host on another VLAN could forge an entry.
+  - Bite: 235 of 280 mutants caught. The escapes do not change a result.
+  - Lab 31/31 again on a Raspberry Pi 5 (kernel 6.18).
+  - On a home Wi-Fi network from a Pi 5: 7 to 12 IPv6 devices (link-local only), each confirmed by a Neighbor Advertisement and each also found by ARP Scan.
+  - The card in Chromium at 390 and 1000 px, against the lab: running ARP Scan first raised the NDP result from 6 devices to 8.
+  - Route and adapter: 15 of 17 mutants caught. The two left are on Auto, which was checked by hand: an Auto ARP scan seeds an Auto NDP scan.
+
 #### fix: Meshtastic nodes connect during a wardrive, and the page helps when no board is found
 *branch `fix/meshtastic-wardrive-yield`*
 
