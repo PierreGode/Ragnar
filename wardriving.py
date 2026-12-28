@@ -1368,6 +1368,36 @@ class WardrivingSession:
             except Exception:
                 return []
 
+    def get_gps_track_from(self, start):
+        """The track from point ``start`` on, for a live map that already holds
+        the points before it. Over Bluetooth the whole track of a long drive is
+        tens of kB, sent again every few seconds; this is only what is new.
+
+        Returns ``(start, prev, points)``: ``prev`` is the point just before
+        ``start`` as the track stands now, so the map can check that what it
+        holds still lines up (a WiGLE import adds points with earlier times,
+        which moves the later ones along). With fewer than ``start`` points the
+        map holds another drive's track: ``start`` drops to 0 and the whole
+        track comes back. Errors are raised, so the map keeps what it has.
+        """
+        start = max(0, int(start))
+        with self._lock:
+            with sqlite3.connect(self.db_path) as conn:
+                total = conn.execute("SELECT COUNT(*) FROM gps_track").fetchone()[0]
+                if start > total:
+                    start = 0
+                rows = conn.execute(
+                    "SELECT latitude, longitude FROM gps_track ORDER BY timestamp, id"
+                    " LIMIT -1 OFFSET ?", (max(0, start - 1),)
+                ).fetchall()
+        points = [[r[0], r[1]] for r in rows]
+        if start == 0:
+            return 0, None, points
+        if not points:
+            # nothing at start - 1 means the table shrank between the queries
+            return 0, None, []
+        return start, points[0], points[1:]
+
     def backfill_gps_from_track(self, max_gap_seconds=300):
         """Fill missing positions on networks / BT / cell rows by interpolating
         each row's first_seen timestamp against the gps_track table.

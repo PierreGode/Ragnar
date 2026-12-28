@@ -18332,8 +18332,17 @@ def wardriving_track():
             session = WardrivingSession(engine.data_dir, session_id=session_id)
         elif engine.session:
             session = engine.session
+        elif request.args.get('from') is not None:
+            return jsonify({'track': [], 'from': 0, 'prev': None})
         else:
             return jsonify({'track': []})
+        # ?from=N: only the points after the N the map already has, and the
+        # one before them to check against (get_gps_track_from). Without it,
+        # the whole track as before.
+        if request.args.get('from') is not None:
+            start, prev, points = session.get_gps_track_from(
+                _safe_int(request.args.get('from'), 0, min_v=0))
+            return jsonify({'track': points, 'from': start, 'prev': prev})
         return jsonify({'track': session.get_gps_track()})
     except Exception as e:
         return jsonify({'error': str(e)}), 500

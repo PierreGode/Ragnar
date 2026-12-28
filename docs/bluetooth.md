@@ -29,6 +29,21 @@ Answers are compressed before they are sent, typically ten to one for JSON: the
 test unit's 33 kB device list crosses as 2.7 kB. BLE moves some tens of kB per
 second, so the link is sized for answers up to 128 kB compressed.
 
+**Answers nobody waits for are not sent.** Each request says how long the app
+waits for it (`d`, in milliseconds). A read still waiting in the queue after
+that is skipped, and an answer finished after it stays off the air. Anything
+else, a Stop for example, is still carried out. When a phone opens the link
+again (back in range), the answers its old connection was still owed are
+dropped too. Before, a phone coming back from the edge of range got all of them
+first, and the airtime they took made its new requests time out as well. The
+live drive view then stopped while the drive went on. The **abandoned** count
+in the link's status shows how often this happens.
+
+**A live drive asks only for what is new.** `/api/wardriving/track?from=N`
+sends the points after the first N and the point just before them, so the app
+can check they line up. After seven hours the whole track is about 70 kB
+compressed, and the app used to fetch it every three seconds.
+
 Live streams such as the RF waterfall, and the full web UI, run over the mesh or
 Wi-Fi (the app's **Network** tab). Over Bluetooth a stream is answered with
 `415` and an answer above the size limit with `413`; the app shows "Too much
