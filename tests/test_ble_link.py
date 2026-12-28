@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 import pytest
 from flask import Flask, Response, jsonify, request, session
@@ -59,11 +60,32 @@ def _app():
     def csv():
         return Response('a,b\n1,2\n', mimetype='text/csv')
 
+    @app.route('/api/sleep')
+    def sleep():
+        time.sleep(int(request.args.get('ms', 0)) / 1000)
+        return jsonify({'slept': True})
+
+    @app.route('/api/hold')
+    def hold():
+        assert HOLD.wait(10)
+        return jsonify({'held': True})
+
+    @app.route('/api/count', methods=['POST'])
+    def count():
+        COUNTED.append(1)
+        return jsonify({'n': len(COUNTED)})
+
     @app.route('/secret.html')
     def page():
         return 'page'
 
     return app
+
+
+#: /api/hold answers once this is set
+HOLD = threading.Event()
+#: one entry per POST /api/count that ran
+COUNTED = []
 
 
 class Phone:
@@ -131,6 +153,21 @@ class Phone:
     def connect(self, code):
         assert self.auth(code)[0] == 200
         return self
+
+    def send_req(self, path, d=None, method='GET'):
+        """A request sent without waiting for it. Returns the list its answer's
+        frames land in (they stay out when the unit drops the answer)."""
+        msg = {'t': 'req', 'm': method, 'p': path, 'b': None, 'h': {}}
+        if d is not None:
+            msg['d'] = d
+        self.counter += 1
+        sealed = ble_link.seal_request(self.keys['a2u'], self.counter, json.dumps(msg).encode())
+        msg_id = self.next_id
+        self.next_id += 1
+        frames = []
+        for f in split_frames(msg_id, sealed, 160):
+            self.hub.on_frame(self.key, f, self.mtu, frames.extend)
+        return frames
 
     def req(self, method, path, body=None, headers=None):
         msg = json.dumps({'t': 'req', 'm': method, 'p': path, 'b': body, 'h': headers or {}}).encode()
@@ -367,3 +404,86 @@ def test_answers_still_go_out_when_the_thread_pool_refuses(hub):
     hub._pool.submit = refuse
     status, body = Phone(hub).hello('12345678')
     assert status == 200 and 'y' in body
+
+
+def _abandoned_reaches(hub, n, within=5.0):
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if hub.status()['abandoned'] >= n:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_an_answer_the_phone_stopped_waiting_for_is_not_sent(hub):
+    """The request's d is how long the app waits. An answer finished after it
+    is airtime for nobody, so the unit keeps it off the air."""
+    p = Phone(hub).connect('12345678')
+    late = p.send_req('/api/sleep?ms=300', d=100)
+    assert _abandoned_reaches(hub, 1)
+    assert late == []
+    # in time, and without d (an older app), it is answered as always
+    assert p.req('GET', '/api/ping')[0] == 200
+    on_time = p.send_req('/api/sleep?ms=10', d=5000)
+    end = time.monotonic() + 5
+    while not on_time and time.monotonic() < end:
+        time.sleep(0.01)
+    assert on_time
+    assert hub.status()['abandoned'] == 1
+
+
+def test_a_reconnect_drops_what_the_old_link_still_had_waiting(hub):
+    """Out of range and back: the app says hello again and asks afresh. What
+    it asked before is not answered any more — on the same address, or on a
+    new one (a phone's Bluetooth address can change)."""
+    HOLD.clear()
+    try:
+        p = Phone(hub, key='dev1', cid='cid-9').connect('12345678')
+        old = p.send_req('/api/hold')
+        again = Phone(hub, key='dev1', cid='cid-9').connect('12345678')
+        HOLD.set()
+        assert _abandoned_reaches(hub, 1)
+        assert old == []
+        assert again.req('GET', '/api/ping')[0] == 200
+
+        HOLD.clear()
+        old = again.send_req('/api/hold')
+        moved = Phone(hub, key='dev1-new-address', cid='cid-9').connect('12345678')
+        HOLD.set()
+        assert _abandoned_reaches(hub, 2)
+        assert old == []
+        assert moved.req('GET', '/api/ping')[0] == 200
+        # the old address's keys are gone: it would have to open the link again
+        assert again.req('GET', '/api/ping')[1].get('link_auth') is True
+    finally:
+        HOLD.set()
+
+
+def test_a_late_read_is_skipped_but_a_late_action_still_happens(hub):
+    """Both workers busy: what waits behind them goes past its d. A read is
+    then not worth doing; a POST (a Stop pressed at the edge of range) is done
+    as before, and only its answer stays off the air."""
+    HOLD.clear()
+    COUNTED.clear()
+    try:
+        p = Phone(hub).connect('12345678')
+        held = [p.send_req('/api/hold'), p.send_req('/api/hold')]
+        read = p.send_req('/api/sleep?ms=1', d=50)
+        action = p.send_req('/api/count', d=50, method='POST')
+        time.sleep(0.2)
+        HOLD.set()
+        assert _abandoned_reaches(hub, 2)
+        end = time.monotonic() + 5
+        while not all(held) and time.monotonic() < end:
+            time.sleep(0.01)
+        assert all(held)
+        assert read == [] and action == []
+        assert COUNTED == [1]
+    finally:
+        HOLD.set()
+
+
+def test_bad_wait_values_mean_no_deadline():
+    for d in (None, 'soon', True, 0, -5, 10 ** 12):
+        assert ble_link._wait_s(d) is None
+    assert ble_link._wait_s(25000) == 25.0

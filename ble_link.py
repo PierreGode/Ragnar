@@ -23,6 +23,8 @@ Wire format
              | 0x00 | counter:u64 | sealed JSON {"t":"req", ...}     (a request)
     answer   = status:u16 | flags:u8 | body       flags: 1 = zlib, 2 = JSON
              | 0xFF 0xFF | sealed answer                  (the answer to a request)
+    request  = {"t":"req", "m": method, "p": path, "b": body, "h": headers,
+                "d": ms the app waits}      d is optional: past it, no answer
 
 Access and encryption
     The link code (shown on Settings → Bluetooth) is the key to the link. Phone
@@ -80,6 +82,16 @@ _ALLOWED_HEADERS = {'x-ragnar-target'}
 # Never answered over the link: streams, and the link's own endpoints.
 _BLOCKED_PREFIXES = ('/api/ble/link/',)
 _STREAM_TYPES = ('text/event-stream', 'multipart/x-mixed-replace')
+
+
+def _wait_s(d) -> Optional[float]:
+    """The seconds a request's ``d`` (milliseconds) says the phone waits for
+    its answer; None when it does not say (an older app: always answered)."""
+    if isinstance(d, bool) or not isinstance(d, (int, float)):
+        return None
+    if not 0 < d <= 3600 * 1000:
+        return None
+    return d / 1000.0
 
 
 def new_code() -> str:
@@ -317,6 +329,9 @@ class _Peer:
         self.counter = 0                      # highest request counter seen
         self.frame_size = 20
         self.last = time.monotonic()
+        #: goes up with every hello: requests from before it are for a link
+        #: the phone has given up on
+        self.epoch = 0
 
     @property
     def authed(self) -> bool:
@@ -339,7 +354,8 @@ class LinkHub:
         self._fails = 0
         self._locked_until = 0.0
         self._lock_len = LOCK_START_S
-        self._stats = {'requests': 0, 'bytes_out': 0, 'last_request': 0.0, 'refused': 0}
+        self._stats = {'requests': 0, 'bytes_out': 0, 'last_request': 0.0, 'refused': 0,
+                       'abandoned': 0}
         #: called (from a worker thread) whenever a phone is talking to us
         self.on_activity: Optional[Callable[[], None]] = None
 
@@ -407,7 +423,12 @@ class LinkHub:
             return
         msg_id, raw = done
         # Opened here, in arrival order: the request counter must only go up.
-        self._dispatch(self._answer, peer, msg_id, self._open(peer, raw), send)
+        job = self._open(peer, raw)
+        if 'req' in job:
+            job['epoch'] = peer.epoch
+            job['at'] = now
+            job['wait'] = _wait_s(job['req'].get('d'))
+        self._dispatch(self._answer, peer, msg_id, job, send)
 
     def _dispatch(self, fn, *args) -> None:
         """Run an answer off the GLib loop. Prefers the pool; falls back to a
@@ -484,12 +505,39 @@ class LinkHub:
             self._stats['bytes_out'] += len(out)
         return out
 
+    def _abandoned(self, peer: _Peer, job: dict) -> bool:
+        """True once the phone has stopped waiting for this answer: it opened
+        the link again since (a reconnect, with new keys), or the time it said
+        it would wait (the request's ``d``) has passed.
+
+        Without this a phone that drops out of range and comes back gets the
+        answers to everything it had asked before, and the airtime they take
+        delays the answers it is waiting for now, until those time out too and
+        are asked again: the live view stops while the drive goes on."""
+        if job.get('epoch', peer.epoch) != peer.epoch:
+            return True
+        wait = job.get('wait')
+        return wait is not None and time.monotonic() - job['at'] > wait
+
     def _answer(self, peer: _Peer, msg_id: int, job: dict, send) -> None:
-        out = self._run(peer, job)
-        try:
-            send(split_frames(msg_id, out, peer.frame_size))
-        except Exception:
-            pass
+        # A read nobody waits for any more is skipped (it waited in the pool).
+        # Anything else is still done, as before — a Stop that waited too long
+        # still stops the drive — only its answer stays off the air.
+        req = job.get('req') or {}
+        if str(req.get('m') or 'GET').upper() == 'GET' and self._abandoned(peer, job):
+            out = None
+        else:
+            out = self._run(peer, job)
+            if self._abandoned(peer, job):
+                out = None
+        if out is None:
+            with self._lock:
+                self._stats['abandoned'] += 1
+        else:
+            try:
+                send(split_frames(msg_id, out, peer.frame_size))
+            except Exception:
+                pass
         if self.on_activity:
             try:
                 self.on_activity()
@@ -509,6 +557,7 @@ class LinkHub:
         with self._lock:
             peer.pending = peer.keys = None
             peer.counter = 0
+            peer.epoch += 1
         if not CRYPTO_OK:
             return _json_response(503, {'error': 'This Ragnar is missing PyNaCl — run its update.'})
         if msg.get('v') != PROTOCOL_VERSION:
@@ -528,6 +577,13 @@ class LinkHub:
         with self._lock:
             peer.cid = cid
             peer.pending = keys
+            # The same phone on a new connection (its address can change):
+            # what the old one still had waiting is for nobody now.
+            for k, other in list(self._peers.items()):
+                if other is not peer and other.cid == cid:
+                    other.epoch += 1
+                    other.keys = other.pending = None
+                    self._peers.pop(k, None)
         return _json_response(200, {'v': PROTOCOL_VERSION, 'y': Y.hex(),
                                     'max_response': MAX_RESPONSE_BYTES})
 

@@ -4,6 +4,30 @@
 
 ### 2026-12-28
 
+#### fix: Long Bluetooth drives keep updating in the app, also after the phone was out of range
+*branch `fix/ble-live-drive`*
+
+- **What a tester saw.** On long drives over Bluetooth (Pi Zero 2 W), the Wi-Fi and Bluetooth counters and the trail in the app sometimes stopped, while the phone's own position kept moving. Stopping the drive took longer. The data was all on the unit.
+- **Why.** The live map kept the link full. Every 2.5 to 3 seconds it fetched about 31 kB of Wi-Fi networks, 26 kB of Bluetooth devices and the whole track, which is about 70 kB after seven hours. The link carries some tens of kB per second. The status behind the counters waited in the same queue. After a reconnect at the edge of range, the unit also sent the answers the old connection was still owed. Nobody was waiting for them, and the airtime they took made the new requests time out too.
+- **The track, a little at a time.** `/api/wardriving/track?from=N` returns only the points after the first N, plus the point before them so the app can check they line up. A WiGLE import adds points with earlier times, which shifts the later ones; the app then fetches the whole track once. Without `from` the route answers exactly as before.
+- **Answers nobody waits for are not sent** (`ble_link.py`):
+  - Each request can say how long the app waits (`d`). A read still queued after that is skipped, and an answer finished after it is not sent.
+  - Anything else is still carried out. A Stop that waited too long still stops the drive.
+  - A new hello from the same phone (same address or a new one) drops what its old connection was still owed.
+  - The link's status counts them as **abandoned**.
+  - Requests without `d`, from older app versions, are answered as before.
+- **The app side** is in Ragnar Mobile's `fix/ble-live-drive`:
+  - The track is fetched from point N, and over Bluetooth the network and device lists every 10 s instead of every 2.5 s.
+  - The app says when the unit has not answered for a while.
+  - A connection that has gone silent is dropped and opened again.
+  - Nothing else is fetched while Stop is on its way.
+- **Not covered here.** A drive that ended by itself after seven hours: only Stop (from the app, the web UI, the display or the CYD) and switching on the on-screen network diagnostic mode end a drive. A drive that ends otherwise means Ragnar restarted (power, memory, a crash). The unit's log from that time shows which.
+- **Validation:**
+  - `tests/test_ble_link.py` has four new tests: a late answer is not sent; a reconnect, on the same address and on a new one, drops what the old link was owed; a late read is skipped while a late POST still runs; bad `d` values mean no deadline.
+  - `tests/test_wardrive_track_from.py` (6) covers the track from point N, the check point, a track shorter than asked, a point slotted in earlier, and the route in both forms.
+  - Sizes measured with made-up rows in the real table layout.
+  - Not tested on hardware: no Bluetooth drive was run.
+
 #### feat: NDP Scan, the IPv6 side of ARP Scan, on the same card
 *branch `feature/arp-ndp-scan`*
 
