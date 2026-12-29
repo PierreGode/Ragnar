@@ -125,7 +125,7 @@ RULE_SET = (
     "C1", "C2",                            # correlation
     "K1", "K2", "K3", "K4", "K5", "K6", "K7",   # Kerberos
     "N1", "N2", "N3",                      # NTLM relay in progress
-    "V1", "V2", "V3", "V4", "V5", "V6",    # named CVEs
+    "V1", "V2", "V3", "V4", "V5", "V6", "V7",   # named CVEs
     "F1", "F2", "F3", "F4", "F5",          # SMB file operations / credential exfil
 )
 RULE_SET_ID = "%d:%s" % (
@@ -208,6 +208,65 @@ SMB2_CR_STRUCTURE_SIZE = 57
 # IOCTL request (MS-SMB2 2.2.31)
 SMB2_IO_OFF_CTL_CODE = SMB2_HDR_LEN + 4         # 68
 
+# ---- SMB2 session tier (V7: session identity swap) ------------------------ #
+#  CVE-2026-120972 (Samba, all versions) / CVE-2026-69676 (Windows): an
+#  unpatched server lets a SECOND authentication on an existing session belong
+#  to a DIFFERENT user while keeping the original signing key. An attacker opens
+#  a session, relays a victim's login into it and then acts as the victim.
+#  Enforced signing does not help -- the attacker already holds the key.
+SMB2_CMD_SESSION_SETUP = 0x0001
+SMB2_CMD_LOGOFF        = 0x0002
+
+SMB2_OFF_STATUS        = 8      # MS-SMB2 2.2.1.2 Status (responses)
+SMB2_OFF_SESSION_ID    = 40     # MS-SMB2 2.2.1.2 SessionId
+
+# SESSION_SETUP request (MS-SMB2 2.2.5)
+SMB2_SS_OFF_FLAGS          = SMB2_HDR_LEN + 2     # 66
+SMB2_SS_OFF_SEC_BUF_OFFSET = SMB2_HDR_LEN + 12    # 76
+SMB2_SS_OFF_SEC_BUF_LENGTH = SMB2_HDR_LEN + 14    # 78
+SMB2_SS_STRUCTURE_SIZE     = 25
+# SESSION_SETUP response (MS-SMB2 2.2.6)
+SMB2_SSR_OFF_SESSION_FLAGS = SMB2_HDR_LEN + 2     # 66
+SMB2_SSR_STRUCTURE_SIZE    = 9
+
+# request Flags (MS-SMB2 2.2.5): BINDING means multichannel, NOT a
+# reauthentication. Missing this check is the rule's main false-positive route.
+SMB2_SESSION_FLAG_BINDING   = 0x01
+# response SessionFlags (MS-SMB2 2.2.6)
+SMB2_SESSION_FLAG_IS_GUEST  = 0x0001
+SMB2_SESSION_FLAG_IS_NULL   = 0x0002
+SMB2_SESSION_FLAG_ENCRYPT   = 0x0004
+
+# NT statuses the session tier grades on (MS-ERREF 2.3.1)
+STATUS_SUCCESS                  = 0x00000000
+STATUS_MORE_PROCESSING_REQUIRED = 0xC0000016
+STATUS_ACCESS_DENIED            = 0xC0000022   # the patched refusal
+STATUS_LOGON_FAILURE            = 0xC000006D
+STATUS_USER_SESSION_DELETED     = 0xC0000203
+STATUS_NETWORK_SESSION_EXPIRED  = 0xC000035C
+
+# A plain authentication failure says nothing about the reauth bug, so it is
+# graded silent rather than treated as a refused takeover.
+SMB_SESSION_SILENT_STATUS = (
+    STATUS_LOGON_FAILURE,
+    STATUS_USER_SESSION_DELETED,
+    STATUS_NETWORK_SESSION_EXPIRED,
+)
+
+# GSS-API mechanism OIDs, DER-encoded, located directly in the security buffer.
+# Kerberos carries no cleartext principal, so a Kerberos leg is identifiable as
+# "some named user" but never as WHICH user.
+GSS_OID_KRB5    = bytes.fromhex("06092a864886f712010202")
+GSS_OID_MS_KRB5 = bytes.fromhex("06092a864882f712010202")
+
+NTLM_TYPE_NEGOTIATE = 1
+
+# Identity kinds stored per session
+SMB_ID_ANONYMOUS = "anonymous"
+SMB_ID_NTLM      = "ntlm"
+SMB_ID_KERBEROS  = "kerberos"
+
+
 # Access / option bits we classify on (MS-DTYP 2.4.3, MS-SMB2 2.2.13)
 FILE_READ_DATA        = 0x00000001
 FILE_WRITE_DATA       = 0x00000002
@@ -261,6 +320,8 @@ SMB_TEMP_EXFIL_DEFAULT = r"^(temp|system32)\\[A-Za-z]{8}\.tmp$"
 # Bounds for per-flow reassembly on a Pi Zero 2W.
 SMB_STREAM_MAX_BYTES = 128 * 1024
 SMB_STREAM_MAX_FLOWS = 512
+# V7 session-tier maps are bounded on the same budget as the stream table.
+SMB_SESSION_MAX = SMB_STREAM_MAX_FLOWS
 SMB2_MAX_MESSAGE = 16 * 1024 * 1024
 
 # NetBIOS suffix -> human label (last byte of the 16-byte NetBIOS name)
@@ -667,6 +728,13 @@ class SMBWatch:
         self._file_reported: Set[Tuple] = set()
         # servers observed using SMB3 encryption: the file tier is blind there
         self._smb_encrypted: Set[str] = set()
+        # ---- V7 session tier --------------------------------------------- #
+        # (conn, session_id) -> identity dict, the ESTABLISHED identity
+        self._smb_session: Dict[Tuple, Dict] = {}
+        # (conn, message_id) -> pending request, held until the server answers
+        self._ss_pending: Dict[Tuple, Dict] = {}
+        # one finding per swap attempt, keyed (conn, session_id, from, to)
+        self._swap_reported: Set[Tuple] = set()
         try:
             self._temp_exfil_re = re.compile(self.cfg.temp_exfil_pattern, re.I)
         except re.error:
@@ -1086,6 +1154,7 @@ class SMBWatch:
                 (src, int(tcp.sport), dst, int(tcp.dport)), payload, now)
             if msgs:
                 self._handle_smb_files(msgs, src, dst, tcp.sport, tcp.dport, now)
+                self._handle_smb_session(msgs, src, dst, tcp.sport, tcp.dport, now)
         except Exception:
             pass
 
@@ -1673,6 +1742,164 @@ class SMBWatch:
             return None
         return cls._utf16_at(msg, po, pl)
 
+    @staticmethod
+    def smb2_session_id(msg: bytes) -> Optional[int]:
+        """SessionId from an SMB2 header (MS-SMB2 2.2.1.2, offset 40)."""
+        if len(msg) < SMB2_HDR_LEN or msg[:4] != SMB2_MAGIC:
+            return None
+        try:
+            return struct.unpack_from("<Q", msg, SMB2_OFF_SESSION_ID)[0]
+        except Exception:
+            return None
+
+    @staticmethod
+    def smb2_status(msg: bytes) -> Optional[int]:
+        """Status from an SMB2 header (MS-SMB2 2.2.1.2, offset 8)."""
+        if len(msg) < SMB2_HDR_LEN or msg[:4] != SMB2_MAGIC:
+            return None
+        try:
+            return struct.unpack_from("<I", msg, SMB2_OFF_STATUS)[0]
+        except Exception:
+            return None
+
+    @classmethod
+    def parse_session_setup_request(cls, msg: bytes):
+        """(flags, security_buffer) from a SESSION_SETUP request, or None.
+
+        The security buffer is located by an offset counted from the HEADER
+        start, exactly as CREATE's NameOffset is."""
+        hdr = cls.smb2_header(msg)
+        if hdr is None or hdr[0] != SMB2_CMD_SESSION_SETUP:
+            return None
+        if hdr[1] & SMB2_FLAGS_SERVER_TO_REDIR:
+            return None
+        try:
+            if struct.unpack_from("<H", msg, SMB2_HDR_LEN)[0] != SMB2_SS_STRUCTURE_SIZE:
+                return None
+            flags = msg[SMB2_SS_OFF_FLAGS]
+            bo = struct.unpack_from("<H", msg, SMB2_SS_OFF_SEC_BUF_OFFSET)[0]
+            bl = struct.unpack_from("<H", msg, SMB2_SS_OFF_SEC_BUF_LENGTH)[0]
+        except Exception:
+            return None
+        if bl == 0 or bo < SMB2_HDR_LEN or bo + bl > len(msg):
+            return (flags, b"")
+        return (flags, msg[bo:bo + bl])
+
+    @classmethod
+    def parse_session_setup_response(cls, msg: bytes):
+        """(status, session_flags) from a SESSION_SETUP response, or None."""
+        hdr = cls.smb2_header(msg)
+        if hdr is None or hdr[0] != SMB2_CMD_SESSION_SETUP:
+            return None
+        if not (hdr[1] & SMB2_FLAGS_SERVER_TO_REDIR):
+            return None
+        status = cls.smb2_status(msg)
+        if status is None:
+            return None
+        sflags = 0
+        try:
+            if struct.unpack_from("<H", msg, SMB2_HDR_LEN)[0] == SMB2_SSR_STRUCTURE_SIZE:
+                sflags = struct.unpack_from("<H", msg, SMB2_SSR_OFF_SESSION_FLAGS)[0]
+        except Exception:
+            pass
+        return (status, sflags)
+
+    @classmethod
+    def session_identity(cls, blob: bytes):
+        """Identity asserted by a SESSION_SETUP security buffer.
+
+        Returns a dict with 'kind' and, for NTLM, 'domain'/'user'; or None when
+        the buffer asserts no identity yet (an NTLM Type-1 NEGOTIATE, a bare
+        SPNEGO negotiation, or anything unparseable). None is NOT anonymous:
+        'no identity asserted' must never be compared against a real one."""
+        if not blob:
+            return None
+        off = blob.find(NTLMSSP_SIG)
+        if off >= 0 and off + 12 <= len(blob):
+            try:
+                mt = struct.unpack_from("<I", blob, off + 8)[0]
+            except Exception:
+                return None
+            if mt == NTLM_TYPE_NEGOTIATE:
+                return None            # first leg: asserts nothing
+            if mt == NTLM_TYPE_AUTHENTICATE:
+                fields = SMBWatch._ntlm_type3_fields(blob, off)
+                if fields is None:
+                    return None
+                domain, user, _ws = fields
+                user = (user or "").strip()
+                if not user:
+                    # a zero-length user name IS anonymous. tshark renders it
+                    # as NULL; that is a display string, never a user.
+                    return {"kind": SMB_ID_ANONYMOUS, "domain": "", "user": ""}
+                return {"kind": SMB_ID_NTLM,
+                        "domain": (domain or "").strip(), "user": user}
+            return None
+        if GSS_OID_KRB5 in blob or GSS_OID_MS_KRB5 in blob:
+            return {"kind": SMB_ID_KERBEROS, "domain": "", "user": ""}
+        return None
+
+    @staticmethod
+    def identity_label(ident: Optional[Dict]) -> str:
+        if ident is None:
+            return "unknown"
+        if ident["kind"] == SMB_ID_ANONYMOUS:
+            return "anonymous"
+        if ident["kind"] == SMB_ID_KERBEROS:
+            return "kerberos (name not on the wire)"
+        dom = ident.get("domain") or ""
+        usr = ident.get("user") or ""
+        return ("%s\\%s" % (dom, usr)) if dom else usr
+
+    @staticmethod
+    def _canon_user(user: str) -> str:
+        """Local part of a user name, lowercased: ALICE, alice and
+        alice@lab.test all canonicalise to 'alice'. Name FORMAT must never by
+        itself look like a different person."""
+        u = (user or "").strip().lower()
+        if "\\" in u:
+            u = u.rsplit("\\", 1)[1]
+        if "@" in u:
+            u = u.split("@", 1)[0]
+        return u
+
+    @classmethod
+    def compare_identities(cls, old: Dict, new: Dict) -> str:
+        """Classify a reauthentication. One of:
+        'same'         -- the same account, however it was spelled
+        'unconfirmed'  -- different strings the wire cannot settle (no SID)
+        'to_named'     -- a takeover: ended up as a different named user
+        'to_anon'      -- a downgrade to anonymous
+        'to_kerberos'  -- second user is named but unidentifiable
+        """
+        ok, nk = old["kind"], new["kind"]
+        if nk == SMB_ID_ANONYMOUS:
+            return "same" if ok == SMB_ID_ANONYMOUS else "to_anon"
+        if nk == SMB_ID_KERBEROS:
+            # Only a swap FROM anonymous is reportable: from a named user the
+            # wire cannot show whether the second principal differs.
+            return "to_named" if ok == SMB_ID_ANONYMOUS else "to_kerberos"
+        if ok == SMB_ID_ANONYMOUS:
+            return "to_named"
+        if ok == SMB_ID_KERBEROS:
+            return "to_kerberos"
+        # both NTLM
+        cu_old, cu_new = cls._canon_user(old["user"]), cls._canon_user(new["user"])
+        if cu_old == cu_new:
+            d_old = (old.get("domain") or "").strip().lower()
+            d_new = (new.get("domain") or "").strip().lower()
+            if d_old and d_new and d_old != d_new:
+                return "to_named"      # LAB\admin -> OTHER\admin is a real swap
+            return "same"
+        # Different strings. If one side is bare and the other is UPN/email
+        # style, one person under two sign-in names cannot be told from a real
+        # swap: the wire carries no SID. Report, but not as a takeover.
+        bare_old = "@" not in old["user"]
+        bare_new = "@" not in new["user"]
+        if bare_old != bare_new:
+            return "unconfirmed"
+        return "to_named"
+
     @classmethod
     def parse_create_request(cls, msg: bytes):
         """(filename, desired_access, create_options, create_disposition) or None."""
@@ -1788,23 +2015,200 @@ class SMBWatch:
                     if parsed is not None:
                         self._handle_smb_create(parsed, conn, tid, src, dst, now)
 
+    # ===================================================================== #
+    #  V7 -- SMB session identity swap (CVE-2026-120972 / CVE-2026-69676)
+    #
+    #  An unpatched server lets a SECOND authentication on an existing session
+    #  belong to a DIFFERENT user while keeping the original signing key, so a
+    #  relayed login hands the attacker the victim's session. The wire tell is
+    #  exactly that: one session, two identities.
+    #
+    #  The request is HELD until the server answers, because the answer is what
+    #  separates "this server is unpatched and the takeover worked" from "this
+    #  server refused it". Reporting on the request alone would alert twice for
+    #  one event and could not tell those two apart.
+    # ===================================================================== #
+    def _handle_smb_session(self, msgs, src, dst, sport, dport, now) -> None:
+        conn = self._conn_key(src, sport, dst, dport)
+        for msg in msgs:
+            if msg[:4] != SMB2_MAGIC:
+                continue
+            for sub in self.iter_smb2_messages(msg):
+                hdr = self.smb2_header(sub)
+                if hdr is None:
+                    continue
+                cmd, flags, msgid, _tid = hdr
+                is_resp = bool(flags & SMB2_FLAGS_SERVER_TO_REDIR)
+                sid = self.smb2_session_id(sub)
+                if sid is None:
+                    continue
+
+                if cmd == SMB2_CMD_LOGOFF:
+                    # Gate: state must not outlive the session.
+                    self._smb_session.pop((conn, sid), None)
+                    continue
+
+                if cmd != SMB2_CMD_SESSION_SETUP:
+                    continue
+
+                if not is_resp:
+                    parsed = self.parse_session_setup_request(sub)
+                    if parsed is None:
+                        continue
+                    ss_flags, blob = parsed
+                    if ss_flags & SMB2_SESSION_FLAG_BINDING:
+                        # Multichannel bind, not a reauthentication. A second
+                        # user here is a DIFFERENT bug and a different rule.
+                        continue
+                    ident = self.session_identity(blob)
+                    if ident is None:
+                        continue        # Type-1 / bare SPNEGO asserts nothing
+                    self._ss_pending[(conn, msgid)] = {
+                        "sid": sid, "ident": ident,
+                        "server": dst, "client": src, "ts": now}
+                    if len(self._ss_pending) > SMB_SESSION_MAX:
+                        self._ss_pending.clear()
+                    continue
+
+                pend = self._ss_pending.pop((conn, msgid), None)
+                if pend is None or pend["sid"] != sid:
+                    continue
+                resp = self.parse_session_setup_response(sub)
+                if resp is None:
+                    continue
+                status, _sflags = resp
+                if status == STATUS_MORE_PROCESSING_REQUIRED:
+                    continue            # mid-handshake, nothing settled yet
+                self._grade_session_setup(conn, sid, pend, status, now)
+
+    def _grade_session_setup(self, conn, sid, pend, status, now) -> None:
+        new = pend["ident"]
+        key = (conn, sid)
+        old = self._smb_session.get(key)
+
+        if old is None:
+            # First identity on this session. A sensor that started mid-session
+            # lands here too, which is why an unknown first identity is silent.
+            if status == STATUS_SUCCESS:
+                self._smb_session[key] = new
+                if len(self._smb_session) > SMB_SESSION_MAX:
+                    self._smb_session.clear()
+            elif status == STATUS_USER_SESSION_DELETED:
+                self._smb_session.pop(key, None)
+            return
+
+        if status in SMB_SESSION_SILENT_STATUS:
+            if status == STATUS_USER_SESSION_DELETED:
+                self._smb_session.pop(key, None)
+            return
+
+        kind = self.compare_identities(old, new)
+        if kind == "same":
+            if status == STATUS_SUCCESS:
+                self._smb_session[key] = new      # ticket refresh: just update
+            return
+        if kind == "to_kerberos":
+            return          # second principal is not on the wire at all
+
+        succeeded = (status == STATUS_SUCCESS)
+        if not succeeded and status != STATUS_ACCESS_DENIED:
+            return
+        if not succeeded and kind != "to_named":
+            # A refused downgrade is the PATCHED behaviour (Samba's reauth2
+            # returns 0xC0000022). Reporting it would alert on every patched
+            # server that sees a reauthentication.
+            return
+        if not succeeded and kind == "unconfirmed":
+            return          # not confirmed a swap, and the server refused it
+
+        from_label = self.identity_label(old)
+        to_label = self.identity_label(new)
+        rkey = (conn, sid, from_label, to_label, succeeded)
+        if rkey in self._swap_reported:
+            return
+        self._swap_reported.add(rkey)
+        if len(self._swap_reported) > SMB_SESSION_MAX:
+            self._swap_reported.clear()
+            self._swap_reported.add(rkey)
+
+        if succeeded:
+            self._smb_session[key] = new
+
+        unnamed = (new["kind"] == SMB_ID_KERBEROS)
+        if kind == "unconfirmed":
+            sev = Severity.MEDIUM
+            title = "SMB session changed sign-in name (same user not confirmed)"
+            what = ("The second login used a different sign-in name. The wire "
+                    "carries no SID, so one person under two name formats "
+                    "cannot be told apart from a real takeover here.")
+        elif kind == "to_anon":
+            sev = Severity.MEDIUM
+            title = "SMB session re-authenticated down to anonymous"
+            what = ("No takeover -- the identity dropped rather than changed to "
+                    "another user. A patched server refuses this, so accepting "
+                    "it marks the server as unpatched.")
+        elif not succeeded:
+            sev = Severity.HIGH
+            title = "SMB session takeover attempted, server refused it"
+            what = ("The server answered STATUS_ACCESS_DENIED (0xC0000022), "
+                    "which is the patched behaviour. The attempt itself is the "
+                    "finding: something tried to re-authenticate this session "
+                    "as another user.")
+        else:
+            sev = Severity.CRITICAL
+            title = ("SMB session taken over by an unnamed user"
+                     if unnamed else "SMB session taken over by a different user")
+            what = ("The server accepted it, so this server is UNPATCHED and "
+                    "the session now belongs to the second identity. Signing "
+                    "does not help: the original session key is kept, which is "
+                    "what makes the relayed login usable.")
+
+        self._emit(Finding(
+            rule="V7", severity=sev, subject=pend["server"],
+            title=title,
+            detail=("SMB2 session 0x%016x on %s -> %s authenticated first as %s "
+                    "and then as %s on the same connection, without the "
+                    "session-binding flag (so this is a re-authentication, not "
+                    "multichannel). Server answered 0x%08X. %s "
+                    "CVE-2026-120972 (Samba) / CVE-2026-69676 (Windows); the "
+                    "wire does not say which product this server runs." %
+                    (sid, pend["client"], pend["server"], from_label,
+                     to_label, status, what)),
+            proto="SMB2/SESSION_SETUP", names=[],
+            evidence={"session_id": "0x%016x" % sid,
+                      "identity_first": from_label,
+                      "identity_second": to_label,
+                      "swap": kind,
+                      "status": "0x%08X" % status,
+                      "accepted": "True" if succeeded else "False",
+                      "client": pend["client"], "server": pend["server"],
+                      "cve": "CVE-2026-120972, CVE-2026-69676",
+                      "alias": "SMB-SESSION-IDENTITY-SWAP"},
+            first_seen=now, last_seen=now))
+
     def _note_smb_encrypted(self, server: str, now: float) -> None:
         if not server or server in self._smb_encrypted:
             return
         self._smb_encrypted.add(server)
         self._emit(Finding(
             rule="F5", severity=Severity.INFO, subject=server,
-            title="SMB3 encryption in use -- file tier is blind to this server",
+            title="SMB3 encryption in use -- file and session tiers are blind here",
             detail=("Traffic to/from %s carries SMB3 TRANSFORM headers, so the "
                     "session is encrypted rather than merely signed. Filenames "
                     "live inside that encryption, so the F1-F4 file rules "
-                    "cannot see credential exfiltration on this server. This is "
-                    "a statement about visibility, not a problem with the "
-                    "server -- encryption is the stronger posture. It is "
-                    "reported so the coverage gap is observed rather than "
-                    "assumed." % server),
+                    "cannot see credential exfiltration on this server, and a "
+                    "re-authentication is sealed too, so V7 cannot see a "
+                    "session identity swap. Measured in the lab: with "
+                    "'smb encrypt = required' only the FIRST session setup is "
+                    "on the wire and every later one is a TRANSFORM, so a swap "
+                    "that starts from a named user is invisible. A swap that "
+                    "starts ANONYMOUS stays visible, because an anonymous "
+                    "session has no key to encrypt with. This is a statement "
+                    "about visibility, not a problem with the server -- "
+                    "encryption is the stronger posture. It is reported so the "
+                    "coverage gap is observed rather than assumed." % server),
             proto="SMB", names=[],
-            evidence={"server": server, "blind_rules": "F1, F2, F3, F4"},
+            evidence={"server": server, "blind_rules": "F1, F2, F3, F4, V7"},
             first_seen=now, last_seen=now))
 
     def _emit_shadow_enum(self, client: str, server: str, now: float) -> None:
@@ -3257,6 +3661,58 @@ def _build_ntlm_type3(domain="CORP", user="victim", workstation="WS7") -> bytes:
     hdr += sec(base, b"")              # EncryptedRandomSessionKey @52
     hdr += struct.pack("<I", 0x82)      # NegotiateFlags @60
     return hdr + pay
+
+
+def _build_session_setup_req(blob: bytes, session_id=0, message_id=1,
+                             binding=False, framed=True):
+    """SESSION_SETUP request (MS-SMB2 2.2.5) carrying a security buffer."""
+    body = bytearray(24)
+    struct.pack_into("<H", body, 0, SMB2_SS_STRUCTURE_SIZE)
+    body[2] = SMB2_SESSION_FLAG_BINDING if binding else 0      # Flags
+    struct.pack_into("<H", body, 12, SMB2_HDR_LEN + 24)        # SecurityBufferOffset
+    struct.pack_into("<H", body, 14, len(blob))                # SecurityBufferLength
+    hdr = bytearray(_smb2_hdr(SMB2_CMD_SESSION_SETUP, message_id=message_id))
+    struct.pack_into("<Q", hdr, SMB2_OFF_SESSION_ID, session_id)
+    msg = bytes(hdr) + bytes(body) + blob
+    return _nbss(msg) if framed else msg
+
+
+def _build_session_setup_resp(session_id, status=STATUS_SUCCESS, message_id=1,
+                              session_flags=0, framed=True):
+    """SESSION_SETUP response (MS-SMB2 2.2.6)."""
+    body = bytearray(8)
+    struct.pack_into("<H", body, 0, SMB2_SSR_STRUCTURE_SIZE)
+    struct.pack_into("<H", body, 2, session_flags)
+    hdr = bytearray(_smb2_hdr(SMB2_CMD_SESSION_SETUP, message_id=message_id,
+                              response=True))
+    struct.pack_into("<I", hdr, SMB2_OFF_STATUS, status)
+    struct.pack_into("<Q", hdr, SMB2_OFF_SESSION_ID, session_id)
+    msg = bytes(hdr) + bytes(body)
+    return _nbss(msg) if framed else msg
+
+
+def _build_logoff_req(session_id, message_id=9, framed=True):
+    body = bytearray(4)
+    struct.pack_into("<H", body, 0, 4)
+    hdr = bytearray(_smb2_hdr(SMB2_CMD_LOGOFF, message_id=message_id))
+    struct.pack_into("<Q", hdr, SMB2_OFF_SESSION_ID, session_id)
+    msg = bytes(hdr) + bytes(body)
+    return _nbss(msg) if framed else msg
+
+
+def _ntlm_blob(domain="LAB", user="alice", workstation="WS7") -> bytes:
+    """A Type-3 AUTHENTICATE, as it rides in a SESSION_SETUP security buffer."""
+    return _build_ntlm_type3(domain=domain, user=user, workstation=workstation)
+
+
+def _ntlm_negotiate_blob() -> bytes:
+    """A Type-1 NEGOTIATE: asserts no identity at all."""
+    return NTLMSSP_SIG + struct.pack("<I", NTLM_TYPE_NEGOTIATE) + b"\x00" * 24
+
+
+def _kerberos_blob() -> bytes:
+    """A security buffer whose GSS mechanism is Kerberos."""
+    return b"\x60\x20\x06\x06\x2b\x06\x01\x05\x05\x02" + GSS_OID_KRB5 + b"\x00" * 8
 
 
 def _der_principal(names, ntype=1) -> bytes:
@@ -4890,6 +5346,8 @@ def _run_self_tests() -> int:
     f5 = get(w, "F5", SRVF)
     check(f5 is not None and f5.severity == Severity.INFO,
           "F5 reports SMB3 encryption as INFO")
+    check(f5 is not None and "V7" in f5.evidence.get("blind_rules", ""),
+          "F5 names V7 among the rules encryption blinds")
     check(f5 is not None and "F1" in f5.evidence.get("blind_rules", ""),
           "F5 names the rules it has blinded")
     w.process_packet(fsrv(_build_smb2_transform()))
@@ -4969,6 +5427,298 @@ def _run_self_tests() -> int:
     f1 = get(w, "F1", "10.0.0.77")
     check(f1 is not None and f1.evidence.get("share") == "unknown",
           "a tree id does not leak across connections")
+
+    # ------------------------------------------------------------------- #
+    #  V7 -- SMB session identity swap (CVE-2026-120972 / CVE-2026-69676)
+    #
+    #  One session, two identities. The request is held until the server
+    #  answers, because the answer separates "unpatched, takeover worked" from
+    #  "server refused it". Every gate in the preflight is a check below.
+    # ------------------------------------------------------------------- #
+    SID = 0x4100000000000055
+    VC, VS = "10.0.0.40", "10.0.0.9"
+
+    def vc(payload, src=VC, dst=VS, sport=50100):
+        return IP(src=src, dst=dst) / TCP(sport=sport, dport=PORT_SMB,
+                                          flags="PA") / s.Raw(load=payload)
+
+    def vs(payload, src=VS, dst=VC, sport=50100):
+        return IP(src=src, dst=dst) / TCP(sport=PORT_SMB, dport=sport,
+                                          flags="PA") / s.Raw(load=payload)
+
+    def v6c(payload, src="2001:db8::40", dst="2001:db8::9", sport=50100):
+        return IPv6(src=src, dst=dst) / TCP(sport=sport, dport=PORT_SMB,
+                                            flags="PA") / s.Raw(load=payload)
+
+    def v6s(payload, src="2001:db8::9", dst="2001:db8::40", sport=50100):
+        return IPv6(src=src, dst=dst) / TCP(sport=PORT_SMB, dport=sport,
+                                            flags="PA") / s.Raw(load=payload)
+
+    def vlogin(w, blob, mid, status=STATUS_SUCCESS, sid=SID, binding=False,
+               cf=None, sf=None):
+        """One complete SESSION_SETUP exchange: request, then the answer."""
+        cf = cf or vc; sf = sf or vs
+        w.process_packet(cf(_build_session_setup_req(
+            blob, session_id=sid, message_id=mid, binding=binding)))
+        w.process_packet(sf(_build_session_setup_resp(
+            sid, status=status, message_id=mid)))
+        return w
+
+    # ---- parsers round-trip ------------------------------------------- #
+    _rq = _build_session_setup_req(_ntlm_blob(), session_id=SID, message_id=3)[4:]
+    check(SMBWatch.smb2_session_id(_rq) == SID, "SessionId reads at header offset 40")
+    _p = SMBWatch.parse_session_setup_request(_rq)
+    check(_p is not None and _p[0] == 0, "SESSION_SETUP request parses, no binding flag")
+    check(SMBWatch.session_identity(_p[1]) ==
+          {"kind": SMB_ID_NTLM, "domain": "LAB", "user": "alice"},
+          "NTLM Type-3 identity reads out of the security buffer")
+    _rs = _build_session_setup_resp(SID, status=STATUS_ACCESS_DENIED, message_id=3)[4:]
+    check(SMBWatch.parse_session_setup_response(_rs) == (STATUS_ACCESS_DENIED, 0),
+          "SESSION_SETUP response parses status at header offset 8")
+    check(SMBWatch.parse_session_setup_request(_rs) is None,
+          "a response is not read as a request")
+    check(SMBWatch.parse_session_setup_response(_rq) is None,
+          "a request is not read as a response")
+    check(SMBWatch.session_identity(_ntlm_negotiate_blob()) is None,
+          "an NTLM Type-1 NEGOTIATE asserts no identity")
+    check(SMBWatch.session_identity(_kerberos_blob())["kind"] == SMB_ID_KERBEROS,
+          "a Kerberos mechanism OID is recognised")
+    check(SMBWatch.session_identity(b"") is None, "an empty buffer asserts nothing")
+
+    # ---- the swap table ------------------------------------------------ #
+    #  anonymous -> named, accepted: the server is unpatched
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="", user=""), 1)
+    vlogin(w, _ntlm_blob(domain="LAB", user="alice"), 3)
+    v7 = get(w, "V7", VS)
+    check(v7 is not None and v7.severity == Severity.CRITICAL,
+          "V7 anonymous -> named, accepted -> CRITICAL")
+    check(v7 is not None and v7.evidence.get("accepted") == "True",
+          "V7 records that the server accepted it")
+    check(v7 is not None and v7.evidence.get("identity_first") == "anonymous"
+          and v7.evidence.get("identity_second") == "LAB\\alice",
+          "V7 carries both identities")
+    check(v7 is not None and v7.evidence.get("session_id") == "0x%016x" % SID,
+          "V7 carries the SessionId")
+    check(v7 is not None and "CVE-2026-120972" in v7.evidence.get("cve", "")
+          and "CVE-2026-69676" in v7.evidence.get("cve", ""),
+          "V7 carries both CVEs")
+
+    #  user A -> user B, accepted
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    vlogin(w, _ntlm_blob(user="bob"), 3)
+    check(has(w, "V7", VS, Severity.CRITICAL), "V7 user A -> user B, accepted -> CRITICAL")
+
+    #  user A -> user B, refused: the patched behaviour, but the attempt stands
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    vlogin(w, _ntlm_blob(user="bob"), 3, status=STATUS_ACCESS_DENIED)
+    v7 = get(w, "V7", VS)
+    check(v7 is not None and v7.severity == Severity.HIGH,
+          "V7 user A -> user B, access denied -> HIGH")
+    check(v7 is not None and v7.evidence.get("accepted") == "False",
+          "V7 records that the server refused it")
+
+    #  anonymous -> Kerberos, accepted: a named user, but not which one
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="", user=""), 1)
+    vlogin(w, _kerberos_blob(), 3)
+    v7 = get(w, "V7", VS)
+    check(v7 is not None and v7.severity == Severity.CRITICAL,
+          "V7 anonymous -> Kerberos, accepted -> CRITICAL")
+    check(v7 is not None and "unnamed" in v7.title,
+          "V7 says the second user is unnamed when it is Kerberos")
+
+    #  user A -> anonymous, accepted: a downgrade, not a takeover
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    vlogin(w, _ntlm_blob(domain="", user=""), 3)
+    v7 = get(w, "V7", VS)
+    check(v7 is not None and v7.severity == Severity.MEDIUM,
+          "V7 user A -> anonymous, accepted -> MEDIUM")
+    check(v7 is not None and v7.evidence.get("swap") == "to_anon",
+          "V7 labels the downgrade as such")
+
+    #  user A -> anonymous, REFUSED is the patched server behaving correctly
+    #  (Samba's reauth2 returns 0xC0000022). Alerting here would fire on every
+    #  patched server that sees a reauthentication.
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    vlogin(w, _ntlm_blob(domain="", user=""), 3, status=STATUS_ACCESS_DENIED)
+    check(none(w, "V7"), "V7 silent on a REFUSED downgrade (patched reauth2)")
+
+    #  logon failure and session expiry say nothing about the bug
+    for st, label in ((STATUS_LOGON_FAILURE, "logon failure"),
+                      (STATUS_NETWORK_SESSION_EXPIRED, "session expired"),
+                      (STATUS_USER_SESSION_DELETED, "session deleted")):
+        w = fresh()
+        vlogin(w, _ntlm_blob(user="alice"), 1)
+        vlogin(w, _ntlm_blob(user="bob"), 3, status=st)
+        check(none(w, "V7"), "V7 silent on %s" % label)
+
+    #  user A -> Kerberos: the wire cannot show who the second principal is
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    vlogin(w, _kerberos_blob(), 3)
+    check(none(w, "V7"), "V7 silent on named -> Kerberos (second user not on the wire)")
+
+    # ---- build gates --------------------------------------------------- #
+    #  Gate: name FORMAT is never a different person.
+    for second in ("alice", "ALICE", "LAB\\alice", "alice@lab.test"):
+        w = fresh()
+        vlogin(w, _ntlm_blob(domain="LAB", user="alice"), 1)
+        vlogin(w, _ntlm_blob(domain="LAB", user=second), 3)
+        check(none(w, "V7"), "V7 silent on name format %r" % second)
+
+    #  Gate: a different sign-in name for one account never reports a takeover.
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="LAB", user="asmith"), 1)
+    vlogin(w, _ntlm_blob(domain="LAB", user="alice.smith@lab.test"), 3)
+    v7 = get(w, "V7", VS)
+    check(v7 is not None and v7.severity == Severity.MEDIUM,
+          "V7 mixed short-name/email pair -> MEDIUM, not a takeover")
+    check(v7 is not None and v7.evidence.get("swap") == "unconfirmed",
+          "V7 marks that pair 'same user not confirmed'")
+    check(v7 is not None and "not confirmed" in v7.title,
+          "V7 says in the title that the same user is not confirmed")
+    #  ...and refused, it is not reported at all
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="LAB", user="asmith"), 1)
+    vlogin(w, _ntlm_blob(domain="LAB", user="alice.smith@lab.test"), 3,
+           status=STATUS_ACCESS_DENIED)
+    check(none(w, "V7"), "V7 silent on an unconfirmed pair the server refused")
+
+    #  Gate: same name, different domain IS a real swap.
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="LAB", user="admin"), 1)
+    vlogin(w, _ntlm_blob(domain="OTHER", user="admin"), 3)
+    check(has(w, "V7", VS, Severity.CRITICAL),
+          "V7 LAB\\admin -> OTHER\\admin fires")
+    #  ...but an absent domain on one leg is not evidence of a second domain
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="LAB", user="admin"), 1)
+    vlogin(w, _ntlm_blob(domain="", user="admin"), 3)
+    check(none(w, "V7"), "V7 silent when one leg simply omits the domain")
+
+    #  Gate: multichannel bind must stay silent. This is Samba's
+    #  bind_different_user case -- a different bug and a different rule.
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    vlogin(w, _ntlm_blob(user="bob"), 3, binding=True)
+    check(none(w, "V7"), "V7 silent on a session-binding request (multichannel)")
+
+    #  Gate: a same-user ticket refresh stays silent, however many times.
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    for mid in (3, 5, 7):
+        vlogin(w, _ntlm_blob(user="alice"), mid)
+    check(none(w, "V7"), "V7 silent across repeated same-user reauthentication")
+
+    #  Gate: sensor starts mid-session -- no stored first identity, so silent.
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="bob"), 3)
+    check(none(w, "V7"), "V7 silent when the first identity was never seen")
+
+    #  Gate: one finding per swap, not one per packet.
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="", user=""), 1)
+    vlogin(w, _ntlm_blob(user="alice"), 3)
+    n_first = len([f for f in w.findings if f.rule == "V7"])
+    vlogin(w, _ntlm_blob(domain="", user=""), 5)
+    vlogin(w, _ntlm_blob(user="alice"), 7)
+    n_again = len([f for f in w.findings if f.rule == "V7"])
+    check(n_first == 1 and n_again == 1,
+          "V7 reports one finding per swap, not one per exchange")
+
+    #  Gate: state must not outlive the session.
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    w.process_packet(vc(_build_logoff_req(SID, message_id=4)))
+    vlogin(w, _ntlm_blob(user="bob"), 5)
+    check(none(w, "V7"), "V7 clears session state on LOGOFF")
+    #  a logoff for a DIFFERENT session must not clear this one
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    w.process_packet(vc(_build_logoff_req(SID ^ 0xFF, message_id=4)))
+    vlogin(w, _ntlm_blob(user="bob"), 5)
+    check(has(w, "V7", VS), "V7 keeps state when another session logs off")
+
+    #  Gate: identity must not leak between connections or between sessions.
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    vlogin(w, _ntlm_blob(user="bob"), 3, cf=lambda pl: vc(pl, sport=50200),
+           sf=lambda pl: vs(pl, sport=50200))
+    check(none(w, "V7"), "V7 does not carry an identity across connections")
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1)
+    vlogin(w, _ntlm_blob(user="bob"), 3, sid=SID ^ 0xFF)
+    check(none(w, "V7"), "V7 does not carry an identity across SessionIds")
+
+    #  A response whose SessionId disagrees with its request is not graded.
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="", user=""), 1)
+    w.process_packet(vc(_build_session_setup_req(
+        _ntlm_blob(user="alice"), session_id=SID, message_id=3)))
+    w.process_packet(vs(_build_session_setup_resp(
+        SID ^ 0xFF, status=STATUS_SUCCESS, message_id=3)))
+    check(none(w, "V7"), "V7 ignores a response whose SessionId does not match")
+
+    #  A mid-handshake MORE_PROCESSING_REQUIRED settles nothing.
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="", user=""), 1)
+    vlogin(w, _ntlm_blob(user="alice"), 3,
+           status=STATUS_MORE_PROCESSING_REQUIRED)
+    check(none(w, "V7"), "V7 silent on STATUS_MORE_PROCESSING_REQUIRED")
+    #  ...and the real answer afterwards still grades
+    vlogin(w, _ntlm_blob(user="alice"), 5)
+    check(has(w, "V7", VS, Severity.CRITICAL),
+          "V7 still grades once the handshake completes")
+
+    #  A SESSION_SETUP with no answer at all never reports.
+    w = fresh()
+    vlogin(w, _ntlm_blob(domain="", user=""), 1)
+    w.process_packet(vc(_build_session_setup_req(
+        _ntlm_blob(user="alice"), session_id=SID, message_id=3)))
+    check(none(w, "V7"), "V7 reports nothing until the server answers")
+
+    # ---- IPv6 parity (PRIME DIRECTIVE) ---------------------------------- #
+    #  The rule reads no addresses, so parity is a property to be MEASURED,
+    #  not assumed: every grading path is re-run over IPv6.
+    for label, first, second, st, expect in (
+            ("anonymous -> named", _ntlm_blob(domain="", user=""),
+             _ntlm_blob(user="alice"), STATUS_SUCCESS, Severity.CRITICAL),
+            ("A -> B accepted", _ntlm_blob(user="alice"),
+             _ntlm_blob(user="bob"), STATUS_SUCCESS, Severity.CRITICAL),
+            ("A -> B refused", _ntlm_blob(user="alice"),
+             _ntlm_blob(user="bob"), STATUS_ACCESS_DENIED, Severity.HIGH),
+            ("A -> anonymous", _ntlm_blob(user="alice"),
+             _ntlm_blob(domain="", user=""), STATUS_SUCCESS, Severity.MEDIUM)):
+        w = fresh()
+        vlogin(w, first, 1, cf=v6c, sf=v6s)
+        vlogin(w, second, 3, status=st, cf=v6c, sf=v6s)
+        check(has(w, "V7", "2001:db8::9", expect),
+              "V7 over IPv6: %s -> %s" % (label, expect.name))
+    #  and the silent paths stay silent over IPv6 too
+    for label, first, second in (
+            ("same user", _ntlm_blob(user="alice"), _ntlm_blob(user="ALICE")),
+            ("named -> Kerberos", _ntlm_blob(user="alice"), _kerberos_blob())):
+        w = fresh()
+        vlogin(w, first, 1, cf=v6c, sf=v6s)
+        vlogin(w, second, 3, cf=v6c, sf=v6s)
+        check(none(w, "V7"), "V7 over IPv6 silent: %s" % label)
+    #  binding exclusion holds over IPv6
+    w = fresh()
+    vlogin(w, _ntlm_blob(user="alice"), 1, cf=v6c, sf=v6s)
+    vlogin(w, _ntlm_blob(user="bob"), 3, binding=True, cf=v6c, sf=v6s)
+    check(none(w, "V7"), "V7 over IPv6 silent on a session-binding request")
+
+    # ---- SMB1 is out of scope ------------------------------------------- #
+    #  Samba's advisory says a residual SMB1 issue cannot be fixed without
+    #  breaking multi-user connections, so V7 is SMB2/3 only by construction.
+    w = fresh()
+    w.process_packet(vc(_nbss(SMB1_MAGIC + b"\x73" + b"\x00" * 60)))
+    check(none(w, "V7"), "V7 does not fire on SMB1 traffic")
 
     # ------------------------------------------------------------------- #
     #  Build identity: the advertised rule set must match reality, or the

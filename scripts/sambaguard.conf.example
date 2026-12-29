@@ -1,0 +1,2 @@
+# /etc/ragnar/sambaguard/sambaguard.conf - the defaults are shown
+SAMBAGUARD_ARGS="--cooldown 60 --ldap-max 268435456 --krb-max 4194304"

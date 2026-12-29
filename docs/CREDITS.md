@@ -14,35 +14,35 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **576 CVEs detected from the wire**, out of **684** distinct CVE IDs named in Ragnar's
+- **589 CVEs detected from the wire**, out of **697** distinct CVE IDs named in Ragnar's
   code. The other 108 are named but not detected: 99 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
   group, and the generated **[CVE Index](CVE.md)** lists every ID with its detector and status.
-- **75 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
-  20 of them with known ransomware use. 20 more KEV CVEs are named as context.
+- **76 of the detected CVEs are on CISA's Known Exploited Vulnerabilities (KEV) catalog**,
+  21 of them with known ransomware use. 20 more KEV CVEs are named as context.
   [CISA KEV coverage](#cisa-kev-coverage) lists them by detector.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
   **CVE-2026-154269** (Drupal's JSON:API access bypass, a filter or sort path that goes on past
   `target_id`).
-- **Weighted to the current threat wave:** well over half of the named IDs (408 of 684) are
-  from 2023–2026: 63 from 2023, 80 from 2024, 67 from 2025 and 198 from 2026. Another 140 are
-  from 2020–2022 (38 / 54 / 48).
+- **Weighted to the current threat wave:** well over half of the named IDs (418 of 697) are
+  from 2023–2026: 65 from 2023, 80 from 2024, 67 from 2025 and 206 from 2026. Another 142 are
+  from 2020–2022 (38 / 55 / 49).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
-  **ten vendor CVE guards**: nine in-app (Cisco, Juniper, Arista, Comware, MikroTik,
-  Aruba, APC, Liebert, Linux) and **Dell Guard** as a standalone daemon.
-- **65 self-test suites** check every detector offline; see the end of this page.
+  **eleven vendor CVE guards**: ten in-app (Cisco, Juniper, Arista, Comware, MikroTik,
+  Aruba, APC, Liebert, Linux, Samba) and **Dell Guard** as a standalone daemon.
+- **66 self-test suites** check every detector offline; see the end of this page.
 
-_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 25 December 2026
-(after RDMA Watch and LLDP Watch v4; KEV catalog 2026.12.23). The index is regenerated with every detector
+_Counts, including KEV status, are taken from the [CVE Index](CVE.md) on 29 December 2026
+(after Samba Guard and SMB & Kerberos Watch v8; KEV catalog 2026.12.29). The index is regenerated with every detector
 change and checks each CVE against the latest KEV catalog, so if this page and the index ever
 disagree, the index is the current one._
 
 ### CISA KEV coverage
 
 The KEV CVEs each detector identifies on the wire. † marks known ransomware use. A CVE that
-two watchers detect is listed under both, so the rows add up to more than 75. The generated
+two watchers detect is listed under both, so the rows add up to more than 76. The generated
 list is in the [CVE Index › CISA KEV](CVE.md#cisa-kev).
 
 | Detector | KEV CVEs detected |
@@ -58,7 +58,7 @@ list is in the [CVE Index › CISA KEV](CVE.md#cisa-kev).
 | MikroTik Guard (3) | RouterOS SMB overflow CVE-2018-7445 · Winbox file read CVE-2018-14847 · **MikroTrick** CVE-2026-86060 |
 | Relay / Coercion Watch (2) | **PetitPotam** CVE-2021-36942† · LSA coercion CVE-2022-26925 |
 | LDAP Watch (2) | **Log4Shell** delivery CVE-2021-44228† / CVE-2021-45046† |
-| One each | TLS Watch: **Heartbleed** CVE-2014-0160 · Cert Watch: **CurveBall** CVE-2020-0601 · DNS Watch: **SIGRed** CVE-2020-1350 · FTP Watch: ProFTPD mod_copy CVE-2015-3306 · Telnet Watch: inetutils telnetd auth bypass CVE-2026-24061 · CDP Watch: **CDPwn** CVE-2020-3118 · BFD Watch: Cisco BFD DoS CVE-2018-0155 · APC Guard: **Ripple20** CVE-2020-11899 · Arista Guard: EOS tunnel decapsulation CVE-2026-7473 |
+| One each | TLS Watch: **Heartbleed** CVE-2014-0160 · Cert Watch: **CurveBall** CVE-2020-0601 · DNS Watch: **SIGRed** CVE-2020-1350 · FTP Watch: ProFTPD mod_copy CVE-2015-3306 · Telnet Watch: inetutils telnetd auth bypass CVE-2026-24061 · CDP Watch: **CDPwn** CVE-2020-3118 · BFD Watch: Cisco BFD DoS CVE-2018-0155 · APC Guard: **Ripple20** CVE-2020-11899 · Arista Guard: EOS tunnel decapsulation CVE-2026-7473 · Samba Guard: **SambaCry** CVE-2017-7494† |
 
 Of the 20 KEV CVEs named as context only, 19 are in HTTP Watch: the follow-on halves of chains
 whose first half it detects (the ProxyLogon steps after its SSRF, CVE-2021-26857,
@@ -387,7 +387,9 @@ end to end is not evidence of safety.
   downgrade injection (CVE-2022-33679 / CVE-2022-33647 — etype -128 offered, granted, or
   advertised in a KRB-ERROR PA-ETYPE-INFO2) and the **reflective-relay** primitive
   (CVE-2025-33073 — client == server, or a marshalled CREDENTIAL_TARGET_INFORMATION blob in
-  a name/SPN).
+  a name/SPN). Its engine's v8 adds the **SMB session takeover** (CVE-2026-120972 in Samba and
+  CVE-2026-69676 in Windows): one SMB2/3 session that signs in again as a different user, graded
+  by the server's answer, critical when it accepted and high when it refused.
 - **RPC / NetLogon Watch** grades off the cleartext RPC security trailer, interface UUID and
   opnum. It covers **Zerologon** (CVE-2020-1472); **PrintNightmare** (CVE-2021-1675 /
   CVE-2021-34527, spoolss RpcAddPrinterDriver over `\pipe\spoolss`); the **IRemoteWinSpool
@@ -492,6 +494,17 @@ enrollment pages (no CVE).
   (CVE-2026-43037, an ICMPv6 error into an ip4ip6 tunnel whose options-echo copy passes 40
   bytes). It reads wired, USB, Wi-Fi (managed or monitor mode), tunnel and modem interfaces,
   and its daemon watches a mixed set in one sensor.
+- **Samba Guard** covers Samba's own code on file servers and Active Directory domain
+  controllers, 11 CVEs across SMB, DCERPC, LDAP, Kerberos and DNS: the `svcctl` status reply
+  that leaks server memory (CVE-2026-125632), pipe names with a path separator, which are
+  **SambaCry** (CVE-2017-7494, CISA KEV with known ransomware use) and the private-socket escape
+  (CVE-2023-3961), the
+  `vfs_fruit` AppleDouble write (CVE-2021-44142), three LDAP parser bugs (an oversized message
+  length CVE-2026-135113, a client-sent response PDU CVE-2026-125628 and the notifying netlogon
+  search CVE-2026-142149), an oversized Kerberos TCP message (CVE-2026-120375), Heimdal's FAST
+  armor decoder (CVE-2022-44640), an oversized DNS TSIG record (CVE-2026-6949) and the Spotlight
+  query loop (CVE-2023-34966). Where the server's answer settles it, the finding says whether
+  the server accepted or refused the attack.
 - **Cisco Guard**, **Aruba Guard**, **Juniper Guard**, **Comware Guard** and the standalone
   **Dell Guard** (SmartFabric OS10 SSRF egress, CVE-2025-22474) are described in
   [nettools.md › Vendor CVE Guards](nettools.md#vendor-cve-guards); every CVE they track is
@@ -628,7 +641,7 @@ belong to the BLE Pentest action (BlueBorne CVE-2017-0781 / CVE-2017-0782, CVE-2
 - **Privacy by design.** Credential material is never logged — for example, RADIUS
   Proxy-State is compared by digest and the values are discarded.
 
-Every classifier is validated offline by the 64-suite **Detector Self-Test**, which runs each
+Every classifier is validated offline by the 66-suite **Detector Self-Test**, which runs each
 detector against crafted attack captures with no root and no live traffic.
 
 Thank you, Solarflere. 🙏

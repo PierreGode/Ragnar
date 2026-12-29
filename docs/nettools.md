@@ -98,6 +98,7 @@ when it is one (see HTTP-086 under [HTTP Watch](#http-watch)). The status of eac
 | [APC Guard](#apc-guard) | Diagnostics · L7 | `GET /api/net/apc-guard` |
 | [Liebert Guard](#liebert-guard) | Diagnostics · L7 | `GET /api/net/liebert-guard` |
 | [Linux Guard](#linux-guard) | Diagnostics · L7 | `GET /api/net/linux-guard` |
+| [Samba Guard](#samba-guard) | Diagnostics · L7 | `GET /api/net/samba-guard` |
 | [DNS Doctor (poisoning check)](#dns-doctor) | Diagnostics · L7 | `POST /api/net/dns` |
 | [Captive Portal Check](#captive-portal-check) | Diagnostics · L7 | `GET /api/net/captive-portal` |
 | [DHCP Snooping (inline)](#dhcp-snooping-inline) | Diagnostics · L7 | `GET /api/net/dhcp-snoop` + `/dhcp-snoop/status`, `/config`, `/setup` |
@@ -3848,6 +3849,38 @@ that server (a note, not an alert). F1 / F2 / F4 set the **`credential-dump`** v
 paged); F3 sets **`shadow-copy-enum`**. `IPC$` and `\pipe\` traffic is RPC Watch's and is never
 double-reported. No CVE.
 
+**v8 — SMB session takeover (V7), CVE-2026-120972 (Samba) / CVE-2026-69676 (Windows).** SMB lets a
+client authenticate again on a session it already holds, to refresh a ticket. An unpatched server
+lets that second authentication belong to a **different user** while keeping the original signing
+key, so an attacker opens a session, relays a victim's login into it and then acts as the victim;
+enforced signing does not help. The engine stores the identity established on each (connection,
+SessionId) and compares the next SESSION_SETUP on it, holding the request until the server
+answers, because the answer is the whole discriminator:
+
+| Swap | Server answer | Verdict |
+|---|---|---|
+| anonymous or user A → user B, or anonymous → a Kerberos login | success | **`session-takeover`** (critical, paged): taken over, the server is unpatched |
+| anonymous or user A → user B | `STATUS_ACCESS_DENIED` | **`session-takeover-refused`** (high, paged): attempted, the server refused it as a patched one does |
+| user A → anonymous; or two sign-in names that may be one person (`asmith` → `alice.smith@lab.test`) | success | **`session-identity-change`** (medium, in the result only) |
+| same user again (`alice`, `ALICE`, `LAB\alice` and `alice@lab.test` are one account), a multichannel bind, user A → anonymous refused, logon failure, user A → a Kerberos login, after LOGOFF | any | silent |
+
+The reason line names both identities, the SessionId and the server's answer, and repeated
+attempts on one server fold into one finding with a count (the worst answer wins). V7 is SMB2/3
+only. Encrypted SMB3 hides the second setup, so V7 is silent there and **F5** says so; a swap
+that starts anonymous stays visible. Kerberos hides the principal, so only anonymous → Kerberos
+is reported. The finding names both CVEs, because the wire does not say whether the server is
+Samba or Windows; Windows' refusal code is taken from Samba's advisory, not measured. Neither CVE
+is on CISA KEV (catalog 2026.12.29). The result lists V7 findings as `session_swaps` beside the
+F-series `file_ops`. Validated in-app against **real Samba 4.19.5 in two containers**, client and
+server on their own addresses, on two builds that differ only in `libsmbd-base-samba4.so.0`:
+patched `4ubuntu9.12` refused anonymous → named and user A → user B with `ACCESS_DENIED` (one
+high finding counting two attempts, verdict `session-takeover-refused`, paged high) and refused
+Samba's own `smb2.session.reauth2` downgrade, which stays silent; the unpatched `4ubuntu9`
+release-pocket build accepted all three (one critical finding counting three attempts, verdict
+`session-takeover`, paged critical). Same-user `smb2.session.reauth1` stayed silent on both. That
+matches the engine author's table. The engine's own tiers on the Pi 5: self-test 333/333,
+conformance 160/160, cross-check 112/112, pcap 89/89, README verifier 193/193, V7 bite 4/4.
+
 ### Relay/Coercion Watch
 A **passive** NTLM-relay + authentication-coercion scanner — the **defensive
 counterpart** to [SMB Watch](#smb-watch). Where SMB Watch catches the *harvest* (a host
@@ -5773,9 +5806,9 @@ follow-up; today they ship vendored and self-test-validated.
 
 ### Vendor CVE Guards
 
-Nine passive, **detection-only** vendor guards — Cisco, Juniper, Arista, Comware, MikroTik,
-Aruba, APC, Liebert and Linux (plus the standalone Dell Guard daemon) — watch a network segment and report
-**three classes** of evidence about a tracked set of router/switch, power-card and kernel CVEs — never
+Ten passive, **detection-only** vendor guards — Cisco, Juniper, Arista, Comware, MikroTik,
+Aruba, APC, Liebert, Linux and Samba (plus the standalone Dell Guard daemon) — watch a network segment and report
+**three classes** of evidence about a tracked set of router/switch, power-card, kernel and Samba CVEs — never
 transmitting, probing, or authenticating:
 
 - **Posture** — a version/platform fingerprint screened against the CVE catalog.
@@ -6374,13 +6407,128 @@ the veth in one sensor, and `tun0` is deleted and reopened by name while the vet
 capturing; the lab caught 5/5 lab mutations. Ragnar's own `tcpdump` capture ran in the same lab:
 the eleven codes on the veth (Ethernet) and the seven attack codes on `tun0` (raw IP).
 
-> **Watchtower feed.** All nine in-app vendor guards append their findings as JSON-lines to
+#### Samba Guard
+Passive, **detection-only** guard for **Samba's own code**: Samba file servers and Samba Active
+Directory domain controllers. It reads SMB2/3 on TCP 445 and 139 (NBT framing, compound chains,
+SMB1 pipe opens) with the DCERPC `svcctl` and Spotlight (`mdssvc`) pipes, LDAP on TCP 389 and 3268,
+Kerberos and kpasswd on TCP 88 / 464 and UDP 88, and DNS on TCP and UDP 53, and reports attack
+traffic aimed at 11 Samba CVEs. A bug Samba shares with Windows rides the protocol module instead:
+the SMB session takeover (CVE-2026-120972 with Microsoft's CVE-2026-69676) is
+[SMB Watch](#smb-watch)'s V7. Vendored as `python/sambaguard.py` v0.1.0-dev, stdlib only; the
+author's full write-up is [sambaguard.md](sambaguard.md).
+
+| Code | Severity | Class | CVE | Meaning |
+|---|---|---|---|---|
+| `SMG-001` | CRITICAL | attack | CVE-2026-125632 | A `QueryServiceStatusEx` reply with a non-zero byte after its 36-byte status: server memory leaking out |
+| `SMG-002` | CRITICAL / HIGH | attack | CVE-2017-7494 (SambaCry, KEV, ransomware) · CVE-2023-3961 | A pipe opened on IPC$ whose name holds `/` or is `..` |
+| `SMG-003` | CRITICAL / HIGH | attack | CVE-2021-44142 | A client writing the `vfs_fruit` attribute `org.netatalk.Metadata` |
+| `SMG-004` | CRITICAL / HIGH | attack | CVE-2026-135113 | An LDAP message declaring more than 256 MiB (critical inside the 32-bit wrap near 4 GiB) |
+| `SMG-005` | HIGH | attack | CVE-2026-125628 | A client sending an LDAP ExtendedResponse (tag 0x78) |
+| `SMG-006` | HIGH | attack | CVE-2026-142149 | A RootDSE `netlogon` search with a DomainGuid filter and the notification control |
+| `SMG-007` | HIGH | attack | CVE-2026-120375 | A Kerberos or kpasswd TCP message declaring over 4 MiB |
+| `SMG-008` | HIGH | attack | CVE-2022-44640 | A PA-FX-FAST armored request whose DER does not decode (Heimdal) |
+| `SMG-009` | HIGH | attack | CVE-2026-6949 | A TSIG record larger uncompressed than the whole DNS message |
+| `SMG-012` | HIGH | attack | CVE-2023-34966 | A Spotlight query with a typed array whose count is below 1 |
+| `SMG-050` | INFO | exposure | CVE-2026-125632 | This server answered the SMG-001 call with a correctly zeroed tail (the surface) |
+| `SMG-051` | INFO | exposure | CVE-2023-34966 | Spotlight is in use on this server (the SMG-012 surface) |
+
+SMG-002 and SMG-003 read the server's answer: **critical** when it accepted the attack, **high**
+when it refused it; SMG-001 is the server's leaking reply itself. Without the return path the
+attempt is still reported, with the answer `not seen (no reply captured)`. SMG-003, SMG-012 and a
+refused SMG-002 carry `setup_visible: false`: they need a configuration (`vfs_fruit`, Spotlight, a
+writable share) that no packet shows, so they say the attack was tried, not that it could work.
+In findings, `src` is the client for an attack and the server for SMG-001 and the two posture
+codes; the in-app detail carries `src_endpoint` (address and port), `dst`, `confidence`, the
+engine's `evidence` and the fixed releases.
+
+| CVE | Fixed in (upstream Samba) |
+|---|---|
+| CVE-2026-125632 · CVE-2026-135113 · CVE-2026-142149 · CVE-2026-120375 | 4.25.4 · 4.24.11 · 4.23.15 |
+| CVE-2026-125628 | 4.25.3 |
+| CVE-2026-6949 | 4.24.5 |
+| CVE-2017-7494 | 4.6.4 · 4.5.10 · 4.4.14 |
+| CVE-2023-3961 | 4.18.8 · 4.17.11 · 4.16.11 |
+| CVE-2021-44142 | 4.15.5 · 4.14.12 · 4.13.17 |
+| CVE-2023-34966 | 4.18.5 · 4.17.10 · 4.16.11 |
+| CVE-2022-44640 | Heimdal 7.7.1 (Samba 4.17.4 · 4.16.8 · 4.15.13) |
+
+Distribution packages (Ubuntu, Debian, RHEL, SUSE) and appliance firmware carry these fixes under
+their own version numbers, so check that vendor's advisory; the scan result carries the table
+and this note once (`fixed_in`, `fixed_in_note`), and every finding lists its own releases. One
+of the eleven is on the CISA KEV catalog (2026.12.29): **CVE-2017-7494**, with known ransomware
+use. **SMB3 encryption hides every file-server rule**; the result counts the encrypted sessions
+it saw, so a quiet scan of an encrypted share says why.
+
+**Capture.** The card lists every interface. Auto picks a wired link with carrier, else the
+default-route interface. The scan maps the interface's ARPHRD through the engine's own table to a
+pcap link type: Ethernet framing (wired, USB, the USB gadget, bridges, veths and Wi-Fi in managed
+mode, which gives this unit's own traffic) or raw IP (tun, WireGuard, Tailscale, PPP, modems). An
+interface the engine does not decode, such as Wi-Fi in monitor mode or IPoIB, is refused with its
+ARPHRD. Unlike the other guards it does not replay a `tcpdump -x` text dump: `tcpdump` writes
+pcap to a pipe and the frames stream straight into the engine, so nothing touches the disk. The
+engine joins each TCP direction's segments in arrival order (2 MiB per direction), so a message
+split across segments is read whole: LDAP and Kerberos lengths, compound SMB chains. The
+capture filter keeps the guard's ports, plus every IPv6 frame whose first header is an extension
+header, so the engine walks those chains in software (libpcap's port test cannot); on Ethernet it
+adds the 802.1Q and QinQ forms. A window is 5–60 s (default 20) and stops at 200,000 frames; the
+result reports kernel drops and a hit frame limit, with a shorter window as the remedy. Requests
+still waiting for a server answer when the window closes are reported, answer not seen.
+
+- Endpoint: `GET /api/net/samba-guard` `{interface, seconds (5-60)}` · binary: `tcpdump`
+- CLI: `python3 network_diagnostics.py samba-guard [--iface I] [--seconds N] [--json]`
+- Self-test: `samba-guard-selftest` (207 scenarios) — the module's own 183-check tier in its own
+  interpreter (every code and its silences, the answer-reading severities, IPv6 extension
+  headers, VLANs, segmented messages, the passive-only check), and the in-app adapter: pcap
+  replay over IPv4, IPv6 behind an extension header, 802.1Q and QinQ; the finding mapping
+  (nested evidence flattened) and verdict; SMG-050's server-side source; an unanswered attack
+  flushed at the end of the window, by the file replay and by the stream runner, which also
+  reads the kernel-drop count; the streamed pcap reader (both byte orders, µs / ns with the same
+  capture clock, raw IP, a cut stream, a non-pcap stream refused); the interface link-type map
+  and refusals; and real `tcpdump` passes through the Ethernet filter (noise dropped, every
+  finding kept), a `tcpdump` pipe stream, and Linux cooked capture.
+
+**Continuous mode (opt-in daemon).** `scripts/sambaguard@.service` runs the module on one
+interface or a comma-separated set (`\x2c`; `systemd-escape --template=sambaguard@.service
+eth1,eth2` prints the name) and streams findings, each with its `iface`, to
+`/var/log/ragnar/sambaguard.jsonl`, which Watchtower tails. The daemon reads every frame
+unfiltered at full MTU. It runs as the `ragnar` user with `CAP_NET_RAW` only, `AF_PACKET` /
+`AF_UNIX` only, `IPAddressDeny=any`, `MemoryDenyWriteExecute=yes`, the `@system-service` syscall
+filter and memory and task caps. Options go in `/etc/ragnar/sambaguard/sambaguard.conf` (from
+`scripts/sambaguard.conf.example`) or `<instance>.env`. Busy links need a larger receive
+buffer; the unit's header has the `sysctl` line.
+
+```
+sudo install -d -o ragnar -g ragnar /var/log/ragnar   # systemd opens the log before it makes the directory
+sudo cp scripts/sambaguard@.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now sambaguard@eth1
+sudo systemctl enable --now 'sambaguard@eth1\x2ceth2'   # several interfaces
+```
+
+**Validation.** The drop's own tiers, run in a throwaway container on the Pi 5 (`python/sambaguard_run_all.sh`):
+self-test 183/183; cross-check 42/42 against **Heimdal 7.7.0's `libasn1`** (the library
+CVE-2022-44640 is in, built from the upstream release), **tshark 4.2.2** and **impacket 0.13.1**;
+pcap replay 15/15; README verifier 62/62; the sealed lab 26/26 against **real Samba 4.19.5**
+driven by Samba's own `smbtorture` and an impacket client; and the bite tier 27/27 mutations
+caught. The opt-in vulnerable-build lab (Samba 4.3.8 and 4.11.6 `.deb` trees) was not run here.
+The lab's real-Samba capture also went through Ragnar's own path, the capture filter and the
+pcap pipe: all 581 frames kept, and the same findings as the unfiltered replay (SMG-002 ×3 and
+SMG-003 refused at high, SMG-012, SMG-050, SMG-051); the benign Spotlight capture gave only
+SMG-051. The adapter caught **42/42** mutations (capture filter, interface and link type,
+finding mapping, stream reader and runner, module tier, and the SMB V7 fold); the first run
+caught 32 and the seven escapes became the new scenarios above. The unit ran in a sealed network
+namespace on this Pi 5 (no addresses, no routes) on two veths in one instance: `CapEff` =
+`cap_net_raw` only as `ragnar`, the per-instance options file won over the shared one, the
+replay tier's attack traffic gave the eleven codes it carries on each veth (IPv4 on
+one, IPv6 behind an extension header on the other), every record named its interface and
+normalized in Watchtower, `systemd-analyze security` exposure 1.2.
+
+> **Watchtower feed.** All ten in-app vendor guards append their findings as JSON-lines to
 > `/var/log/ragnar/<guard>.jsonl` (time-window deduplicated) on every scan, so
 > [Watchtower](#watchtower) tails them into the unified alert pane and single Pushover path
 > alongside the standalone watcher daemons. Cisco, Juniper, Arista and Comware also run in the
-> Extended Monitoring rotation; MikroTik, Aruba, APC, Liebert and Linux run when you scan them
-> (and the APC, Liebert and Linux daemons write `apcguard.jsonl`, `liebertguard.jsonl` and
-> `linuxguard.jsonl`).
+> Extended Monitoring rotation; MikroTik, Aruba, APC, Liebert, Linux and Samba run when you scan
+> them (and the APC, Liebert, Linux and Samba daemons write `apcguard.jsonl`, `liebertguard.jsonl`,
+> `linuxguard.jsonl` and `sambaguard.jsonl`).
 
 #### Dell Guard (standalone daemon)
 Dell **SmartFabric OS10** SSRF-egress sensor for **CVE-2025-22474** (CWE-918, CVSS 6.8,

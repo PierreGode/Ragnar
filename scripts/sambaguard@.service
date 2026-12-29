@@ -1,0 +1,76 @@
+# Ragnar sambaguard - passive Samba CVE sensor (continuous mode).
+# OPT-IN. RX-only: it never transmits. Streams JSON-lines findings (each with its
+# "iface") to /var/log/ragnar/sambaguard.jsonl, which Watchtower can tail.
+# The instance is one interface, or a comma-separated set written with \x2c:
+#   sudo install -d -o ragnar -g ragnar /var/log/ragnar   # first: systemd opens the log
+#                                                         # before it makes this directory
+#   sudo cp scripts/sambaguard@.service /etc/systemd/system/
+#   sudo systemctl enable --now sambaguard@eth1
+#   sudo systemctl enable --now 'sambaguard@eth1\x2ceth2'  # systemd-escape prints this name
+#   # optional tuning, for every instance in sambaguard.conf, or for one in <instance>.env:
+#   sudo install -d /etc/ragnar/sambaguard
+#   sudo cp scripts/sambaguard.conf.example /etc/ragnar/sambaguard/sambaguard.conf
+# Point it at a mirror port or tap that sees both directions of the file-server and
+# domain-controller traffic: three rules read the server's answer to say whether an
+# attack worked, and a host port does not show one host the traffic between two others.
+# The sensor reads every frame unfiltered (no BPF, full MTU), so IPv6 extension-header
+# chains reach it whole. Busy links need a larger receive buffer:
+#   echo 'net.core.rmem_max=16777216' | sudo tee /etc/sysctl.d/60-sambaguard.conf \
+#     && sudo sysctl --system
+[Unit]
+Description=Ragnar sambaguard passive Samba CVE sensor on %I
+Documentation=file:///home/ragnar/Ragnar/docs/sambaguard.md
+After=network.target
+
+[Service]
+Type=simple
+Environment=SAMBAGUARD_ARGS=
+EnvironmentFile=-/etc/ragnar/sambaguard/sambaguard.conf
+EnvironmentFile=-/etc/ragnar/sambaguard/%I.env
+ExecStart=/usr/bin/python3 -I /home/ragnar/Ragnar/python/sambaguard.py --iface %I $SAMBAGUARD_ARGS
+SyslogIdentifier=sambaguard
+Restart=on-failure
+RestartSec=5
+LogsDirectory=ragnar
+StandardOutput=append:/var/log/ragnar/sambaguard.jsonl
+StandardError=journal
+
+# The one capability a packet socket needs.
+User=ragnar
+Group=ragnar
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+NoNewPrivileges=yes
+
+# AF_PACKET is the capture socket; the module reads the ifindex from sysfs, and AF_UNIX
+# covers glibc's local lookups. IPAddressDeny=any means no IP traffic at all.
+RestrictAddressFamilies=AF_PACKET AF_UNIX
+IPAddressDeny=any
+
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+MemoryMax=384M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target

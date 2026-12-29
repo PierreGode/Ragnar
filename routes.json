@@ -56,6 +56,13 @@
     "handler": "net_ndp_scan"
   },
   {
+    "route": "/api/net/samba-guard",
+    "methods": [
+      "GET"
+    ],
+    "handler": "net_samba_guard"
+  },
+  {
     "route": "/api/net/interfaces",
     "methods": [
       "GET"

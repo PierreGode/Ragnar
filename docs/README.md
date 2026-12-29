@@ -30,6 +30,7 @@ browse than search.
 ## Network defense & watchers
 - [Authority Verification & network tools](nettools.md) — Diagnostics (every module by OSI layer, with the module visibility matrix) and Interfaces + the detection-only L2→L7 watcher suite
 - [Watchtower](watchtower.md) — unified, deduped alert feed with one push-notification path
+- [Samba Guard](sambaguard.md) — the engine author's guide to the passive Samba CVE guard: every code, its markers, the oracles and the lab
 - [Push Notifications](push-notifications.md) — Pushover and/or Slack delivery for all alerts
 - [Asset Inventory](asset-inventory.md) · [SIEM Forwarding](siem.md) · [Incident Correlation](incident-correlation.md)
 - Standalone watcher daemons: [arp_guard](arp_guard.md) · [ndpwatch](ndpwatch.md) · [snmpwatch](snmpwatch.md) · [isiswatch](isiswatch.md) · [igmpwatch](igmpwatch.md) · [certwatch](certwatch.md) · [wifiwatch](wifiwatch.md) · [wpswatch](wpswatch.md) · [legacywatch](legacywatch.md)

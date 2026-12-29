@@ -2180,6 +2180,7 @@ _NI_CRITICAL = {
     'injection', 'rogue-router',                                        # ospf/eigrp/isis
     'poisoning', 'spoof-conflict', 'smbv1-active',                      # smb
     'credential-dump',                                                  # smb v6 F-series (secretsdump hive read-back / credential store)
+    'session-takeover',                                                 # smb v8 V7 (one session re-authenticated as another user, accepted)
     'coercion-attempt', 'relay-suspected',                             # relay
     'rogue-speaker',                                                    # fhrp
     'rogue-redirect', 'rogue-ra', 'rogue-irdp',                         # ipv6/icmp

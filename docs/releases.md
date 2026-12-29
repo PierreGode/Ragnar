@@ -2,6 +2,83 @@
 
 ## Releases
 
+### 2026-12-29
+
+#### feat(net): Samba Guard — passive guard for Samba file servers and domain controllers (11 CVEs); SMB & Kerberos Watch v8 — SMB session takeover; visibility matrix with Samba Guard
+*branch `feature/samba-guard-smbwatch-v8`*
+
+- **Samba Guard** (new): a passive, detection-only guard for **Samba's own code** on file servers and Samba Active Directory domain controllers. It reads SMB2/3 (445/139) with the `svcctl` and Spotlight pipes, LDAP (389/3268), Kerberos and kpasswd (88/464) and DNS (53). The engine is vendored byte-identical as `python/sambaguard.py` v0.1.0-dev (stdlib only, never transmits), with its tiers beside it, and the author's guide is [sambaguard.md](sambaguard.md). Twelve codes:
+  - **CVE-2026-125632:** a `QueryServiceStatusEx` reply that leaks server memory past its 36-byte status (**SMG-001**, critical). A correctly zeroed reply marks the surface (**SMG-050**).
+  - **SambaCry, CVE-2017-7494** (CISA KEV, known ransomware use), and **CVE-2023-3961:** a pipe opened on IPC$ whose name holds `/` or is `..` (**SMG-002**).
+  - **CVE-2021-44142:** a client writing the `vfs_fruit` attribute `org.netatalk.Metadata` (**SMG-003**).
+  - **LDAP:**
+    - an oversized message length (**SMG-004**, CVE-2026-135113);
+    - a client-sent ExtendedResponse (**SMG-005**, CVE-2026-125628);
+    - the RootDSE netlogon search with the notification control (**SMG-006**, CVE-2026-142149).
+  - **Kerberos:**
+    - a TCP message declaring over 4 MiB (**SMG-007**, CVE-2026-120375);
+    - a FAST armored request whose DER does not decode, which is Heimdal's bug (**SMG-008**, CVE-2022-44640).
+  - **DNS:** a TSIG record larger than the whole message (**SMG-009**, CVE-2026-6949).
+  - **Spotlight:** a query array whose count is below 1 (**SMG-012**, CVE-2023-34966). Spotlight in use marks that surface (**SMG-051**).
+  - **SMG-002 and SMG-003 read the server's answer:** critical when it accepted the attack, high when it refused it. Every finding lists the fixed Samba releases.
+- **Ragnar side:**
+  - **The Samba Guard card** is in Diagnostics › L7, after Linux Guard. It has an interface (wired, USB, Wi-Fi in managed mode, tunnel or modem) and a window of 5–60 s. It uses `GET /api/net/samba-guard` and the CLI `samba-guard` / `samba-guard-selftest`.
+  - **Streamed capture:** `tcpdump` writes pcap to a pipe and the frames go straight into the engine, so nothing is written to disk. The filter keeps the guard's ports plus every IPv6 frame that starts with an extension header, untagged, 802.1Q and QinQ.
+  - **The result** shows how many SMB, LDAP, Kerberos and DNS messages were read and how many encrypted SMB3 sessions were seen. It also reports kernel drops and the 200,000-frame limit, with a shorter window as the remedy.
+  - **Watchtower and self-test:** findings go to Watchtower (`/var/log/ragnar/samba_guard.jsonl`). The new `samba_guard` Detector Self-Test suite has 207 checks (the module's 183 plus 24 adapter scenarios).
+  - **Opt-in daemon** `scripts/sambaguard@.service`: one interface or a set, unfiltered, streaming to `/var/log/ragnar/sambaguard.jsonl`. Watchtower knows both sources.
+  - `run_all.sh` from the drop is `python/sambaguard_run_all.sh` here, so the next module's runner cannot collide with it in `python/`. Its two mentions in sambaguard.md follow, and that guide's link to SMB Watch points at [nettools.md › SMB Watch](nettools.md#smb-watch).
+- **SMB & Kerberos Watch v8:** the engine `python/smbwatch.py` is re-vendored at v8 (byte-identical to the drop), and its new rule **V7, the SMB session takeover**, is folded in.
+  - **The bug, CVE-2026-120972 (Samba) / CVE-2026-69676 (Windows):** an SMB2/3 session signs in again as a different user and keeps the original signing key. The engine holds the second SESSION_SETUP until the server answers.
+  - **Three new verdicts:**
+    - **`session-takeover`**: the server accepted. Critical and paged.
+    - **`session-takeover-refused`**: `ACCESS_DENIED`, as a patched server answers. High and paged.
+    - **`session-identity-change`**: the session became anonymous, or took a second sign-in name the wire cannot tie to the first. Medium, shown in the result only.
+  - **Silent cases:** same-user refreshes, multichannel binds, refused downgrades and Kerberos second sign-ins stay silent.
+  - **Reason line and result:** the reason line names both identities, the SessionId and the answer. Repeated attempts on one server fold into one finding with a count, and the result lists them as `session_swaps`.
+  - **Labels and paging:** the web UI has labels and colours for the three verdicts, and an accepted takeover ranks critical in the Network Integrity Monitor. Neither CVE is on CISA KEV.
+- **Module visibility matrix:** the new render adds Samba Guard to L7 (row 2, col 4). L7 grows by 150 px, so the master is now 2160×5728 and every band below L7 moved down 150 px.
+  - **Fixed in the render itself (upstream):** the "active ▶" glyph, which was a box in every band, the RDMA card's 112 CVEs, and the L2 "ARP / NDP scan" pill. All seven bands were re-cut.
+  - **Two stale things fixed in place:**
+    - the header said 576 CVEs · 75 KEV; it now says **589 · 76**;
+    - the Modbus & LoRaWAN Watch card had the pre-v4 text; its v4 lines were taken from the previous master.
+  - The L7 button count goes 35 → 36. Token `20261229-samba-guard-matrix`.
+- **CVE index:** 684 named / 576 detected → **697 / 589**. KEV catalog 2026.12.23 → **2026.12.29**. KEV-detected goes 75 → **76** with SambaCry, and 21 of them have known ransomware use. Samba Guard has 11 named, 11 detected, 1 on KEV; SMB / Kerberos Watch goes 5 → 7 detected.
+- **Validation:**
+  - **Samba Guard tiers** ran in a throwaway Ubuntu 24.04 container on this Pi 5 through `sambaguard_run_all.sh`. All match the guide:
+    - self-test 183/183;
+    - cross-check 42/42 against Heimdal 7.7.0's `libasn1` (built from the upstream release), tshark 4.2.2 and impacket 0.13.1;
+    - replay 15/15;
+    - README verifier 62/62;
+    - the sealed lab 26/26 against **real Samba 4.19.5** (`4ubuntu9.12`), driven by `smbtorture` and impacket;
+    - **bite 27/27 mutations caught**.
+  - **Not run:** the opt-in vulnerable-build lab, which needs the Samba 4.3.8 and 4.11.6 `.deb` trees.
+  - **Real-Samba capture through Ragnar's path:** the lab capture went through Ragnar's capture filter and the pcap pipe. All 581 frames were kept, and the findings matched the unfiltered replay. The benign Spotlight capture gave only SMG-051.
+  - **Live scans on this box:** `wlan0` (Ethernet framing) and `tailscale0` (raw IP) were clean with no drops. `lo` is refused.
+  - **SMB v8 engine tiers:**
+    - self-test 333/333;
+    - conformance 160/160;
+    - cross-check 112/112;
+    - pcap 89/89;
+    - README verifier 193/193;
+    - V7 bite 4/4.
+
+    The stock network-namespace lab gives 26/30 on this IPv6 host, as it did for v7. With IPv6 off on the lab's veth and outgoing copies skipped it gives 30/30, and its sabotage self-check still fails as it should.
+  - **V7 in-app, against real Samba in two containers** (client and server on their own addresses). The two builds differ only in `libsmbd-base-samba4.so.0`:
+    - **patched `4ubuntu9.12`:** refused anonymous → named and user A → user B, giving `session-takeover-refused` (one high finding, two attempts, paged high).
+    - **unpatched `4ubuntu9`:** accepted both and Samba's own `smb2.session.reauth2`, giving `session-takeover` (one critical finding, three attempts, paged critical).
+    - **same user again:** `smb2.session.reauth1` stayed silent on both builds.
+  - **In-app SMB self-test** 65/65, with 10 new V7 scenarios.
+  - **Adapter mutations: 42/42 caught.** They covered the capture filter, interface and link type, finding mapping, the stream reader and runner, the module tier, and the V7 fold. The first run caught 32. The seven escapes became new scenarios: end-of-window flush and drop count in the stream runner, raw-IP streams, the ns clock, nested evidence, a refused junk stream, a module-tier floor, and the takeover's rank.
+  - **The daemon unit** ran in a sealed network namespace (no addresses, no routes) on two veths in one instance:
+    - `CapEff` = `cap_net_raw` only, as `ragnar`, and the per-instance options file won;
+    - all eleven codes the replay traffic carries arrived on each veth (IPv4 on one, IPv6 behind an extension header on the other), and every record normalized in Watchtower;
+    - `systemd-analyze security` 1.2, `verify` silent for the unit, torn down afterwards.
+  - **Suites:** Detector Self-Test 66 suites, all passing; Watchtower self-test 44/44; i18n 33 passed; knowledge base 461 passed.
+  - **pytest:** 2629 passed, 3 skipped, 1 failed. The failure is the known one on this box, `test_lazy_libs`: AI is on with a key here, so `openai` loads at start.
+  - **Rendered** in Chromium at 390 and 1000 px from a real result: no page overflow, and the table scrolls inside the card.
+- **Docs:** [nettools.md › Samba Guard](nettools.md#samba-guard) and [› SMB Watch](nettools.md#smb-watch), [sambaguard.md](sambaguard.md), [Watchtower](watchtower.md), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [knowledge base](knowledgebase.md), [README (root)](../README.md)
+
 ### 2026-12-28
 
 #### fix: Long Bluetooth drives keep updating in the app, also after the phone was out of range

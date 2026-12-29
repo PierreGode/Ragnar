@@ -18,20 +18,20 @@ packet or sends one. The watchers stay the sensors; Watchtower is the aggregator
 Alongside the standalone daemons, the **in-app vendor CVE guards** —
 [`cisco_guard`, `juniper_guard`, `arista_guard`](nettools.md#vendor-cve-guards),
 [`comware_guard`](nettools.md#comware-guard), `mikrotik_guard`, `aruba_guard`,
-[`apc_guard`](nettools.md#apc-guard), [`liebert_guard`](nettools.md#liebert-guard) and [`linux_guard`](nettools.md#linux-guard) — append their findings as
+[`apc_guard`](nettools.md#apc-guard), [`liebert_guard`](nettools.md#liebert-guard), [`linux_guard`](nettools.md#linux-guard) and [`samba_guard`](nettools.md#samba-guard) — append their findings as
 JSON-lines to `/var/log/ragnar/<guard>.jsonl` (time-window deduplicated so the
 background rotation cannot spam the log with a standing condition). Watchtower
 picks them up through the same glob and treats them exactly like any other
 source, so a Cisco SNMP-overflow attempt, a Comware VRF-hop or a Ripple20 tunnel
-attack on an APC card, a Misfortune Cookie banner on a Liebert card or a Linux kernel options-SYN trigger lands in the same pane and the same Pushover path as an
+attack on an APC card, a Misfortune Cookie banner on a Liebert card, a Linux kernel options-SYN trigger or a SambaCry pipe name sent to a Samba server lands in the same pane and the same Pushover path as an
 ARP-poisoning or an evil-twin. Unlike the daemons, the guards need no systemd
 unit — Cisco, Juniper, Arista and Comware feed Watchtower automatically whenever
-**Extended Monitoring** is on, and MikroTik, Aruba, APC, Liebert and Linux on every scan.
-APC Guard, Liebert Guard and Linux Guard also have opt-in continuous daemons
-(`apcguard@<iface>`, `liebert_guard@<iface>`, `linuxguard@<iface>` — one interface
+**Extended Monitoring** is on, and MikroTik, Aruba, APC, Liebert, Linux and Samba on every scan.
+APC Guard, Liebert Guard, Linux Guard and Samba Guard also have opt-in continuous daemons
+(`apcguard@<iface>`, `liebert_guard@<iface>`, `linuxguard@<iface>`, `sambaguard@<iface>` — one interface
 or a set, each finding tagged with its `iface`) that write
-`/var/log/ragnar/apcguard.jsonl`, `/var/log/ragnar/liebertguard.jsonl` and
-`/var/log/ragnar/linuxguard.jsonl`. Watchtower
+`/var/log/ragnar/apcguard.jsonl`, `/var/log/ragnar/liebertguard.jsonl`,
+`/var/log/ragnar/linuxguard.jsonl` and `/var/log/ragnar/sambaguard.jsonl`. Watchtower
 reads APC's native `title` and Liebert's `note` as the headline, and for Liebert's
 `server`/`client` records takes the client as the source of an attempt and the card
 itself as the source of a banner finding.

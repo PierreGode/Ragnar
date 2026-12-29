@@ -15053,12 +15053,12 @@ def _krb_analyze(krb_events, baseline, learn=True):
 # combined banner can show the worst finding from either leg.
 _SMB_SEVERITY = {
     'clean': 0, 'name-exposure': 2, 'smbv1-offered': 3, 'krb-exposure': 3,
-    'ntlm-workstation-mismatch': 3, 'krb-downgrade': 4, 'spoof-conflict': 5,
-    'shadow-copy-enum': 6,
+    'ntlm-workstation-mismatch': 3, 'krb-downgrade': 4, 'session-identity-change': 4,
+    'spoof-conflict': 5, 'shadow-copy-enum': 6, 'session-takeover-refused': 7,
     'smbv1-active': 6, 'smbghost-exposure': 7, 'poisoning': 7, 'asrep-roast': 7,
     'krb-recon': 7, 'eternalblue-probe': 8, 'kerberoast': 8, 'krb-rc4md4': 9,
     'responder-challenge': 9, 'smb-reflection': 10, 'smbghost-exploit': 10,
-    'credential-dump': 10,
+    'credential-dump': 10, 'session-takeover': 10,
 }
 
 
@@ -15069,7 +15069,7 @@ def _smb_worse_verdict(a, b):
 # ---- SMB file operations (v6 F-series): secretsdump's SMB half ------------------
 # RPC Watch sees secretsdump's registry path save a hive to a file (winreg 20); the
 # step that moves the credentials off the box is reading that file back over SMB.
-# The module author's engine (python/smbwatch.py, v7) parses SMB2 TREE_CONNECT /
+# The module author's engine (python/smbwatch.py, v8) parses SMB2 TREE_CONNECT /
 # CREATE / IOCTL from reassembled messages and grades it; it is run over the same
 # packets and only its F-series is taken (every other rule this watcher already
 # implements in-app). F1: Temp\<8 letters>.tmp (impacket 0.11 and later) or, since v7,
@@ -15077,13 +15077,24 @@ def _smb_worse_verdict(a, b):
 # (critical); F2: Temp\__output; F3: FSCTL_SRV_ENUMERATE_SNAPSHOTS (VSS enumeration,
 # which backup software also does); F4: a credential store read by name (SAM,
 # SECURITY, SYSTEM, ntds.dit, a shadow-copy path); F5: SMB3 encryption seen, so
-# F1-F4 are blind to that server. Pipe traffic (IPC$, \pipe\) is RPC Watch's.
-_SMB_FTIER_RULES = ('F1', 'F2', 'F3', 'F4', 'F5')
+# F1-F4 and V7 are blind to that server. Pipe traffic (IPC$, \pipe\) is RPC Watch's.
+# v8 adds V7, the SMB session identity swap (CVE-2026-120972 Samba, CVE-2026-69676
+# Windows): one SMB2 session authenticates as a second, different user without the
+# session-binding flag. The engine holds the request until the server answers:
+# accepted = critical (the server is unpatched and the session changed hands),
+# refused with STATUS_ACCESS_DENIED = high (the attempt), and medium for a downgrade
+# to anonymous that was accepted or a sign-in name change it cannot confirm is the
+# same person. A same-user ticket refresh, a multichannel bind, a logon failure and
+# named -> Kerberos (the second name is inside the ticket) stay silent.
+_SMB_FTIER_RULES = ('F1', 'F2', 'F3', 'F4', 'F5', 'V7')
+# V7 severity -> the combined verdict it sets.
+_SMB_V7_VERDICT = {'critical': 'session-takeover', 'high': 'session-takeover-refused',
+                   'medium': 'session-identity-change'}
 
 
 def _smb_ftier(packets):
-    """Run the vendored engine (v7) over the captured packets; return its F-series
-    findings as plain dicts (rule, severity, subject, title, detail, evidence).
+    """Run the vendored engine (v8) over the captured packets; return its F-series and
+    V7 findings as plain dicts (rule, severity, subject, title, detail, evidence).
     Best-effort: [] when the engine is unavailable."""
     pydir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'python')
     if pydir not in sys.path:
@@ -15103,13 +15114,15 @@ def _smb_ftier(packets):
         if f.rule in _SMB_FTIER_RULES:
             out.append({'rule': f.rule, 'severity': f.severity.name.lower(),
                         'subject': f.subject, 'title': f.title, 'detail': f.detail,
+                        'count': int(getattr(f, 'count', 1) or 1),
                         'evidence': {k: str(v) for k, v in (f.evidence or {}).items()}})
     return out
 
 
 def _smb_fold_ftier(result, ff):
-    """Fold F-series findings into the combined SMB result: F1/F2/F4 -> the
-    credential-dump verdict, F3 at high -> shadow-copy-enum, F5 -> a note only."""
+    """Fold the engine's findings into the combined SMB result: F1/F2/F4 -> the
+    credential-dump verdict, F3 at high -> shadow-copy-enum, F5 -> a note only, V7 ->
+    session-takeover / session-takeover-refused / session-identity-change."""
     if not ff:
         return result
     base = result.get('reasons') or []
@@ -15124,10 +15137,23 @@ def _smb_fold_ftier(result, ff):
         elif f['rule'] == 'F3' and f['severity'] in ('high', 'critical'):
             result['verdict'] = _smb_worse_verdict(result.get('verdict', 'clean'),
                                                    'shadow-copy-enum')
-        base = base + ['%s (%s) %s: %s' % (f['rule'], f['severity'].upper(),
-                                            f['title'], f['subject'])]
+        elif f['rule'] == 'V7' and f['severity'] in _SMB_V7_VERDICT:
+            result['verdict'] = _smb_worse_verdict(result.get('verdict', 'clean'),
+                                                   _SMB_V7_VERDICT[f['severity']])
+        line = '%s (%s) %s: %s' % (f['rule'], f['severity'].upper(), f['title'], f['subject'])
+        if f['rule'] == 'V7':
+            ev = f.get('evidence') or {}
+            line += ' (%s -> %s, session %s, server answered %s)' % (
+                ev.get('identity_first', '?'), ev.get('identity_second', '?'),
+                ev.get('session_id', '?'), ev.get('status', '?'))
+            if f.get('count', 1) > 1:
+                # The engine keeps one V7 per server, raised to the worst it saw;
+                # the identities above are from that worst attempt.
+                line += '; %d attempts on this server' % f['count']
+        base = base + [line]
     result['reasons'] = base
-    result['file_ops'] = ff
+    result['file_ops'] = [f for f in ff if f['rule'] != 'V7']
+    result['session_swaps'] = [f for f in ff if f['rule'] == 'V7']
     return result
 
 
@@ -15166,6 +15192,7 @@ _SMB_WT_SEV = {
     'responder-challenge': 'critical', 'smbghost-exploit': 'critical',
     'smb-reflection': 'critical', 'krb-rc4md4': 'critical',
     'credential-dump': 'critical', 'shadow-copy-enum': 'high',
+    'session-takeover': 'critical', 'session-takeover-refused': 'high',
     'poisoning': 'high', 'smbv1-active': 'high', 'spoof-conflict': 'high',
     'kerberoast': 'high', 'asrep-roast': 'high', 'krb-downgrade': 'high',
     'krb-recon': 'high', 'smbghost-exposure': 'high', 'eternalblue-probe': 'high',
@@ -15212,7 +15239,8 @@ def do_smb_watch(interface=None, seconds=20, learn=True):
     """Passive SMBv1 + LLMNR/NBT-NS/mDNS-poisoning + Kerberos-downgrade scanner
     (detection-only). One capture; classifies SMBv1 use, Responder-style name-resolution
     poisoning, Kerberos downgrade / kerberoasting / AS-REP roasting / KDC-error recon,
-    and the v2 NTLM relay tells (static Responder challenge, relayed workstation). Learns
+    and the v2 NTLM relay tells (static Responder challenge, relayed workstation), the v6
+    file tier (secretsdump's hive read-back) and the v8 session identity swap (V7). Learns
     accepted mDNS responders, known SMBv1 hosts, and known KDCs/realms on first run;
     streams HIGH/CRITICAL verdicts to Watchtower."""
     iface = interface if _valid_iface(interface or '') else _capture_iface()
@@ -15279,7 +15307,8 @@ def do_smb_watch(interface=None, seconds=20, learn=True):
                                f"(CVE-2025-33073 reflective-relay primitive)"]
             result['reasons'] = base
 
-        # v6 F-series: secretsdump's SMB half (hive read-back / credential-store reads).
+        # v6 F-series: secretsdump's SMB half (hive read-back / credential-store reads);
+        # v8 V7: one SMB2 session re-authenticated as a different user.
         _smb_fold_ftier(result, _smb_ftier(packets))
 
         if result['verdict'] != 'clean':
@@ -15828,6 +15857,117 @@ def _smb_selftest():
                           'got': ([x['rule'] for x in f], res['verdict']),
                           'pass': any(x['rule'] == 'F5' for x in f)
                           and res['verdict'] == 'clean'})
+
+        # -- v8 V7: one SMB2 session re-authenticated as another user (CVE-2026-120972
+        # Samba / CVE-2026-69676 Windows). Each step is one SESSION_SETUP, request then
+        # the server's answer, on one connection and one SessionId; None is a LOGOFF.
+        vsid = 0x4100000000000077
+        ok_, denied = SW.STATUS_SUCCESS, SW.STATUS_ACCESS_DENIED
+        anon = SW._ntlm_blob(domain='', user='')
+        alice, bob = SW._ntlm_blob(user='alice'), SW._ntlm_blob(user='bob')
+
+        def v7(steps, six=False):
+            pk = []
+            for i, st in enumerate(steps):
+                mid = 10 + 2 * i
+                if st is None:
+                    raws = [('c2s', SW._build_logoff_req(vsid, message_id=mid))]
+                else:
+                    blob, status = st[0], st[1]
+                    raws = [('c2s', SW._build_session_setup_req(
+                                blob, session_id=vsid, message_id=mid,
+                                binding=len(st) > 2 and st[2])),
+                            ('s2c', SW._build_session_setup_resp(
+                                vsid, status=status, message_id=mid))]
+                for d, r in raws:
+                    if six:
+                        pk.append(fpk6(r, d == 'c2s'))
+                    elif d == 'c2s':
+                        pk.append(fpk(r, sport=50140))
+                    else:
+                        pk.append(fpk(r, src=srv, dst=cli, sport=445, dport=50140))
+            return [x for x in _smb_ftier(pk) if x['rule'] == 'V7']
+
+        def v7case(name, steps, sev, verdict, six=False):
+            f = v7(steps, six)
+            res = _smb_fold_ftier({'verdict': 'clean', 'reasons': []}, list(f))
+            scenarios.append({'name': name, 'expect': '%s -> %s' % (sev, verdict),
+                              'got': ([x['severity'] for x in f], res['verdict']),
+                              'pass': [x['severity'] for x in f] == [sev]
+                              and res['verdict'] == verdict})
+            return f, res
+
+        f, res = v7case('v7-user-a-to-b-accepted', [(alice, ok_), (bob, ok_)],
+                        'critical', 'session-takeover')
+        ev = (f[0].get('evidence') if f else None) or {}
+        scenarios.append({
+            'name': 'v7-reason-names-both-users-and-answer',
+            'expect': 'LAB\\alice -> LAB\\bob, session id, 0x00000000, in session_swaps',
+            'got': (res['reasons'], len(res.get('session_swaps') or []),
+                    len(res.get('file_ops') or [])),
+            'pass': len(res['reasons']) == 1
+            and 'LAB\\alice -> LAB\\bob' in res['reasons'][0]
+            and '0x%016x' % vsid in res['reasons'][0]
+            and 'server answered 0x00000000' in res['reasons'][0]
+            and len(res.get('session_swaps') or []) == 1 and not res.get('file_ops')
+            and 'CVE-2026-120972' in ev.get('cve', '') and 'CVE-2026-69676' in ev.get('cve', '')
+            and f[0]['subject'] == srv})
+        v7case('v7-user-a-to-b-refused', [(alice, ok_), (bob, denied)],
+               'high', 'session-takeover-refused')
+        v7case('v7-anonymous-to-named-accepted', [(anon, ok_), (alice, ok_)],
+               'critical', 'session-takeover')
+        v7case('v7-user-to-anonymous-accepted', [(alice, ok_), (anon, ok_)],
+               'medium', 'session-identity-change')
+        v7case('v7-anonymous-to-kerberos-accepted', [(anon, ok_), (SW._kerberos_blob(), ok_)],
+               'critical', 'session-takeover')
+        v7case('v7-user-a-to-b-accepted-ipv6', [(alice, ok_), (bob, ok_)],
+               'critical', 'session-takeover', six=True)
+        # One V7 per server: a later, worse attempt raises the kept finding, so the
+        # verdict follows the worst, and the reason counts the attempts.
+        mix = v7([(alice, ok_), (anon, ok_), (bob, ok_)])
+        res = _smb_fold_ftier({'verdict': 'clean', 'reasons': []}, list(mix))
+        scenarios.append({
+            'name': 'v7-medium-then-critical-escalates',
+            'expect': 'one V7, critical, session-takeover, 2 attempts',
+            'got': ([(x['severity'], x.get('count')) for x in mix], res['verdict']),
+            'pass': [(x['severity'], x.get('count')) for x in mix] == [('critical', 2)]
+            and res['verdict'] == 'session-takeover'
+            and '2 attempts on this server' in res['reasons'][0]
+            and 'anonymous -> LAB\\bob' in res['reasons'][0]})
+        _quiet = []
+        for nm, steps in (
+                ('same user again, other case', [(alice, ok_), (SW._ntlm_blob(user='ALICE'), ok_)]),
+                ('multichannel bind as another user', [(alice, ok_), (bob, ok_, True)]),
+                ('downgrade refused (patched)', [(alice, ok_), (anon, denied)]),
+                ('logon failure', [(alice, ok_), (bob, SW.STATUS_LOGON_FAILURE)]),
+                ('named -> Kerberos', [(alice, ok_), (SW._kerberos_blob(), ok_)]),
+                ('second user after a logoff', [(alice, ok_), None, (bob, ok_)])):
+            _quiet.append((nm, [x['severity'] for x in v7(steps)]))
+        scenarios.append({'name': 'v7-silent-cases', 'expect': 'no V7 in any',
+                          'got': _quiet, 'pass': all(not g for _n, g in _quiet)})
+        # The new verdicts rank and page: an accepted takeover pages critical, a refused
+        # attempt pages high, the medium change is shown but not paged, and a worse
+        # verdict already set is kept.
+        keep = _smb_fold_ftier({'verdict': 'credential-dump', 'reasons': []},
+                               v7([(alice, ok_), (anon, ok_)]))
+        scenarios.append({
+            'name': 'v7-verdict-ranks-and-pages',
+            'expect': 'critical/high paged, medium not, worse verdict kept',
+            'got': (_SMB_WT_SEV.get('session-takeover'),
+                    _SMB_WT_SEV.get('session-takeover-refused'),
+                    _SMB_WT_SEV.get('session-identity-change'), keep['verdict']),
+            'pass': _SMB_WT_SEV.get('session-takeover') == 'critical'
+            and _SMB_WT_SEV.get('session-takeover-refused') == 'high'
+            and 'session-identity-change' not in _SMB_WT_SEV
+            and keep['verdict'] == 'credential-dump'
+            and _smb_worse_verdict('krb-downgrade', 'session-takeover-refused')
+            == 'session-takeover-refused'
+            and _smb_worse_verdict('session-identity-change', 'smbv1-offered')
+            == 'session-identity-change'
+            and _smb_worse_verdict('responder-challenge', 'session-takeover')
+            == 'session-takeover'
+            and _smb_worse_verdict('kerberoast', 'session-takeover') == 'session-takeover'
+            and set(_SMB_V7_VERDICT.values()) <= set(_SMB_SEVERITY)})
     except Exception as e:
         scenarios.append({'name': 'ftier', 'expect': 'ran', 'got': '%s: %s'
                           % (type(e).__name__, e), 'pass': False})
@@ -32557,6 +32697,545 @@ def _linux_guard_selftest():
             'total': len(scenarios), 'scenarios': scenarios}
 
 
+
+# --------------------------------------------------------------------------
+# Samba Guard: passive Samba file-server / domain-controller CVE guard
+# --------------------------------------------------------------------------
+# The vendored engine (python/sambaguard.py, stdlib only) reads the wire shapes of
+# eleven Samba CVEs off SMB (TCP 445/139), LDAP (389/3268), Kerberos and kpasswd
+# (TCP 88/464, UDP 88/464) and DNS (UDP 53):
+#   * SMG-001 CVE-2026-125632: a svcctl QueryServiceStatusEx reply carrying non-zero
+#     bytes after the 36-byte status (uninitialised server memory, read off the reply);
+#   * SMG-002 CVE-2017-7494 + CVE-2023-3961: a named pipe opened with a path separator
+#     or '..' (SambaCry upload-and-run, private-socket escape);
+#   * SMG-003 CVE-2021-44142: a client write of the private AppleDouble attribute
+#     (vfs_fruit out-of-bounds write);
+#   * SMG-004 CVE-2026-135113 / SMG-005 CVE-2026-125628 / SMG-006 CVE-2026-142149: an
+#     LDAP length near 4 GiB, a response PDU as the first client message, and the
+#     RootDSE netlogon search with DomainGuid plus the notification control;
+#   * SMG-007 CVE-2026-120375 / SMG-008 CVE-2022-44640: a Kerberos TCP message over the
+#     4 MiB limit, and a PA-FX-FAST request whose DER does not decode (Heimdal);
+#   * SMG-009 CVE-2026-6949: a DNS TSIG record larger than the whole message;
+#   * SMG-012 CVE-2023-34966: a Spotlight query with an array count below 1;
+#   * SMG-050 / SMG-051: this server answers the SMG-001 call with a zeroed tail, and
+#     Spotlight is in use (the surfaces, once per server).
+# Three rules read the server's answer: SMG-001 is the reply itself, and SMG-002 /
+# SMG-003 are critical when the server accepted and high when it refused, so the
+# engine holds those requests until the answer; at the end of the window anything
+# still unanswered is reported as "not seen".
+# In-app the capture is streamed: tcpdump writes pcap to a pipe and every frame goes
+# straight into the engine with its own timestamp as the clock. Nothing is written to
+# disk, because the filter admits bulk SMB file traffic at full snap length and /tmp is
+# a RAM disk on most images. The filter keeps only the ports the engine reads, plus
+# IPv6 whose first header is an extension header (a `port` clause cannot see past
+# one), untagged, 802.1Q and QinQ on Ethernet. Never transmits. The Samba version is
+# not on the wire, so each finding carries the fixed-in releases.
+_SAMBA_GUARD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 'data', 'samba_guard.json')
+_samba_guard_lock = threading.Lock()
+_SAMBA_GUARD_PY_DIR = _APC_PY_DIR
+_SAMBA_GUARD_NAMES = {
+    'SMG-001': 'svcctl status reply leaks server memory past the 36-byte status',
+    'SMG-002': "Named pipe opened with a path separator or '..' (SambaCry / private socket)",
+    'SMG-003': 'Client wrote the private AppleDouble attribute (vfs_fruit out-of-bounds write)',
+    'SMG-004': 'LDAP message declares a length near 4 GiB (allocator wrap)',
+    'SMG-005': 'LDAP response PDU sent as the first client message',
+    'SMG-006': 'RootDSE netlogon search with DomainGuid and the notification control',
+    'SMG-007': 'Kerberos / kpasswd TCP message over the 4 MiB limit',
+    'SMG-008': 'Kerberos FAST armored request whose DER does not decode (Heimdal)',
+    'SMG-009': 'DNS TSIG record larger than the whole message (buffer underflow)',
+    'SMG-012': 'Spotlight query with an array count below 1 (endless loop)',
+    'SMG-050': 'svcctl status call answered with a zeroed tail (the SMG-001 surface)',
+    'SMG-051': 'Spotlight (mdssvc) in use on this server (the SMG-012 surface)',
+}
+_SAMBA_GUARD_CVES = ('CVE-2026-125632', 'CVE-2017-7494', 'CVE-2023-3961', 'CVE-2021-44142',
+                     'CVE-2026-135113', 'CVE-2026-125628', 'CVE-2026-142149',
+                     'CVE-2026-120375', 'CVE-2022-44640', 'CVE-2026-6949', 'CVE-2023-34966')
+_SAMBA_GUARD_CORE = ('(tcp port 445 or tcp port 139 or tcp port 389 or tcp port 3268 '
+                     'or tcp port 88 or tcp port 464 or udp port 88 or udp port 464 '
+                     'or udp port 53 or %s)' % _GUARD_IP6_EXTHDR_BPF)
+# libpcap's first `vlan` shifts every later offset: untagged first, then one tag, two.
+_SAMBA_GUARD_BPF = '%s or (vlan and (%s or (vlan and %s)))' % (
+    _SAMBA_GUARD_CORE, _SAMBA_GUARD_CORE, _SAMBA_GUARD_CORE)
+_SAMBA_GUARD_MAX_FRAMES = 200000
+
+
+def _samba_guard_module():
+    if _SAMBA_GUARD_PY_DIR not in sys.path:
+        sys.path.insert(0, _SAMBA_GUARD_PY_DIR)
+    import sambaguard
+    return sambaguard
+
+
+def _samba_guard_bpf(linktype):
+    """The VLAN-aware filter on Ethernet framing, the core form otherwise (libpcap has
+    no `vlan` on raw IP or Linux cooked)."""
+    return _SAMBA_GUARD_BPF if linktype == 1 else _SAMBA_GUARD_CORE
+
+
+def _samba_guard_iface(interface=None):
+    """(iface, link type, None) for a Samba Guard scan, or (None, None, error dict). The
+    link type comes from the interface's ARPHRD through the engine's own map: Ethernet
+    framing (wired, USB, Wi-Fi in managed mode, bridges) or raw IP (tun, WireGuard,
+    PPP, modems). With no choice: a wired link with carrier first, else the default
+    route's interface."""
+    iface = interface or _capture_iface(None)
+    if not iface:
+        return None, None, {'success': False,
+                            'error': 'Samba Guard: no interface with a link is up. Pick one.'}
+    if iface not in _list_iface_names(include_virtual=True):
+        return None, None, {'success': False, 'error': f'unknown interface: {iface}'}
+    try:
+        with open(f'/sys/class/net/{iface}/type') as fh:
+            arphrd = int(fh.read().strip())
+    except (OSError, ValueError):
+        arphrd = None
+    lt, err = _samba_guard_iface_linktype(iface, arphrd)
+    return (None, None, err) if err else (iface, lt, None)
+
+
+def _samba_guard_iface_linktype(iface, arphrd):
+    try:
+        lt = _samba_guard_module().ARPHRD_LINKTYPE.get(arphrd)
+    except Exception as e:
+        return None, {'success': False, 'interface': iface, 'error': 'sambaguard module: %s' % e}
+    if lt is None:
+        return None, {
+            'success': False, 'interface': iface,
+            'error': f'Samba Guard reads wired, USB, Wi-Fi (managed mode), tunnel and modem '
+                     f'interfaces; {iface} is ARPHRD {arphrd}. Pick one of those.'}
+    return lt, None
+
+
+def _samba_guard_host(endpoint):
+    """'192.0.2.5:445' / '[2001:db8::5]:445' -> the address alone."""
+    ep = str(endpoint or '')
+    if ep.startswith('['):
+        return ep[1:].split(']', 1)[0]
+    return ep.rsplit(':', 1)[0] if ep.count(':') == 1 else ep
+
+
+def _samba_guard_map_finding(f):
+    """Engine finding -> the guard finding shape. src is the host the finding is about
+    (the client for an attack, the server for SMG-001 / SMG-050); both endpoints stay in
+    the detail, which is flat so the card can print key=value."""
+    code = f.get('code', '')
+    detail = {'src_endpoint': f.get('src'), 'dst': f.get('dst'),
+              'confidence': f.get('confidence')}
+    for k, v in (f.get('evidence') or {}).items():
+        if isinstance(v, (list, tuple)):
+            detail[k] = ','.join(str(x) for x in v)
+        elif isinstance(v, dict):
+            for k2, v2 in v.items():
+                detail['%s_%s' % (k, k2)] = v2 if isinstance(v2, (str, int, float, bool)) \
+                    or v2 is None else str(v2)
+        elif isinstance(v, (str, int, float, bool)) or v is None:
+            detail[k] = v
+        else:
+            detail[k] = str(v)
+    if f.get('setup_visible') is False:
+        detail['setup_visible'] = False
+        detail['setup_note'] = f.get('setup_note')
+    detail['fixed_in'] = f.get('fixed_in')
+    if f.get('also_cve'):
+        detail['also_fixed_in'] = f.get('also_fixed_in')
+    cves = [c for c in (f.get('cve'), f.get('also_cve')) if c]
+    return {'code': code, 'name': _SAMBA_GUARD_NAMES.get(code, f.get('title') or code),
+            'severity': f.get('severity') if f.get('severity') in _GUARD_SEVERITY_RANK
+            else 'MEDIUM',
+            'klass': f.get('class') if f.get('class') in ('EXPOSURE', 'ATTACK') else 'ATTACK',
+            'cves': cves, 'src': _samba_guard_host(f.get('src')), 'detail': detail}
+
+
+def _samba_guard_feed(fh, eng):
+    """Read a classic pcap stream (a pipe from tcpdump -w -, or a file) record by record
+    and hand each frame to the engine. Returns (frames, last timestamp, link type). A
+    stream that ends mid-record stops at its last whole record."""
+    def take(n):
+        buf = b''
+        while len(buf) < n:
+            chunk = fh.read(n - len(buf))
+            if not chunk:
+                return None
+            buf += chunk
+        return buf
+    hdr = take(24)
+    if hdr is None:
+        return 0, 0.0, None
+    magic = hdr[:4]
+    if magic in (b'\xd4\xc3\xb2\xa1', b'\x4d\x3c\xb2\xa1'):
+        e = '<'
+    elif magic in (b'\xa1\xb2\xc3\xd4', b'\xa1\xb2\x3c\x4d'):
+        e = '>'
+    else:
+        raise ValueError('not a pcap stream')
+    div = 1e9 if magic in (b'\x4d\x3c\xb2\xa1', b'\xa1\xb2\x3c\x4d') else 1e6
+    lt = struct.unpack(e + 'I', hdr[20:24])[0] & 0x0FFFFFFF
+    n, last = 0, 0.0
+    while True:
+        rec = take(16)
+        if rec is None:
+            break
+        sec, sub, incl, _orig = struct.unpack(e + 'IIII', rec)
+        if incl > 262144:
+            raise ValueError('pcap record of %d bytes' % incl)
+        frame = take(incl)
+        if frame is None:
+            break
+        last = sec + sub / div
+        n += 1
+        try:
+            eng.process(frame, last, lt)
+        except Exception:
+            continue          # one malformed frame must never kill the scan
+    return n, last, lt
+
+
+def _samba_guard_stream(cmd, eng, timeout):
+    """Run a tcpdump that writes pcap to stdout and stream it into the engine. Returns
+    (frames, link type, stderr text, kernel drops). The engine's held events are flushed
+    at the end, so an attack whose answer fell outside the window is still reported."""
+    import subprocess
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    timer = threading.Timer(timeout, proc.kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        n, last, lt = _samba_guard_feed(proc.stdout, eng)
+    finally:
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        timer.cancel()
+    err = (proc.stderr.read() or b'').decode('utf-8', 'replace')
+    proc.stderr.close()
+    eng.finish(last if n else None)
+    m = re.search(r'(\d+) packets? dropped by kernel', err)
+    return n, lt, err, int(m.group(1)) if m else 0
+
+
+def _samba_guard_analyze_pcap(path):
+    """Replay a pcap / pcapng file through sambaguard.Engine. Returns (findings, frames)."""
+    sg = _samba_guard_module()
+    eng = sg.Engine()
+    n, last = 0, 0.0
+    for ts, lt, frame in sg.read_pcap(path):
+        n += 1
+        last = ts
+        try:
+            eng.process(frame, ts, lt)
+        except Exception:
+            continue
+    eng.finish(last)
+    return [_samba_guard_map_finding(f) for f in eng.findings], n
+
+
+def do_samba_guard(interface=None, seconds=20, quick=False):
+    """Passive Samba guard (detection-only). Streams a short capture of SMB, LDAP,
+    Kerberos / kpasswd and DNS through the vendored sambaguard: eleven Samba CVEs, from
+    the svcctl memory leak and SambaCry pipe names to the LDAP / Kerberos / DNS parser
+    bugs and the Spotlight loop. Never transmits."""
+    iface, linktype, iface_error = _samba_guard_iface(interface)
+    if iface_error:
+        return iface_error
+    seconds = _clamp_int(seconds, 20, 5, 60)
+    if not _have('tcpdump'):
+        return {'success': False, 'interface': iface,
+                'error': 'tcpdump is not installed. Click Install to add it.',
+                'missing_tool': 'tcpdump'}
+    sg = _samba_guard_module()
+    eng = sg.Engine()
+    try:
+        n, lt, err, dropped = _samba_guard_stream(
+            ['timeout', str(seconds), 'tcpdump', '-i', iface, '-nn', '-s', '0', '-U',
+             '-c', str(_SAMBA_GUARD_MAX_FRAMES), '-w', '-', _samba_guard_bpf(linktype)],
+            eng, seconds + 8)
+    except (OSError, ValueError) as e:
+        return {'success': False, 'interface': iface, 'error': str(e)[:200]}
+    if lt is None:
+        msg = (err or 'capture failed').strip().splitlines()
+        return {'success': False, 'interface': iface,
+                'error': (msg[-1] if msg else 'capture failed')[:200]}
+    findings = [_samba_guard_map_finding(f) for f in eng.findings]
+    result = _guard_finish('samba_guard', iface, seconds, findings, range(n))
+    result['fixed_in'] = dict(getattr(sg, 'FIXED', {}) or {})
+    result['fixed_in_note'] = getattr(sg, 'FIXED_NOTE', '')
+    result['link_type'] = _LINUX_GUARD_LT_NAMES.get(lt, str(lt))
+    result['engine'] = getattr(sg, 'VERSION', '')
+    result['stats'] = dict(eng.stats)
+    result['dropped'] = dropped
+    result['frame_cap_hit'] = n >= _SAMBA_GUARD_MAX_FRAMES
+    if not quick:
+        _guard_record_event(_SAMBA_GUARD_PATH, _samba_guard_lock, result)
+    _guard_emit_jsonl('samba_guard', result)
+    return result
+
+
+def _samba_guard_selftest():
+    """Samba Guard: the vendored module tier (every code, its silences, the passive
+    guard; run in its own interpreter) plus the in-app adapter: pcap replay over IPv4,
+    IPv6 behind an extension header, 802.1Q and QinQ, the finding mapping, the verdict,
+    the streamed pcap reader, held events flushed at the end of the window, and a real
+    tcpdump pass through the capture filter."""
+    scenarios = []
+
+    def sc(name, ok, expect='', got=''):
+        scenarios.append({'name': name, 'pass': bool(ok), 'expect': expect, 'got': str(got)})
+
+    try:
+        sg = _samba_guard_module()
+        import io as _io
+        import contextlib as _cl
+        with _cl.redirect_stdout(_io.StringIO()):
+            import sambaguard_fixtures as F       # the module tier's own frame builders
+            import sambaguard_selftest as T
+            import sambaguard_replay as R
+    except Exception as e:
+        return {'success': False, 'scenarios': [
+            {'name': 'sambaguard import failed: %s' % e, 'pass': False,
+             'expect': 'import', 'got': 'error'}]}
+
+    # 1. The module's own tier. Prints 'sambaguard self-test: N/M checks passed'.
+    res = _run([sys.executable or 'python3', '-I',
+                os.path.join(_SAMBA_GUARD_PY_DIR, 'sambaguard.py'), '--self-test'],
+               timeout=180)
+    out = (res.get('out') or '') + (res.get('err') or '')
+    m = re.search(r'self-test:\s+(\d+)/(\d+)\s+checks passed', out)
+    if m:
+        passed, total = int(m.group(1)), int(m.group(2))
+        for i in range(passed):
+            scenarios.append({'name': 'sambaguard check %d' % (i + 1), 'pass': True,
+                              'expect': 'pass', 'got': 'pass'})
+        for ln in out.splitlines():
+            if ln.strip().startswith('FAIL'):
+                sc(ln.strip()[4:].strip(), False, 'pass', 'FAIL')
+        if passed != total and not any(not s['pass'] for s in scenarios):
+            sc('sambaguard module self-test', False, '%d/%d' % (total, total),
+               '%d/%d' % (passed, total))
+        # v0.1.0-dev runs 183 checks; a tier that ran only a handful is not a pass.
+        sc('samba-module-tier-complete', total >= 150, 'at least 150 module checks', total)
+    else:
+        sc('sambaguard module self-test', False, 'N/N checks passed',
+           'rc %s %s' % (res.get('rc'), out.strip()[-160:]))
+
+    # 2. In-app adapter, on the replay tier's own traffic.
+    want = list(R.WANT)
+    tmpdir = tempfile.mkdtemp(prefix='sambaguard-st-')
+
+    def pc(name, frames, **kw):
+        return R.write_pcap(os.path.join(tmpdir, name), frames, **kw)
+
+    def codes(fs):
+        return sorted({f['code'] for f in fs})
+    try:
+        clean = (T.smb_session(T.svcctl_call(8192, 4252, b''))
+                 + T.smb_session(T.pipe_open('svcctl'))
+                 + [F.frame(F.ldap_search(), 50000, 389),
+                    F.frame(F.krb_tcp(F.as_req(F.fast_valid())), 50007, 88)])
+        f0, n0 = _samba_guard_analyze_pcap(pc('clean.pcap', clean))
+        sc('samba-ordinary-traffic',
+           not [f for f in f0 if f['klass'] == 'ATTACK'] and codes(f0) == ['SMG-050']
+           and _guard_verdict(f0) == 'exposure' and n0 == len(clean),
+           'no attack; SMG-050 (the zeroed svcctl reply) -> exposure', (codes(f0), n0))
+        f050 = next((f for f in f0 if f['code'] == 'SMG-050'), {})
+        sc('samba-smg050-is-about-the-server',
+           f050.get('severity') == 'INFO' and f050.get('src') == F.S4
+           and str(f050.get('detail', {}).get('dst', '')).startswith(F.C4 + ':'),
+           'INFO, src = the answering server, dst = the client endpoint',
+           {k: f050.get(k) for k in ('severity', 'src')})
+
+        f1, n1 = _samba_guard_analyze_pcap(pc('v4.pcap', R.attack_frames(4)))
+        sc('samba-attack-codes-ipv4', codes(f1) == want, 'every rule', codes(f1))
+        sc('samba-verdict-attack', _guard_verdict(f1) == 'attack', 'attack', _guard_verdict(f1))
+        f002 = next((f for f in f1 if f['code'] == 'SMG-002'), {})
+        d002 = f002.get('detail') or {}
+        sc('samba-smg002-mapping',
+           f002.get('severity') == 'CRITICAL' and f002.get('klass') == 'ATTACK'
+           and f002.get('cves') == ['CVE-2017-7494', 'CVE-2023-3961']
+           and f002.get('src') == F.C4 and d002.get('answer') == 'opened'
+           and d002.get('pipe') == '/tmp/evil.so' and d002.get('src_endpoint', '').startswith(F.C4 + ':')
+           and d002.get('dst') == F.S4 + ':445' and '4.6.4' in (d002.get('fixed_in') or '')
+           and '4.18.8' in (d002.get('also_fixed_in') or ''),
+           'CRITICAL ATTACK, both CVEs and fixed-in lists, src = the client host',
+           {k: f002.get(k) for k in ('severity', 'cves', 'src')})
+        sc('samba-detail-flat',
+           all(not isinstance(v, (dict, list, tuple)) for f in f1 for v in f['detail'].values())
+           and all(f['name'] == _SAMBA_GUARD_NAMES[f['code']] for f in f1),
+           'every detail value flat, every code named', '')
+        # The engine emits flat evidence today; a nested value from a later version must
+        # still reach the card as key=value.
+        fn = _samba_guard_map_finding({
+            'code': 'SMG-002', 'severity': 'HIGH', 'class': 'ATTACK', 'cve': 'CVE-2017-7494',
+            'src': '192.0.2.7:50000', 'dst': '192.0.2.9:445',
+            'evidence': {'answer': {'status': '0xC0000022', 'n': 2}, 'names': ['a', 'b']}})
+        dn = fn.get('detail') or {}
+        sc('samba-detail-nested-flattened',
+           dn.get('answer_status') == '0xC0000022' and dn.get('answer_n') == 2
+           and dn.get('names') == 'a,b' and 'answer' not in dn and fn.get('src') == '192.0.2.7',
+           'answer_status / answer_n / names=a,b, src = the bare host',
+           {k: dn.get(k) for k in ('answer_status', 'answer_n', 'names')})
+        f003 = next((f for f in f1 if f['code'] == 'SMG-003'), {})
+        sc('samba-smg003-refused-high-setup-unknown',
+           f003.get('severity') == 'HIGH' and (f003.get('detail') or {}).get('setup_visible') is False
+           and (f003.get('detail') or {}).get('answer') == 'refused',
+           'refused write -> HIGH, the vfs_fruit setup is not on the wire',
+           (f003.get('severity'), (f003.get('detail') or {}).get('answer')))
+
+        f6, _ = _samba_guard_analyze_pcap(pc('v6eh.pcap', R.attack_frames(6, exthdr=True)))
+        f6q, _ = _samba_guard_analyze_pcap(pc('qinq.pcap', R.attack_frames(6, vlans=(101, 202))))
+        f4v, _ = _samba_guard_analyze_pcap(pc('vlan.pcap', R.attack_frames(4, vlans=(101,))))
+        sc('samba-ipv6-exthdr-vlan-qinq',
+           codes(f6) == want and codes(f6q) == want and codes(f4v) == want
+           and all(':' in f['src'] and '[' not in f['src'] for f in f6 + f6q),
+           'every rule over IPv6 behind DestOpts, through QinQ and 802.1Q; bare IPv6 src',
+           (codes(f6), codes(f6q), codes(f4v)))
+        held = T.smb_session(T.pipe_open('/tmp/evil.so')[:3])
+        fh_, _ = _samba_guard_analyze_pcap(pc('held.pcap', held))
+        sc('samba-unanswered-attack-flushed',
+           [(f['code'], (f['detail'] or {}).get('answer', '')[:8]) for f in fh_]
+           == [('SMG-002', 'not seen')],
+           'the request with no captured answer is reported at the end, once',
+           [(f['code'], (f['detail'] or {}).get('answer')) for f in fh_])
+
+        # The streamed reader reads what the file reader reads: classic pcap in both byte
+        # orders and both time units, and a stream cut mid-record.
+        def feed(path):
+            e_ = sg.Engine()
+            with open(path, 'rb') as fh:
+                n_, last_, lt_ = _samba_guard_feed(fh, e_)
+            e_.finish(last_)
+            return codes([_samba_guard_map_finding(f) for f in e_.findings]), n_, lt_
+        fr4 = R.attack_frames(4)
+        forms = [feed(pc('s.pcap', fr4)), feed(pc('sn.pcap', fr4, nano=True)),
+                 feed(pc('sb.pcap', fr4, big=True))]
+        sc('samba-stream-reader-forms',
+           all(g == (want, len(fr4), 1) for g in forms),
+           'every rule, every frame, link type 1, from LE / ns / BE streams', forms)
+        clocks = []
+        for nm_ in ('s.pcap', 'sn.pcap', 'sb.pcap'):
+            with open(os.path.join(tmpdir, nm_), 'rb') as fh:
+                clocks.append(round(_samba_guard_feed(fh, sg.Engine())[1], 6))
+        sc('samba-stream-reader-clock', len(set(clocks)) == 1 and clocks[0] > 1.7e9,
+           'the same capture time from microsecond, nanosecond and big-endian streams',
+           clocks)
+        raw4 = [fr[14:] for fr in fr4]       # tun / WireGuard / PPP: no link header
+        graw = feed(pc('raw.pcap', raw4, linktype=101))
+        sc('samba-stream-reader-raw-ip', graw == (want, len(raw4), 101),
+           'every rule from a raw-IP stream, link type 101 passed to the engine', graw)
+        whole = open(os.path.join(tmpdir, 's.pcap'), 'rb').read()
+        with open(os.path.join(tmpdir, 'cut.pcap'), 'wb') as fh:
+            fh.write(whole[:int(len(whole) * 0.8)])
+        cut = feed(os.path.join(tmpdir, 'cut.pcap'))
+        sc('samba-stream-reader-cut', 0 < cut[1] < len(fr4), 'stops at the last whole record',
+           cut[1])
+        try:
+            bad = feed(pc('bad.pcap', []))
+            with open(os.path.join(tmpdir, 'junk.pcap'), 'wb') as fh:
+                fh.write(b'not a capture at all, just text' * 2)
+            feed(os.path.join(tmpdir, 'junk.pcap'))
+            junk_ok = False
+        except ValueError as e:
+            junk_ok = bad == ([], 0, 1) and 'not a pcap stream' in str(e)
+        sc('samba-stream-reader-refuses-junk', junk_ok,
+           'empty capture reads as 0 frames; a non-pcap stream is refused', '')
+
+        e5 = sg.Engine()
+        n5, lt5, _err5, drop5 = _samba_guard_stream(
+            ['sh', '-c', 'cat "$1"; echo "3 packets dropped by kernel" >&2', 'sh',
+             os.path.join(tmpdir, 'held.pcap')], e5, 30)
+        g5 = [(f['code'], f['evidence'].get('answer', '')[:8]) for f in e5.findings]
+        sc('samba-stream-runner-flush-and-drops',
+           g5 == [('SMG-002', 'not seen')] and drop5 == 3 and n5 == len(held) and lt5 == 1,
+           'the unanswered request is reported when the stream ends; 3 kernel drops read',
+           (g5, drop5, n5))
+
+        sc('samba-tables-cover-codes', set(_SAMBA_GUARD_NAMES) == set(sg.REGISTRY)
+           and set(_SAMBA_GUARD_CVES) == set(sg.FIXED)
+           and {v[0] for v in sg.REGISTRY.values()} <= set(_GUARD_SEVERITY_RANK)
+           and {v[1] for v in sg.REGISTRY.values()} <= {'EXPOSURE', 'ATTACK'},
+           'every code named, every CVE and severity mapped', '')
+        lt_map = {a: _samba_guard_iface_linktype('x', a)[0]
+                  for a in (1, 772, 65534, 512, 778, 803, 801, 32)}
+        sc('samba-iface-linktype-map',
+           lt_map == {1: 1, 772: 1, 65534: 101, 512: 101, 778: 101, 803: None, 801: None,
+                      32: None},
+           'Ethernet / Wi-Fi managed -> 1, tun / PPP / gre -> 101, monitor mode and IPoIB '
+           'refused', lt_map)
+        refused = [_samba_guard_iface(n)[2] or {} for n in ('lo', 'sg-no-such-if0')]
+        mon = _samba_guard_iface_linktype('wlan0mon', 803)[1] or {}
+        sc('samba-iface-refusals',
+           all('unknown interface' in r.get('error', '') for r in refused)
+           and 'ARPHRD 803' in mon.get('error', '') and 'Pick one' in mon.get('error', ''),
+           'loopback and unknown names refused, monitor mode explained', '')
+        sc('samba-bpf-per-linktype',
+           'vlan' in _samba_guard_bpf(1) and all('vlan' not in _samba_guard_bpf(t)
+                                                 for t in (101, 113)),
+           'VLAN-aware on Ethernet only', '')
+
+        if _have('tcpdump'):
+            # Noise the filter must drop, around everything the engine reads.
+            noise = [F.frame(b'GET / HTTP/1.1\r\n\r\n', 50100, 80),
+                     F.frame(b'\x1b' + b'\x00' * 47, 50101, 123, proto=17),
+                     F.frame(b'\x00' * 32, 50102, 8443, af=6)]
+            allf = (clean + R.attack_frames(4) + R.attack_frames(6, exthdr=True)
+                    + R.attack_frames(6, vlans=(101, 202)) + noise)
+            pall = pc('all.pcap', allf)
+            fall, _ = _samba_guard_analyze_pcap(pall)
+            pout = os.path.join(tmpdir, 'out.pcap')
+            r = _run(['tcpdump', '-nn', '-r', pall, '-w', pout, _samba_guard_bpf(1)],
+                     timeout=30)
+            try:
+                f7, n7 = _samba_guard_analyze_pcap(pout)
+            except (OSError, ValueError):
+                f7, n7 = [], 0
+            sc('samba-tcpdump-bpf-replay',
+               n7 == len(allf) - len(noise)
+               and sorted((f['code'], f['src']) for f in f7)
+               == sorted((f['code'], f['src']) for f in fall),
+               '%d frames admitted (noise dropped), every finding kept' % (len(allf) - len(noise)),
+               '%d frames %s' % (n7, (r.get('err') or '').strip()[-80:]))
+            # The live path: tcpdump writing pcap to a pipe, streamed into the engine.
+            e8 = sg.Engine()
+            n8, lt8, err8, drop8 = _samba_guard_stream(
+                ['tcpdump', '-nn', '-r', pall, '-w', '-', _samba_guard_bpf(1)], e8, 60)
+            f8 = [_samba_guard_map_finding(f) for f in e8.findings]
+            sc('samba-tcpdump-pipe-stream',
+               n8 == n7 and lt8 == 1 and drop8 == 0
+               and sorted((f['code'], f['src']) for f in f8)
+               == sorted((f['code'], f['src']) for f in f7),
+               'the piped capture gives the same frames and findings as the file',
+               '%d frames lt %s %s' % (n8, lt8, err8.strip()[-80:]))
+            # Linux cooked (gre / ip6tnl interfaces): the core filter compiles there and
+            # the engine decodes the frames.
+            sll = [b'\x00\x00\x00\x01\x00\x06' + b'\x02\x00\x00\x00\x00\x01' + b'\x00\x00'
+                   + struct.pack('!H', sg.ETH_P_IP) + fr[14:] for fr in R.attack_frames(4)]
+            psll = pc('sll.pcap', sll, linktype=113)
+            out9 = os.path.join(tmpdir, 'out9.pcap')
+            r9 = _run(['tcpdump', '-nn', '-r', psll, '-w', out9, _samba_guard_bpf(113)],
+                      timeout=30)
+            try:
+                f9, n9 = _samba_guard_analyze_pcap(out9)
+            except (OSError, ValueError):
+                f9, n9 = [], 0
+            sc('samba-tcpdump-bpf-replay-linux-cooked',
+               n9 == len(sll) and codes(f9) == want and _pcap_file_linktype(out9) == 113,
+               'filter compiles on Linux cooked, every rule kept',
+               '%d frames %s' % (n9, (r9.get('err') or '').strip()[-80:]))
+    except Exception as e:
+        sc('samba adapter', False, 'ran', '%s: %s' % (type(e).__name__, e))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    failed = sum(1 for s in scenarios if not s['pass'])
+    return {'success': failed == 0, 'passed': len(scenarios) - failed,
+            'total': len(scenarios), 'scenarios': scenarios}
+
 def _guard_rec(proto=None, src='10.0.0.9', sport=40000, dst='10.0.0.1',
                dport=None, payload=b'', dissect='', vlan_tags=0, ipver=4,
                ip_raw=b''):
@@ -38122,6 +38801,7 @@ def do_routing_selftest():
               'apc_guard': _apc_selftest(),
               'liebert_guard': _liebert_selftest(),
               'linux_guard': _linux_guard_selftest(),
+              'samba_guard': _samba_guard_selftest(),
               'dell_guard': _dell_selftest(),
               'bgp_speaker': bgp_speaker.selftest(), 'path_asymmetry': path_asymmetry.selftest(),
               'bgp_tap': _bgptap_selftest(), 'bgpsec': _bgpsec_selftest(),
@@ -40633,6 +41313,15 @@ def register_network_diagnostics(app, logger=None):
         secs = _clamp_int(request.args.get('seconds'), 20, 5, 60)
         _log(f"net/linux-guard iface={iface or 'default-route'} secs={secs}")
         return jsonify(do_linux_guard(interface=iface, seconds=secs))
+
+    @app.route('/api/net/samba-guard', methods=['GET'])
+    def net_samba_guard():
+        iface = (request.args.get('interface') or '').strip() or None
+        if iface is not None and not _valid_iface(iface):
+            return _bad('Invalid interface')
+        secs = _clamp_int(request.args.get('seconds'), 20, 5, 60)
+        _log(f"net/samba-guard iface={iface or 'default-route'} secs={secs}")
+        return jsonify(do_samba_guard(interface=iface, seconds=secs))
 
     @app.route('/api/net/dell-guard', methods=['GET', 'POST'])
     def net_dell_guard():
@@ -43532,11 +44221,12 @@ def _cli(argv=None):
                            ('aruba', 'HPE Aruba ArubaOS (PAPI)'),
                            ('apc', 'APC / Schneider NMC (Ripple20)'),
                            ('liebert', 'Vertiv Liebert power cards (RomPager / RDU101)'),
-                           ('linux', 'Linux kernel network stack (IPv4 options / IPv6 fragments / ip4ip6)')):
+                           ('linux', 'Linux kernel network stack (IPv4 options / IPv6 fragments / ip4ip6)'),
+                           ('samba', 'Samba file server / domain controller (SMB, LDAP, Kerberos, DNS)')):
         gp = sub.add_parser('%s-guard' % _gname,
                             help='passive %s CVE guard (posture/exposure/attack)' % _ghelp)
         gp.add_argument('--iface', '-i', default=None, help='interface (default: route)')
-        gp.add_argument('--seconds', '-s', type=int, default=20, help='capture window (5-40; APC 5-60)')
+        gp.add_argument('--seconds', '-s', type=int, default=20, help='capture window (5-40; APC, Linux, Samba 5-60)')
         if _gname == 'liebert':
             gp.add_argument('--port', '-p', type=int, default=80,
                             help='HTTP port of the card web UI to judge (default 80)')
@@ -44676,6 +45366,7 @@ def _cli(argv=None):
         'apc-guard': (do_apc_guard, 'APC'),
         'liebert-guard': (do_liebert_guard, 'Liebert'),
         'linux-guard': (do_linux_guard, 'Linux'),
+        'samba-guard': (do_samba_guard, 'Samba'),
     }
     if args.cmd in _GUARD_CLI:
         fn, label = _GUARD_CLI[args.cmd]
@@ -44714,6 +45405,7 @@ def _cli(argv=None):
         'apc-guard-selftest': (_apc_selftest, 'APC'),
         'liebert-guard-selftest': (_liebert_selftest, 'Liebert'),
         'linux-guard-selftest': (_linux_guard_selftest, 'Linux'),
+        'samba-guard-selftest': (_samba_guard_selftest, 'Samba'),
     }
     if args.cmd in _GUARD_SELFTEST_CLI:
         fn, label = _GUARD_SELFTEST_CLI[args.cmd]

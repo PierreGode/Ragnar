@@ -121,6 +121,8 @@ DEFAULT_SOURCES = {
                       'paths': ['/var/log/ragnar/liebert_guard.jsonl']},
     'linux_guard': {'label': 'Linux Guard (kernel network stack)',
                     'paths': ['/var/log/ragnar/linux_guard.jsonl']},
+    'samba_guard': {'label': 'Samba Guard (Samba file server and domain controller)',
+                    'paths': ['/var/log/ragnar/samba_guard.jsonl']},
     # Continuous apcguard@<iface> daemon (python/apcguard.py, scripts/apcguard@.service).
     'apcguard': {'label': 'APC Guard daemon (NMC Ripple20)',
                  'paths': ['/var/log/ragnar/apcguard.jsonl']},
@@ -130,6 +132,9 @@ DEFAULT_SOURCES = {
     # Continuous linuxguard@<iface> daemon (python/linuxguard.py, scripts/linuxguard@.service).
     'linuxguard': {'label': 'Linux Guard daemon (kernel network stack)',
                    'paths': ['/var/log/ragnar/linuxguard.jsonl']},
+    # Continuous sambaguard@<iface> daemon (python/sambaguard.py, scripts/sambaguard@.service).
+    'sambaguard': {'label': 'Samba Guard daemon (Samba file server and domain controller)',
+                   'paths': ['/var/log/ragnar/sambaguard.jsonl']},
     # Continuous rdmawatch@<iface> daemon (python/rdmawatch.py, scripts/rdmawatch@.service).
     'rdmawatch': {'label': 'RDMA Watch daemon (RoCE / iWARP / NVMe over TCP / FCoE)',
                   'paths': ['/var/log/ragnar/rdmawatch.jsonl']},
@@ -603,6 +608,26 @@ def _self_test():
     ck('linux_guard in-app: summary title, MEDIUM->medium',
        lng['severity'] == 'medium' and lng['title'].startswith('SYN-ACK echoes')
        and lng['src'] == '10.77.0.2')
+    # sambaguard daemon record (module JSON as-is): ISO-8601 Z timestamp, upper-case
+    # severity, title, src/dst as host:port endpoints (bracketed for IPv6).
+    smg = normalize({'module': 'sambaguard', 'version': '0.1.0-dev', 'code': 'SMG-002',
+                     'severity': 'CRITICAL', 'class': 'ATTACK', 'cve': 'CVE-2017-7494',
+                     'title': 'Named pipe opened with a path separator',
+                     'ts': '2026-12-29T08:07:09Z', 'src': '[2001:db8:5::9]:50000',
+                     'dst': '[2001:db8:5::5]:445', 'evidence': {'answer': 'opened'}},
+                    'sambaguard')
+    # in-app samba_guard record (_guard_emit_jsonl): summary as title, bare host src.
+    sgi = normalize({'module': 'samba_guard', 'code': 'SMG-003', 'severity': 'HIGH',
+                     'class': 'ATTACK', 'src': '198.51.100.9', 'cves': ['CVE-2021-44142'],
+                     'summary': 'Client wrote the private AppleDouble attribute (ATTACK)',
+                     'detail': {'dst': '198.51.100.5:445', 'answer': 'refused'}}, 'samba_guard')
+    ck('sambaguard daemon: CRITICAL->critical, title, endpoints, ISO ts',
+       smg['severity'] == 'critical' and smg['codes'] == ['SMG-002']
+       and smg['title'].startswith('Named pipe') and smg['src'] == '[2001:db8:5::9]:50000'
+       and smg['target'] == '[2001:db8:5::5]:445' and isinstance(smg['ts'], float))
+    ck('samba_guard in-app: summary title, HIGH->high',
+       sgi['severity'] == 'high' and sgi['title'].startswith('Client wrote')
+       and sgi['src'] == '198.51.100.9' and sgi['codes'] == ['SMG-003'])
     # rdmawatch daemon record (module JSON as-is): ISO-8601 Z timestamp, upper-case
     # severity, title, src/dst (IPv6 here; FCoE findings carry MACs).
     rdd = normalize({'module': 'rdmawatch', 'version': '0.4.0-dev', 'code': 'RDMA-301',

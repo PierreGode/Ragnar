@@ -8477,7 +8477,7 @@ const _NETINT_STYLE = {
 // else non-clean — a suspicious finding (amber). Mirrors the server's _ni_rank so the
 // chips colour every scanner's verdicts without enumerating them all.
 const _NETINT_CLEAN = new Set(['clean', 'unknown', 'ok', 'none', 'hardened', 'learned', 'n/a', 'no-traffic', 'disabled', 'not-applicable', 'randomization', 'fhrp', 'observed', 'learning']);
-const _NETINT_CRITICAL = new Set(['hijacked', 'spoofed', 'rogue', 'starvation', 'compromised', 'root-hijack', 'bpdu-flood', 'vlan-hop', 'hijack', 'injection', 'rogue-router', 'poisoning', 'spoof-conflict', 'smbv1-active', 'responder-challenge', 'krb-recon', 'eternalblue-probe', 'krb-rc4md4', 'smbghost-exploit', 'smb-reflection', 'coercion-attempt', 'relay-suspected', 'rogue-speaker', 'rogue-redirect', 'rogue-ra', 'rogue-irdp', 'cdpwn', 'autokey-exploit', 'crash-exploit', 'auth-bypass', 'lag-hijack', 'zerologon', 'dcsync', 'credential-exposure', 'failover-manipulation', 'segment-injection', 'modcopy-exploited', 'payload-queued', 'plc-abuse', 'exploit', 'attack', 'adcs-abuse', 'credential-dump', 'rogue-rmm']);
+const _NETINT_CRITICAL = new Set(['hijacked', 'spoofed', 'rogue', 'starvation', 'compromised', 'root-hijack', 'bpdu-flood', 'vlan-hop', 'hijack', 'injection', 'rogue-router', 'poisoning', 'spoof-conflict', 'smbv1-active', 'responder-challenge', 'krb-recon', 'eternalblue-probe', 'krb-rc4md4', 'smbghost-exploit', 'smb-reflection', 'coercion-attempt', 'relay-suspected', 'rogue-speaker', 'rogue-redirect', 'rogue-ra', 'rogue-irdp', 'cdpwn', 'autokey-exploit', 'crash-exploit', 'auth-bypass', 'lag-hijack', 'zerologon', 'dcsync', 'credential-exposure', 'failover-manipulation', 'segment-injection', 'modcopy-exploited', 'payload-queued', 'plc-abuse', 'exploit', 'attack', 'adcs-abuse', 'credential-dump', 'session-takeover', 'rogue-rmm']);
 function _netintRank(verdict) {
     const v = verdict || 'unknown';
     if (_NETINT_CLEAN.has(v)) return 0;
@@ -9821,6 +9821,21 @@ function _renderGuardResult(d) {
     if (cc.ATTACK) bits.push(cc.ATTACK + ' attack');
     if (bits.length) html += ' · ' + bits.join(', ');
     html += '</p>';
+    const st = d.stats;
+    if (st && typeof st === 'object') {
+        // Samba Guard: what the engine read, so a clean verdict says how much it looked at.
+        const read = [(st.smb_messages || 0) + ' SMB', (st.ldap_messages || 0) + ' LDAP',
+            (st.krb_messages || 0) + ' Kerberos', (st.dns_messages || 0) + ' DNS'];
+        let line = 'Read ' + read.join(' · ') + ' messages';
+        if (st.encrypted_smb_sessions) line += ' · ' + st.encrypted_smb_sessions + ' encrypted SMB3 session(s), contents sealed';
+        html += '<p class="text-xs text-gray-500 mb-2">' + escapeHtml(line) + '</p>';
+    }
+    if (d.dropped) {
+        html += '<p class="text-xs text-amber-300 mb-2">' + escapeHtml(d.dropped + ' frame(s) dropped by the kernel: the link was busier than the capture kept up with. A shorter window, or a mirror port carrying less traffic, reads every frame.') + '</p>';
+    }
+    if (d.frame_cap_hit) {
+        html += '<p class="text-xs text-amber-300 mb-2">' + escapeHtml('The capture stopped at its 200,000-frame limit before the window ended. A shorter window covers the same traffic in full.') + '</p>';
+    }
     if ((d.cves || []).length) {
         html += '<p class="text-xs text-gray-400 mb-2">CVEs in scope: <span class="font-mono text-amber-300">' + d.cves.map(escapeHtml).join(', ') + '</span></p>';
     }
@@ -9903,6 +9918,7 @@ function runArubaGuard() { _runGuard('aruba', 'Aruba', (typeof event !== 'undefi
 function runAPCGuard() { _runGuard('apc', 'APC', (typeof event !== 'undefined' && event && event.target) ? event.target : null); }
 function runLiebertGuard() { _runGuard('liebert', 'Liebert', (typeof event !== 'undefined' && event && event.target) ? event.target : null); }
 function runLinuxGuard() { _runGuard('linux', 'Linux', (typeof event !== 'undefined' && event && event.target) ? event.target : null); }
+function runSambaGuard() { _runGuard('samba', 'Samba', (typeof event !== 'undefined' && event && event.target) ? event.target : null); }
 // --- Dell Guard daemon control (standalone systemd sensor; enable/disable switch) ---
 function _dellGuardRender(d) {
     if (!d) return '<span class="text-red-400">No status returned.</span>';
@@ -12168,6 +12184,9 @@ const _SMB_VERDICT_STYLE = {
     'smb-reflection': ['bg-red-950/60 border-red-800 text-red-300', '🛑 REFLECTIVE RELAY — client == server / marshalled target (CVE-2025-33073)'],
     'credential-dump': ['bg-red-950/60 border-red-800 text-red-300', '🛑 CREDENTIAL DUMP OVER SMB — a saved registry hive or credential store read back from ADMIN$ / C$ (secretsdump)'],
     'shadow-copy-enum': ['bg-red-950/60 border-red-800 text-red-300', '🛑 SHADOW COPIES ENUMERATED OVER SMB — the first step of copying ntds.dit (backup software also does this)'],
+    'session-takeover': ['bg-red-950/60 border-red-800 text-red-300', '🛑 SMB SESSION TAKEOVER — a session signed in again as a different user and the server accepted it (CVE-2026-120972 / CVE-2026-69676): patch this server'],
+    'session-takeover-refused': ['bg-red-950/60 border-red-800 text-red-300', '🛑 SMB SESSION TAKEOVER ATTEMPT — a session tried to sign in again as a different user; the server refused it, as a patched one does'],
+    'session-identity-change': ['bg-amber-950/50 border-amber-800 text-amber-300', '⚠ SMB session changed identity — signed in again as anonymous, or under a sign-in name that may be the same person'],
     unknown:          ['bg-slate-800 border-slate-700 text-slate-400', '— Could not determine'],
 };
 const _KRB_FINDING_STYLE = {
@@ -13971,7 +13990,7 @@ async function runRoutingSelftest() {
                         dns_passive: 'DNS Watch (KeyTrap / NSEC3 / NXNSAttack / MaginotDNS / SAD DNS)',
                         modbus: 'Modbus + LoRaWAN Watch (PLC write / listen-only / UMAS / libmodbus framing; EtherNet/IP writes / CPU mode / public peers; CODESYS PLC2SHELL overrun; LoRaWAN GWMP census / impersonation / replay)',
                         cisco_guard: 'Cisco Guard (IOS/IOS-XE/NX-OS CVEs)', juniper_guard: 'Juniper Guard (J-Web/SSR/Space CVEs)', arista_guard: 'Arista Guard (EOS CVEs)', comware_guard: 'Comware Guard (VRF-hop / MPLS CVEs)',
-                        mikrotik_guard: 'MikroTik Guard (RouterOS CVEs)', aruba_guard: 'Aruba Guard (ArubaOS PAPI CVEs)', apc_guard: 'APC Guard (NMC Ripple20)', liebert_guard: 'Liebert Guard (RomPager / RDU101)', linux_guard: 'Linux Guard (kernel network stack CVEs)', dell_guard: 'Dell Guard (OS10 SmartFabric CVE)',
+                        mikrotik_guard: 'MikroTik Guard (RouterOS CVEs)', aruba_guard: 'Aruba Guard (ArubaOS PAPI CVEs)', apc_guard: 'APC Guard (NMC Ripple20)', liebert_guard: 'Liebert Guard (RomPager / RDU101)', linux_guard: 'Linux Guard (kernel network stack CVEs)', samba_guard: 'Samba Guard (Samba server CVEs)', dell_guard: 'Dell Guard (OS10 SmartFabric CVE)',
                         bgp_speaker: 'BGP Speaker (codec/FSM/RIB)', path_asymmetry: 'Path Asymmetry (OWD)' };
         const overall = d.success
             ? '<div class="mb-2 px-3 py-2 rounded border bg-green-950/40 border-green-900 text-green-400 text-sm">✓ All detector self-tests passed' + (d.scapy_available ? ' (including Scapy end-to-end)' : ' — install Scapy for the end-to-end leg') + '</div>'
@@ -13980,7 +13999,7 @@ async function runRoutingSelftest() {
             '<table class="min-w-full text-xs text-gray-300 whitespace-nowrap"><thead>' +
             '<tr class="text-left text-gray-500"><th class="px-2 py-1">Scanner</th><th class="px-2 py-1">Scenarios</th><th class="px-2 py-1">End-to-end</th><th class="px-2 py-1">Result</th></tr>' +
             '</thead><tbody>';
-        const order = ['igmp', 'ipv6', 'ndp', 'raguard', 'ntp', 'icmp', 'snmp', 'cert', 'tls', 'ssh', 'telnet', 'stp', 'smb', 'relay', 'ldap', 'dtp', 'cdp', 'lldp', 'vtp', 'eigrp', 'isis', 'fhrp', 'ospf', 'arp', 'mac', 'dhcp', 'dns', 'bgp', 'lacp', 'oam', 'cfm', 'rpc', 'bfd', 'ptp', 'srmpls', 'ipsec', 'dns_passive', 'ftp', 'smtp', 'http', 'rmm', 'modbus', 'cisco_guard', 'juniper_guard', 'arista_guard', 'comware_guard', 'mikrotik_guard', 'aruba_guard', 'apc_guard', 'liebert_guard', 'linux_guard', 'dell_guard', 'bgp_speaker', 'path_asymmetry'];
+        const order = ['igmp', 'ipv6', 'ndp', 'raguard', 'ntp', 'icmp', 'snmp', 'cert', 'tls', 'ssh', 'telnet', 'stp', 'smb', 'relay', 'ldap', 'dtp', 'cdp', 'lldp', 'vtp', 'eigrp', 'isis', 'fhrp', 'ospf', 'arp', 'mac', 'dhcp', 'dns', 'bgp', 'lacp', 'oam', 'cfm', 'rpc', 'bfd', 'ptp', 'srmpls', 'ipsec', 'dns_passive', 'ftp', 'smtp', 'http', 'rmm', 'modbus', 'cisco_guard', 'juniper_guard', 'arista_guard', 'comware_guard', 'mikrotik_guard', 'aruba_guard', 'apc_guard', 'liebert_guard', 'linux_guard', 'samba_guard', 'dell_guard', 'bgp_speaker', 'path_asymmetry'];
         // Append any suite the backend returned that isn't in the preferred order,
         // so a newly-wired detector can never again be counted toward pass/fail yet
         // stay invisible in the table.
