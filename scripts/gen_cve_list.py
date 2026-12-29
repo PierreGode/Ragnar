@@ -74,6 +74,9 @@ FILE_OWNERS = {
     'python/liebert_guard_scapy_selftest.py': 'Liebert Guard',
     'python/linuxguard.py': 'Linux Guard',
     'python/linuxguard_selftest.py': 'Linux Guard',
+    'python/sambaguard.py': 'Samba Guard',
+    'python/sambaguard_selftest.py': 'Samba Guard',
+    'python/sambaguard_fixtures.py': 'Samba Guard',
     'python/aristaguard.py': 'Arista Guard',
     'python/aristaguard_conformance.py': 'Arista Guard',
     'python/aristaguard_scapy_xcheck.py': 'Arista Guard',
@@ -106,6 +109,9 @@ FILE_PREFIX_OWNERS = {'python/dns_doctor_passive/': 'DNS Watch',
                       'python/oamwatch/': 'OAM Watch',
                       'python/oamwatch_tests/': 'OAM Watch',
                       'python/cfmwatch_tests/': 'CFM Watch',
+                      # Samba Guard's verification tiers (cross-check, lab, vulnerable-server
+                      # lab, README verifier, Heimdal oracle) name the CVEs the engine detects.
+                      'python/sambaguard_': 'Samba Guard',
                       # standalone igmpwatch package (v5) + its selftest name the same 3
                       # IGMP/MLD CVEs the in-app do_igmp_watch detects — attribute to the
                       # same owner so they dedupe rather than double-count under a file path.
@@ -128,6 +134,7 @@ ND_PREFIXES = [
     ('_apc', 'APC Guard'), ('_APC', 'APC Guard'), ('do_apc', 'APC Guard'),
     ('_liebert', 'Liebert Guard'), ('_LIEBERT', 'Liebert Guard'), ('do_liebert', 'Liebert Guard'),
     ('_linux_guard', 'Linux Guard'), ('_LINUX_GUARD', 'Linux Guard'), ('do_linux_guard', 'Linux Guard'),
+    ('_samba_guard', 'Samba Guard'), ('_SAMBA_GUARD', 'Samba Guard'), ('do_samba_guard', 'Samba Guard'),
     ('_arp', 'ARP Watch'),
     ('_cdp', 'CDP Watch'), ('_CDP', 'CDP Watch'),
     ('_udld', 'CDP Watch'), ('_UDLD', 'CDP Watch'),

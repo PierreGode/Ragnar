@@ -533,6 +533,16 @@ Yes, with **RDMA Watch** (Network > Diagnostics, L4). On a mirror port or tap it
 Source: nettools.md
 <!-- proof: docs/nettools.md | A **passive** monitor for storage and GPU networks. -->
 
+### Does Ragnar detect attacks on a Samba file server or domain controller?
+Yes, with **Samba Guard** (Network > Diagnostics, L7). It reads SMB, LDAP, Kerberos and DNS traffic to a Samba file server or Samba AD domain controller and flags the attack traffic of 11 Samba CVEs, including SambaCry (CVE-2017-7494) and the `vfs_fruit` write (CVE-2021-44142). For those two it says whether the server accepted or refused the attack. SMB3 encryption hides the file-server rules. It only listens.
+Source: nettools.md
+<!-- proof: docs/nettools.md | Passive, **detection-only** guard for **Samba's own code** -->
+
+### Does Ragnar detect an SMB session takeover (CVE-2026-120972 / CVE-2026-69676)?
+Yes, with **SMB Watch** (Network > Diagnostics, L7). It flags an SMB2/3 session that signs in again as a different user: critical when the server accepted it, which means the server is unpatched, and high when the server refused it. Encrypted SMB3 hides the second sign-in. A Kerberos sign-in hides the user name, so of those only a swap from anonymous is reported.
+Source: nettools.md
+<!-- proof: docs/nettools.md | **v8 — SMB session takeover (V7), CVE-2026-120972 (Samba) / CVE-2026-69676 (Windows).** -->
+
 ### Does Ragnar see AVB / TSN stream reservations (MSRP)?
 Yes, with **MRP Watch** (Network > Diagnostics, L2). It decodes 802.1Qat MSRP and lists every stream (StreamID, destination MAC, VLAN). It flags a LeaveAll rate above the spec's 10-second bound, a stream declared from the wrong end of a point-to-point link, a third speaker on that link, contradictory talker declarations and an SR-class flip. It only listens. Most office networks carry no MSRP at all.
 Source: nettools.md

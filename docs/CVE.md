@@ -10,12 +10,12 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **684** distinct CVE IDs
-- **576** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **697** distinct CVE IDs
+- **589** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **99** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
-- **75** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **20** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.23)
+- **76** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **21** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.29)
 - Range **CVE-1999-0113** → **CVE-2026-154269**
 
 | Year | CVEs |
@@ -34,16 +34,16 @@ detector works is in [nettools.md](nettools.md).
 | 2014 | 15 |
 | 2015 | 14 |
 | 2016 | 12 |
-| 2017 | 29 |
+| 2017 | 30 |
 | 2018 | 16 |
 | 2019 | 21 |
 | 2020 | 38 |
-| 2021 | 54 |
-| 2022 | 48 |
-| 2023 | 63 |
+| 2021 | 55 |
+| 2022 | 49 |
+| 2023 | 65 |
 | 2024 | 80 |
 | 2025 | 67 |
-| 2026 | 198 |
+| 2026 | 206 |
 
 ## By detector
 
@@ -93,7 +93,8 @@ detector works is in [nettools.md](nettools.md).
 | RIP Watch | 5 | 5 | 0 |
 | RMM Watch | 1 | 0 | 0 |
 | RPC / NetLogon Watch | 24 | 24 | 6 |
-| SMB / Kerberos Watch | 5 | 5 | 3 |
+| Samba Guard | 11 | 11 | 1 |
+| SMB / Kerberos Watch | 7 | 7 | 3 |
 | SMTP Watch | 4 | 4 | 3 |
 | SNMP Watch | 15 | 15 | 8 |
 | SR-MPLS Watch | 17 | 5 | 0 |
@@ -105,7 +106,7 @@ detector works is in [nettools.md](nettools.md).
 
 ## CISA KEV
 
-Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.23). *Ransomware* marks known use in ransomware campaigns.
+Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (catalog version 2026.12.29). *Ransomware* marks known use in ransomware campaigns.
 
 | CVE | Name | Status | Ransomware | Detector(s) |
 |---|---|---|---|---|
@@ -127,6 +128,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2017-6742](https://nvd.nist.gov/vuln/detail/CVE-2017-6742) |  | detected |  | SNMP Watch |
 | [CVE-2017-6743](https://nvd.nist.gov/vuln/detail/CVE-2017-6743) |  | detected |  | SNMP Watch |
 | [CVE-2017-6744](https://nvd.nist.gov/vuln/detail/CVE-2017-6744) |  | detected |  | SNMP Watch |
+| [CVE-2017-7494](https://nvd.nist.gov/vuln/detail/CVE-2017-7494) |  | detected | yes | Samba Guard |
 | [CVE-2017-9791](https://nvd.nist.gov/vuln/detail/CVE-2017-9791) |  | context only |  | HTTP Watch |
 | [CVE-2018-0155](https://nvd.nist.gov/vuln/detail/CVE-2018-0155) |  | detected |  | BFD Watch |
 | [CVE-2018-6789](https://nvd.nist.gov/vuln/detail/CVE-2018-6789) | Exim AUTH base64 overflow | detected | yes | SMTP Watch |
@@ -297,6 +299,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2017-6742](https://nvd.nist.gov/vuln/detail/CVE-2017-6742) |  | detected | yes | SNMP Watch | — |
 | [CVE-2017-6743](https://nvd.nist.gov/vuln/detail/CVE-2017-6743) |  | detected | yes | SNMP Watch | — |
 | [CVE-2017-6744](https://nvd.nist.gov/vuln/detail/CVE-2017-6744) |  | detected | yes | SNMP Watch | — |
+| [CVE-2017-7494](https://nvd.nist.gov/vuln/detail/CVE-2017-7494) |  | detected | yes (ransomware) | Samba Guard | — |
 | [CVE-2017-9791](https://nvd.nist.gov/vuln/detail/CVE-2017-9791) |  | context only | yes | HTTP Watch | — |
 | [CVE-2017-10978](https://nvd.nist.gov/vuln/detail/CVE-2017-10978) |  | detected |  | RADIUS Watch | — |
 | [CVE-2017-10979](https://nvd.nist.gov/vuln/detail/CVE-2017-10979) |  | detected |  | RADIUS Watch | — |
@@ -434,6 +437,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2021-34780](https://nvd.nist.gov/vuln/detail/CVE-2021-34780) |  | detected |  | LLDP Watch | — |
 | [CVE-2021-36942](https://nvd.nist.gov/vuln/detail/CVE-2021-36942) | PetitPotam | detected | yes (ransomware) | RPC / NetLogon Watch, Relay / Coercion Watch | — |
 | [CVE-2021-41987](https://nvd.nist.gov/vuln/detail/CVE-2021-41987) |  | detected |  | MikroTik Guard | — |
+| [CVE-2021-44142](https://nvd.nist.gov/vuln/detail/CVE-2021-44142) |  | detected |  | Samba Guard | — |
 | [CVE-2021-44228](https://nvd.nist.gov/vuln/detail/CVE-2021-44228) |  | detected | yes (ransomware) | HTTP Watch, LDAP Watch | — |
 | [CVE-2021-44832](https://nvd.nist.gov/vuln/detail/CVE-2021-44832) |  | context only |  | HTTP Watch | — |
 | [CVE-2021-45046](https://nvd.nist.gov/vuln/detail/CVE-2021-45046) |  | detected | yes (ransomware) | HTTP Watch, LDAP Watch | — |
@@ -481,6 +485,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2022-41861](https://nvd.nist.gov/vuln/detail/CVE-2022-41861) |  | detected |  | RADIUS Watch | — |
 | [CVE-2022-42889](https://nvd.nist.gov/vuln/detail/CVE-2022-42889) |  | detected |  | HTTP Watch | — |
 | [CVE-2022-43681](https://nvd.nist.gov/vuln/detail/CVE-2022-43681) |  | context only |  | BGP Path Watch | — |
+| [CVE-2022-44640](https://nvd.nist.gov/vuln/detail/CVE-2022-44640) |  | detected |  | Samba Guard | — |
 | [CVE-2022-45313](https://nvd.nist.gov/vuln/detail/CVE-2022-45313) |  | detected |  | MikroTik Guard | — |
 | [CVE-2022-48686](https://nvd.nist.gov/vuln/detail/CVE-2022-48686) |  | detected |  | RDMA Watch | — |
 | [CVE-2022-49321](https://nvd.nist.gov/vuln/detail/CVE-2022-49321) |  | detected |  | RDMA Watch | — |
@@ -488,6 +493,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2022-50136](https://nvd.nist.gov/vuln/detail/CVE-2022-50136) |  | detected |  | RDMA Watch | — |
 | [CVE-2022-50717](https://nvd.nist.gov/vuln/detail/CVE-2022-50717) |  | detected |  | RDMA Watch | — |
 | [CVE-2023-1428](https://nvd.nist.gov/vuln/detail/CVE-2023-1428) |  | detected |  | HTTP Watch | — |
+| [CVE-2023-3961](https://nvd.nist.gov/vuln/detail/CVE-2023-3961) |  | detected |  | Samba Guard | — |
 | [CVE-2023-4785](https://nvd.nist.gov/vuln/detail/CVE-2023-4785) |  | context only |  | HTTP Watch | — |
 | [CVE-2023-5178](https://nvd.nist.gov/vuln/detail/CVE-2023-5178) |  | detected |  | RDMA Watch | — |
 | [CVE-2023-6356](https://nvd.nist.gov/vuln/detail/CVE-2023-6356) |  | detected |  | RDMA Watch | — |
@@ -529,6 +535,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2023-32731](https://nvd.nist.gov/vuln/detail/CVE-2023-32731) |  | detected |  | HTTP Watch | — |
 | [CVE-2023-32732](https://nvd.nist.gov/vuln/detail/CVE-2023-32732) |  | context only |  | HTTP Watch | — |
 | [CVE-2023-33953](https://nvd.nist.gov/vuln/detail/CVE-2023-33953) |  | detected |  | HTTP Watch | — |
+| [CVE-2023-34966](https://nvd.nist.gov/vuln/detail/CVE-2023-34966) |  | detected |  | Samba Guard | — |
 | [CVE-2023-36844](https://nvd.nist.gov/vuln/detail/CVE-2023-36844) |  | detected | yes | Juniper Guard | — |
 | [CVE-2023-36845](https://nvd.nist.gov/vuln/detail/CVE-2023-36845) |  | detected | yes | Juniper Guard | — |
 | [CVE-2023-36846](https://nvd.nist.gov/vuln/detail/CVE-2023-36846) |  | detected | yes | Juniper Guard | — |
@@ -707,6 +714,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-4891](https://nvd.nist.gov/vuln/detail/CVE-2026-4891) |  | detected |  | DNS Watch | — |
 | [CVE-2026-5172](https://nvd.nist.gov/vuln/detail/CVE-2026-5172) |  | detected |  | DNS Watch | — |
 | [CVE-2026-6066](https://nvd.nist.gov/vuln/detail/CVE-2026-6066) | Automate Solution Center | context only |  | HTTP Watch | — |
+| [CVE-2026-6949](https://nvd.nist.gov/vuln/detail/CVE-2026-6949) |  | detected |  | Samba Guard | — |
 | [CVE-2026-7473](https://nvd.nist.gov/vuln/detail/CVE-2026-7473) |  | detected | yes | Arista Guard | — |
 | [CVE-2026-7668](https://nvd.nist.gov/vuln/detail/CVE-2026-7668) |  | detected |  | MikroTik Guard | — |
 | [CVE-2026-9082](https://nvd.nist.gov/vuln/detail/CVE-2026-9082) | Drupal JSON:API placeholder-key SQLi | detected | yes | HTTP Watch | — |
@@ -791,6 +799,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-67276](https://nvd.nist.gov/vuln/detail/CVE-2026-67276) | MikroTrick SSH key forgery (RouterOS) | detected |  | MikroTik Guard | — |
 | [CVE-2026-67281](https://nvd.nist.gov/vuln/detail/CVE-2026-67281) |  | detected |  | MikroTik Guard | — |
 | [CVE-2026-69205](https://nvd.nist.gov/vuln/detail/CVE-2026-69205) |  | detected |  | HTTP Watch | — |
+| [CVE-2026-69676](https://nvd.nist.gov/vuln/detail/CVE-2026-69676) |  | detected |  | SMB / Kerberos Watch | — |
 | [CVE-2026-72129](https://nvd.nist.gov/vuln/detail/CVE-2026-72129) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-72130](https://nvd.nist.gov/vuln/detail/CVE-2026-72130) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-72464](https://nvd.nist.gov/vuln/detail/CVE-2026-72464) |  | detected |  | RDMA Watch | — |
@@ -865,12 +874,17 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-114938](https://nvd.nist.gov/vuln/detail/CVE-2026-114938) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-115560](https://nvd.nist.gov/vuln/detail/CVE-2026-115560) |  | context only |  | HTTP Watch | — |
 | [CVE-2026-119977](https://nvd.nist.gov/vuln/detail/CVE-2026-119977) | WordPress upgrade staging race | detected | yes | HTTP Watch | — |
+| [CVE-2026-120375](https://nvd.nist.gov/vuln/detail/CVE-2026-120375) |  | detected |  | Samba Guard | — |
+| [CVE-2026-120972](https://nvd.nist.gov/vuln/detail/CVE-2026-120972) |  | detected |  | SMB / Kerberos Watch | — |
 | [CVE-2026-124827](https://nvd.nist.gov/vuln/detail/CVE-2026-124827) | Django4Shell (GeoDjango RasterField file write) | detected |  | HTTP Watch | — |
+| [CVE-2026-125628](https://nvd.nist.gov/vuln/detail/CVE-2026-125628) |  | detected |  | Samba Guard | — |
+| [CVE-2026-125632](https://nvd.nist.gov/vuln/detail/CVE-2026-125632) |  | detected |  | Samba Guard | — |
 | [CVE-2026-126714](https://nvd.nist.gov/vuln/detail/CVE-2026-126714) |  | detected |  | HTTP Watch | — |
 | [CVE-2026-127148](https://nvd.nist.gov/vuln/detail/CVE-2026-127148) | PLC2SHELL CODESYS channel block overrun | detected |  | Modbus Watch | — |
 | [CVE-2026-127507](https://nvd.nist.gov/vuln/detail/CVE-2026-127507) | Oracle24Shell (Oracle XML DB aws/Basic auth quoted-user underflow) | detected |  | HTTP Watch | — |
 | [CVE-2026-132165](https://nvd.nist.gov/vuln/detail/CVE-2026-132165) | Drupal Fail2Install installer reopen | detected | yes | HTTP Watch | — |
 | [CVE-2026-132825](https://nvd.nist.gov/vuln/detail/CVE-2026-132825) |  | detected |  | HTTP Watch | — |
+| [CVE-2026-135113](https://nvd.nist.gov/vuln/detail/CVE-2026-135113) |  | detected |  | Samba Guard | — |
 | [CVE-2026-136716](https://nvd.nist.gov/vuln/detail/CVE-2026-136716) | Drupal installer reopen (SA-CORE-2026-019) | detected | yes | HTTP Watch | — |
 | [CVE-2026-137330](https://nvd.nist.gov/vuln/detail/CVE-2026-137330) | vBulletin2Shell (settings-object unserialize) | detected |  | HTTP Watch | — |
 | [CVE-2026-138816](https://nvd.nist.gov/vuln/detail/CVE-2026-138816) |  | detected |  | RDMA Watch | — |
@@ -885,6 +899,7 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-139573](https://nvd.nist.gov/vuln/detail/CVE-2026-139573) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-139574](https://nvd.nist.gov/vuln/detail/CVE-2026-139574) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-139581](https://nvd.nist.gov/vuln/detail/CVE-2026-139581) |  | detected |  | RDMA Watch | — |
+| [CVE-2026-142149](https://nvd.nist.gov/vuln/detail/CVE-2026-142149) |  | detected |  | Samba Guard | — |
 | [CVE-2026-142748](https://nvd.nist.gov/vuln/detail/CVE-2026-142748) | NemesIIS ASP.NET cookieless compile breakout | detected | yes (ransomware) | HTTP Watch | — |
 | [CVE-2026-143284](https://nvd.nist.gov/vuln/detail/CVE-2026-143284) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-143285](https://nvd.nist.gov/vuln/detail/CVE-2026-143285) |  | detected |  | RDMA Watch | — |
