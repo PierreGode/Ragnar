@@ -14,7 +14,7 @@ behind them is Solarflere's work.
 
 ### By the numbers
 
-- **589 CVEs detected from the wire**, out of **697** distinct CVE IDs named in Ragnar's
+- **590 CVEs detected from the wire**, out of **698** distinct CVE IDs named in Ragnar's
   code. The other 108 are named but not detected: 99 as context, 6 as **active** checks in
   the BLE Pentest action (which transmits, so it is not part of the passive suite) and 3 in
   detector card text. [Named, not detected](#named-not-detected) gives the reason for each
@@ -23,10 +23,10 @@ behind them is Solarflere's work.
   21 of them with known ransomware use. 20 more KEV CVEs are named as context.
   [CISA KEV coverage](#cisa-kev-coverage) lists them by detector.
 - **28 years of coverage**, from **CVE-1999-0113** (the rlogin `-froot` bypass) to
-  **CVE-2026-154269** (Drupal's JSON:API access bypass, a filter or sort path that goes on past
-  `target_id`).
-- **Weighted to the current threat wave:** well over half of the named IDs (418 of 697) are
-  from 2023–2026: 65 from 2023, 80 from 2024, 67 from 2025 and 206 from 2026. Another 142 are
+  **CVE-2026-157642** (BunkerBuster, the Linux IPv6 conntrack bug that lets a shaped first
+  fragment show the firewall an allowed port while the stack delivers to another).
+- **Weighted to the current threat wave:** well over half of the named IDs (419 of 698) are
+  from 2023–2026: 65 from 2023, 80 from 2024, 67 from 2025 and 207 from 2026. Another 142 are
   from 2020–2022 (38 / 55 / 49).
 - **About 50 passive watchers** from L2 to L7, including the timing- and forwarding-plane
   watchers (BFD, PTP, SR-MPLS) and the IPsec / IKE key-exchange posture detector, plus
@@ -490,7 +490,9 @@ enrollment pages (no CVE).
   segment: the IPv4 TCP-options use-after-free (CVE-2026-98432 — options SYNs, fragmented SYNs,
   split TCP headers and the published options-plus-fragment trigger sequence, with hosts whose
   SYN-ACK echoes the options flagged as reachable), the IPv6 conntrack offset wrap
-  (CVE-2026-139281, a pre-Fragment header past byte 255) and the `ip4ip6_err` stack overflow
+  (CVE-2026-139281, a pre-Fragment header past byte 255), the **BunkerBuster** conntrack port
+  bypass (CVE-2026-157642, a first fragment whose pre-Fragment header shows conntrack an
+  allowed port while the stack delivers to another) and the `ip4ip6_err` stack overflow
   (CVE-2026-43037, an ICMPv6 error into an ip4ip6 tunnel whose options-echo copy passes 40
   bytes). It reads wired, USB, Wi-Fi (managed or monitor mode), tunnel and modem interfaces,
   and its daemon watches a mixed set in one sensor.

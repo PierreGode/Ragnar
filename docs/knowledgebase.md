@@ -533,6 +533,11 @@ Yes, with **RDMA Watch** (Network > Diagnostics, L4). On a mirror port or tap it
 Source: nettools.md
 <!-- proof: docs/nettools.md | A **passive** monitor for storage and GPU networks. -->
 
+### Does Ragnar detect BunkerBuster (CVE-2026-157642)?
+Yes, with **Linux Guard** (Network > Diagnostics, L7). It flags an IPv6 first fragment whose extension header shows a vulnerable Linux conntrack an allowed port (22, 53, 80, 123 or 443) while the packet goes to another port. That is critical (`LNX-202`), and the result shows both port pairs. A finding means the packet is shaped for the bypass. Whether the receiving kernel is patched is not on the wire, so check its vendor advisory. There is no upstream fix for the 5.10, 5.15 or 6.1 kernels. Linux Guard only listens.
+Source: nettools.md
+<!-- proof: docs/nettools.md | **CVE-2026-157642 (BunkerBuster), the IPv6 conntrack port bypass.** -->
+
 ### Does Ragnar detect attacks on a Samba file server or domain controller?
 Yes, with **Samba Guard** (Network > Diagnostics, L7). It reads SMB, LDAP, Kerberos and DNS traffic to a Samba file server or Samba AD domain controller and flags the attack traffic of 11 Samba CVEs, including SambaCry (CVE-2017-7494) and the `vfs_fruit` write (CVE-2021-44142). For those two it says whether the server accepted or refused the attack. SMB3 encryption hides the file-server rules. It only listens.
 Source: nettools.md

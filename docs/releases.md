@@ -2,6 +2,58 @@
 
 ## Releases
 
+### 2026-12-30
+
+#### feat(net): Linux Guard v3 — BunkerBuster, the IPv6 conntrack port bypass (CVE-2026-157642)
+*branch `feature/linux-guard-v3`*
+
+- **Linux Guard v3:** the drop's `python/linuxguard.py` and `python/linuxguard_selftest.py`, vendored byte-identical (still v0.1.0-dev, stdlib only, never transmits). The drop is the v2 module plus one patch, `linuxguard_bunkerbuster_CVE-2026-157642.patch`; v2 with the patch applied reproduces every v3 file byte for byte.
+  - **The bug, CVE-2026-157642 (BunkerBuster):** after IPv6 reassembly, vulnerable kernels point the transport header at byte 40 of the packet. With any extension header before the Fragment header, byte 40 is inside that header, so conntrack matches on bytes the attacker chose while the stack delivers to the real ports. A firewall rule that allows 443 then lets traffic to any port through. Affected since 3.13; fixed in 6.6.166, 6.12.123, 6.18.69 and 7.3.10 (mainline 7.4), with **no upstream fix listed for 5.10, 5.15 or 6.1**. Not on CISA KEV.
+  - **`LNX-202` (critical, attack):** a first fragment with a header before the Fragment header, a port-keyed upper layer (TCP, UDP, DCCP, SCTP, UDP-Lite), and a fake destination port that differs from the real one and is 22, 53, 80, 123 or 443. That list is fixed in the module, so a configuration mistake cannot silence it. A chain that also passes byte 255 reports `LNX-201` as well, because the two CVEs have different fixes.
+  - **`LNX-004` (low, exposure):** the same shape without a bypass port. RFC 8200 allows it, so it is off unless the daemon runs with `--bunkerbuster-posture`. Its `discriminator` says why it is not an attack.
+- **Ragnar side:**
+  - **The card** now names four CVEs and explains BunkerBuster. It runs the engine's default, so `LNX-004` stays off there. The capture filter needs no change: these first fragments start with an extension header, which the `ip6[6]` clause already admits.
+  - **Flat detail:** the engine reports the two port pairs as nested objects, which the card's `key=value` detail would have dropped. The mapper now flattens them to `conntrack_would_read_sport` / `_dport` and `stack_delivers_to_sport` / `_dport`, next to `permitted_port_hit`, `atomic_fragment` and `also_matches_lnx201`.
+  - **Tables and docs:** `LNX-004` and `LNX-202` are named, and CVE-2026-157642 is in the CVE table and the CVE index (with a description in `scripts/gen_cve_list.py`). The unit's comment documents `--bunkerbuster-posture`. A knowledge-base entry answers "Does Ragnar detect BunkerBuster?".
+  - **Self-test** `linux_guard` 93 → **119** checks: the module's 94 (was 74) plus 25 adapter scenarios. The six new ones cover:
+    - `LNX-202` on UDP, on an atomic TCP fragment under QinQ, and together with `LNX-201`;
+    - the mapping, and both port pairs flat;
+    - the card staying silent on the three `LNX-004` shapes, which the engine with the posture option reports;
+    - the BunkerBuster frames added to the real `tcpdump` filter replay.
+- **Module visibility matrix:** no new render came with this drop. Two counts were edited in place in the committed master and the L7 band: the header **589 → 590 CVEs detected** (76 KEV), and the Linux Guard card **3 → 4 CVEs**. Each digit was redrawn in Inter after a self-check against the original (1.85 / 3.25). Only those two boxes changed. Same geometry (2160×5728); the committed L7 band is exactly a q90 re-cut of the committed master. Token `20261230-linux-guard-v3-matrix`.
+- **CVE index:** 697 named / 589 detected → **698 / 590**. KEV is unchanged at 76 (catalog 2026.12.29, downloaded again, unchanged). Linux Guard has 4 named and 4 detected.
+- **Validation** (Raspberry Pi 5, ARM64):
+  - **Module tiers:**
+    - self-test 94/94;
+    - conformance 116/116, where for CVE-2026-157642 tshark names the delivered port, never the one conntrack would read;
+    - scapy cross-check 51,968/51,968, with 312 scapy divergences adjudicated by tshark, all on the module's side;
+    - fuzz and scale 29/29;
+    - README verifier 45/46 with `--skip-bite`; the miss is `systemd-analyze` warning about two unrelated units on this box, and both Linux Guard units verify silently on their own;
+    - **bite: still running** when this was written. It has 66 mutations, 24 of them on CVE-2026-157642, and prints only when it ends. Its result goes in the next release entry, or into a patch PR if anything escapes.
+  - **Sealed network-namespace lab** with a real kernel peer: **11/11** in 4 of 7 runs. The other 3 failed only "tun0 reopened", each time after the sensor logged `link down; still listening` (upstream gap 1 below).
+    - scapy stands in for hping3, which is not installed.
+    - `LNX-202` comes off the wire with its ports intact (443 read by conntrack, 53 delivered). The 248-byte control frame, which is the `LNX-004` shape, stays silent.
+    - Lab mutations: **6/6 caught**, including the removed BunkerBuster port test, each on its own check.
+  - **Ragnar's own capture in that lab:**
+    - `lgB` (Ethernet): all twelve codes. `LNX-202` arrived critical with `conntrack_would_read_dport=443`, `stack_delivers_to_dport=53` and `permitted_port_hit=443`. There was no `LNX-004`.
+    - `tun0` (raw IP): the seven attack codes.
+  - **The daemon unit** ran in a sealed network namespace with a veth and a tun in one instance, **7/7**:
+    - `LNX-202` arrived with both port pairs;
+    - `--bunkerbuster-posture` set in `<instance>.env` reported `LNX-004` for the legal shape only;
+    - the v2 checks still pass (both link types live, the tun deleted and reopened by name);
+    - `systemd-analyze security` 1.2; torn down afterwards.
+  - **Not run:** the drop's systemd tier. It installs the author's unit and a dedicated system user on the host, that unit is unchanged since v2, and its recorded result predates CVE-2026-157642. Ragnar ships its own unit, which ran sealed (above).
+  - **Adapter mutations: 34/34 caught.** That is v2's 25 plus nine new ones: three ways of breaking the nested-detail flattening, the CVE and code tables, posture switched on in the card, the Hop-by-Hop and DestOpts filter terms, and the replay without the new frames. The harness now mutates only inside the Linux Guard section, because Samba Guard reuses some of its lines.
+  - **Suites:** Detector Self-Test 66 suites, all passing (`linux_guard` 119/119); i18n and knowledge base 496 passed.
+  - **pytest:** 2631 passed, 3 skipped, 1 failed. The failure is the known one on this box, `test_lazy_libs`: AI is on with a key here, so `openai` loads at start.
+  - **Rendered** in Chromium at 390 and 1000 px from the lab's live result: no page overflow, the table scrolls inside the card, `--bunkerbuster-posture` stays on one line, and the `LNX-202` row shows both port pairs.
+- **Upstream gaps, still open in v3** (reported, not patched):
+  1. An interface that goes down before it is removed is never reopened; the module keeps logging `link down; still listening`. This is what failed 3 of 7 lab runs.
+  2. The author's unit passes `%i`, so a comma-separated set reaches the module as `eth1\x2cusb0`. The README verifier asserts `%i`. Ragnar's unit uses `%I`.
+  3. The README verifier gives the bite a fixed 900 s, and the bite takes longer than that on a Pi 5.
+- **Not changed:** the Ragnarmobile catalog (same route; the Linux guard card's subtitle still reads correctly) and the translation packs (the Linux Guard card has no entries in them on main either).
+- **Docs:** [nettools.md › Linux Guard](nettools.md#linux-guard), [CVE index](CVE.md), [CREDITS.md](CREDITS.md), [knowledge base](knowledgebase.md), [README (root)](../README.md)
+
 ### 2026-12-29
 
 #### feat(net): Samba Guard — passive guard for Samba file servers and domain controllers (11 CVEs); SMB & Kerberos Watch v8 — SMB session takeover; visibility matrix with Samba Guard

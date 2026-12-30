@@ -30,6 +30,9 @@ REGISTRY = {
                 "Options-echoing SYN-ACK also carries MPTCP (TCP option 30): the published exploit's setup (verify kernel)"),
     "LNX-003": ("LOW", "EXPOSURE", "CVE-2026-43037",
                 "IPv4-in-IPv6 tunnel traffic: endpoints are the CVE-2026-43037 population (verify kernel)"),
+    "LNX-004": ("LOW", "EXPOSURE", "CVE-2026-157642",
+                "IPv6 first fragment carrying an extension header before the Fragment header "
+                "(nf_ct_frag6_reasm transport-header shape; RFC 8200-legal ordering, posture only)"),
     "LNX-101": ("MEDIUM", "ATTACK", "CVE-2026-98432",
                 "IPv4 TCP SYN carrying Record Route or Timestamp IP options (probe or attack)"),
     "LNX-102": ("HIGH", "ATTACK", "CVE-2026-98432",
@@ -42,6 +45,10 @@ REGISTRY = {
                 "IP-options SYN plus fragmented duplicate SYN on the same 4-tuple (published trigger sequence)"),
     "LNX-201": ("CRITICAL", "ATTACK", "CVE-2026-139281",
                 "IPv6 first fragment whose pre-Fragment extension header starts past byte 255 (conntrack offset wrap, firewall bypass shape)"),
+    "LNX-202": ("CRITICAL", "ATTACK", "CVE-2026-157642",
+                "IPv6 first fragment shaped so a vulnerable conntrack reads its ports out of the "
+                "pre-Fragment extension header: the port it would permit differs from the port the "
+                "stack delivers to (firewall bypass)"),
     "LNX-301": ("HIGH", "ATTACK", "CVE-2026-43037",
                 "ICMPv6 PTB/AddrUnreach with outer DestOpts/Routing header quoting IPv4-in-IPv6 (ip4ip6_err options-echo path)"),
     "LNX-302": ("CRITICAL", "ATTACK", "CVE-2026-43037",
@@ -52,6 +59,7 @@ FIXED = {
     "CVE-2026-98432": "5.10.272 5.15.223 6.1.190 6.6.159 6.12.113 6.18.56 7.2.10 (mainline 7.3)",
     "CVE-2026-139281": "5.10.275 5.15.226 6.1.193 6.6.163 6.12.119 6.18.65 7.3.6",
     "CVE-2026-43037": "5.10.253 5.15.203 6.1.168 6.6.134 6.12.81 6.18.22 6.19.12",
+    "CVE-2026-157642": "6.6.166 6.12.123 6.18.69 7.3.10 (mainline 7.4); no upstream fix listed for 5.10, 5.15 or 6.1",
 }
 
 
@@ -73,7 +81,15 @@ TCPOPT_MPTCP = 30
 NH_HOP, NH_ROUTING, NH_FRAG, NH_AUTH, NH_NONE, NH_DEST = 0, 43, 44, 51, 59, 60
 NH_IPIP, NH_ICMPV6 = 4, 58
 KERNEL_EXT_HDRS = (NH_HOP, NH_ROUTING, NH_FRAG, NH_AUTH, NH_NONE, NH_DEST)
-EH_WALK_CAP = 64                 # safety bound; kernel caps at 12 in master only
+EH_WALK_CAP = 64                 # safety bound; the kernel's own IP6_MAX_EXT_HDRS_CNT cap was added
+                                 # to find_prev_fhdr() by the CVE-2026-157642 fix
+IP6_MAX_EXT_HDRS_CNT = 12        # include/net/ipv6.h, post-CVE-2026-157642 kernels
+# CVE-2026-157642: ports a fooled conntrack would accept. Hardcoded on purpose -- an
+# operator-tunable allowlist here would let a wrong config silence the finding.
+BB_PERMITTED_PORTS = (22, 53, 80, 123, 443)
+# Upper-layer protocols conntrack keys on a 16-bit port pair. For anything else (ICMPv6 keys
+# on type/code/id) the port discriminator is meaningless, not merely absent.
+BB_PORTED_NH = (6, 17, 33, 132, 136)   # TCP, UDP, DCCP, SCTP, UDP-Lite
 IP_OPTIONS_DATA_FIXED_SIZE = 40  # replyopts buffer in __ip_options_echo
 
 
@@ -258,6 +274,7 @@ def walk_ipv6(pkt):
       frag        (offset, m) of the Fragment header if one was reached
       lastopt     start of the last DestOpts/Routing header processed          [inet6_skb_parm]
       nhoff       start of the last EH processed (6 if none)                   [inet6_skb_parm]
+      count       extension headers walked                              [IP6_MAX_EXT_HDRS_CNT]
       final_nh / payload_off  upper-layer protocol and where it starts
     """
     if len(pkt) < 40 or pkt[0] >> 4 != 6:
@@ -266,7 +283,7 @@ def walk_ipv6(pkt):
     prev_nhoff, nhoff, lastopt, frag, count = 6, 6, 0, None, 0
     while nh in KERNEL_EXT_HDRS and nh != NH_NONE:
         if count >= EH_WALK_CAP or pos + 2 > len(pkt):
-            return {"truncated": True, "prev_nhoff": prev_nhoff, "frag": frag,
+            return {"truncated": True, "prev_nhoff": prev_nhoff, "frag": frag, "count": count,
                     "lastopt": lastopt, "nhoff": nhoff, "final_nh": None, "payload_off": None}
         count += 1
         if nh == NH_FRAG:
@@ -276,7 +293,7 @@ def walk_ipv6(pkt):
             frag = (fo >> 3, bool(fo & 1))
             nh, pos = pkt[pos], pos + 8
             if frag[0] != 0:            # non-first fragment: no further headers
-                return {"truncated": False, "prev_nhoff": prev_nhoff, "frag": frag,
+                return {"truncated": False, "prev_nhoff": prev_nhoff, "frag": frag, "count": count,
                         "lastopt": lastopt, "nhoff": nhoff, "final_nh": nh, "payload_off": None}
             continue
         ln = eh_len(nh, pkt, pos)
@@ -287,7 +304,8 @@ def walk_ipv6(pkt):
         nhoff = pos
         nh, pos = pkt[pos], pos + ln
     return {"truncated": False, "prev_nhoff": prev_nhoff, "frag": frag, "lastopt": lastopt,
-            "nhoff": nhoff, "final_nh": nh, "payload_off": pos if pos <= len(pkt) else None}
+            "count": count, "nhoff": nhoff, "final_nh": nh,
+            "payload_off": pos if pos <= len(pkt) else None}
 
 
 def skip_quoted_exthdrs(pkt, pos, nh):
@@ -310,10 +328,11 @@ def skip_quoted_exthdrs(pkt, pos, nh):
 # ---------------------------------------------------------------- engine
 class Engine:
     def __init__(self, syn_burst=20, syn_window=60.0, corr_window=10.0,
-                 frag_timeout=30.0, cooldown=60.0, frag_table_max=4096):
+                 frag_timeout=30.0, cooldown=60.0, frag_table_max=4096, bb_posture=False):
         self.syn_burst, self.syn_window = syn_burst, syn_window
         self.corr_window, self.frag_timeout = corr_window, frag_timeout
         self.cooldown, self.frag_table_max = cooldown, frag_table_max
+        self.bb_posture = bb_posture        # CVE-2026-157642 posture code LNX-004 (default off)
         self.findings = []
         self._last = {}            # (code, key) -> ts of last emit
         self._exposure = set()     # exposure keys emitted once per run
@@ -492,6 +511,7 @@ class Engine:
                         "byte_at_wrapped_offset": pkt[w["prev_nhoff"] & 0xFF],
                         "more_fragments": w["frag"][1]},
                        key=(src, dst))
+        self._bunkerbuster(pkt, w, src, dst, ts)
         if w["frag"] is not None or w["payload_off"] is None:
             return
         if w["final_nh"] == NH_IPIP:
@@ -500,6 +520,51 @@ class Engine:
                        {"endpoints": sorted((src, dst))}, key=tuple(sorted((src, dst))))
         elif w["final_nh"] == NH_ICMPV6:
             self._icmpv6_err(pkt, w, src, dst, ts)
+
+    # ------------------------------------------------------------ CVE-2026-157642
+    def _bunkerbuster(self, pkt, w, src, dst, ts):
+        """BunkerBuster: nf_ct_frag6_reasm() reset the transport header to the fragment header.
+
+        After reassembly excises the frag header and memmoves the base header forward,
+        skb_reset_transport_header() put transport_header at skb->data -- offset 40 of the
+        reassembled packet. With no extension header before the Fragment header that offset
+        IS the L4 header and nothing breaks. With one before it, offset 40 is that extension
+        header, so conntrack matches on bytes inside it while delivery uses the real L4
+        header. Both reads come out of the first fragment: no reassembly is needed here.
+        """
+        frag = w["frag"]
+        if frag is None or frag[0] != 0 or w["prev_nhoff"] == 6:
+            return
+        ev = {"pre_fragment_header_offset": w["prev_nhoff"],
+              "vulnerable_read_offset": 40,
+              "extension_headers_walked": w["count"],
+              "atomic_fragment": not frag[1],
+              "more_fragments": frag[1],
+              "also_matches_lnx201": w["prev_nhoff"] >= 256}
+        p = w["payload_off"]
+        if p is None or p + 4 > len(pkt) or len(pkt) < 44:
+            # Cannot compare the two reads. Says nothing about whether the shape is crafted.
+            ev["discriminator"] = "not-computable: first fragment ends before the L4 ports"
+            if self.bb_posture:
+                self._emit("LNX-004", ts, src, dst, ev, key=(src, dst))
+            return
+        fake_sport, fake_dport = struct.unpack_from("!HH", pkt, 40)
+        real_sport, real_dport = struct.unpack_from("!HH", pkt, p)
+        ev.update({"conntrack_would_read": {"sport": fake_sport, "dport": fake_dport},
+                   "stack_delivers_to": {"sport": real_sport, "dport": real_dport},
+                   "real_l4_offset": p, "upper_layer_nh": w["final_nh"]})
+        if w["final_nh"] not in BB_PORTED_NH:
+            ev["discriminator"] = "not-applicable: upper layer is not port-keyed in conntrack"
+            if self.bb_posture:
+                self._emit("LNX-004", ts, src, dst, ev, key=(src, dst))
+            return
+        if fake_dport != real_dport and fake_dport in BB_PERMITTED_PORTS:
+            ev["permitted_port_hit"] = fake_dport
+            self._emit("LNX-202", ts, src, dst, ev, key=(src, dst, real_dport))
+            return
+        ev["discriminator"] = "shape present, port pair does not evidence a crafted bypass"
+        if self.bb_posture:
+            self._emit("LNX-004", ts, src, dst, ev, key=(src, dst))
 
     # ------------------------------------------------------------ CVE-2026-43037
     def _icmpv6_err(self, pkt, w, src, dst, ts):
@@ -725,6 +790,9 @@ def main(argv=None):
     ap.add_argument("--corr-window", type=float, default=10.0)
     ap.add_argument("--frag-timeout", type=float, default=30.0)
     ap.add_argument("--cooldown", type=float, default=60.0)
+    ap.add_argument("--bunkerbuster-posture", action="store_true",
+                    help="also emit LNX-004 for RFC 8200-legal pre-Fragment extension headers "
+                         "(CVE-2026-157642 shape without crafted-bypass evidence)")
     a = ap.parse_args(argv)
     if a.list_codes:
         print(json.dumps({c: {"severity": s, "class": k, "cve": v, "title": t}
@@ -733,7 +801,8 @@ def main(argv=None):
     if a.self_test:
         import linuxguard_selftest
         return linuxguard_selftest.run()
-    eng = Engine(a.syn_burst, a.syn_window, a.corr_window, a.frag_timeout, a.cooldown)
+    eng = Engine(a.syn_burst, a.syn_window, a.corr_window, a.frag_timeout, a.cooldown,
+                 bb_posture=a.bunkerbuster_posture)
     out = open(a.out, "a") if a.out else sys.stdout
     try:
         if a.pcap:

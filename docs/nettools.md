@@ -6277,11 +6277,11 @@ One instance judges one port; for a second port, copy the unit under another nam
 Passive, **detection-only** guard for the **Linux kernel's own network stack**: IPv4 and IPv6
 headers, fragment reassembly, TCP connection setup and tunnel error handling. That makes it a
 guard for every Linux host, appliance and container node on the segment, whatever runs on top.
-It judges three remote-triggerable kernel CVEs whose trigger has a fixed shape on the wire. A
+It judges four remote-triggerable kernel CVEs whose trigger has a fixed shape on the wire. A
 kernel service that speaks a protocol another module owns stays with that module (ksmbd → SMB
 Watch, xfrm / IKE → IPsec Watch, kernel ICMPv6 / NDP → ICMP Watch and RA Guard), and local
 privilege escalations never cross the wire, so they are out of scope. Vendored as
-`python/linuxguard.py` v0.1.0-dev (v2 drop), stdlib only.
+`python/linuxguard.py` v0.1.0-dev (v3 drop, which adds BunkerBuster), stdlib only.
 
 It reads any interface a Linux box has: wired and USB NICs, the USB gadget (`usb0`), bridges
 and veths decode as Ethernet with up to two VLAN tags; Wi-Fi in managed mode gives this unit's
@@ -6296,12 +6296,14 @@ mixed set and every daemon finding names its interface.
 | `LNX-001` | MEDIUM | exposure | CVE-2026-98432 | A host answered an IP-options SYN with a SYN-ACK that echoes the options (verify the kernel) |
 | `LNX-002` | HIGH | exposure | CVE-2026-98432 | The options-echoing SYN-ACK also carries MPTCP (option 30): the published exploit's setup |
 | `LNX-003` | LOW | exposure | CVE-2026-43037 | IPv4-in-IPv6 tunnel traffic: its endpoints are the ip4ip6 population (verify the kernel) |
+| `LNX-004` | LOW | exposure | CVE-2026-157642 | IPv6 first fragment with an extension header before the Fragment header: the BunkerBuster shape, legal under RFC 8200 (daemon option `--bunkerbuster-posture`) |
 | `LNX-101` | MEDIUM | attack | CVE-2026-98432 | IPv4 TCP SYN carrying Record Route or Timestamp options (a probe or an attack) |
 | `LNX-102` | HIGH | attack | CVE-2026-98432 | Fragmented IPv4 TCP SYN |
 | `LNX-103` | HIGH | attack | CVE-2026-98432 | TCP header split across IPv4 fragments, or a fragment at offset 1 (RFC 1858) |
 | `LNX-104` | HIGH | attack | CVE-2026-98432 | Repeated IP-options SYNs from one source to one listener (20 in 60 s by default) |
 | `LNX-110` | CRITICAL | attack | CVE-2026-98432 | An IP-options SYN plus a fragmented duplicate SYN on the same 4-tuple: the published trigger sequence |
 | `LNX-201` | CRITICAL | attack | CVE-2026-139281 | IPv6 first fragment whose last pre-Fragment extension header starts past byte 255 |
+| `LNX-202` | CRITICAL | attack | CVE-2026-157642 | IPv6 first fragment shaped so a vulnerable conntrack reads an allowed destination port (22, 53, 80, 123 or 443) while the stack delivers to another: the BunkerBuster firewall bypass |
 | `LNX-301` | HIGH | attack | CVE-2026-43037 | ICMPv6 Packet Too Big / Address Unreachable behind an outer Destination Options or Routing header, quoting IPv4-in-IPv6 |
 | `LNX-302` | CRITICAL | attack | CVE-2026-43037 | The same shape, and the computed options-echo copy is over the 40-byte buffer |
 
@@ -6316,6 +6318,24 @@ mixed set and every daemon finding names its interface.
   later wraps, and conntrack parses a different transport tuple from the one delivered. The
   finding carries the wrapped offset and the byte it would overwrite. Headers after the Fragment
   header do not count; AH is sized `(len+2)*4`; 802.1Q and QinQ tags are skipped.
+- **CVE-2026-157642 (BunkerBuster), the IPv6 conntrack port bypass.** Upstream fix:
+  *netfilter: nf_conntrack_reasm: do not set transport header to fragment header*. After
+  reassembly, vulnerable kernels point the transport header at byte 40 of the reassembled
+  packet. With the Fragment header first in the chain that is the real L4 header; with any
+  extension header before it, byte 40 is inside that header, so conntrack matches on the
+  header's first four bytes while the stack delivers to the real ports. The attacker sets the
+  fake destination port with that header's first option type and length (offsets 42 and 43).
+  The first fragment carries both reads, so no reassembly is needed: `LNX-202` fires when the
+  upper layer is port-keyed in conntrack (TCP, UDP, DCCP, SCTP, UDP-Lite), the two destination
+  ports differ, and the fake one is 22, 53, 80, 123 or 443. That list is fixed in the module on
+  purpose, so a configuration mistake cannot silence the finding. The detail shows both port pairs
+  (`conntrack_would_read_sport` / `_dport`, `stack_delivers_to_sport` / `_dport`), the
+  pre-Fragment header offset, whether it was an atomic fragment, and `also_matches_lnx201` when
+  the chain also passes byte 255 (both codes report, because the fixes differ). Affected since
+  3.13. The same shape with no bypass port is legal traffic, so `LNX-004` reports it only when
+  the daemon runs with `--bunkerbuster-posture`, and its `discriminator` says why it is not an
+  attack (no bypass port, not port-keyed, or the first fragment ends before the ports). The card
+  runs the engine's default, with `LNX-004` off.
 - **CVE-2026-43037, the `ip4ip6_err` stack overflow.** For an ICMPv6 error into an ip4ip6
   tunnel, vulnerable kernels read the IPv6 control block as IPv4 options. Only a Destination
   Options or Routing header sets the field involved, so a plain Packet Too Big (the normal DS-Lite
@@ -6334,11 +6354,16 @@ scan result carries it once, and the card says it.
 |---|---|
 | CVE-2026-98432 | 5.10.272 · 5.15.223 · 6.1.190 · 6.6.159 · 6.12.113 · 6.18.56 · 7.2.10 (mainline 7.3) |
 | CVE-2026-139281 | 5.10.275 · 5.15.226 · 6.1.193 · 6.6.163 · 6.12.119 · 6.18.65 · 7.3.6 |
+| CVE-2026-157642 | 6.6.166 · 6.12.123 · 6.18.69 · 7.3.10 (mainline 7.4); no upstream fix listed for 5.10, 5.15 or 6.1 |
 | CVE-2026-43037 | 5.10.253 · 5.15.203 · 6.1.168 · 6.6.134 · 6.12.81 · 6.18.22 · 6.19.12 |
 
-None of the three is on the CISA KEV catalog (2026.12.18). The attack shapes have no
+None of the four is on the CISA KEV catalog (2026.12.29). The attack shapes have no
 legitimate form; `LNX-101` also fires on scanners that check for the mitigation, which is why it
-is MEDIUM. A tap that drops non-first fragments silences `LNX-102`, `LNX-103` and `LNX-110`.
+is MEDIUM. A tap that drops non-first fragments silences `LNX-102`, `LNX-103` and `LNX-110`; one
+that drops first fragments silences `LNX-201` and `LNX-202`. CVE-2026-157642 has no upstream fix
+on the 5.10, 5.15 and 6.1 branches, the ones most often under appliance firmware, and the
+CVE-2026-139281 fix does not cover it, so check vendor advisories for it by name. `LNX-202` says
+a packet is shaped to use the bypass, not that the receiving kernel is unpatched.
 
 **Capture.** The card lists every interface. Auto picks a wired link with carrier, else the
 default-route interface (often `wlan0`). The scan reads the interface's ARPHRD from
@@ -6346,6 +6371,7 @@ default-route interface (often `wlan0`). The scan reads the interface's ARPHRD f
 (reported as `link_type`); an interface the engine does not decode (IPoIB, for example) is
 refused with its ARPHRD. The capture keeps only what the engine can act on: IPv4 TCP with IP
 options or a fragment bit, and IPv6 whose first header is an extension header or IPv4-in-IPv6.
+BunkerBuster's first fragments start with an extension header, so the same clause admits them.
 On Ethernet framing that covers untagged, 802.1Q and QinQ; raw-IP and 802.11 captures use the
 same filter without the VLAN terms, which libpcap does not support there. The filter reads fixed
 header bytes (`ip[0]`, `ip[6:2]`, `ip6[6]`), never a transport test, so libpcap's IPv6
@@ -6354,11 +6380,14 @@ with their capture timestamps. The opt-in daemon reads every frame unfiltered at
 
 - Endpoint: `GET /api/net/linux-guard` `{interface, seconds (5-60)}` · binary: `tcpdump`
 - CLI: `python3 network_diagnostics.py linux-guard [--iface I] [--seconds N] [--json]`
-- Self-test: `linux-guard-selftest` — the module's own 73-check tier in its own interpreter
+- Self-test: `linux-guard-selftest` — the module's own 94-check tier in its own interpreter
   (raw-byte fixtures with exact code sets, every code emitted, the 248/256, copy-40/41 and
-  endianness boundaries, cooldown, 802.11 / radiotap and raw-IP fixtures, the IPv6
-  payload-length bound, live fault handling, the passive-only AST check), and the in-app
-  adapter: pcap replay, finding mapping, verdicts, dual-stack, 802.1Q / QinQ, flat detail, a
+  endianness boundaries, BunkerBuster's port-pair boundary and posture gate, cooldown,
+  802.11 / radiotap and raw-IP fixtures, the IPv6 payload-length bound, live fault handling, the
+  passive-only AST check), and the in-app adapter: pcap replay, finding mapping, verdicts,
+  dual-stack, 802.1Q / QinQ, flat detail (BunkerBuster's two port pairs included), `LNX-202` on
+  UDP, on an atomic TCP fragment under QinQ and together with `LNX-201`, the card leaving
+  `LNX-004` off on the very frames the posture option reports, a
   monitor-mode radiotap capture, the ARPHRD-to-link-type map and interface pick on this box,
   and real `tcpdump` passes through the Ethernet, raw-IP and radiotap filters that must keep
   every finding.
@@ -6372,40 +6401,52 @@ others keep capturing, so the unit is not bound to one device. Prefer explicit i
 `any`: a forwarded packet is seen on both of its interfaces there, which can double
 `LNX-104`'s count. When a watched interface goes down before it is removed, the module can
 keep listening on the old socket (always after `ip link set <if> down`; on a plain removal it
-is a race, lost in one to two removals in six on this Pi). If the journal's last line for an interface is `link down; still
+is a race, lost in about one removal in three on this Pi). If the journal's last line for an interface is `link down; still
 listening` and the interface is back, `systemctl restart` the instance.
 It keeps the author's hardening (`CAP_NET_RAW` only, `AF_PACKET`/`AF_UNIX` only,
 `MemoryDenyWriteExecute=yes`, `@system-service` syscall filter) and adds `IPAddressDeny=any`,
 the other guard units' Protect*/Restrict* set and memory and task caps. It runs as the shared
 `ragnar` user with the repo checkout path, instead of a dedicated system user, and passes the
 interface set unescaped (`%I`). Options go in `/etc/ragnar/linuxguard/linuxguard.conf` for every
-instance, or `<instance>.env` for one (that file wins). Verified on this project's Raspberry Pi 5
-(ARM64) in a sealed network namespace with a veth and a tun in one instance: `CapEff` =
-`cap_net_raw` only, the shared and per-instance option files applied, Ethernet and raw-IP
-findings live with their `iface`, the tun deleted while the veth kept capturing and reopened
-by name when it came back, `systemd-analyze security` exposure 1.2.
+instance, or `<instance>.env` for one (that file wins). Add `--bunkerbuster-posture` there to
+also report `LNX-004`; on a network that fragments IPv6 behind extension headers on purpose it
+reports that traffic too. Verified on this project's Raspberry Pi 5 (ARM64) in a sealed network
+namespace with a veth and a tun in one instance: `CapEff` = `cap_net_raw` only, the shared and
+per-instance option files applied, Ethernet and raw-IP findings live with their `iface`,
+`LNX-202` with both port pairs, `--bunkerbuster-posture` from `<instance>.env` reporting `LNX-004`
+on the legal shape only, the tun deleted while the veth kept capturing and reopened by name when
+it came back, `systemd-analyze security` exposure 1.2.
 
 ```
 sudo cp scripts/linuxguard@.service /etc/systemd/system/
 sudo install -d /etc/ragnar/linuxguard
 echo 'LINUXGUARD_ARGS="--syn-burst 20 --cooldown 60"' | sudo tee /etc/ragnar/linuxguard/linuxguard.conf   # optional
+# add --bunkerbuster-posture to those options to also report LNX-004
 sudo systemctl daemon-reload && sudo systemctl enable --now linuxguard@eth1
 sudo systemctl enable --now 'linuxguard@eth0\x2cwlan0\x2ctailscale0'   # several interfaces
 ```
 
-**Validation.** The module's tiers on the Pi 5: self-test 73/73, conformance 89/89 (independent
-scapy fixtures, including radiotap, bare 802.11 and raw-IP captures; offsets agree with tshark's
-dissection), scapy cross-check 51,875/51,875 (an 802.11 / radiotap random family included; 312
-scapy divergences adjudicated by tshark, all on the module's side), fuzz and scale 29/29, bite
-42/42 mutations caught, and the README verifier 42/43 with `--skip-bite` (the miss is `systemd-analyze` warning about an unrelated unit on this
-box; the bite's own result, 42/42, matches the README). The sealed network-namespace lab with a
-real kernel peer passed 10/10 (in 4 of 6 runs; the other 2 failed only the reopen check, the
-down-before-removal case above), with scapy sending the probe shapes the lab script sends with
-hping3: a real TCP listener's SYN-ACK echo gives `LNX-001`, a real MPTCP listener's gives
-`LNX-002`, benign TCP and fragmented ICMP stay silent, a raw-IP `tun0` decodes live alongside
-the veth in one sensor, and `tun0` is deleted and reopened by name while the veth keeps
-capturing; the lab caught 5/5 lab mutations. Ragnar's own `tcpdump` capture ran in the same lab:
-the eleven codes on the veth (Ethernet) and the seven attack codes on `tun0` (raw IP).
+**Validation.** The module's tiers on the Pi 5: self-test 94/94, conformance 116/116
+(independent scapy fixtures, including radiotap, bare 802.11 and raw-IP captures; offsets agree
+with tshark's dissection, and for CVE-2026-157642 tshark names the delivered destination port,
+never the one a fooled conntrack reads), scapy cross-check 51,968/51,968 (an 802.11 / radiotap
+random family included; 312 scapy divergences adjudicated by tshark, all on the module's side),
+fuzz and scale 29/29, the bite harness (66 mutations, 24 of them on CVE-2026-157642; its result
+is in [releases.md](releases.md)), and the README verifier 45/46 with `--skip-bite` (the miss is `systemd-analyze` warning about two
+unrelated units on this box). The sealed network-namespace lab with a real kernel peer passed
+11/11 in 4 of 7 runs; the other 3 failed only the reopen check, the down-before-removal case
+above. scapy sends the probe shapes the lab script sends with hping3. A real TCP listener's
+SYN-ACK echo gives `LNX-001`, and a real MPTCP listener's gives `LNX-002`. Benign TCP and
+fragmented ICMP stay silent. `LNX-202` comes off the wire with its port pair intact (443 read by
+conntrack, 53 delivered), while the 248-byte control frame, which is the `LNX-004` shape, stays
+silent. A raw-IP `tun0` decodes live alongside the veth in one sensor, and `tun0` is deleted and
+reopened by name while the veth keeps capturing. The lab caught 6/6 lab mutations, including the
+removed BunkerBuster port test. Ragnar's own `tcpdump` capture ran in the same lab: the twelve
+codes on the veth (Ethernet, `LNX-202` with `conntrack_would_read_dport=443` and
+`stack_delivers_to_dport=53`, no `LNX-004`) and the seven attack codes on `tun0` (raw IP). The
+drop's systemd tier was not run: it installs the author's unit and a system user on the host,
+and that unit is unchanged since v2. Ragnar's own unit ran sealed instead (above). The adapter
+mutation run caught 34/34.
 
 #### Samba Guard
 Passive, **detection-only** guard for **Samba's own code**: Samba file servers and Samba Active
