@@ -337,6 +337,7 @@ NAMES = {
     'CVE-2014-9222': 'Misfortune Cookie', 'CVE-2025-41426': 'Liebert RDU101 / IS-UNITY HTTP method overflow',
     'CVE-2026-98432': 'Linux IPv4 TCP-options use-after-free (options SYN + fragmented SYN)',
     'CVE-2026-139281': 'Linux IPv6 conntrack pre-Fragment offset wrap (u8)',
+    'CVE-2026-157642': 'Linux IPv6 conntrack reassembly transport header: BunkerBuster port bypass',
     'CVE-2026-43037': 'Linux ip4ip6_err options-echo stack overflow',
     'CVE-2020-11896': 'Ripple20 IPv4 tunnelling RCE', 'CVE-2020-11897': 'Ripple20 IPv6 OOB write (not APC)',
     'CVE-2020-11898': 'Ripple20 ICMPv4 heap leak', 'CVE-2020-11899': 'Ripple20 IPv6 OOB read',

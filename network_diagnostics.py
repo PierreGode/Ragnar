@@ -32238,7 +32238,7 @@ def _liebert_selftest():
 # --------------------------------------------------------------------------
 # The vendored engine (python/linuxguard.py, stdlib only) judges the Linux kernel's
 # generic network stack - IPv4/IPv6 headers, fragment reassembly, TCP setup and
-# tunnel error handling - for three remote-triggerable CVEs with a fixed wire shape:
+# tunnel error handling - for four remote-triggerable CVEs with a fixed wire shape:
 #   * CVE-2026-98432, the IPv4 TCP-options use-after-free: a SYN carrying Record
 #     Route / Timestamp options, a fragmented SYN, a TCP header split across
 #     fragments, a burst of options SYNs, and both on one 4-tuple (the published
@@ -32246,6 +32246,13 @@ def _liebert_selftest():
 #     (exposure, "verify the kernel", MPTCP makes it the exploit's setup);
 #   * CVE-2026-139281, the IPv6 conntrack offset wrap: a first fragment whose last
 #     pre-Fragment extension header starts past byte 255;
+#   * CVE-2026-157642 (BunkerBuster), the IPv6 conntrack reassembly transport-header
+#     bug: with any extension header before the Fragment header, conntrack matches on
+#     bytes 40..43 of the reassembled packet - inside that header - while the stack
+#     delivers to the real L4 ports. A first fragment whose fake destination port is a
+#     commonly permitted one (22/53/80/123/443) and differs from the real one is the
+#     shaped firewall bypass (critical). The legal shape alone is the engine's opt-in
+#     posture code LNX-004, off on the card (it fires on conformant traffic);
 #   * CVE-2026-43037, the ip4ip6_err stack overflow: an ICMPv6 Packet Too Big /
 #     Address Unreachable behind a Destination Options or Routing header quoting
 #     IPv4-in-IPv6, critical when the computed options-echo copy passes 40 bytes;
@@ -32263,6 +32270,9 @@ def _liebert_selftest():
 # (tun, WireGuard, Tailscale, PPP, LTE/5G modems) and 802.11 / radiotap (Wi-Fi in
 # monitor mode). tcpdump writes the interface's own link type and the filter follows
 # it: untagged + 802.1Q + QinQ on Ethernet; libpcap has no `vlan` on raw IP.
+# v3: BunkerBuster. Its first fragments start with an extension header, so the
+# existing ip6[6] clause already admits them; the evidence carries the two port pairs
+# as nested objects, flattened for the card (conntrack_would_read_dport=443).
 _LINUX_GUARD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  'data', 'linux_guard.json')
 _linux_guard_lock = threading.Lock()
@@ -32271,16 +32281,18 @@ _LINUX_GUARD_NAMES = {
     'LNX-001': 'SYN-ACK echoes IP options — TCP-options use-after-free reachable (verify kernel)',
     'LNX-002': 'Options-echoing SYN-ACK with MPTCP — the published exploit setup (verify kernel)',
     'LNX-003': 'IPv4-in-IPv6 tunnel endpoint — ip4ip6_err population (verify kernel)',
+    'LNX-004': 'IPv6 first fragment with a header before the Fragment header — BunkerBuster shape',
     'LNX-101': 'TCP SYN with Record Route / Timestamp IP options',
     'LNX-102': 'Fragmented IPv4 TCP SYN',
     'LNX-103': 'TCP header split across IPv4 fragments',
     'LNX-104': 'Repeated IP-options SYNs to one listener',
     'LNX-110': 'IP-options SYN plus fragmented duplicate SYN — published trigger sequence',
     'LNX-201': 'IPv6 first fragment, pre-Fragment header past byte 255 — conntrack offset wrap',
+    'LNX-202': 'IPv6 first fragment shaped so conntrack reads an allowed port — BunkerBuster bypass',
     'LNX-301': 'ICMPv6 error into an ip4ip6 tunnel behind DestOpts/Routing — options-echo path',
     'LNX-302': 'ICMPv6 error into an ip4ip6 tunnel — options-echo copy overflows 40 bytes',
 }
-_LINUX_GUARD_CVES = ('CVE-2026-98432', 'CVE-2026-139281', 'CVE-2026-43037')
+_LINUX_GUARD_CVES = ('CVE-2026-98432', 'CVE-2026-139281', 'CVE-2026-157642', 'CVE-2026-43037')
 _LINUX_GUARD_V4 = '(ip proto 6 and ((ip[0] & 0xf) != 5 or (ip[6:2] & 0x3fff) != 0))'
 _LINUX_GUARD_CORE = '(%s or %s or (ip6 and ip6[6] = 4))' % (_LINUX_GUARD_V4,
                                                            _GUARD_IP6_EXTHDR_BPF)
@@ -32366,7 +32378,8 @@ def _linux_guard_module():
 
 def _linux_guard_map_finding(f):
     """Engine finding -> the guard finding shape. The detail stays flat (the card prints
-    key=value): the ip4ip6 copy lengths come out of the per-endianness views."""
+    key=value): the ip4ip6 copy lengths come out of the per-endianness views, and any
+    other nested object becomes <key>_<subkey> (BunkerBuster's two port pairs)."""
     code = f.get('code', '')
     ev = f.get('evidence') or {}
     detail = {'dst': f.get('dst')}
@@ -32376,6 +32389,10 @@ def _linux_guard_map_finding(f):
                 cl = (v.get(view) or {}).get('copylen')
                 if cl is not None:
                     detail['copy_len_' + short] = cl
+        elif isinstance(v, dict):
+            for k2, v2 in v.items():
+                detail['%s_%s' % (k, k2)] = v2 if isinstance(v2, (str, int, float, bool)) \
+                    or v2 is None else str(v2)
         elif isinstance(v, (list, tuple)):
             detail[k] = ','.join(str(x) for x in v)
         elif isinstance(v, (str, int, float, bool)) or v is None:
@@ -32407,8 +32424,9 @@ def do_linux_guard(interface=None, seconds=20, quick=False):
     """Passive Linux kernel network-stack guard (detection-only). Captures a few
     seconds of IPv4 TCP with IP options or fragments and IPv6 behind extension headers
     or carrying IPv4, and replays them through the vendored linuxguard: the TCP-options
-    use-after-free CVE-2026-98432, the IPv6 conntrack offset wrap CVE-2026-139281 and
-    the ip4ip6_err stack overflow CVE-2026-43037. Never transmits."""
+    use-after-free CVE-2026-98432, the IPv6 conntrack offset wrap CVE-2026-139281, the
+    BunkerBuster conntrack port bypass CVE-2026-157642 and the ip4ip6_err stack overflow
+    CVE-2026-43037. Never transmits."""
     iface, linktype, iface_error = _linux_guard_iface(interface)
     if iface_error:
         return iface_error
@@ -32448,8 +32466,9 @@ def do_linux_guard(interface=None, seconds=20, quick=False):
 def _linux_guard_selftest():
     """Linux Guard: the vendored module tier (raw-byte fixtures, every code emitted,
     boundary pairs, cooldown, the AST passive guard; run in its own interpreter) plus
-    the in-app adapter: pcap replay, mapping, verdicts, dual-stack, 802.1Q / QinQ, and a
-    real tcpdump pass through the capture filter."""
+    the in-app adapter: pcap replay, mapping, verdicts, dual-stack, 802.1Q / QinQ,
+    BunkerBuster's port pairs and posture gate, and a real tcpdump pass through the
+    capture filter."""
     scenarios = []
 
     def sc(name, ok, expect='', got=''):
@@ -32643,9 +32662,84 @@ def _linux_guard_selftest():
            and {v[1] for v in lg.REGISTRY.values()} <= {'EXPOSURE', 'ATTACK'},
            'every code named, every CVE and severity mapped', '')
 
+        # BunkerBuster (CVE-2026-157642): the pre-Fragment header's option bytes (1, 187)
+        # are the destination port a fooled conntrack matches on (443), while the stack
+        # delivers to the real one (53). One source per frame.
+        bbh = [(lg.NH_DEST, 'port', 1, 187), (lg.NH_FRAG, (0, True))]
+        bb_attack = [
+            B.v6(bbh, 17, B.UDP, src='2001:db8:ff::a0'),
+            B.v6([(lg.NH_HOP, 'port', 1, 187), (lg.NH_FRAG, (0, False))], 6,
+                 B.tcp(40600, 53, B.SYN), src='2001:db8:ff::a1',
+                 vlans=((0x88A8, 100), (0x8100, 200))),
+            B.v6([(lg.NH_DEST, 'port', 1, 187), (lg.NH_DEST, 32), (lg.NH_DEST, 8),
+                  (lg.NH_FRAG, (0, True))], 17, B.UDP, src='2001:db8:ff::a2')]
+        # The posture shapes (LNX-004): a legal pre-Fragment header with no bypass port,
+        # an ICMPv6 upper layer (not port-keyed) and a first fragment that ends before
+        # the ports. The card leaves LNX-004 off, as the engine does by default.
+        bb_posture = [
+            B.v6([(lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, B.UDP, src='2001:db8:ff::a3'),
+            B.v6(bbh, lg.NH_ICMPV6, b'\x80\x00\x00\x00' + b'\x00' * 8, src='2001:db8:ff::a4'),
+            B.v6(bbh, 17, b'\x01\x02', src='2001:db8:ff::a5')]
+        p8 = os.path.join(tmpdir, 'bunkerbuster.pcap')
+        write(p8, bb_attack)
+        f8, _ = _linux_guard_analyze_pcap(p8)
+        by_src = {}
+        for f in f8:
+            by_src.setdefault(f['src'], []).append(f['code'])
+        by_src = {k: sorted(v) for k, v in by_src.items()}
+        sc('linux-bb-codes',
+           by_src == {'2001:db8:ff::a0': ['LNX-202'], '2001:db8:ff::a1': ['LNX-202'],
+                      '2001:db8:ff::a2': ['LNX-201', 'LNX-202']},
+           'UDP + QinQ atomic TCP -> LNX-202; a chain past byte 255 -> LNX-201 + LNX-202',
+           by_src)
+        f202 = {f['src']: f for f in f8 if f['code'] == 'LNX-202'}
+        d0 = (f202.get('2001:db8:ff::a0') or {}).get('detail') or {}
+        sc('linux-bb-lnx202-mapping',
+           (f202.get('2001:db8:ff::a0') or {}).get('severity') == 'CRITICAL'
+           and f202['2001:db8:ff::a0'].get('klass') == 'ATTACK'
+           and f202['2001:db8:ff::a0'].get('cves') == ['CVE-2026-157642']
+           and d0.get('dst') == B.B6 and '7.3.10' in (d0.get('fixed_in') or ''),
+           'CRITICAL ATTACK CVE-2026-157642 src=sender, dst + fixed-in list',
+           {k: (f202.get('2001:db8:ff::a0') or {}).get(k) for k in ('severity', 'klass', 'cves')})
+        sc('linux-bb-port-pairs-flat',
+           d0.get('conntrack_would_read_dport') == 443 and d0.get('stack_delivers_to_dport') == 53
+           # bytes 40..41: next header 44 (Fragment), hdr_ext_len 23 (a 192-byte header)
+           and d0.get('conntrack_would_read_sport') == (lg.NH_FRAG << 8) | 23
+           and d0.get('stack_delivers_to_sport') == 1
+           and d0.get('permitted_port_hit') == 443 and d0.get('upper_layer_nh') == 17
+           and 'conntrack_would_read' not in d0 and 'stack_delivers_to' not in d0
+           and all(not isinstance(v, (dict, list, tuple)) for f in f8
+                   for v in f['detail'].values()),
+           'conntrack_would_read_dport=443, stack_delivers_to_dport=53, every value flat',
+           {k: d0.get(k) for k in ('conntrack_would_read_dport', 'stack_delivers_to_dport',
+                                   'permitted_port_hit')})
+        d1 = (f202.get('2001:db8:ff::a1') or {}).get('detail') or {}
+        d2 = (f202.get('2001:db8:ff::a2') or {}).get('detail') or {}
+        sc('linux-bb-atomic-tcp-qinq-and-overlap',
+           d1.get('atomic_fragment') is True and d1.get('upper_layer_nh') == 6
+           and d1.get('stack_delivers_to_dport') == 53 and d1.get('stack_delivers_to_sport') == 40600
+           and d2.get('also_matches_lnx201') is True and d0.get('also_matches_lnx201') is False,
+           'atomic TCP fragment under QinQ decoded; the LNX-201 overlap flagged on the long chain only',
+           (d1.get('atomic_fragment'), d1.get('upper_layer_nh'), d2.get('also_matches_lnx201')))
+        p9 = os.path.join(tmpdir, 'bb-posture.pcap')
+        write(p9, bb_posture)
+        f9, _ = _linux_guard_analyze_pcap(p9)
+        eng_on = lg.Engine(bb_posture=True)
+        on = []
+        for i, fr in enumerate(bb_posture):
+            on.extend(_linux_guard_map_finding(f) for f in eng_on.process(fr, 1000 + i, 1))
+        sc('linux-bb-posture-off-on-card',
+           not f9 and sorted((f['code'], f['src']) for f in on) == [
+               ('LNX-004', '2001:db8:ff::a3'), ('LNX-004', '2001:db8:ff::a4'),
+               ('LNX-004', '2001:db8:ff::a5')]
+           and all(f['severity'] == 'LOW' and f['klass'] == 'EXPOSURE'
+                   and f['detail'].get('discriminator') for f in on),
+           'card silent; the same frames -> LNX-004 LOW EXPOSURE with the posture option',
+           '%s / %s' % ([f['code'] for f in f9], [(f['code'], f['src']) for f in on]))
+
         if _have('tcpdump'):
             pall = os.path.join(tmpdir, 'all.pcap')
-            write(pall, benign + attack + exposure)
+            write(pall, benign + attack + exposure + bb_attack + bb_posture)
             fall, _ = _linux_guard_analyze_pcap(pall)
             pout = os.path.join(tmpdir, 'out.pcap')
             r = _run(['tcpdump', '-nn', '-r', pall, '-w', pout, _linux_guard_bpf(1)], timeout=20)
@@ -32656,7 +32750,7 @@ def _linux_guard_selftest():
             # Of the benign frames the Router-Alert SYN (IP options) and the 248-byte
             # chain (DestOpts first) pass; the option-free SYN / SYN-ACK and the plain
             # Packet Too Big (next header 58) are dropped - the engine is silent on them.
-            want = len(attack) + len(exposure) + 2
+            want = len(attack) + len(exposure) + 2 + len(bb_attack) + len(bb_posture)
             sc('linux-tcpdump-bpf-replay',
                n4 == want and sorted((f['code'], f['src']) for f in f4)
                == sorted((f['code'], f['src']) for f in fall),

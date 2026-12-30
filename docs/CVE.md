@@ -10,13 +10,13 @@ detector works is in [nettools.md](nettools.md).
 
 ## Summary
 
-- **697** distinct CVE IDs
-- **589** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
+- **698** distinct CVE IDs
+- **590** detected: a passive detector identifies the CVE's signature, exposure or exploit shape from traffic already on the wire
 - **99** context only: posture advisories and reference tables for byte-level parser bugs the text-based watchers cannot reconstruct, plus related CVEs attached to a shared attack shape (named for patch guidance, not identified per-CVE)
 - **6** active check: probed by the BLE Pentest action, which transmits (not part of the passive suite)
 - **3** card text only: named in a detector card's description as related context, not detected
 - **76** detected CVEs are on CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (KEV) catalog, **21** of them with known ransomware use; 20 more KEV CVEs are named but not detected (catalog version 2026.12.29)
-- Range **CVE-1999-0113** → **CVE-2026-154269**
+- Range **CVE-1999-0113** → **CVE-2026-157642**
 
 | Year | CVEs |
 |---|---|
@@ -43,7 +43,7 @@ detector works is in [nettools.md](nettools.md).
 | 2023 | 65 |
 | 2024 | 80 |
 | 2025 | 67 |
-| 2026 | 206 |
+| 2026 | 207 |
 
 ## By detector
 
@@ -78,7 +78,7 @@ detector works is in [nettools.md](nettools.md).
 | LACP Watch | 1 | 1 | 0 |
 | LDAP Watch | 8 | 7 | 2 |
 | Liebert Guard | 2 | 2 | 0 |
-| Linux Guard | 3 | 3 | 0 |
+| Linux Guard | 4 | 4 | 0 |
 | LLDP Watch | 32 | 31 | 0 |
 | MikroTik Guard | 19 | 19 | 3 |
 | Modbus Watch | 5 | 5 | 0 |
@@ -910,3 +910,4 @@ Every CVE in this index that is on the [KEV catalog](https://www.cisa.gov/known-
 | [CVE-2026-146045](https://nvd.nist.gov/vuln/detail/CVE-2026-146045) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-146326](https://nvd.nist.gov/vuln/detail/CVE-2026-146326) |  | detected |  | RDMA Watch | — |
 | [CVE-2026-154269](https://nvd.nist.gov/vuln/detail/CVE-2026-154269) | Drupal JSON:API access bypass (SA-CORE-2026-020; filter/sort past target_id) | detected | yes | HTTP Watch | — |
+| [CVE-2026-157642](https://nvd.nist.gov/vuln/detail/CVE-2026-157642) | Linux IPv6 conntrack reassembly transport header: BunkerBuster port bypass | detected |  | Linux Guard | — |

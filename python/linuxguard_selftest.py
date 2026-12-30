@@ -76,6 +76,19 @@ def opt_eh(nh, total_len, fill=0):
     return bytes([nh, total_len // 8 - 1]) + body
 
 
+def destopts_port(nh, b2, b3):
+    """DestOpts whose option type/length bytes land at offsets 2..3 of the header.
+
+    A vulnerable conntrack reads its 16-bit port pair at offset 40 of the reassembled
+    packet, i.e. the first four bytes of this header: (nh, hdr_ext_len) as the source
+    port and (b2, b3) as the destination port. b2/b3 are a real option type and length,
+    so the header stays RFC 8200-valid; the option's declared length is what sizes it.
+    """
+    consumed = 4 + b3                       # EH header 2 + option type/len 2 + b3 data
+    total_len = max(8, ((consumed + 7) // 8) * 8)
+    return bytes([nh, total_len // 8 - 1, b2, b3]) + b"\x00" * (total_len - 4)
+
+
 def routing_eh(nh, total_len):
     return bytes([nh, total_len // 8 - 1, 0, 0]) + b"\x00" * (total_len - 4)
 
@@ -96,7 +109,10 @@ def chain(headers, final_nh, payload):
         t, arg = h[0], h[1]
         nxt = types[i + 1]
         if t in (lg.NH_DEST, lg.NH_HOP):
-            out += opt_eh(nxt, arg, h[2] if len(h) > 2 else 0)
+            if arg == "port":
+                out += destopts_port(nxt, h[2], h[3])
+            else:
+                out += opt_eh(nxt, arg, h[2] if len(h) > 2 else 0)
         elif t == lg.NH_ROUTING:
             out += routing_eh(nxt, arg)
         elif t == lg.NH_AUTH:
@@ -259,6 +275,45 @@ def cases():
     C.append(("IPv6 bounded by payload length: copy index past the packet, not into trailing bytes",
               [tail[:len(tail)] + b"\xc8" * 8], {"LNX-301"}))
     C.append(("43037 IPv4-in-IPv6 behind encap-limit DestOpts -> exposure", [v6([(lg.NH_DEST, 8)], lg.NH_IPIP, inner4(0))], {"LNX-003"}))
+    # ---- CVE-2026-157642 (BunkerBuster)
+    # DestOpts whose bytes 2..3 are (1, 187): a fooled conntrack reads dport 443 while the
+    # stack delivers to 53. prev_nhoff is 40, well under 255, so LNX-201 stays silent.
+    bb = [(lg.NH_DEST, "port", 1, 187), (lg.NH_FRAG, (0, True))]
+    C.append(("157642 crafted: conntrack would read permitted 443, stack delivers 53",
+              [v6(bb, 17, UDP)], {"LNX-202"}))
+    C.append(("157642 crafted atomic fragment (M=0)",
+              [v6([(lg.NH_DEST, "port", 1, 187), (lg.NH_FRAG, (0, False))], 17, UDP)], {"LNX-202"}))
+    C.append(("157642 crafted under HopByHop instead of DestOpts",
+              [v6([(lg.NH_HOP, "port", 1, 187), (lg.NH_FRAG, (0, True))], 17, UDP)], {"LNX-202"}))
+    C.append(("157642 crafted, TCP upper layer",
+              [v6(bb, 6, tcp(1, 53, SYN))], {"LNX-202"}))
+    C.append(("157642 boundary: first fragment ends exactly at the end of the port pair",
+              [v6(bb, 17, struct.pack("!HH", 1, 53))], {"LNX-202"}))
+    C.append(("157642 negative: Fragment header first in chain is not the vulnerable shape",
+              [v6([(lg.NH_FRAG, (0, True))], 17, UDP)], set()))
+    C.append(("157642 negative: pre-Frag EH but the port pair evidences nothing",
+              [v6([(lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, UDP)], set()))
+    C.append(("157642 negative: fake and real dport both 443 (no desync to report)",
+              [v6(bb, 17, struct.pack("!HHHH", 1, 443, 24, 0) + b"A" * 16)], set()))
+    C.append(("157642 negative: non-first fragment",
+              [v6([(lg.NH_DEST, "port", 1, 187), (lg.NH_FRAG, (185, True))], 17, UDP)], set()))
+    C.append(("157642 + 139281 in one packet: both fire, neither suppressed",
+              [v6([(lg.NH_DEST, "port", 1, 187), (lg.NH_DEST, 32), (lg.NH_DEST, 8),
+                   (lg.NH_FRAG, (0, True))], 17, UDP)], {"LNX-201", "LNX-202"}))
+    # posture code LNX-004: only with --bunkerbuster-posture (5-tuple carries Engine kwargs)
+    C.append(("157642 posture: RFC 8200-legal pre-Fragment DestOpts",
+              [v6([(lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, UDP)], {"LNX-004"},
+              1, {"bb_posture": True}))
+    C.append(("157642 posture: upper layer not port-keyed in conntrack (ICMPv6)",
+              [v6(bb, lg.NH_ICMPV6, b"\x80\x00\x00\x00" + b"\x00" * 8)], {"LNX-004"},
+              1, {"bb_posture": True}))
+    C.append(("157642 posture: first fragment ends before the L4 ports",
+              [v6(bb, 17, b"\x01\x02")], {"LNX-004"}, 1, {"bb_posture": True}))
+    C.append(("157642 posture negative: non-first fragment, posture on",
+              [v6([(lg.NH_DEST, "port", 1, 187), (lg.NH_FRAG, (185, True))], 17, UDP)], set(),
+              1, {"bb_posture": True}))
+    C.append(("157642 posture negative: Fragment header first in chain, posture on",
+              [v6([(lg.NH_FRAG, (0, True))], 17, UDP)], set(), 1, {"bb_posture": True}))
     return C
 
 
@@ -280,9 +335,9 @@ def passive_guard():
 def run(verbose=True):
     ok = fail = 0
     emitted = set()
-    for name, frames, want, *lt in cases():
-        lt = lt[0] if lt else 1
-        eng = lg.Engine()
+    for name, frames, want, *rest in cases():
+        lt = rest[0] if rest else 1
+        eng = lg.Engine(**(rest[1] if len(rest) > 1 else {}))
         got = set()
         for i, fr in enumerate(frames):
             for f in eng.process(fr, 1000.0 + i * 0.01, lt):
@@ -316,6 +371,53 @@ def run(verbose=True):
     else:
         fail += 1
         print("FAIL endianness view", f302 and f302[0]["evidence"])
+    # 157642: the walk's header count reaches the finding, and counts the Fragment header too
+    def _bbf(headers):
+        return [f for f in lg.Engine().process(v6(headers, 17, UDP), 1.0, 1) if f["code"] == "LNX-202"]
+    f2 = _bbf([(lg.NH_DEST, "port", 1, 187), (lg.NH_FRAG, (0, True))])
+    f3 = _bbf([(lg.NH_DEST, "port", 1, 187), (lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))])
+    if f2 and f2[0]["evidence"]["extension_headers_walked"] == 2 \
+            and f3 and f3[0]["evidence"]["extension_headers_walked"] == 3:
+        ok += 1
+    else:
+        fail += 1
+        print("FAIL 157642 extension_headers_walked",
+              [f[0]["evidence"].get("extension_headers_walked") for f in (f2, f3) if f])
+    # 157642: the atomic-fragment flag tracks the M bit
+    atom = []
+    for m in (True, False):
+        fs = [f for f in lg.Engine().process(
+            v6([(lg.NH_DEST, "port", 1, 187), (lg.NH_FRAG, (0, m))], 17, UDP), 1.0, 1)
+            if f["code"] == "LNX-202"]
+        atom.append(fs[0]["evidence"]["atomic_fragment"] if fs else None)
+    if atom == [False, True]:
+        ok += 1
+    else:
+        fail += 1
+        print("FAIL 157642 atomic_fragment tracks M", atom)
+    # 157642: prev_nhoff is an EH START offset, so it is always >= 40 and a multiple of 4 (the
+    # walk advances by eh_len: a multiple of 8, or 4 for AH). Odd offsets such as 255 are
+    # unreachable, which is why LNX-201's "> 255" has no off-by-one for the bite harness to find.
+    seen = set()
+    for first in (8, 16, 24, 32, 48, 64, 128, 200, 248, 256):
+        fr = v6([(lg.NH_DEST, first), (lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, UDP)
+        seen.add(lg.walk_ipv6(fr[14:])["prev_nhoff"])
+    for ahlen in (12, 16, 20, 36, 212):
+        fr = v6([(lg.NH_AUTH, ahlen), (lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, UDP)
+        seen.add(lg.walk_ipv6(fr[14:])["prev_nhoff"])
+    if seen and all(v >= 40 and v % 4 == 0 for v in seen) and 255 not in seen:
+        ok += 1
+    else:
+        fail += 1
+        print("FAIL 157642 prev_nhoff parity", sorted(seen))
+    # 157642: the posture code is off unless asked for, on the very shape that would trigger it
+    bbshape = v6([(lg.NH_DEST, 8), (lg.NH_FRAG, (0, True))], 17, UDP)
+    if not lg.Engine().process(bbshape, 1.0, 1) \
+            and [f["code"] for f in lg.Engine(bb_posture=True).process(bbshape, 1.0, 1)] == ["LNX-004"]:
+        ok += 1
+    else:
+        fail += 1
+        print("FAIL 157642 posture default-off")
     # radiotap FCS is trimmed only when the Flags field says so
     body = b"\x08\x02" + b"\x00" * 30
     if lg.strip_radiotap(radiotap(body, fcs=True)) == body and lg.strip_radiotap(radiotap(body)) == body:

@@ -19,6 +19,8 @@
 #   sudo install -d /etc/ragnar/linuxguard
 #   echo 'LINUXGUARD_ARGS="--syn-burst 20 --syn-window 60 --corr-window 10 --frag-timeout 30 --cooldown 60"' \
 #       | sudo tee /etc/ragnar/linuxguard/linuxguard.conf
+#   # add --bunkerbuster-posture to also report LNX-004: an IPv6 first fragment with an
+#   # extension header before the Fragment header (CVE-2026-157642 shape, legal traffic too)
 #   tail -f /var/log/ragnar/linuxguard.jsonl     # or watch the Watchtower pane
 #
 # The sensor reads every frame unfiltered (no BPF, full MTU), so IPv6 extension-header
