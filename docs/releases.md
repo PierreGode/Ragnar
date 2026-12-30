@@ -2,6 +2,20 @@
 
 ## Releases
 
+### 2026-12-31
+
+#### feat(meshtastic): run the node from the app; messages and history kept on the unit
+*branch `feature/meshtastic-full`*
+
+- **Settings, channels and owner** of the connected Meshtastic node can be read and changed through the API, every section the firmware has, from a schema read from its own protobuf descriptors. One bad field writes nothing. The private key never leaves the unit, and passwords come back masked. Guide: [Managing the node](sdr-subghz.md#managing-the-node-and-what-ragnar-keeps).
+- **Channels:** add, edit, delete, a new random key, and share or import `meshtastic.org/e/#…` links.
+- **Node actions:** favourite, ignore, remove, and ask a node for its position, telemetry or user info. The node page shows its telemetry and position history and the last traceroute.
+- **Messages** carry replies and reactions, and a sent message says whether it was delivered (the recipient confirmed), sent (another node passed it on) or failed (the node's reason). `?since=` returns only what changed.
+- **Kept on the unit:** messages, each node's telemetry and positions, waypoints and neighbors, in `data/meshtastic_store.json`. Before, messages were a list in memory, lost on restart, and nothing else was kept.
+- **Owner writes that change nothing are skipped:** the node restarts on every owner write.
+- **Text is cut at 228 bytes, not 228 characters,** so a message with å, ä, ö or emoji no longer fails as too long.
+- **Tests:** `tests/test_meshtastic_full.py` (17). Also run against the Meshtastic firmware 2.7.26 in simulation (`meshtasticd -s`), three nodes, one of them two hops away: broadcast, direct message delivered by the far node's ack, replies and reactions, the settings and channel writes, a setting that restarts the node and the reconnect, traceroute with SNR per hop, position and telemetry requests, waypoints.
+
 ### 2026-12-30
 
 #### feat: choose the speed test server; mesh ping and trace use the new engines

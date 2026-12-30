@@ -342,6 +342,59 @@ qualify. The meshtastic library's own auto-detect would otherwise fall back to
 > the public broker). Public-channel traffic is readable; private channels stay
 > encrypted.
 
+
+### Managing the node, and what Ragnar keeps
+
+The connected node can be run entirely through Ragnar: its settings, channels
+and owner, as the Meshtastic phone apps do over Bluetooth. The companion app's
+Meshtastic tab uses this, so the node can be managed from anywhere the app
+reaches the unit. Everything is an admin message to Ragnar's own node, through
+the link it already holds (`meshtastic_config.py`).
+
+- **Settings** — `GET /api/net/mesh/config` returns every settings section the
+  installed `meshtastic` package knows (LoRa, device, position, power, network,
+  display, Bluetooth, security, and every module), each with a schema read from
+  the firmware's own protobuf descriptors: field types, enum values, nested
+  groups. A newer package brings its new fields along by itself. `POST` with
+  `{kind: "config" | "module", section, values}` writes one section; one bad
+  field writes nothing. Most sections make the node restart; Ragnar reconnects.
+  The private key is never sent; the Wi-Fi and MQTT passwords come back masked,
+  and the mask sent back keeps them.
+- **Owner** — `POST /api/net/mesh/owner` (`long_name`, `short_name`,
+  `is_licensed`, `is_unmessagable`). The node restarts on every owner write,
+  so a write that changes nothing is skipped.
+- **Channels** — `GET /api/net/mesh/channels` (role, name, key, key kind,
+  uplink/downlink, position precision, and the share links), `POST
+  /api/net/mesh/channel` (`{index, values}`, with `psk_kind: "random"` for a
+  new AES-256 key), `POST /api/net/mesh/channel/delete`, `POST
+  /api/net/mesh/channel/url` (a `meshtastic.org/e/#…` link; `add_only` adds its
+  channels instead of replacing).
+- **Nodes** — `GET /api/net/mesh/node?id=` (the node, its telemetry and position
+  history, who it hears, the last traceroute, and whether it answered what was
+  asked); `POST /api/net/mesh/node/action` (`favorite`, `unfavorite`, `ignore`,
+  `unignore`, `remove`, `request_position`, `request_telemetry`,
+  `request_userinfo`).
+- **The node itself** — `POST /api/net/mesh/device` (`reboot`, `shutdown`,
+  `reset_nodedb`, `factory_reset`, `set_time`, `set_fixed_position`,
+  `remove_fixed_position`).
+- **Messages** — `POST /api/net/mesh/send` takes `reply_id` (an answer) and
+  `emoji` (a reaction: one emoji sent as a reply, as the phone apps do). Every
+  message asks for an ack: a sent message is `delivered` when the recipient
+  confirms it, `sent` when another node was heard passing it on (all a channel
+  message ever gets), or `failed` with the node's reason. `GET
+  /api/net/mesh/messages?since=&source=rf` returns only what changed since the
+  last read. `POST /api/net/mesh/forget` deletes a conversation.
+- **Waypoints and neighbors** — `GET /api/net/mesh/waypoints`, `POST
+  /api/net/mesh/waypoint`, `POST /api/net/mesh/waypoint/delete`, `GET
+  /api/net/mesh/neighbors`.
+
+The node keeps no message history and forgets telemetry, so Ragnar keeps them
+in `data/meshtastic_store.json` (`meshtastic_store.py`): the last 1,000
+messages, 300 telemetry points and 200 positions per node (300 nodes), the
+waypoints and who each node hears. Every phone sees the same history, also
+after a restart. `GET /api/net/mesh/status` lists `features`, so an app can
+tell a unit with all this from an older one.
+
 ## ADS-B radar (1090 MHz aircraft)
 
 The RTL-SDR's other classic trick: at **1090 MHz** it hears the ADS-B position

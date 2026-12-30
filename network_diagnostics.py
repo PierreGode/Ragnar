@@ -42918,7 +42918,99 @@ def register_network_diagnostics(app, logger=None):
 
     @app.route('/api/net/mesh/messages', methods=['GET'])
     def net_mesh_messages():
-        return jsonify(meshtastic_node.messages())
+        try:
+            since = float(request.args['since']) if request.args.get('since') else None
+        except ValueError:
+            since = None
+        return jsonify(meshtastic_node.messages(since=since, source=request.args.get('source')))
+
+    # The node's settings, channels and owner, and what it can be asked to do.
+    # Everything goes through the link Ragnar holds, as admin messages to its
+    # own node, so the app can manage the node from anywhere it reaches the unit.
+    @app.route('/api/net/mesh/config', methods=['GET', 'POST'])
+    def net_mesh_config():
+        if request.method == 'GET':
+            return jsonify(meshtastic_node.config())
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mesh/config {data.get('kind')}.{data.get('section')}")
+        return jsonify(meshtastic_node.write_config(data.get('kind'), data.get('section'),
+                                                    data.get('values')))
+
+    @app.route('/api/net/mesh/owner', methods=['POST'])
+    def net_mesh_owner():
+        data = request.get_json(silent=True) or {}
+        _log("net/mesh/owner")
+        return jsonify(meshtastic_node.set_owner(data.get('long_name'), data.get('short_name'),
+                                                 data.get('is_licensed'), data.get('is_unmessagable')))
+
+    @app.route('/api/net/mesh/channels', methods=['GET'])
+    def net_mesh_channels():
+        return jsonify(meshtastic_node.channels())
+
+    @app.route('/api/net/mesh/channel', methods=['POST'])
+    def net_mesh_channel():
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mesh/channel {data.get('index')}")
+        return jsonify(meshtastic_node.set_channel(data.get('index'), data.get('values')))
+
+    @app.route('/api/net/mesh/channel/delete', methods=['POST'])
+    def net_mesh_channel_delete():
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mesh/channel/delete {data.get('index')}")
+        return jsonify(meshtastic_node.delete_channel(data.get('index')))
+
+    @app.route('/api/net/mesh/channel/url', methods=['POST'])
+    def net_mesh_channel_url():
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mesh/channel/url add_only={bool(data.get('add_only'))}")
+        return jsonify(meshtastic_node.set_channel_url(data.get('url'), bool(data.get('add_only'))))
+
+    @app.route('/api/net/mesh/node', methods=['GET'])
+    def net_mesh_node():
+        return jsonify(meshtastic_node.node_detail(request.args.get('id')))
+
+    @app.route('/api/net/mesh/node/action', methods=['POST'])
+    def net_mesh_node_action():
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mesh/node/action {data.get('action')} {data.get('id')}")
+        return jsonify(meshtastic_node.node_action(data.get('id'), data.get('action')))
+
+    @app.route('/api/net/mesh/device', methods=['POST'])
+    def net_mesh_device():
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mesh/device {data.get('action')}")
+        return jsonify(meshtastic_node.device_action(data.get('action'), data.get('lat'),
+                                                     data.get('lon'), data.get('alt')))
+
+    @app.route('/api/net/mesh/waypoints', methods=['GET'])
+    def net_mesh_waypoints():
+        return jsonify(meshtastic_node.waypoints())
+
+    @app.route('/api/net/mesh/waypoint', methods=['POST'])
+    def net_mesh_waypoint():
+        data = request.get_json(silent=True) or {}
+        _log("net/mesh/waypoint")
+        return jsonify(meshtastic_node.send_waypoint(
+            data.get('name'), data.get('lat'), data.get('lon'), description=data.get('description') or '',
+            icon=data.get('icon') or 0, expire=data.get('expire') or 0, wid=data.get('id'),
+            channel=data.get('channel') or 0))
+
+    @app.route('/api/net/mesh/waypoint/delete', methods=['POST'])
+    def net_mesh_waypoint_delete():
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mesh/waypoint/delete {data.get('id')}")
+        return jsonify(meshtastic_node.delete_waypoint(data.get('id'), channel=data.get('channel') or 0))
+
+    @app.route('/api/net/mesh/neighbors', methods=['GET'])
+    def net_mesh_neighbors():
+        return jsonify(meshtastic_node.neighbors())
+
+    @app.route('/api/net/mesh/forget', methods=['POST'])
+    def net_mesh_forget():
+        data = request.get_json(silent=True) or {}
+        _log("net/mesh/forget")
+        return jsonify(meshtastic_node.forget(peer=data.get('peer'), channel=data.get('channel'),
+                                              what=data.get('what')))
 
     @app.route('/api/net/mesh/start', methods=['POST'])
     def net_mesh_start():
@@ -42961,7 +43053,8 @@ def register_network_diagnostics(app, logger=None):
         data = request.get_json(silent=True) or {}
         _log(f"net/mesh/send to={data.get('to')} via={data.get('via')}")
         return jsonify(meshtastic_node.send_text(data.get('text'), dest=data.get('to'),
-                                                 channel=data.get('channel', 0), via=data.get('via', 'auto')))
+                                                 channel=data.get('channel', 0), via=data.get('via', 'auto'),
+                                                 reply_id=data.get('reply_id'), emoji=bool(data.get('emoji'))))
 
     @app.route('/api/net/mesh/traceroute', methods=['POST'])
     def net_mesh_traceroute():
