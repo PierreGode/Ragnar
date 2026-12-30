@@ -22,9 +22,14 @@ address reaches the internet fine — the packet simply leaves via wlan0 — so
 
 Needs CAP_NET_RAW (SO_BINDTODEVICE); Ragnar's service runs as root.
 
-    python3 speedtest_bind.py <iface> [speedtest-cli args...]
+    python3 speedtest_bind.py <iface> [--ragnar-servers JSON] [speedtest-cli args...]
+
+`<iface>` of `-` leaves the interface to the kernel. `--ragnar-servers` replaces
+speedtest-cli's own server list (see speedtest_servers.py): with one server the
+test uses it, with several it picks the one with the lowest ping of the first 5.
 """
 
+import json
 import socket
 import sys
 
@@ -47,17 +52,34 @@ def bind_all_sockets_to(iface):
     socket.socket = _BoundSocket
 
 
+def use_servers(module, servers):
+    """Make speedtest-cli choose among `servers` instead of its own list."""
+    def get_servers(self, servers_=None, exclude=None, **_kw):
+        self.servers = {}
+        for s in servers:
+            self.servers.setdefault(float(s['d']), []).append(dict(s))
+        return self.servers
+
+    module.Speedtest.get_servers = get_servers
+
+
 def main(argv):
     if not argv:
         sys.stderr.write('usage: speedtest_bind.py <iface> [speedtest-cli args]\n')
         return 2
     iface, rest = argv[0], argv[1:]
-    bind_all_sockets_to(iface)
+    servers = None
+    if rest[:1] == ['--ragnar-servers']:
+        servers, rest = json.loads(rest[1]), rest[2:]
+    if iface != '-':
+        bind_all_sockets_to(iface)
     try:
         import speedtest       # noqa: E402  (must follow the socket patch)
     except ImportError:
         sys.stderr.write('the python speedtest module is not importable\n')
         return 3
+    if servers:
+        use_servers(speedtest, servers)
     # speedtest.main() reads sys.argv itself.
     sys.argv = ['speedtest-cli'] + rest
     speedtest.main()

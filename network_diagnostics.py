@@ -749,9 +749,20 @@ def _egress_iface(preferred=None):
     return dflt
 
 
-def do_speedtest(interface=None):
+def _speedtest_servers():
+    if _RDAP_PY_DIR not in sys.path:
+        sys.path.insert(0, _RDAP_PY_DIR)
+    import speedtest_servers
+    return speedtest_servers
+
+
+def do_speedtest(interface=None, server=None):
     """Run a bandwidth test. Supports both the Ookla `speedtest` CLI and the
     python `speedtest-cli`; returns download/upload in Mbps.
+
+    `server` is a server id from speedtest_servers, 'auto' for the best of the
+    nearest ones, or None for whichever of the two was picked last. A pick is
+    remembered once a test against it worked.
 
     `interface` pins which local interface the test originates from; '' / None
     auto-selects (a wired port that can reach the internet first — see
@@ -786,6 +797,18 @@ def do_speedtest(interface=None):
     bind = bool(iface and iface != _default_route_iface())
     meta = {'interface': iface, 'source_ip': source_ip if bind else None,
             'bound': bind}
+    listing = _speedtest_servers()
+    if server in (None, ''):
+        picked = listing.choice()
+    elif server == 'auto':
+        picked = None
+        listing.save_choice(None)
+    else:
+        picked = listing.find(server)
+        if not picked:
+            return {'success': False, **meta,
+                    'error': 'That speed test server is not in the list any more. Search for it again.'}
+    meta['server_picked'] = bool(picked)
     # Ask the interface itself whether it can reach the internet, rather than
     # inferring it from a default route. A wired port can hold a perfectly good
     # default route to the same router as WiFi and still be the wrong thing to
@@ -815,12 +838,16 @@ def do_speedtest(interface=None):
         cmd = [exe, '--format=json', '--accept-license', '--accept-gdpr']
         if bind:
             cmd += ['--interface', iface]      # a real device bind
+        if picked:
+            cmd += ['--server-id', picked['id']]
         res = _run(cmd, timeout=120)
         if res['rc'] == 0:
             try:
                 d = json.loads(res['out'])
                 dl = d.get('download', {}).get('bandwidth', 0) * 8 / 1e6
                 ul = d.get('upload', {}).get('bandwidth', 0) * 8 / 1e6
+                if picked:
+                    listing.save_choice(picked)
                 return {'success': True, **meta,
                         'download_mbps': round(dl, 2),
                         'upload_mbps': round(ul, 2),
@@ -838,13 +865,37 @@ def do_speedtest(interface=None):
     # packet still leaves via the default-route NIC wearing the other NIC's IP,
     # and gets dropped as spoofed). speedtest_bind.py patches the socket layer
     # with SO_BINDTODEVICE and then runs the very same client.
-    if bind:
-        wrapper = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                               'python', 'speedtest_bind.py')
-        cmd = [sys.executable or 'python3', wrapper, iface, '--json']
-    else:
-        cmd = [exe, '--json']
-    res = _run(cmd, timeout=120)
+    wrapper = [sys.executable or 'python3',
+               os.path.join(os.path.dirname(os.path.abspath(__file__)), 'python', 'speedtest_bind.py'),
+               iface if bind else '-']
+    # Its own server list can be 10 servers in one far-away city, so hand it the
+    # picked server, or the nearest ones to choose from by ping.
+    use = [picked] if picked else listing.servers()['servers'][:10]
+    if use:
+        res = _run([*wrapper, '--ragnar-servers', json.dumps(use), '--json'], timeout=120)
+        try:
+            d = json.loads(res['out']) if res['rc'] == 0 else None
+        except ValueError:
+            d = None
+        if d and d.get('ping', 0) < 60000:      # 1800000 = no ping was answered
+            if picked:
+                listing.save_choice(picked)
+            s = d.get('server') or {}
+            return {'success': True, **meta,
+                    'download_mbps': round(d.get('download', 0) / 1e6, 2),
+                    'upload_mbps': round(d.get('upload', 0) / 1e6, 2),
+                    'ping_ms': round(d.get('ping', 0), 2),
+                    'server': s.get('sponsor'), 'server_location': s.get('name'),
+                    'server_id': s.get('id'), 'server_km': round(s.get('d') or 0),
+                    'isp': (d.get('client') or {}).get('isp')}
+        if picked:
+            return {'success': False, **meta, 'error':
+                    f"{picked['sponsor']} ({picked['name']}) did not answer the test. Pick another server."
+                    if d else _speedtest_error(res, meta)}
+        if 'configuration' in (res['err'] or '').lower():
+            return {'success': False, **meta, 'error': _speedtest_error(res, meta)}
+    # No list, or the nearest ones failed: speedtest-cli's own choice.
+    res = _run([*wrapper, '--json'] if bind else [exe, '--json'], timeout=120)
     if res['rc'] == 0:
         try:
             d = json.loads(res['out'])
@@ -854,6 +905,8 @@ def do_speedtest(interface=None):
                     'ping_ms': round(d.get('ping', 0), 2),
                     'server': (d.get('server') or {}).get('sponsor'),
                     'server_location': (d.get('server') or {}).get('name'),
+                    'server_id': (d.get('server') or {}).get('id'),
+                    'server_km': round((d.get('server') or {}).get('d') or 0),
                     'isp': (d.get('client') or {}).get('isp')}
         except ValueError:
             pass
@@ -40495,7 +40548,17 @@ def register_network_diagnostics(app, logger=None):
         _log("net/speedtest")
         body = request.get_json(silent=True) or {}
         iface = str(body.get('interface') or '').strip() or None
-        return jsonify(do_speedtest(interface=iface))
+        server = str(body.get('server') or '').strip() or None
+        if server and server != 'auto' and not re.fullmatch(r'\d{1,9}', server):
+            return _bad('Invalid server')
+        return jsonify(do_speedtest(interface=iface, server=server))
+
+    @app.route('/api/net/speedtest/servers', methods=['GET'])
+    def net_speedtest_servers():
+        """Nearest speed test servers, or those matching ?q=<city or provider>."""
+        listing = _speedtest_servers()
+        res = listing.servers(str(request.args.get('q') or ''))
+        return jsonify({'success': True, **res, 'choice': listing.choice()})
 
     @app.route('/api/net/lldp', methods=['GET'])
     def net_lldp():

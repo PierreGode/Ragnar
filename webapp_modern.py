@@ -6388,68 +6388,34 @@ def _mesh_known_node_ips():
     return ips
 
 
-def _mesh_parse_traceroute(text):
-    """Parse `traceroute -n` text into [{hop, ip, rtt_ms}] so the UI can draw the
-    jumps instead of showing a wall of text. A hop that never answered (`* * *`)
-    is kept with ip=None so the gap is visible rather than silently dropped."""
-    hops = []
-    for line in (text or '').splitlines():
-        line = line.strip()
-        m = re.match(r'^(\d+)\s+(.*)$', line)
-        if not m:
-            continue
-        hop_no = int(m.group(1))
-        rest = m.group(2)
-        ip = None
-        ipm = re.search(r'(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]{2,}:[0-9a-fA-F:]*)', rest)
-        if ipm and ipm.group(1) != '*':
-            ip = ipm.group(1)
-        rttm = re.search(r'([\d.]+)\s*ms', rest)
-        hops.append({'hop': hop_no, 'ip': ip,
-                     'rtt_ms': float(rttm.group(1)) if rttm else None})
-    return hops
-
-
 def _mesh_run_probe(kind, ip):
-    """Run a traceroute or ping from THIS unit to `ip` (already validated as a
-    known mesh node). Returns a structured result; never raises."""
-    is_v6 = ':' in ip
-    if kind == 'ping':
-        cmd = ['ping', '-6' if is_v6 else '-4', '-n', '-c', '4', '-w', '8', ip]
-        timeout = 14
-    else:
-        cmd = ['traceroute', '-6' if is_v6 else '-4', '-n',
-               '-q', '1', '-w', '2', '-m', '15', ip]
-        timeout = 60
+    """Trace or ping `ip` (already validated as a known mesh node) from THIS unit,
+    with the same engines as Network -> Diagnostics. Never raises."""
+    family = 6 if ':' in ip else 4
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        out = (proc.stdout or '') + (proc.stderr or '')
-    except FileNotFoundError:
-        return {'error': f'{cmd[0]} is not installed on this unit.',
-                'missing_tool': cmd[0], 'raw': ''}
-    except subprocess.TimeoutExpired:
-        return {'error': f'{kind} timed out after {timeout}s.', 'raw': ''}
+        import network_diagnostics as nd
+        if kind == 'ping':
+            r = nd.do_ping(ip, 4, family=family)
+        else:
+            r = nd.do_trace(ip, family=family, max_hops=15, mtu=True)
     except Exception as exc:
         return {'error': f'{type(exc).__name__} while running {kind}.', 'raw': ''}
-
-    result = {'kind': kind, 'target': ip, 'raw': out.strip()}
-    if kind == 'trace':
-        hops = _mesh_parse_traceroute(out)
-        result['hops'] = hops
-        answered = [h for h in hops if h['ip']]
-        result['hop_count'] = len(answered)
-    else:
-        m = re.search(r'(\d+) packets transmitted, (\d+) received.*?([\d.]+)% packet loss',
-                      out, re.S)
-        if m:
-            result['transmitted'] = int(m.group(1))
-            result['received'] = int(m.group(2))
-            result['loss_pct'] = float(m.group(3))
-        rtt = re.search(r'=\s*([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)\s*ms', out)
-        if rtt:
-            result['rtt_min'] = float(rtt.group(1))
-            result['rtt_avg'] = float(rtt.group(2))
-            result['rtt_max'] = float(rtt.group(3))
+    if not r.get('success'):
+        return {'error': r.get('error') or f'{kind} failed.', 'raw': '',
+                **({'missing_tool': r['missing_tool']} if r.get('missing_tool') else {})}
+    result = {'kind': kind, 'target': ip, 'raw': r.get('output') or ''}
+    if kind == 'ping':
+        result.update(r.get('summary') or {})
+        return result
+    traces = r.get('traces')
+    if not traces:                      # no raw sockets here: plain traceroute text
+        return result
+    hops = traces[0].get('hops') or []
+    result.update(traces=traces,
+                  hops=[{'hop': h['hop'], 'ip': h['hosts'][0]['ip'] if h['hosts'] else None,
+                         'rtt_ms': min((x for x in h['rtts'] if x is not None), default=None)}
+                        for h in hops],
+                  hop_count=sum(1 for h in hops if h['hosts']))
     return result
 
 
@@ -6480,7 +6446,7 @@ def mesh_probe():
         return jsonify({'success': False,
                         'error': 'That address is not a known mesh node.'}), 400
     result = _mesh_run_probe(kind, ip)
-    return jsonify(dict({'success': True}, **result))
+    return jsonify(dict({'success': 'error' not in result}, **result))
 
 
 @app.route('/api/mesh/install', methods=['POST'])
