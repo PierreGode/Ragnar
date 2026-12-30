@@ -6431,8 +6431,8 @@ sudo systemctl enable --now 'linuxguard@eth0\x2cwlan0\x2ctailscale0'   # several
 with tshark's dissection, and for CVE-2026-157642 tshark names the delivered destination port,
 never the one a fooled conntrack reads), scapy cross-check 51,968/51,968 (an 802.11 / radiotap
 random family included; 312 scapy divergences adjudicated by tshark, all on the module's side),
-fuzz and scale 29/29, the bite harness (66 mutations, 24 of them on CVE-2026-157642; its result
-is in [releases.md](releases.md)), and the README verifier 45/46 with `--skip-bite` (the miss is `systemd-analyze` warning about two
+fuzz and scale 29/29, bite 66/66 mutations caught (24 of them on CVE-2026-157642), and the
+README verifier 45/46 with `--skip-bite` (the miss is `systemd-analyze` warning about two
 unrelated units on this box). The sealed network-namespace lab with a real kernel peer passed
 11/11 in 4 of 7 runs; the other 3 failed only the reopen check, the down-before-removal case
 above. scapy sends the probe shapes the lab script sends with hping3. A real TCP listener's

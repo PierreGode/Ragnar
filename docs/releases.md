@@ -29,7 +29,7 @@
     - scapy cross-check 51,968/51,968, with 312 scapy divergences adjudicated by tshark, all on the module's side;
     - fuzz and scale 29/29;
     - README verifier 45/46 with `--skip-bite`; the miss is `systemd-analyze` warning about two unrelated units on this box, and both Linux Guard units verify silently on their own;
-    - **bite: still running** when this was written. It has 66 mutations, 24 of them on CVE-2026-157642, and prints only when it ends. Its result goes in the next release entry, or into a patch PR if anything escapes.
+    - **bite 66/66 mutations caught** (24 of them on CVE-2026-157642), in 43 minutes, matching the README.
   - **Sealed network-namespace lab** with a real kernel peer: **11/11** in 4 of 7 runs. The other 3 failed only "tun0 reopened", each time after the sensor logged `link down; still listening` (upstream gap 1 below).
     - scapy stands in for hping3, which is not installed.
     - `LNX-202` comes off the wire with its ports intact (443 read by conntrack, 53 delivered). The 248-byte control frame, which is the `LNX-004` shape, stays silent.
