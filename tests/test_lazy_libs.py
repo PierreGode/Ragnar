@@ -12,12 +12,12 @@ import lazy_libs
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _py(code):
+def _py(code, start=''):
     env = dict(os.environ, RAGNAR_HEADLESS='1')
     r = subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env,
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr[-2000:]
-    return r.stdout.strip().splitlines()[-1]
+    return [line for line in r.stdout.strip().splitlines() if line.startswith(start)][-1]
 
 
 def test_action_modules_and_ai_service_load_none_of_them():
@@ -78,10 +78,11 @@ def test_malloc_pools_are_limited_only_on_small_boards(monkeypatch, mb, applies)
 
 
 def test_the_web_app_starts_without_the_optional_extras():
+    # The app logs to stdout from a background thread, possibly after this line.
     out = _py("import sys, webapp_modern\n"
-              "print([m for m in ('scapy','pandas','sqlalchemy','openai','numpy','paramiko','chardet',"
-              "'aiohttp','tornado','aioquic','trio','httpx','paho.mqtt.client') if m in sys.modules])")
-    assert out == '[]'
+              "print('LOADED', [m for m in ('scapy','pandas','sqlalchemy','openai','numpy','paramiko','chardet',"
+              "'aiohttp','tornado','aioquic','trio','httpx','paho.mqtt.client') if m in sys.modules])", 'LOADED ')
+    assert out == 'LOADED []'
 
 
 def test_lazy_module_loads_on_use_and_reports_a_missing_library():

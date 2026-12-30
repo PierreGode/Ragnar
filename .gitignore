@@ -142,6 +142,7 @@ data/logs/
 data/output/
 # RDAP/WHOIS IANA bootstrap + whois-server cache (fetched at runtime)
 data/rdap_cache/
+data/speedtest_servers.json
 backup/backups/
 backup/uploads/
 

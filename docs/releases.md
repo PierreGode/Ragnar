@@ -4,6 +4,15 @@
 
 ### 2026-12-30
 
+#### feat: choose the speed test server; mesh ping and trace use the new engines
+*branch `feature/speedtest-servers-mesh-trace`*
+
+- **Internet Speed Test** has a server list: Automatic, the nearest servers with provider, city and distance, and a search by city or provider. The pick is remembered, and the e-paper and companion-display speed tests use it too. The result shows the distance to the server. Guide: [Speed Test](nettools.md#speed-test).
+- **Automatic uses nearby servers.** `speedtest-cli` reads an old list; on the test box in Stockholm it held 10 servers, all in Frankfurt, 1,180 km away. Automatic now picks among the nearest: ping went from 37 ms to 7 ms.
+- **Mesh ping** sends exactly 4 pings. Before, it kept sending until 4 replies came back or 8 seconds passed; on a test link losing half its packets it sent 5 to 8, so the loss it showed was not the loss of 4 pings. The result is green only when all 4 came back (before: when any did).
+- **WiFi throughput test:** its ping had the same fault and now sends exactly 5.
+- **Mesh trace route** uses the Diagnostics traceroute: names, three times per hop, whether the peer was reached, path MTU, and a reason when the trace stops. **Download** saves all of it. Guide: [Ragnar Mesh](mesh.md).
+
 #### feat(net): Linux Guard v3 — BunkerBuster, the IPv6 conntrack port bypass (CVE-2026-157642)
 *branch `feature/linux-guard-v3`*
 

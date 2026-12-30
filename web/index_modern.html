@@ -2831,6 +2831,16 @@
                                     <button id="speedtest-btn" onclick="runSpeedtest()" class="w-full sm:w-auto bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded text-sm whitespace-nowrap">Start Test</button>
                                 </div>
                             </div>
+                            <div class="flex flex-col sm:flex-row gap-2 mt-3">
+                                <select id="speedtest-server" aria-label="Speed test server" class="w-full sm:flex-1 min-w-0 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
+                                    <option value="">Server: automatic</option>
+                                </select>
+                                <form class="flex gap-2 w-full sm:w-auto" onsubmit="event.preventDefault(); speedtestServers(true)">
+                                    <input id="speedtest-search" type="search" maxlength="60" placeholder="City or provider" aria-label="Find a server by city or provider" class="flex-1 min-w-0 bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm text-gray-300">
+                                    <button type="submit" class="bg-slate-700 hover:bg-slate-600 text-gray-200 px-3 py-2 rounded text-sm">Search</button>
+                                </form>
+                            </div>
+                            <p id="speedtest-server-note" class="text-xs text-gray-400 mt-1"></p>
                             <div id="speedtest-results" class="hidden mt-4"></div>
                         </div>
                     </div>
@@ -10383,7 +10393,7 @@
     <!-- JavaScript -->
     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
-    <script src="/web/scripts/ragnar_modern.js?v=20261229-samba-guard"></script>
+    <script src="/web/scripts/ragnar_modern.js?v=20261230-speedtest-servers"></script>
     <script src="/web/scripts/forseti_tab.js?v=20261224-forseti-tab11"></script>
 
 

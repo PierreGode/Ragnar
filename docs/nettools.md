@@ -2204,6 +2204,24 @@ and the Python `speedtest-cli`, reporting download/upload in Mbps, ping in ms,
 and the chosen server and ISP. If neither client is present it self-installs
 `speedtest-cli` on demand so the button always works.
 
+**Server selection.** Different servers give different speeds, so you can choose
+which one the test connects to:
+
+- **Automatic** pings the nearest servers and uses the fastest to answer.
+- The list shows the nearest servers with provider, city and distance.
+- **Search** finds servers by city or provider (`London`, `Telia`), anywhere.
+
+Ragnar remembers the pick after a test against it worked. The e-paper speed test
+and the companion display use it too. The result line names the server and its
+distance. If a picked server does not answer, the test says so; it does not
+quietly use another one.
+
+The list is the one speedtest.net's own page uses, kept in
+`data/speedtest_servers.json` (nearest: 6 hours, searches: 7 days). speedtest.net
+refuses clients that ask too often; Ragnar then waits 15 minutes and shows the
+saved list. With no list at all, the speed test client picks a server itself. From
+a shell: `python3 python/speedtest_servers.py stockholm`.
+
 **Interface selector.** `Auto (Ethernet first)` prefers a wired port, so a
 multi-homed box tests the cable rather than whatever holds the default route.
 When Auto lands on the default-route interface it runs **unbound** — the kernel's
@@ -2237,7 +2255,9 @@ because the packet simply leaves via WiFi. Picking an interface with no address,
 or one the probe shows cannot reach the internet, fails fast with the real reason
 instead of hanging for the timeout.
 
-- Endpoint: `POST /api/net/speedtest` · binary: `speedtest-cli` or `speedtest`
+- Endpoints: `POST /api/net/speedtest` (`{interface, server}`; `server` is an id,
+  `auto`, or empty for the last pick), `GET /api/net/speedtest/servers?q=<city or
+  provider>` · binary: `speedtest-cli` or `speedtest`
 
 ### Live Flow Telemetry
 Per-connection kernel stats from `ss -ti` for every established TCP flow: **RTT**,

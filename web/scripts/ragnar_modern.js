@@ -7077,6 +7077,42 @@ function _speedtestFillIfaces() {
         sel.dataset.filled = '1';
     }).catch(() => {});
 }
+const _stServerText = (s) => `${s.sponsor} — ${s.name}, ${s.country} (${Math.round(s.d)} km)`;
+
+// Fill the server list: the nearest ones, or those matching the search box.
+async function speedtestServers(search) {
+    const sel = document.getElementById('speedtest-server');
+    const note = document.getElementById('speedtest-server-note');
+    const q = search ? document.getElementById('speedtest-search').value.trim() : '';
+    if (!q) search = false;                 // an emptied search box: back to the nearest
+    note.textContent = 'Getting servers…';
+    let d;
+    try {
+        d = await fetchAPI('/api/net/speedtest/servers?q=' + encodeURIComponent(q));
+    } catch (e) { d = { servers: [], error: e.message }; }
+    const list = d.servers || [];
+    const pick = search ? null : d.choice;
+    if (pick && !list.some(s => s.id === pick.id)) list.unshift(pick);
+    if (list.length || !search) {
+        const auto = new Option('Automatic (best of the nearest)', 'auto');
+        sel.replaceChildren(auto, ...list.map(s => new Option(_stServerText(s), s.id)));
+        sel.value = pick ? pick.id : search ? list[0].id : 'auto';
+    }
+    note.textContent = d.error ? d.error + (list.length ? ' Showing the saved list.' : '')
+        : !q ? '' : list.length ? `${list.length} server${list.length === 1 ? '' : 's'} for “${q}”, nearest first.`
+        : `No server matches “${q}”. Try a city or a provider.`;
+}
+
+(function () {
+    const sel = document.getElementById('speedtest-server');
+    if (!sel) return;
+    new IntersectionObserver((seen, obs) => {   // once, when the card is first on screen
+        if (!seen.some(s => s.isIntersecting)) return;
+        obs.disconnect();
+        speedtestServers(false);
+    }).observe(sel);
+})();
+
 async function runSpeedtest() {
     const btn = document.getElementById('speedtest-btn');
     const out = document.getElementById('speedtest-results');
@@ -7085,7 +7121,9 @@ async function runSpeedtest() {
     out.classList.remove('hidden');
     out.innerHTML = '<p class="text-sm text-gray-400">Running speed test (this can take ~30s)…</p>';
     try {
-        const data = await postAPI('/api/net/speedtest', { interface: iface });
+        const data = await postAPI('/api/net/speedtest', {
+            interface: iface, server: (document.getElementById('speedtest-server') || {}).value || '',
+        });
         if (!data.success) {
             out.innerHTML = data.missing_tool
                 ? _ndMissingTool(data, 'runSpeedtest')
@@ -7103,7 +7141,7 @@ async function runSpeedtest() {
                 ${card('Upload', data.upload_mbps, 'Mbps')}
                 ${card('Ping', data.ping_ms, 'ms')}
             </div>
-            <p class="text-xs text-gray-500">Server: ${escapeHtml(String(data.server || '—'))}${data.server_location ? ' (' + escapeHtml(data.server_location) + ')' : ''} · ISP: ${escapeHtml(String(data.isp || '—'))}${data.interface ? ' · via ' + escapeHtml(data.interface) + (data.source_ip ? ' (' + escapeHtml(data.source_ip) + ')' : '') : ''}</p>`;
+            <p class="text-xs text-gray-500">Server: ${escapeHtml(String(data.server || '—'))}${data.server_location ? ' (' + escapeHtml(data.server_location) + (data.server_km != null ? ', ' + data.server_km + ' km' : '') + ')' : ''}${data.server_picked ? ' · your pick' : ''} · ISP: ${escapeHtml(String(data.isp || '—'))}${data.interface ? ' · via ' + escapeHtml(data.interface) + (data.source_ip ? ' (' + escapeHtml(data.source_ip) + ')' : '') : ''}</p>`;
     } catch (e) {
         out.innerHTML = '<p class="text-sm text-red-400">Failed: ' + escapeHtml(e.message) + '</p>';
     } finally {
@@ -42533,6 +42571,10 @@ function _meshDownloadText(filename, text) {
 
 function _meshTraceReport(d) {
     const n = d.hop_count != null ? d.hop_count : (d.hops || []).filter(h => h.ip).length;
+    if (d.traces) {                         // the raw text already has every hop, time and note
+        return ['Ragnar mesh — traceroute', 'Target: ' + (d.target || ''),
+            'Generated: ' + new Date().toISOString(), '', d.raw].join('\n') + '\n';
+    }
     const lines = ['Ragnar mesh — traceroute',
         'Target: ' + (d.target || ''),
         'Generated: ' + new Date().toISOString(),
@@ -42588,6 +42630,18 @@ function _meshDownloadLink(fn) {
 
 function _meshRenderTrace(d) {
     const hops = d.hops || [];
+    const t = (d.traces || [])[0];
+    if (t && hops.length) {                 // same drawing as Diagnostics -> Traceroute
+        const n = d.hop_count;
+        return `<div class="text-sm border border-slate-700 rounded-lg p-3 bg-slate-900/50">
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-semibold">Route from this unit</span>
+                <span class="text-[11px] px-2 py-0.5 rounded border ${t.reached && n <= 1 ? 'border-green-800 text-green-300 bg-green-950/30' : 'border-slate-700 text-gray-300'}">${n} hop${n === 1 ? '' : 's'}</span>
+                ${_meshDownloadLink('meshProbeDownload()')}
+            </div>
+            ${_traceCard(t)}
+        </div>`;
+    }
     if (!hops.length) {
         return `<div class="text-sm text-amber-200 border border-amber-800 rounded-lg p-3 bg-amber-950/30">
             <div class="flex items-center gap-2 mb-1 flex-wrap"><span>No hops returned.</span>${_meshDownloadLink('meshProbeDownload()')}</div>
@@ -42613,7 +42667,7 @@ function _meshRenderTrace(d) {
 
 function _meshRenderPing(d) {
     const loss = d.loss_pct;
-    const ok = typeof loss === 'number' && loss < 100;
+    const ok = loss === 0;                  // green only when every ping came back
     const tone = ok ? 'border-green-800 bg-green-950/30 text-green-200'
                     : 'border-amber-800 bg-amber-950/30 text-amber-100';
     return `<div class="text-sm border rounded-lg p-3 ${tone}">

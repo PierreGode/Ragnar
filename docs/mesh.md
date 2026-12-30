@@ -1034,11 +1034,15 @@ works however you reached this UI):
   the link to this peer is a **direct** WireGuard path or **relayed via a DERP**
   relay (with the relay region), plus the node's tailnet addresses. This is the
   quick "am I going direct or bouncing through a relay?" read.
-- **Trace route** — runs `traceroute` from this unit to the peer and draws the
-  **hops** ("the jumps"): hop number, address, and RTT, with a hop-count badge.
+- **Trace route** — the same engine as [Traceroute](traceroute.md) in Diagnostics,
+  from this unit to the peer. It draws the **hops** ("the jumps"): hop number,
+  address and name, and three times per hop, with a hop-count badge. Below them it
+  says whether the peer was reached and which **path MTU** fits (1280 is normal on
+  the tailnet), or why the trace stopped.
   On the tailnet a healthy peer is usually **1 hop** (direct); more hops, or a
-  dead hop (`* no reply`), show where the path actually goes.
-- **Ping** — a 4-probe reachability check with loss and min/avg/max RTT.
+  dead hop (`no answer`), show where the path actually goes.
+- **Ping** — sends exactly 4 pings and shows loss and min/avg/max RTT, so one lost
+  reply reads 25 %. The result is green only when all 4 came back.
 - **Diagnose** / **Copy IP** — the existing connection classifier (down / filtered
   / auth / wrong-service), and a one-click copy of the tailnet address.
 

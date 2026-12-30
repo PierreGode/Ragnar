@@ -1566,10 +1566,12 @@ def _parse_ping(text):
     return out
 
 
-def _ping_stats(target, count=5, timeout=10):
+def _ping_stats(target, count=5):
     try:
-        p = subprocess.run(["ping", "-n", "-c", str(count), "-w", str(timeout), target],
-                           capture_output=True, text=True, timeout=timeout + 3)
+        # Not -w: with that deadline ping sends until `count` replies are back, so
+        # lost replies were made up for and the loss came out too low.
+        p = subprocess.run(["ping", "-n", "-c", str(count), "-W", "3", target],
+                           capture_output=True, text=True, timeout=count + 11)
         return _parse_ping(p.stdout)
     except Exception:
         return {"latency_ms": None, "jitter_ms": None, "loss_pct": None}
