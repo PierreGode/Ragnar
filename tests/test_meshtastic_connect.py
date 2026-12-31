@@ -488,3 +488,72 @@ def test_a_board_without_a_serial_port_is_explained(box, monkeypatch):
     assert "try another USB cable" in mn.detect()["error"]
     monkeypatch.setattr(mn, "_run", lambda *a, **k: (0, "Bus 001 Device 001: ID 1d6b:0002 hub", ""))
     assert "try another USB cable" in mn.detect()["error"]
+
+
+# ---- back after a restart ----
+
+def test_connect_on_the_page_is_remembered_and_disconnect_forgets_it(box):
+    assert mn.autostart_wanted() is False
+    assert mn.connect_from_page()["ok"]
+    assert mn.autostart_wanted() is True
+    assert mn.disconnect_from_page()["ok"]
+    assert mn.autostart_wanted() is False and box.link.target() is None
+
+
+def test_a_failed_connect_is_not_remembered(box):
+    box.boards["/dev/ttyACM0"] = FakeIface(error=OSError(13, "Permission denied"))
+    assert not mn.connect_from_page()["ok"]
+    assert mn.autostart_wanted() is False
+
+
+def test_wardrift_releasing_its_port_keeps_the_wish(box):
+    mn.set_autostart(True)
+    mn.stop()                                  # not the user's Disconnect
+    assert mn.autostart_wanted() is True
+
+
+def test_at_start_the_node_comes_back_on_the_board_picked(box):
+    assert mn.autostart() is None              # nothing wanted, nothing tried
+    assert box.opened == []
+    box.usb.append(dict(HUGINN))
+    assert mn.connect_from_page(port="/dev/ttyACM1")["ok"]
+    mn.stop()                                  # Ragnar stops; the wish stays
+    # Next boot the boards come up the other way round: the pick follows the board.
+    box.usb[:] = [dict(HELTEC, device="/dev/ttyACM1"), dict(HUGINN, device="/dev/ttyACM0")]
+    mn.autostart(delays=(0,)).join(3)
+    assert box.link.target() == ("serial", "/dev/ttyACM0")
+
+
+def test_at_start_a_board_that_shows_up_late_is_waited_for(box):
+    box.usb.clear()
+    mn.set_autostart(True)
+    waits = []
+
+    def later(d):
+        waits.append(d)
+        box.usb.append(dict(HELTEC))
+    mn.autostart(delays=(0, 10), sleep=later).join(3)
+    assert waits == [10] and box.link.target() == ("serial", "/dev/ttyACM0")
+
+
+def test_at_start_a_disconnect_meanwhile_wins(box):
+    box.usb.clear()
+    mn.set_autostart(True)
+
+    def user_disconnects(_d):
+        mn.disconnect_from_page()
+        box.usb.append(dict(HELTEC))
+    mn.autostart(delays=(0, 10), sleep=user_disconnects).join(3)
+    assert box.link.target() is None and box.opened == []
+
+
+def test_at_start_a_connected_node_is_left_alone(box):
+    assert mn.start()["ok"]
+    mn.set_autostart(True)
+    opened = len(box.opened)
+    mn.autostart(delays=(0,)).join(3)
+    assert len(box.opened) == opened and box.link.target() == ("serial", "/dev/ttyACM0")
+
+
+def test_tests_never_touch_the_boxs_own_flag():
+    assert os.path.basename(os.path.dirname(mn.AUTOSTART_FILE)) != "data"

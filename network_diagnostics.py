@@ -43016,13 +43016,13 @@ def register_network_diagnostics(app, logger=None):
     def net_mesh_start():
         data = request.get_json(silent=True) or {}
         _log("net/mesh/start")
-        return jsonify(meshtastic_node.start(port=data.get('port'), host=data.get('host'),
-                                             conn=data.get('conn')))
+        return jsonify(meshtastic_node.connect_from_page(port=data.get('port'), host=data.get('host'),
+                                                         conn=data.get('conn')))
 
     @app.route('/api/net/mesh/stop', methods=['POST'])
     def net_mesh_stop():
         _log("net/mesh/stop")
-        return jsonify(meshtastic_node.stop())
+        return jsonify(meshtastic_node.disconnect_from_page())
 
     # POST starts the pip install in the background; GET (and /status's
     # "install" field) reports its progress, result and pip's error.

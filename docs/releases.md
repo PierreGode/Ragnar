@@ -4,6 +4,14 @@
 
 ### 2026-12-31
 
+#### feat(meshtastic): the node comes back after a restart
+*branch `feature/meshtastic-autoconnect`*
+
+- **A connected node stays connected across restarts.** Before, a node connected on the page or in the app was left disconnected after Ragnar restarted or the unit rebooted, until someone pressed Connect again. Ragnar now remembers Connect and connects the same way at start, retrying for about ten minutes while a USB board or meshtasticd comes up. Disconnect turns it off; Wardrift releasing a port it opened does not. Guide: [Managing the node](sdr-subghz.md#managing-the-node-and-what-ragnar-keeps).
+- `GET /api/net/mesh/status` reports `autostart`.
+- `meshtastic_config.py` and `meshtastic_store.py` are committed executable, as the updater makes every top-level `.py`; without it, `tests/test_file_modes.py` failed.
+- **Tests:** 8 new in `tests/test_meshtastic_connect.py`, including a board that shows up late and a Disconnect while Ragnar is still trying. No test can set the unit's own flag (`tests/conftest.py`).
+
 #### feat(meshtastic): run the node from the app; messages and history kept on the unit
 *branch `feature/meshtastic-full`*
 

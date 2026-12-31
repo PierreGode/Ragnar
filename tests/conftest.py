@@ -14,3 +14,11 @@ def _fresh_network_answers():
     import netquery
     netquery.changed()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _mesh_autostart_file(tmp_path, monkeypatch):
+    """No test may set the box's own 'connect the node at start' flag."""
+    import meshtastic_node
+    monkeypatch.setattr(meshtastic_node, "AUTOSTART_FILE", str(tmp_path / "meshtastic_autostart.json"))
+    yield

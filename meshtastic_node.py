@@ -257,6 +257,10 @@ def port_options():
 # The connection picked on the page, kept on the box so every browser, the map
 # page and the next start use it.
 CHOICE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "meshtastic_link.json")
+# Whether to connect the node when Ragnar starts: set by Connect on the page or
+# in the app, cleared by Disconnect. Kept apart from the choice, which says how
+# to connect, not whether.
+AUTOSTART_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "meshtastic_autostart.json")
 # Messages, telemetry and position history, waypoints: kept between restarts.
 STORE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "meshtastic_store.json")
 
@@ -2234,6 +2238,83 @@ def stop():
     return _link.stop()
 
 
+def connect_from_page(port=None, host=None, conn=None):
+    """Connect, as the page or the app asks: also remembered for Ragnar's next
+    start, so the node comes back after a restart or a reboot."""
+    res = start(port=port, host=host, conn=conn)
+    if res.get("ok"):
+        set_autostart(True)
+    return res
+
+
+def disconnect_from_page():
+    """Disconnect, as the page or the app asks: and stay disconnected after a
+    restart. (Wardrift releasing a port it opened is not this.)"""
+    set_autostart(False)
+    return stop()
+
+
+def autostart_wanted():
+    try:
+        with open(AUTOSTART_FILE, encoding="utf-8") as fh:
+            return json.load(fh).get("connect") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def set_autostart(on):
+    on = bool(on)
+    if on == autostart_wanted():
+        return
+    try:
+        os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
+        tmp = AUTOSTART_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"connect": on, "ts": int(time.time())}, fh)
+        os.replace(tmp, AUTOSTART_FILE)
+    except OSError:
+        pass
+
+
+# At boot a USB board can show up late and meshtasticd can start after Ragnar:
+# try for about ten minutes before leaving it to Connect.
+AUTOSTART_DELAYS = (0, 10, 20, 30, 60, 60, 120, 120, 180)
+
+
+def autostart(delays=AUTOSTART_DELAYS, sleep=time.sleep):
+    """At Ragnar's start: connect the node the user left connected, the way
+    their Connect did (the saved choice). In the background, retrying; it stops
+    once a node is connected (by this, the page or Wardrift), when the user
+    disconnects meanwhile, or after the last try. Returns the thread, or None
+    when nothing is wanted."""
+    if not autostart_wanted():
+        return None
+    import logging
+    log = logging.getLogger(__name__)
+
+    def run():
+        err = None
+        for d in delays:
+            if d:
+                sleep(d)
+            if not autostart_wanted() or _link.target() is not None:
+                return
+            try:
+                res = start()
+            except Exception as exc:          # never take Ragnar's start down
+                res = {"ok": False, "error": str(exc)}
+            if res.get("ok"):
+                log.info("Meshtastic: connected the node at start (%s)",
+                         res.get("port") or res.get("host") or "auto")
+                return
+            err = res.get("error") or err
+        log.warning("Meshtastic: could not connect the node at start: %s", err)
+
+    t = threading.Thread(target=run, daemon=True, name="meshtastic-autostart")
+    t.start()
+    return t
+
+
 def connect_mqtt(host=None, port=None, user=None, password=None, topic=None):
     return _mqtt.connect(host, port, user, password, topic)
 
@@ -2384,6 +2465,7 @@ def status():
     st["detect"] = detect()
     st["install"] = install_status()
     st["features"] = list(FEATURES)
+    st["autostart"] = autostart_wanted()
     # merged counts across both sources
     st["messages"] = st.get("messages", 0) + st["mqtt"].get("messages", 0)
     return st
