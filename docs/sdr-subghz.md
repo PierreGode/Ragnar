@@ -395,6 +395,13 @@ waypoints and who each node hears. Every phone sees the same history, also
 after a restart. `GET /api/net/mesh/status` lists `features`, so an app can
 tell a unit with all this from an older one.
 
+A node connected with **Connect** (on this page or in the app) is connected
+again when Ragnar starts, after a restart or a reboot, the way it was
+connected. Ragnar tries in the background for about ten minutes, in case the
+USB board or meshtasticd comes up late. **Disconnect** turns this off. The wish
+is kept in `data/meshtastic_autostart.json`, and `GET /api/net/mesh/status`
+reports it as `autostart`.
+
 ## ADS-B radar (1090 MHz aircraft)
 
 The RTL-SDR's other classic trick: at **1090 MHz** it hears the ADS-B position

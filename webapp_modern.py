@@ -33217,6 +33217,11 @@ def run_server(host='0.0.0.0', port=8000, ssl_cert=None, ssl_key=None, https_por
     except Exception as e:
         logger.debug(f"Fan recover skipped: {e}")
     try:
+        # The Meshtastic node the user left connected comes back (in the background).
+        meshtastic_node.autostart()
+    except Exception as e:
+        logger.warning(f"Meshtastic autostart skipped: {e}")
+    try:
         # Bind to a specific interface if configured
         bind_iface = shared_data.config.get('web_bind_interface', '')
         if bind_iface:
