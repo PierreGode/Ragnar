@@ -42,6 +42,8 @@ import threading
 import time
 
 import lazy_libs
+import meshtastic_store
+import meshtastic_config
 
 try:
     _mqtt_client = lazy_libs.LazyModule('paho.mqtt.client')   # Meshtastic MQTT source/transmit
@@ -255,6 +257,8 @@ def port_options():
 # The connection picked on the page, kept on the box so every browser, the map
 # page and the next start use it.
 CHOICE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "meshtastic_link.json")
+# Messages, telemetry and position history, waypoints: kept between restarts.
+STORE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "meshtastic_store.json")
 
 
 def load_choice():
@@ -493,7 +497,34 @@ def normalize_node(raw, my_num=None):
         "altitude": pos.get("altitude"),
         "last_heard": raw.get("lastHeard"),
         "is_self": (num is not None and num == my_num),
+        # What the phone apps show on a node's page.
+        "channel_utilization": metrics.get("channelUtilization"),
+        "air_util_tx": metrics.get("airUtilTx"),
+        "uptime": metrics.get("uptimeSeconds"),
+        "position_time": pos.get("time"),
+        "precision_bits": pos.get("precisionBits"),
+        "sats": pos.get("satsInView"),
+        "is_favorite": bool(raw.get("isFavorite")),
+        "is_ignored": bool(raw.get("isIgnored")),
+        "via_mqtt": bool(raw.get("viaMqtt")),
+        "is_licensed": bool(user.get("isLicensed")),
+        "is_unmessagable": bool(user.get("isUnmessagable")),
+        "has_key": bool(user.get("publicKey")),
+        "key_verified": bool(raw.get("isKeyManuallyVerified")),
+        "channel": raw.get("channel") or 0,
+        "environment": _env_of(raw.get("environmentMetrics")),
     }
+
+
+def _env_of(env):
+    """The environment sensor values a node last reported, or None."""
+    if not isinstance(env, dict):
+        return None
+    keep = {"temperature": "temp", "relativeHumidity": "humidity",
+            "barometricPressure": "pressure", "iaq": "iaq", "lux": "lux",
+            "windSpeed": "wind_speed", "windDirection": "wind_dir"}
+    out = {dst: env[src] for src, dst in keep.items() if isinstance(env.get(src), (int, float))}
+    return out or None
 
 
 def normalize_nodes(nodes, my_num=None):
@@ -577,6 +608,52 @@ def radio_settings(iface):
         return {}
 
 
+MAX_TEXT_BYTES = 228     # Meshtastic's text payload, in UTF-8 bytes
+
+# ExcludedModules names -> the settings section they leave out.
+_EXCLUDED_SECTION = {"MQTT_CONFIG": "mqtt", "SERIAL_CONFIG": "serial",
+                     "EXTNOTIF_CONFIG": "external_notification",
+                     "STOREFORWARD_CONFIG": "store_forward", "RANGETEST_CONFIG": "range_test",
+                     "TELEMETRY_CONFIG": "telemetry", "CANNEDMSG_CONFIG": "canned_message",
+                     "AUDIO_CONFIG": "audio", "REMOTEHARDWARE_CONFIG": "remote_hardware",
+                     "NEIGHBORINFO_CONFIG": "neighbor_info",
+                     "AMBIENTLIGHTING_CONFIG": "ambient_lighting",
+                     "DETECTIONSENSOR_CONFIG": "detection_sensor",
+                     "PAXCOUNTER_CONFIG": "paxcounter", "BLUETOOTH_CONFIG": "bluetooth",
+                     "NETWORK_CONFIG": "network"}
+
+
+def clip_text(text, limit=MAX_TEXT_BYTES):
+    """At most `limit` UTF-8 bytes, never cutting a character in half."""
+    b = (text or "").encode("utf-8")
+    return text if len(b) <= limit else b[:limit].decode("utf-8", "ignore")
+
+
+def send_text_packet(iface, text, dest=None, channel=0, reply_id=None, emoji=False):
+    """Send one text packet with an ack asked for -> the sent MeshPacket.
+
+    Built like the library's sendData, because sendText has no emoji flag (a
+    reaction) and older versions no reply id."""
+    gen = getattr(iface, "_generatePacketId", None)
+    send = getattr(iface, "_sendPacket", None)
+    if gen is None or send is None:
+        kw = {"destinationId": dest or "^all", "wantAck": True, "channelIndex": int(channel or 0)}
+        if reply_id:
+            kw["replyId"] = int(reply_id)
+        return iface.sendText(text, **kw)
+    from meshtastic.protobuf import mesh_pb2, portnums_pb2
+    p = mesh_pb2.MeshPacket()
+    p.channel = int(channel or 0)
+    p.decoded.payload = text.encode("utf-8")
+    p.decoded.portnum = portnums_pb2.PortNum.TEXT_MESSAGE_APP
+    if reply_id:
+        p.decoded.reply_id = int(reply_id)
+    if emoji:
+        p.decoded.emoji = 1
+    p.id = gen()
+    return send(p, dest or "^all", wantAck=True)
+
+
 class MeshLink:
     def __init__(self):
         self._shared = None      # last position handed to the node: {lat, lon, alt, ts}
@@ -585,7 +662,6 @@ class MeshLink:
         self._thread = None
         self._stop = threading.Event()
         self._nodes = []
-        self._messages = []
         self._my_num = None
         self._info = {}
         self._error = None
@@ -607,12 +683,20 @@ class MeshLink:
         self._last_packet = 0.0  # last packet from another node, by our clock
         self._packets = 0
         self._heard = {}         # node num -> when we got a packet from it
+        self._store = meshtastic_store.MeshStore(STORE_FILE)
+        self._admin_lock = threading.Lock()   # one settings change at a time
+        self._requests = {}      # node id -> {"what", "ts", "done"?} for asks in flight
+
+    def store(self):
+        if not self._store.loaded:
+            self._store.load()
+        return self._store
 
     def status(self):
         with self._lock:
             return {"running": self._connected,
                     "nodes": len(self._nodes),
-                    "messages": len(self._messages),
+                    "messages": len(self._store.messages),
                     "my_num": self._my_num,
                     "info": self._info,
                     "port": self._port, "host": self._host, "owner": self._owner,
@@ -677,8 +761,8 @@ class MeshLink:
                     "error": self._error}
 
     def messages(self):
-        with self._lock:
-            return {"messages": list(self._messages), "count": len(self._messages)}
+        msgs = self.store().message_list()
+        return {"messages": msgs, "count": len(msgs)}
 
     def _take_local_stats(self, packet):
         """Keep LocalStats telemetry that our own node reports."""
@@ -775,22 +859,41 @@ class MeshLink:
             if portnum in ("TRACEROUTE_APP", 70):
                 self._store_traceroute(packet, dec)
                 return
+            store = self.store()
+            heard = heard_at(packet.get("rxTime"), self._since) or time.time()
+            if portnum in ("ROUTING_APP", 5):
+                store.mark_routing(packet, self._my_num)
+                return
+            if portnum in ("TELEMETRY_APP", 67):
+                store.add_telemetry(packet, heard)
+                self._answered(packet, "telemetry")
+                return
+            if portnum in ("POSITION_APP", 3):
+                store.add_position(packet, heard)
+                self._answered(packet, "position")
+                return
+            if portnum in ("NODEINFO_APP", 4):
+                self._answered(packet, "userinfo")
+                return
+            if portnum in ("WAYPOINT_APP", 8):
+                store.add_waypoint(packet, heard)
+                return
+            if portnum in ("NEIGHBORINFO_APP", 71):
+                store.add_neighbors(packet, heard)
+                return
             if portnum not in ("TEXT_MESSAGE_APP", 1):
                 return
-            text = dec.get("text")
-            if text is None and isinstance(dec.get("payload"), (bytes, bytearray)):
-                text = dec["payload"].decode("utf-8", "replace")
-            rec = {"from": packet.get("fromId") or packet.get("from"),
-                   "to": packet.get("toId") or packet.get("to"),
-                   "channel": packet.get("channel", 0),
-                   "snr": packet.get("rxSnr"), "rssi": packet.get("rxRssi"),
-                   "text": text, "ts": time.time(), "src": "serial"}
-            with self._lock:
-                self._messages.append(rec)
-                if len(self._messages) > _MSG_RING:
-                    self._messages = self._messages[-_MSG_RING:]
+            store.add_text(packet, heard)
         except Exception:
             pass
+
+    def _answered(self, packet, what):
+        """A node answered something we asked it (position, telemetry, user)."""
+        nid = meshtastic_store.node_id(packet.get("fromId") or packet.get("from"))
+        with self._lock:
+            req = self._requests.get(nid)
+            if req and req.get("what") == what and not req.get("done"):
+                req["done"] = time.time()
 
     def _refresh_nodes(self):  # pragma: no cover - hw
         try:
@@ -1076,31 +1179,41 @@ class MeshLink:
                 return
             self._refresh_nodes()
             self.share_position()
+            self._store.save()
 
     def _store_outbound(self, text, dest, channel, via):
-        """Log a message we sent into the feed (tagged outbound)."""
-        rec = {"from": self._info.get("id") or "you", "to": dest or "^all",
-               "channel": int(channel or 0), "text": text, "ts": time.time(),
-               "src": "tx", "via": via, "outbound": True}
-        with self._lock:
-            self._messages.append(rec)
-            if len(self._messages) > _MSG_RING:
-                self._messages = self._messages[-_MSG_RING:]
+        """Log a message sent over MQTT into the feed (tagged outbound)."""
+        self.store().add_mqtt_outbound(text, dest, channel, me=self._my_id())
 
-    def send_text(self, text, dest=None, channel=0):  # pragma: no cover - hardware path
-        """Transmit a text message onto the mesh through the connected node."""
+    def _my_id(self):
+        return meshtastic_store.node_id(self._my_num) if self._my_num is not None else None
+
+    def send_text(self, text, dest=None, channel=0, reply_id=None, emoji=False):
+        """Transmit a text message onto the mesh through the connected node.
+
+        Always asks for an ack, so the store can say whether it was delivered
+        (a direct message) or heard passed on (a channel message). A reply
+        carries the id of the message it answers; a reaction is one emoji sent
+        as a reply with the emoji flag, as the phone apps send it."""
         with self._lock:
             iface = self._iface
             if not (iface and self._connected):
                 return {"ok": False, "error": "no Meshtastic node connected"}
+        text = clip_text(text or "")
+        broadcast = meshtastic_store.is_broadcast(dest)
         try:
-            kwargs = {"channelIndex": int(channel or 0)}
-            if dest and dest not in ("^all", "!ffffffff", "", None):
-                kwargs["destinationId"] = dest
-            iface.sendText((text or "")[:228], **kwargs)
-            return {"ok": True, "via": "serial", "to": dest or "^all", "channel": int(channel or 0)}
+            ch = int(channel or 0)
+            rid = int(reply_id) if reply_id not in (None, "", 0) else None
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad channel or reply id"}
+        try:
+            pkt = send_text_packet(iface, text, None if broadcast else dest, ch, rid, bool(emoji))
         except Exception as exc:
             return {"ok": False, "error": "send failed: %s" % exc}
+        pid = getattr(pkt, "id", None)
+        rec = self.store().add_outbound(pid, text, dest, ch, rid, bool(emoji), me=self._my_id())
+        return {"ok": True, "via": "serial", "to": rec["to"], "channel": ch,
+                "id": rec["id"], "stored": True, "message": rec}
 
     # ---- Traceroute ("see the jumps") -----------------------------------
     @staticmethod
@@ -1214,6 +1327,414 @@ class MeshLink:
             res = self._traceroutes.get(dest)
             return dict(res) if res else {"ok": False, "none": True}
 
+    # ---- the node's settings, channels and owner --------------------------
+    # The phone apps do all of this over Bluetooth to a node in reach. Here it
+    # goes through the link Ragnar holds, so it works from anywhere the app
+    # reaches the unit. Every write is an admin message to our own node.
+
+    def _node(self):
+        """(localNode, None) or (None, error dict)."""
+        with self._lock:
+            iface = self._iface
+            ok = iface is not None and self._connected
+        if not ok:
+            return None, {"ok": False, "error": "no Meshtastic node connected"}
+        node = getattr(iface, "localNode", None)
+        if node is None or getattr(node, "localConfig", None) is None:
+            return None, {"ok": False, "error": "the node has not sent its settings yet"}
+        return node, None
+
+    def _me_raw(self):
+        with self._lock:
+            iface, me = self._iface, self._my_num
+        nodes = dict(getattr(iface, "nodes", None) or {}) if iface else {}
+        return next((n for n in nodes.values() if n.get("num") == me), {}) if me is not None else {}
+
+    def owner(self):
+        user = (self._me_raw().get("user") or {})
+        return {"id": user.get("id") or self._my_id(), "long_name": user.get("longName") or "",
+                "short_name": user.get("shortName") or "", "hw_model": user.get("hwModel"),
+                "is_licensed": bool(user.get("isLicensed")),
+                "is_unmessagable": bool(user.get("isUnmessagable")),
+                "public_key": user.get("publicKey") or "", "role": user.get("role")}
+
+    def metadata(self):
+        with self._lock:
+            md = getattr(self._iface, "metadata", None) if self._iface else None
+        if md is None:
+            return {}
+        out = {}
+        for k in ("firmware_version", "device_state_version", "canShutdown", "hasWifi",
+                  "hasBluetooth", "hasEthernet", "hasRemoteHardware", "hasPKC"):
+            if hasattr(md, k):
+                out[k] = getattr(md, k)
+        try:
+            from meshtastic.protobuf import mesh_pb2
+            bits = int(getattr(md, "excluded_modules", 0) or 0)
+            out["excluded"] = [_EXCLUDED_SECTION.get(v.name, v.name.lower())
+                               for v in mesh_pb2.ExcludedModules.DESCRIPTOR.values
+                               if v.number and bits & v.number]
+        except Exception:
+            out["excluded"] = []
+        return out
+
+    def config(self):
+        """Every settings section, its schema, the owner, the channels."""
+        node, err = self._node()
+        if err:
+            return err
+        lc, mc = node.localConfig, node.moduleConfig
+        cfg, mod = meshtastic_config.section_names(lc, mc)
+        out = {"ok": True, "config": {}, "module": {}, "schema": {"config": {}, "module": {}}}
+        for kind, names, root in (("config", cfg, lc), ("module", mod, mc)):
+            for name in names:
+                msg = getattr(root, name)
+                out[kind][name] = meshtastic_config.to_dict(msg, name)
+                out["schema"][kind][name] = meshtastic_config.schema_of(msg.DESCRIPTOR, name)
+        out["private_key_set"] = bool(getattr(lc.security, "private_key", b""))
+        out["owner"] = self.owner()
+        out["metadata"] = self.metadata()
+        out["channels"] = self.channels().get("channels", [])
+        out["reboots"] = sorted(meshtastic_config.REBOOTS)
+        return out
+
+    def write_config(self, kind, section, values):
+        node, err = self._node()
+        if err:
+            return err
+        lc, mc = node.localConfig, node.moduleConfig
+        cfg, mod = meshtastic_config.section_names(lc, mc)
+        if kind == "config" and section in cfg:
+            msg = getattr(lc, section)
+        elif kind == "module" and section in mod:
+            msg = getattr(mc, section)
+        else:
+            return {"ok": False, "error": "unknown settings section %r" % section}
+        with self._admin_lock:
+            backup = type(msg)()
+            backup.CopyFrom(msg)
+            try:
+                changed = meshtastic_config.apply(msg, values, section)
+            except meshtastic_config.ConfigError as exc:
+                return {"ok": False, "error": str(exc)}
+            if not changed:
+                return {"ok": True, "changed": []}
+            try:
+                node._sendAdmin(meshtastic_config.admin_message_for(kind, section, lc, mc))
+            except (Exception, SystemExit) as exc:
+                msg.CopyFrom(backup)
+                return {"ok": False, "error": "the node did not take it: %s" % exc}
+        if kind == "config" and section == "lora":
+            with self._lock:
+                if self._iface is not None:
+                    self._info.update(radio_settings(self._iface))
+        return {"ok": True, "changed": changed,
+                "reboots": kind == "module" or section in meshtastic_config.REBOOTS}
+
+    def set_owner(self, long_name=None, short_name=None, is_licensed=None, is_unmessagable=None):
+        node, err = self._node()
+        if err:
+            return err
+        cur = self.owner()
+        long_name = cur["long_name"] if long_name is None else str(long_name).strip()
+        short_name = cur["short_name"] if short_name is None else str(short_name).strip()
+        if not long_name or len(long_name.encode("utf-8")) > 39:
+            return {"ok": False, "error": "the long name is 1 to 39 bytes"}
+        if not short_name or len(short_name) > 4 or len(short_name.encode("utf-8")) > 4:
+            return {"ok": False, "error": "the short name is 1 to 4 characters"}
+        lic = cur["is_licensed"] if is_licensed is None else bool(is_licensed)
+        same = (long_name == cur["long_name"] and short_name == cur["short_name"]
+                and lic == cur["is_licensed"]
+                and (is_unmessagable is None or bool(is_unmessagable) == cur["is_unmessagable"]))
+        if same:                       # the node restarts on every owner write
+            return {"ok": True, "changed": [], "owner": cur}
+        with self._admin_lock:
+            try:
+                kw = {"long_name": long_name, "short_name": short_name, "is_licensed": lic}
+                if is_unmessagable is not None:
+                    kw["is_unmessagable"] = bool(is_unmessagable)
+                node.setOwner(**kw)
+            except TypeError:
+                node.setOwner(long_name=long_name, short_name=short_name, is_licensed=lic)
+            except (Exception, SystemExit) as exc:
+                return {"ok": False, "error": "the node did not take it: %s" % exc}
+        # The node sends its new user info back; until then show what was set.
+        raw = self._me_raw()
+        user = raw.get("user")
+        if isinstance(user, dict):
+            user.update({"longName": long_name, "shortName": short_name, "isLicensed": lic})
+            if is_unmessagable is not None:
+                user["isUnmessagable"] = bool(is_unmessagable)
+        self._refresh_nodes()
+        return {"ok": True, "changed": ["owner"], "owner": self.owner(), "reboots": True}
+
+    def channels(self):
+        node, err = self._node()
+        if err:
+            return err
+        preset = self._info.get("preset")
+        rows = []
+        for ch in list(getattr(node, "channels", None) or []):
+            d = meshtastic_config.channel_dict(ch)
+            d["label"] = meshtastic_config.channel_label(d, preset)
+            rows.append(d)
+        out = {"ok": True, "channels": rows}
+        try:
+            out["url"] = node.getURL(includeAll=True)
+            out["primary_url"] = node.getURL(includeAll=False)
+        except (Exception, SystemExit):
+            pass
+        return out
+
+    def set_channel(self, index, values):
+        node, err = self._node()
+        if err:
+            return err
+        chans = list(getattr(node, "channels", None) or [])
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad channel index"}
+        if not 0 <= index < len(chans):
+            return {"ok": False, "error": "no channel %s" % index}
+        ch = chans[index]
+        with self._admin_lock:
+            backup = type(ch)()
+            backup.CopyFrom(ch)
+            try:
+                changed = meshtastic_config.apply_channel(ch, values)
+            except meshtastic_config.ConfigError as exc:
+                return {"ok": False, "error": str(exc)}
+            if not changed:
+                return {"ok": True, "changed": []}
+            try:
+                node.writeChannel(index)
+            except (Exception, SystemExit) as exc:
+                ch.CopyFrom(backup)
+                return {"ok": False, "error": "the node did not take it: %s" % exc}
+        return {"ok": True, "changed": changed, "channel": meshtastic_config.channel_dict(ch)}
+
+    def delete_channel(self, index):
+        node, err = self._node()
+        if err:
+            return err
+        chans = list(getattr(node, "channels", None) or [])
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad channel index"}
+        if not 0 < index < len(chans):
+            return {"ok": False, "error": "the primary channel cannot be deleted"
+                    if index == 0 else "no channel %s" % index}
+        with self._admin_lock:
+            try:
+                node.deleteChannel(index)
+            except (Exception, SystemExit) as exc:
+                return {"ok": False, "error": "the node did not take it: %s" % exc}
+        return {"ok": True}
+
+    def set_channel_url(self, url, add_only=False):
+        node, err = self._node()
+        if err:
+            return err
+        url = (url or "").strip()
+        if "/e/" not in url or not url.lower().startswith(("https://meshtastic.org/", "http://meshtastic.org/")):
+            return {"ok": False, "error": "not a Meshtastic channel link (https://meshtastic.org/e/#...)"}
+        with self._admin_lock:
+            try:
+                node.setURL(url, addOnly=bool(add_only))
+            except (Exception, SystemExit) as exc:
+                return {"ok": False, "error": "the node did not take it: %s" % exc}
+        return {"ok": True, "reboots": not add_only}
+
+    # ---- asking other nodes ----------------------------------------------
+    def _raw_node(self, nid):
+        with self._lock:
+            iface = self._iface
+        nodes = getattr(iface, "nodes", None) or {}
+        return nodes.get(nid) if isinstance(nodes, dict) else None
+
+    def _ask(self, nid, what, fn):
+        """Run a library call that blocks until a reply (or its timeout) on a
+        thread of its own; the reply itself arrives through _on_receive."""
+        with self._lock:
+            self._requests[nid] = {"what": what, "ts": time.time()}
+
+        def run():
+            try:
+                fn()
+            except (Exception, SystemExit) as exc:
+                with self._lock:
+                    req = self._requests.get(nid)
+                    if req and req.get("what") == what and not req.get("done"):
+                        req["error"] = str(exc) or "no answer"
+        threading.Thread(target=run, daemon=True, name="mesh-ask-%s" % what).start()
+        return {"ok": True, "pending": True}
+
+    def request_state(self, nid):
+        with self._lock:
+            req = self._requests.get(nid)
+            return dict(req) if req else None
+
+    def node_action(self, nid, action):
+        """favorite / unfavorite / ignore / unignore / remove, or ask the node
+        for its position / telemetry / user info."""
+        node, err = self._node()
+        if err:
+            return err
+        nid = meshtastic_store.node_id(nid)
+        if not nid or nid == meshtastic_store.BROADCAST:
+            return {"ok": False, "error": "no node id"}
+        with self._lock:
+            iface = self._iface
+        if nid == self._my_id() and action not in ("request_telemetry",):
+            return {"ok": False, "error": "that is this unit's own node"}
+        raw = self._raw_node(nid) or {}
+        ch = int(raw.get("channel") or 0)
+        flags = {"favorite": ("setFavorite", "isFavorite", True),
+                 "unfavorite": ("removeFavorite", "isFavorite", False),
+                 "ignore": ("setIgnored", "isIgnored", True),
+                 "unignore": ("removeIgnored", "isIgnored", False)}
+        if action in flags:
+            method, key, value = flags[action]
+            fn = getattr(node, method, None)
+            if fn is None:
+                return {"ok": False, "error": "this meshtastic package cannot %s" % action}
+            with self._admin_lock:
+                try:
+                    fn(nid)
+                except (Exception, SystemExit) as exc:
+                    return {"ok": False, "error": "the node did not take it: %s" % exc}
+            if raw:
+                raw[key] = value
+            self._refresh_nodes()
+            return {"ok": True}
+        if action == "remove":
+            with self._admin_lock:
+                try:
+                    node.removeNode(nid)
+                except (Exception, SystemExit) as exc:
+                    return {"ok": False, "error": "the node did not take it: %s" % exc}
+            try:
+                gone = (iface.nodes or {}).pop(nid, None)
+                if gone and gone.get("num") is not None:
+                    (getattr(iface, "nodesByNum", None) or {}).pop(gone["num"], None)
+            except Exception:
+                pass
+            self._refresh_nodes()
+            return {"ok": True}
+        if action == "request_position":
+            return self._ask(nid, "position", lambda: iface.sendPosition(
+                destinationId=nid, wantResponse=True, channelIndex=ch))
+        if action == "request_telemetry":
+            return self._ask(nid, "telemetry", lambda: iface.sendTelemetry(
+                destinationId=nid, wantResponse=True, channelIndex=ch))
+        if action == "request_userinfo":
+            def ask_user():
+                from meshtastic.protobuf import mesh_pb2, portnums_pb2
+                import google.protobuf.json_format as jf
+                me = dict(self._me_raw().get("user") or {})
+                user = mesh_pb2.User()
+                jf.ParseDict({k: v for k, v in me.items() if k != "raw"}, user, ignore_unknown_fields=True)
+                iface.sendData(user, destinationId=nid, portNum=portnums_pb2.PortNum.NODEINFO_APP,
+                               wantResponse=True, channelIndex=ch)
+            return self._ask(nid, "userinfo", ask_user)
+        return {"ok": False, "error": "unknown action %r" % action}
+
+    def device_action(self, action, lat=None, lon=None, alt=None):
+        """reboot / shutdown / reset_nodedb / factory_reset / set_time /
+        set_fixed_position / remove_fixed_position, on our own node."""
+        node, err = self._node()
+        if err:
+            return err
+        with self._admin_lock:
+            try:
+                if action == "reboot":
+                    node.reboot(5)
+                elif action == "shutdown":
+                    node.shutdown(5)
+                elif action == "reset_nodedb":
+                    node.resetNodeDb()
+                elif action == "factory_reset":
+                    node.factoryReset(full=False)
+                elif action == "set_time":
+                    node.setTime(int(time.time()))
+                elif action == "set_fixed_position":
+                    lat, lon = float(lat), float(lon)
+                    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+                        return {"ok": False, "error": "not a position"}
+                    node.setFixedPosition(lat, lon, int(alt or 0))
+                elif action == "remove_fixed_position":
+                    node.removeFixedPosition()
+                else:
+                    return {"ok": False, "error": "unknown action %r" % action}
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "bad position"}
+            except (Exception, SystemExit) as exc:
+                return {"ok": False, "error": "the node did not take it: %s" % exc}
+        return {"ok": True, "reboots": action in ("reboot", "factory_reset", "reset_nodedb")}
+
+    # ---- waypoints -------------------------------------------------------
+    def send_waypoint(self, name, lat, lon, description="", icon=0, expire=0, wid=None, channel=0):
+        with self._lock:
+            iface = self._iface
+            ok = iface is not None and self._connected
+        if not ok:
+            return {"ok": False, "error": "no Meshtastic node connected"}
+        try:
+            lat, lon = float(lat), float(lon)
+            icon = int(icon or 0)
+            expire = int(expire or 0)
+            ch = int(channel or 0)
+            wid = int(wid) if wid not in (None, "") else None
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad waypoint"}
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+            return {"ok": False, "error": "not a position"}
+        name = (name or "").strip()
+        if not name or len(name.encode("utf-8")) > 29:
+            return {"ok": False, "error": "a waypoint name is 1 to 29 bytes"}
+        description = (description or "").strip()
+        if len(description.encode("utf-8")) > 99:
+            return {"ok": False, "error": "a description is at most 99 bytes"}
+        try:
+            kw = dict(name=name, description=description, icon=icon, expire=expire,
+                      latitude=lat, longitude=lon, channelIndex=ch)
+            if wid is not None:
+                kw["waypoint_id"] = wid
+            pkt = iface.sendWaypoint(**kw)
+        except (Exception, SystemExit) as exc:
+            return {"ok": False, "error": "send failed: %s" % exc}
+        # The node does not hand our own packet back: keep it ourselves.
+        w = getattr(getattr(pkt, "decoded", None), "payload", None)
+        try:
+            from meshtastic.protobuf import mesh_pb2
+            wp = mesh_pb2.Waypoint()
+            wp.ParseFromString(w)
+            wid = wp.id
+        except Exception:
+            pass
+        rec = self.store().add_waypoint({"from": self._my_num, "decoded": {"waypoint": {
+            "id": wid or 0, "latitudeI": int(lat * 1e7), "longitudeI": int(lon * 1e7),
+            "name": name, "description": description, "icon": icon, "expire": expire}}})
+        return {"ok": True, "waypoint": rec}
+
+    def delete_waypoint(self, wid, channel=0):
+        with self._lock:
+            iface = self._iface
+            ok = iface is not None and self._connected
+        try:
+            wid = int(wid)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad waypoint id"}
+        if ok:
+            try:
+                iface.deleteWaypoint(wid, channelIndex=int(channel or 0))
+            except (Exception, SystemExit) as exc:
+                return {"ok": False, "error": "send failed: %s" % exc}
+        self.store().add_waypoint({"from": self._my_num, "decoded": {"waypoint": {"id": wid, "expire": 1}}})
+        return {"ok": True, "sent": ok}
+
     def stop(self):
         self._stop.set()
         with self._lock:
@@ -1249,6 +1770,7 @@ class MeshLink:
                 _position_release()
         except Exception:
             pass
+        self._store.save(force=True)
         return {"ok": True}
 
 
@@ -1720,27 +2242,33 @@ def disconnect_mqtt():
     return _mqtt.disconnect()
 
 
-def send_text(text, dest=None, channel=0, via="auto"):
+def send_text(text, dest=None, channel=0, via="auto", reply_id=None, emoji=False):
     """Send a mesh text message via the connected node (serial) or MQTT.
 
     ``via``: 'serial', 'mqtt', or 'auto' (serial if a node is connected, else MQTT).
+    ``reply_id`` answers a message; with ``emoji`` the text is a reaction to it.
     """
     text = (text or "").strip()
     if not text:
         return {"ok": False, "error": "empty message"}
+    if emoji and not reply_id:
+        return {"ok": False, "error": "a reaction needs the message it reacts to"}
     serial_up = _link.status().get("running")
     mqtt_up = _mqtt.status().get("connected")
     order = {"serial": ["serial"], "mqtt": ["mqtt"]}.get(via, ["serial", "mqtt"])
+    if reply_id or emoji:
+        order = [o for o in order if o == "serial"]     # MQTT JSON has neither
     last = {"ok": False, "error": "no Meshtastic node connected and MQTT not connected"}
     for how in order:
         if how == "serial" and serial_up:
-            last = _link.send_text(text, dest=dest, channel=channel)
+            last = _link.send_text(text, dest=dest, channel=channel, reply_id=reply_id, emoji=emoji)
         elif how == "mqtt" and mqtt_up:
             last = _mqtt.publish_text(text, dest=dest, channel=channel, my_num=_link._my_num)
         else:
             continue
         if last.get("ok"):
-            _link._store_outbound(text, dest, channel, last.get("via"))
+            if not last.get("stored"):
+                _link._store_outbound(text, dest, channel, last.get("via"))
             return last
     return last
 
@@ -1757,11 +2285,105 @@ def traceroute_result(dest):
     return _link.get_traceroute(dest)
 
 
+# What this unit's API can do beyond the node list and plain text, so an app
+# can tell a unit with it from an older one.
+FEATURES = ("config", "channels", "owner", "node_actions", "device_actions", "waypoints",
+            "history", "neighbors", "replies", "reactions", "delivery", "forget")
+
+
+def config():
+    return _link.config()
+
+
+def write_config(kind, section, values):
+    return _link.write_config(kind, section, values)
+
+
+def set_owner(long_name=None, short_name=None, is_licensed=None, is_unmessagable=None):
+    return _link.set_owner(long_name, short_name, is_licensed, is_unmessagable)
+
+
+def channels():
+    return _link.channels()
+
+
+def set_channel(index, values):
+    return _link.set_channel(index, values)
+
+
+def delete_channel(index):
+    return _link.delete_channel(index)
+
+
+def set_channel_url(url, add_only=False):
+    return _link.set_channel_url(url, add_only)
+
+
+def node_action(nid, action):
+    return _link.node_action(nid, action)
+
+
+def device_action(action, lat=None, lon=None, alt=None):
+    return _link.device_action(action, lat=lat, lon=lon, alt=alt)
+
+
+def node_detail(nid):
+    """One node: its record, its telemetry and position history, who it hears,
+    the last traceroute to it and whether it answered what we asked."""
+    nid = meshtastic_store.node_id(nid)
+    if not nid or nid == meshtastic_store.BROADCAST:
+        return {"ok": False, "error": "no node id"}
+    rec = next((n for n in _link.nodes().get("nodes", []) if n.get("id") == nid), None)
+    out = {"ok": True, "node": rec}
+    out.update(_link.store().history(nid))
+    tr = _link.get_traceroute(nid)
+    out["traceroute"] = None if tr.get("none") else tr
+    out["request"] = _link.request_state(nid)
+    return out
+
+
+def waypoints():
+    return {"waypoints": _link.store().waypoint_list()}
+
+
+def send_waypoint(name, lat, lon, description="", icon=0, expire=0, wid=None, channel=0):
+    return _link.send_waypoint(name, lat, lon, description=description, icon=icon,
+                               expire=expire, wid=wid, channel=channel)
+
+
+def delete_waypoint(wid, channel=0):
+    return _link.delete_waypoint(wid, channel=channel)
+
+
+def neighbors():
+    return {"neighbors": _link.store().neighbor_map()}
+
+
+def forget(peer=None, channel=None, what=None):
+    """Delete a conversation (a direct one with `peer`, or a channel's), or
+    `what` = 'messages' / 'history' / 'waypoints' / 'all'."""
+    store = _link.store()
+    if what in ("messages", "history", "waypoints", "all"):
+        store.clear(what)
+        store.save(force=True)
+        return {"ok": True}
+    if peer is None and channel is None:
+        return {"ok": False, "error": "nothing to forget"}
+    try:
+        ch = int(channel) if channel is not None else None
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "bad channel"}
+    gone = store.forget_conversation(peer=peer, channel=ch)
+    store.save(force=True)
+    return {"ok": True, "deleted": gone}
+
+
 def status():
     st = _link.status()
     st["mqtt"] = _mqtt.status()
     st["detect"] = detect()
     st["install"] = install_status()
+    st["features"] = list(FEATURES)
     # merged counts across both sources
     st["messages"] = st.get("messages", 0) + st["mqtt"].get("messages", 0)
     return st
@@ -1805,13 +2427,20 @@ def nodes(bbox=None, limit=1500):
     return n
 
 
-def messages():
+def messages(since=None, source=None):
+    """Messages from the node (kept on the unit) and the MQTT feed, oldest
+    first. ``since`` (epoch seconds) returns only newer ones, and also
+    sent ones whose delivery changed since; ``source='rf'`` leaves MQTT out."""
     merged = []
     for m in _link.messages().get("messages", []):
+        if since is not None and (m.get("ts") or 0) <= since and (m.get("status_ts") or 0) <= since:
+            continue
         mm = dict(m); mm.setdefault("src", "serial"); merged.append(mm)
-    merged.extend(_mqtt.messages())
+    if source != "rf":
+        merged.extend(m for m in _mqtt.messages() if since is None or (m.get("ts") or 0) > since)
     merged.sort(key=lambda m: m.get("ts") or 0)
-    return {"messages": merged[-_MSG_RING:], "count": len(merged)}
+    limit = meshtastic_store.MAX_MESSAGES if source == "rf" else _MSG_RING
+    return {"messages": merged[-limit:], "count": len(merged), "now": time.time()}
 
 
 # --------------------------------------------------------------------------
