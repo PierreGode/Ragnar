@@ -2634,7 +2634,20 @@ class WardrivingEngine:
                                      accuracy_m=accuracy_m, epoch=epoch)
         if ok:
             self._phone_gps_last = time.time()
+            self._phone_source = source
         return ok
+
+    def is_phone_fix(self, gps):
+        """True when the position `gps` holds now came from the phone (the
+        Ragnar app). The phone's location is the user's own: the Meshtastic
+        node is only given it when that is switched on for it."""
+        if gps is None:
+            return False
+        try:
+            src = gps.get_status().get('source')
+        except Exception:
+            return False
+        return src is not None and src == getattr(self, '_phone_source', 'phone')
 
     def current_gps(self):
         """The GPS manager whose state describes 'now', or None: the

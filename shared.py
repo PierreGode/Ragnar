@@ -664,6 +664,7 @@ class SharedData:
             "cardputer_cap_power": True,  # CardputerZero: switch the expansion header's 5 V rail on at start so a Cap works
             "meshtastic_share_gps": True,  # hand Ragnar's GPS fix to the Meshtastic node running on this unit (it has no GPS of its own)
             "meshtastic_share_gps_usb": False,  # opt-in: hand it to a USB Meshtastic node too, when that node has no GPS switched on and no fixed position
+            "meshtastic_share_phone_gps": False,  # opt-in (the Ragnar app's switch): hand the phone's location to the Meshtastic node, on this unit or on USB, same rules as above
             "camera_rotation": "auto",  # turn the camera picture: 0, 180, or "auto" (180 on the CardputerZero, whose sensor is mounted upside down)
             "cardputer_grove_power": True,  # CardputerZero: switch the Grove port's 5 V pin on at start
             "cardputer_free_gnss_uart": True,  # CardputerZero: with the LoRa + GNSS Cap fitted, take the serial login prompt off the UART so GPS can read it

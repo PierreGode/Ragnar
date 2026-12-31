@@ -15144,7 +15144,10 @@ def _mesh_gps_fix():
     engine = _get_wardriving_engine()
     port, baud = _mesh_standby_port()
     gps = engine.position_gps(port, baud)
-    return gps.get_position() if gps is not None else None
+    pos = gps.get_position() if gps is not None else None
+    if pos is not None:
+        pos['phone'] = engine.is_phone_fix(gps)
+    return pos
 
 
 def _mesh_gps_release():
@@ -15155,7 +15158,8 @@ def _mesh_gps_release():
 meshtastic_node.set_position_source(
     _mesh_gps_fix, lambda: bool(shared_data.config.get('meshtastic_share_gps', True)),
     release=_mesh_gps_release,
-    usb_enabled=lambda: bool(shared_data.config.get('meshtastic_share_gps_usb', False)))
+    usb_enabled=lambda: bool(shared_data.config.get('meshtastic_share_gps_usb', False)),
+    phone_enabled=lambda: bool(shared_data.config.get('meshtastic_share_phone_gps', False)))
 
 def _get_wardriving_engine():
     global _wardriving_engine

@@ -4,6 +4,16 @@
 
 ### 2027-01-01
 
+#### feat(meshtastic): the phone's location for the node, from the app's switch
+*branch `feature/mesh-phone-location`, with `fix/mesh-phone-gps` (2026-12-24) on top of main*
+
+- **The phone's location has a switch of its own.** New setting `meshtastic_share_phone_gps`, off by default, which the Ragnar app's LoRa tab turns on: `POST /api/net/mesh/phone-gps {"on": true|false}`. With it on, the node on the unit and a USB node both get the phone's position (a USB node only while it has no GPS of its own switched on and no fixed position; a node reached over WiFi never). With it off, a position from the phone is never given to any node.
+- **Changed for the node on this unit:** before, during a wardrive with the phone's location, the phone's position went to that node by default (`meshtastic_share_gps`, which is meant for Ragnar's own receiver). It now needs the switch above. Ragnar's own receiver is unchanged.
+- **The node is given the position, not the mesh.** Ragnar sent each hand-over as a broadcast from the client, so the position went out on air at once, at full precision, every 30 s while moving and every 2 min standing still, whatever the node's own position settings. It now goes to the node's own number: the node adopts it and reports it on its own schedule (`position_broadcast_secs`, smart broadcast), cut to each channel's position precision, as the Meshtastic apps do. Checked with meshtasticd 2.7.26 in simulation: a broadcast from the client went on air twice at once; sent to the node, nothing went on air, the node set it as its own position (*Truncate phone position to channel precision 13*) and broadcast it once itself, and a second hand-over of the same place two minutes later sent nothing.
+- **Also in this branch** (from `fix/mesh-phone-gps`): between drives the phone's position reaches the node on a unit with no GNSS (`WardrivingEngine.position_gps`); a USB node can have Ragnar's receiver fix too, opt-in (`meshtastic_share_gps_usb`); a node with a fixed position keeps it.
+- **Status:** `GET /api/net/mesh/status` adds `gps_share`, `phone_share` (`local`, `usb`, `off`, `own_gps`, `fixed`, `pending` or `remote`), `phone_share_on`, `node_gps`, and `gps_shared.source` (`ragnar` or `phone`). `features` adds `phone_gps`.
+- **Tests:** `tests/test_mesh_gps_share.py` 46 (12 new here, 15 from `fix/mesh-phone-gps`): the phone's switch for each kind of node, a receiver fix not sent under the phone's switch, the node's own GPS and fixed position, the endpoint, telling a phone fix from a receiver or a companion, and the position addressed to the node. Full suite 2759 passed, 3 skipped (rebased on #1202). End to end with the app's web build against meshtasticd in simulation (not on a real node, nothing on air).
+
 #### fix(tls): TLS Watch v14 — QUIC ClientHellos split across Initial packets are read
 *branch `feature/tls-watch-v14`*
 
