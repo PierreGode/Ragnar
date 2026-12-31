@@ -310,3 +310,6 @@ data/engagement_playbooks/
 
 # Ragnar OS image build (pi-gen checkout + deploy artifacts)
 os-image/.pi-gen/
+
+# IPsec Watch bite harness: its restore copy of the files it mutates
+python/.ipsecwatch_pristine/

@@ -190,6 +190,9 @@ key-exchange posture findings to `/var/log/ragnar/ipsec_watch.jsonl` (deduplicat
 + source) — **D(HE)at** / weak DH groups (MODP-768/1024), **SWEET32** 64-bit IKE ciphers,
 IKEv1 **Aggressive Mode**, weak PSK-hash / PRF and the stateful **DH-downgrade** correlator,
 each mapped to its CVE and surfaced as **HIGH**/**MEDIUM**. Dual-stack (IPv4 + IPv6).
+The opt-in `ipsecwatch@<iface>` daemon runs the same engine continuously and writes one
+finding per line to `/var/log/ragnar/ipsecwatch.jsonl`. Watchtower reads it as `ipsecwatch`,
+with the finding's `detail` as the headline and `src` → `dst` as the endpoints.
 
 [`dns_watch`](nettools.md#dns-watch) (DNS Watch) appends its passive DNS-response findings to
 `/var/log/ragnar/dns_watch.jsonl` (deduplicated per code + source) — **KeyTrap** and **NSEC3**

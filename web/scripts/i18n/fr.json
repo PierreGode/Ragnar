@@ -11296,5 +11296,9 @@
  "Discover live hosts on the local segment: ARP for IPv4, NDP for IPv6.": "Découvre les hôtes actifs sur le segment local : ARP pour IPv4, NDP pour IPv6.",
  "Interface for the scan — pick your WiFi or LAN NIC to scan that segment": "Interface pour l'analyse — choisissez votre carte Wi-Fi ou LAN pour analyser ce segment",
  "No IPv6 hosts responded on {0}.": "Aucun hôte IPv6 n'a répondu sur {0}.",
- "{0} IPv6 host(s), {1} address(es) on {2}": "{0} hôte(s) IPv6, {1} adresse(s) sur {2}"
+ "{0} IPv6 host(s), {1} address(es) on {2}": "{0} hôte(s) IPv6, {1} adresse(s) sur {2}",
+ "Also flags the {0}, whose prime seeds were never published (the 2048-bit 23 and 24 carry no Logjam label), and reads single- and double-tagged (QinQ) VLAN frames and IPv6 behind extension headers. Pick an Ethernet interface: wired, USB, bridge or SPAN/mirror.": "Signale aussi les {0}, dont les graines des nombres premiers n’ont jamais été publiées (les groupes 2048 bits 23 et 24 ne portent pas l’étiquette Logjam), et lit les trames VLAN à une et deux étiquettes (QinQ) ainsi que l’IPv6 derrière des en-têtes d’extension. Choisissez une interface Ethernet : filaire, USB, pont ou SPAN/miroir.",
+ "RFC 5114 groups 22, 23 and 24": "groupes 22, 23 et 24 de la RFC 5114",
+ "IPsec / IKE Watch daemon (weak DH / SWEET32 / Aggressive Mode)": "Démon IPsec / IKE Watch (DH faible / SWEET32 / Aggressive Mode)",
+ "IPsec Watch needs an Ethernet-framed interface (wired, USB, bridge or SPAN/mirror); {0} has link type ARPHRD {1}. Pick an Ethernet interface.": "IPsec Watch a besoin d’une interface à trames Ethernet (filaire, USB, pont ou SPAN/miroir) ; {0} a le type de lien ARPHRD {1}. Choisissez une interface Ethernet."
 }

@@ -4,6 +4,27 @@
 
 ### 2026-12-31
 
+#### feat(ipsec): IPsec Watch v2 — RFC 5114 groups 22/23/24, VLAN and QinQ capture, a continuous daemon
+*branch `feature/ipsec-watch-v2`*
+
+- **The RFC 5114 groups 22, 23 and 24 are flagged weak** (`WEAK-DH-GROUP-OFFERED`), with their own alert text: their prime seeds were never published, and 23/24 contain small subgroups. RFC 8247 rates 22 MUST NOT and 23/24 SHOULD NOT, and on 2026-12-30 ODNI, ONCD, NSA, CISA and NIST named all three for immediate mitigation. Group 24 no longer counts as strong. Group 22 keeps the Logjam label (CVE-2015-4000); 23 and 24 carry none, because Logjam is about small primes. A responder picking 23 or 24 after a 2048-bit offer is not reported as a downgrade.
+- **Tagged and extension-header IKE is captured.** The scan's capture filter now also admits single- and double-tagged (QinQ) VLAN frames and IPv6 behind Hop-by-Hop, Routing, Fragment or Destination-Options headers. The decoder steps over up to two tags. In a live lab the same 21 frames gave 19 of 19 IKE messages on this branch, with VLAN offload on and off; main read 5 of 19.
+- **Ethernet interfaces only.** libpcap has no `vlan` on raw IP, and the replay reads frames as Ethernet, so on a raw-IP modem the new filter fails and the scan would report "clean" with nothing read. The card now names the link type and asks for an Ethernet interface instead (checked live on a tun device).
+- **Continuous daemon `scripts/ipsecwatch@.service`** (opt-in). It runs as `ragnar` with `CAP_NET_RAW` only, and start-up is gated on the module's self-test. Each finding is a JSON line in `/var/log/ragnar/ipsecwatch.jsonl`, a new Watchtower source, and a report is written to `/var/lib/ragnar/ipsecwatch-<iface>.json` on stop. Adapted from the author's unit: it runs as `ragnar` (the author's runs as root), findings go to the Watchtower log instead of the journal, the output is unbuffered, and the comments say how to escape a dash in the instance name.
+- **Tests:**
+  - module `--self-test` 15/15, `tests/test_ipsecwatch.py` 39/39;
+  - in-app `ipsec` suite 9 → 16 scenarios, including the 18-frame capture matrix through a real `tcpdump`;
+  - new `tests/test_ipsec_watch_ragnar.py` (7) for the scan's filter, the framing gate and the daemon log reaching Watchtower;
+  - Watchtower self-test 45/45; Detector Self-Test 66 suites pass;
+  - the author's bite harness caught 26/26 on a copy of the checkout, and 22/22 mutations of the Ragnar-side code were caught;
+  - the unit under systemd, on a veth with frames sent from a netns, passed 5/5, with exposure 1.2;
+  - full pytest 2721 passed, 3 skipped; 1 failed, `test_lazy_libs`, which fails on this box because AI is on with a key, as on main.
+- **Known limits:**
+  - only the cleartext opening of the handshake is read;
+  - three or more VLAN tags are not decoded, and IKE behind an IPv6 Authentication Header is not captured;
+  - in daemon mode the stop report's finding list and the downgrade rule's request memory have no cap.
+- CVE index regenerated: unchanged at 698 CVEs; the KEV catalog moved to 2026.12.30.
+
 #### feat(meshtastic): the node comes back after a restart
 *branch `feature/meshtastic-autoconnect`*
 

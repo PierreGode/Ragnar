@@ -238,6 +238,10 @@ DEFAULT_SOURCES = {
     # and the stateful DH-downgrade correlator.
     'ipsec_watch':   {'label': 'IPsec / IKE Watch (D(HE)at / weak-DH / SWEET32)',
                       'paths': ['/var/log/ragnar/ipsec_watch.jsonl']},
+    # Continuous ipsecwatch@<iface> daemon (python/ipsecwatch/ipsecwatch.py,
+    # scripts/ipsecwatch@.service): the same engine, one finding per JSON line.
+    'ipsecwatch':    {'label': 'IPsec / IKE Watch daemon (weak DH / SWEET32 / Aggressive Mode)',
+                      'paths': ['/var/log/ragnar/ipsecwatch.jsonl']},
     # Passive DNS-response threat detector (do_dns_watch): KeyTrap / NSEC3 DNSSEC
     # DoS, NXNSAttack, MaginotDNS cache-poisoning, DNSBomb, SAD DNS.
     'dns_watch':     {'label': 'DNS Watch (KeyTrap / NSEC3 / cache-poisoning)',
@@ -608,6 +612,19 @@ def _self_test():
     ck('linux_guard in-app: summary title, MEDIUM->medium',
        lng['severity'] == 'medium' and lng['title'].startswith('SYN-ACK echoes')
        and lng['src'] == '10.77.0.2')
+    # ipsecwatch daemon record (module JSON as-is): lower-case severity, no module or
+    # timestamp of its own, the detail as the title, src/dst bare addresses.
+    ipw = normalize({'algorithm': 'MODP-2048-256', 'code': 'WEAK-DH-GROUP-OFFERED',
+                     'detail': 'RFC 5114 group with small subgroups and unpublished '
+                               'generation seeds; RFC 8247 SHOULD NOT.',
+                     'dport': 500, 'dst': '2001:db8:5::1', 'exchange': 'IKE_SA_INIT',
+                     'extra': {'dh_group_id': 24}, 'family': 'IPv6',
+                     'finding_type': 'detector', 'ike_version': 2, 'severity': 'high',
+                     'sport': 500, 'src': '2001:db8:5::9'}, 'ipsecwatch')
+    ck('ipsecwatch daemon: high, detail title, module from source, src->dst',
+       ipw['severity'] == 'high' and ipw['codes'] == ['WEAK-DH-GROUP-OFFERED']
+       and ipw['module'] == 'ipsecwatch' and ipw['title'].startswith('RFC 5114 group')
+       and ipw['src'] == '2001:db8:5::9' and ipw['target'] == '2001:db8:5::1')
     # sambaguard daemon record (module JSON as-is): ISO-8601 Z timestamp, upper-case
     # severity, title, src/dst as host:port endpoints (bracketed for IPv6).
     smg = normalize({'module': 'sambaguard', 'version': '0.1.0-dev', 'code': 'SMG-002',

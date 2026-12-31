@@ -19,10 +19,13 @@ for pcap parsing convenience, else a raw-socket path is available.
 """
 
 import argparse
+import datetime
 import json
+import signal
 import socket
 import struct
 import sys
+import tempfile
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -31,10 +34,21 @@ from ike_parser import parse_ike
 from ike_detectors import IPSecWatch
 from ike_constants import IKE_PORT, IKE_NATT_PORT
 
-DUAL_STACK_BPF = "(udp port 500 or udp port 4500) and (ip or ip6)"
+# Informational only: run_live uses an AF_PACKET socket with no kernel filter
+# attached, so the decoder does the selecting. This is the tcpdump expression
+# that selects the same traffic, and it is what the in-app scan actually passes
+# to tcpdump — kept in step with decode_ethernet's VLAN walk and the IPv6
+# extension-header types _decode_ipv6 knows how to step over.
+_IKE_BPF = ('(udp port 500 or udp port 4500 or (ip6 and '
+            '(ip6[6] = 0 or ip6[6] = 43 or ip6[6] = 44 or ip6[6] = 60)))')
+DUAL_STACK_BPF = '%s or (vlan and (%s or (vlan and %s)))' % (
+    _IKE_BPF, _IKE_BPF, _IKE_BPF)
 
 ETH_P_IP = 0x0800
 ETH_P_IPV6 = 0x86DD
+# VLAN tag protocol identifiers: 802.1Q C-tag, 802.1ad S-tag (QinQ), and the
+# pre-standard 0x9100 S-tag still emitted by some older carrier gear.
+VLAN_TPIDS = (0x8100, 0x88A8, 0x9100)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -93,7 +107,22 @@ def decode_ethernet(frame):
     if len(frame) < 14:
         return None
     ethertype = struct.unpack("!H", frame[12:14])[0]
-    body = frame[14:]
+    offset = 14
+
+    # Step over up to two VLAN tags (802.1Q, 802.1ad/QinQ and the legacy
+    # 0x9100 S-tag). Each tag is 4 bytes: 2 of TCI following the TPID we just
+    # read, then the next ethertype. Without this the decoder drops every
+    # tagged frame, and on a trunk port that is most of the IKE traffic.
+    # Two is the cap: a third tag is left undecoded rather than looped on.
+    tags = 0
+    while ethertype in VLAN_TPIDS and tags < 2:
+        if len(frame) < offset + 4:
+            return None
+        ethertype = struct.unpack("!H", frame[offset + 2:offset + 4])[0]
+        offset += 4
+        tags += 1
+
+    body = frame[offset:]
     if ethertype == ETH_P_IP:
         return _decode_ipv4(body)
     elif ethertype == ETH_P_IPV6:
@@ -126,8 +155,13 @@ class IPSecWatchRunner:
             self.feed_udp_payload(*decoded)
 
 
-def run_pcap(path, watch):
-    runner = IPSecWatchRunner(watch)
+def run_pcap(path, watch, collect=None):
+    emit = print
+    if collect is not None:
+        def emit(line):          # noqa: E306
+            collect.append(line)
+            print(line)
+    runner = IPSecWatchRunner(watch, emit=emit)
     try:
         from scapy.all import PcapReader, Ether  # noqa
         with PcapReader(path) as pr:
@@ -160,8 +194,15 @@ def _read_pcap_raw(path, runner):
             runner.feed_frame(data)
 
 
-def run_live(iface, watch):
-    runner = IPSecWatchRunner(watch)
+def run_live(iface, watch, collect=None):
+    """Capture until stopped. If `collect` is a list, findings are appended to it
+    as well as printed, so a caller can write a report when the run ends."""
+    emit = print
+    if collect is not None:
+        def emit(line):          # noqa: E306  (keep the two forms adjacent)
+            collect.append(line)
+            print(line)
+    runner = IPSecWatchRunner(watch, emit=emit)
     try:
         s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
         s.bind((iface, 0))
@@ -177,9 +218,129 @@ def run_live(iface, watch):
         while True:
             frame = s.recv(65535)
             runner.feed_frame(frame)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, _Stopped):
         print(json.dumps(runner.stats), file=sys.stderr)
     return runner.stats
+
+
+class _Stopped(Exception):
+    """Raised from the SIGTERM handler so the capture loop unwinds normally and
+    the report still gets written. systemd stops a unit with SIGTERM, not
+    SIGINT, so without this a daemonised run would never write its report."""
+
+
+def _install_sigterm():
+    def handler(_signum, _frame):
+        raise _Stopped()
+    try:
+        signal.signal(signal.SIGTERM, handler)
+    except (ValueError, OSError):
+        pass          # not on the main thread; the caller still handles SIGINT
+
+
+def write_report(path, findings, stats, iface):
+    """Write the JSON report the systemd unit points at. Written via a temporary
+    file in the same directory and renamed, so a reader never sees a half-written
+    report if the service is stopped mid-write."""
+    report = {
+        "module": "ipsecwatch",
+        "interface": iface,
+        "generated": datetime.datetime.now(datetime.timezone.utc)
+                             .strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "finding_count": len(findings),
+        "findings": [json.loads(f) for f in findings],
+        "ike_msgs": stats.get("ike_msgs", 0),
+        "packet_count": stats.get("packets", 0),
+    }
+    d = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(report, fh, indent=2, sort_keys=True)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def self_test(verbose=True):
+    """Self-contained detector check: no capture, no root, no external test files.
+
+    Deliberately does NOT discover a tests/ directory. An earlier version did,
+    with a path that only resolved in the standalone layout, so once the module
+    was vendored under python/ipsecwatch/ the flag raised ImportError every
+    time. A systemd ExecStartPre gate that always fails is worse than no gate,
+    so the scenarios live here and travel with the module.
+    """
+    import ike_forge as F
+    from ike_detectors import IPSecWatch as _W
+
+    ispi = bytes.fromhex("1111111111111111")
+    rspi = bytes.fromhex("2222222222222222")
+
+    def v1(enc, hsh, auth, dh, exch=2, family="IPv4"):
+        a = (F.v1_attr_tv(1, enc) + F.v1_attr_tv(2, hsh)
+             + F.v1_attr_tv(3, auth) + F.v1_attr_tv(4, dh))
+        tf = F.v1_transform(1, 1, a, True)
+        sa = F.v1_sa_payload([F.v1_proposal(1, 1, [tf], True)], 0)
+        pkt = F.build_ikev1(ispi, rspi, exch, 1, sa)
+        msg = parse_ike(pkt, src="10.0.0.9", dst="10.0.0.1",
+                        sport=500, dport=500, family=family)
+        return {json.loads(f.to_json())["code"] for f in _W().analyze(msg)} if msg else set()
+
+    def v2(dh_ids, encr=(12,), prf=(5,), family="IPv4"):
+        tfs = []
+        ent = [(1, e) for e in encr] + [(2, p) for p in prf] + [(4, d) for d in dh_ids]
+        for i, (tt, tid) in enumerate(ent):
+            tfs.append(F.v2_transform(tt, tid, i == len(ent) - 1))
+        sa = F.v2_sa_payload([F.v2_proposal(1, 1, tfs, True)], 0)
+        pkt = F.build_ikev2(ispi, rspi, 34, 33, sa, flags=0x08)
+        msg = parse_ike(pkt, src="10.0.0.9", dst="10.0.0.1",
+                        sport=500, dport=500, family=family)
+        return {json.loads(f.to_json())["code"] for f in _W().analyze(msg)} if msg else set()
+
+    checks = []
+
+    def want(name, codes, code, present=True):
+        ok = (code in codes) if present else (code not in codes)
+        checks.append((name, ok, sorted(codes)))
+
+    # Ciphers and legacy.
+    c = v1(5, 4, 1, 14)
+    want("sweet32-3des", c, "SWEET32-VULNERABLE-CIPHER-PROPOSAL")
+    want("legacy-3des", c, "LEGACY-CIPHER-PROPOSAL")
+    # DH: the D(HE)at pair, and the RFC 5114 group set.
+    c = v1(7, 4, 1, 2)
+    want("dheater-weak-dh", c, "DHEATER-WEAK-DH-GROUP-OFFERED")
+    want("weak-dh-group", c, "WEAK-DH-GROUP-OFFERED")
+    for g in (22, 23, 24):
+        want("rfc5114-group-%d" % g, v1(7, 4, 1, g), "WEAK-DH-GROUP-OFFERED")
+    # Hash / auth and Aggressive Mode.
+    want("weak-hash-psk", v1(7, 1, 1, 14), "WEAK-HASH-PSK-AUTHENTICATION")
+    want("aggressive-mode", v1(7, 4, 1, 14, exch=4), "IKEV1-AGGRESSIVE-MODE-DETECTED")
+    # Dual stack: the same proposal over IPv6 reads identically.
+    want("dualstack-ipv6", v1(5, 4, 1, 2, family="IPv6"),
+         "SWEET32-VULNERABLE-CIPHER-PROPOSAL")
+    want("dualstack-v2-ipv6", v2((23,), family="IPv6"), "WEAK-DH-GROUP-OFFERED")
+    # Clean cases stay silent.
+    strong = v1(7, 4, 1, 14)
+    want("strong-no-sweet32", strong, "SWEET32-VULNERABLE-CIPHER-PROPOSAL", present=False)
+    want("strong-no-weak-dh", strong, "WEAK-DH-GROUP-OFFERED", present=False)
+    want("ecp256-silent", v2((19,)), "WEAK-DH-GROUP-OFFERED", present=False)
+    # 24 must no longer count as strong, so it cannot satisfy the downgrade rule.
+    want("group24-not-strong", v2((24,)), "DHEATER-DOWNGRADE-DETECTED", present=False)
+
+    passed = sum(1 for _, ok, _ in checks if ok)
+    if verbose:
+        for name, ok, codes in checks:
+            if not ok:
+                print("  FAIL %-22s got=%s" % (name, ",".join(codes) or "(none)"))
+        print("ipsecwatch self-test: %d/%d" % (passed, len(checks)))
+    return passed == len(checks)
 
 
 def build_watch(args):
@@ -210,25 +371,38 @@ def main(argv=None):
                    help="IKEv2 downgrade-prevention Notify status-type code point "
                         "(registry B: draft-ietf-ipsecme-ikev2-downgrade-prevention). "
                         "Its presence in an SA_INIT marks a PQ offer as protected.")
+    p.add_argument("--json", metavar="PATH",
+                   help="write a JSON report to PATH when the run ends (on SIGTERM, "
+                        "Ctrl-C, or end of pcap). This is what the systemd unit reads.")
     args = p.parse_args(argv)
 
     if args.self_test:
-        import unittest
-        loader = unittest.TestLoader()
-        suite = loader.discover(os.path.join(os.path.dirname(__file__), "..", "tests"))
-        unittest.TextTestRunner(verbosity=2).run(suite)
-        return
+        return 0 if self_test() else 1
 
     watch = build_watch(args)
     # Surface the E3 gate decision so a requested-but-gated run isn't silent.
     if args.enable_ml_kem:
         print(f"ipsecwatch: {watch.e3_status()}", file=sys.stderr)
+    findings = [] if args.json else None
     if args.pcap:
-        stats = run_pcap(args.pcap, watch)
+        stats = run_pcap(args.pcap, watch, collect=findings)
+        iface = None
     else:
-        stats = run_live(args.iface, watch)
+        iface = args.iface
+        _install_sigterm()
+        stats = run_live(args.iface, watch, collect=findings)
+    if args.json:
+        try:
+            write_report(args.json, findings, stats, iface)
+        except OSError as e:
+            print("ipsecwatch: could not write %s: %s" % (args.json, e),
+                  file=sys.stderr)
+            return 1
     print(json.dumps({"stats": stats}), file=sys.stderr)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    # The exit status has to reach the caller: the systemd unit gates ExecStart
+    # on ExecStartPre=... --self-test, and a bare main() would always exit 0.
+    sys.exit(main() or 0)

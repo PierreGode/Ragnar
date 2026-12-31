@@ -193,12 +193,29 @@ DH_GROUPS = {
 DH_GROUPS_DHEATER = {1, 2}           # MODP-768, MODP-1024
 
 # Weak DH (D3): legacy MODP + small-prime groups below current guidance.
-# RFC 8247 / NIST SP 800-57: MODP < 2048 is deprecated; 22 (1024-bit subgroup)
-# is also weak; 25/26 (ECP-192/224) below 128-bit strength.
-DH_GROUPS_WEAK = {1, 2, 5, 22, 25, 26}
+# RFC 8247 / NIST SP 800-57: MODP < 2048 is deprecated; 25/26 (ECP-192/224)
+# below 128-bit strength.
+#
+# Groups 22, 23 and 24 (RFC 5114) are here for a different reason than size:
+# their primes' seeds were never published, so the generation is unverifiable,
+# and 23/24 contain small subgroups needing extra validation. RFC 8247 rates
+# 22 MUST NOT and 23/24 SHOULD NOT. On 2026-12-30 five US agencies said all
+# three should be mitigated immediately:
+#   https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4687735/usg-follow-up-joint-statement-on-post-quantum-cryptography/
+DH_GROUPS_WEAK = {1, 2, 5, 22, 23, 24, 25, 26}
 
 # "Strong" groups for the E1 downgrade correlation (>=128-bit security).
-DH_GROUPS_STRONG = {14, 15, 16, 17, 18, 19, 20, 21, 24, 28, 29, 30, 31, 32}
+# 24 is NOT here: it is a 2048-bit group, but an unverifiable-seed one that
+# RFC 8247 rates SHOULD NOT, so it must never satisfy "a strong group was
+# offered" in the downgrade rule.
+DH_GROUPS_STRONG = {14, 15, 16, 17, 18, 19, 20, 21, 28, 29, 30, 31, 32}
+
+# RFC 5114 groups with small subgroups (23, 24). Weak, but 2048-bit: when a
+# responder picks one of these after a 2048-bit-or-better group was offered,
+# that is a configuration choice between comparable groups, not a downgrade.
+# The E1 correlator excludes these from its "weak pick" set for that reason;
+# the weak-group finding (D3) still fires on them.
+DH_GROUPS_SMALL_SUBGROUP = {23, 24}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # E3 gate — post-quantum. TWO SEPARATE IANA REGISTRATIONS from TWO drafts.
