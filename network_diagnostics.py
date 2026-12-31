@@ -34177,12 +34177,78 @@ _IPSEC_CVES = {
     'SWEET32-VULNERABLE-CIPHER-PROPOSAL': ['CVE-2016-2183'],
     'DHEATER-WEAK-DH-GROUP-OFFERED': ['CVE-2022-40735'],
     'DHEATER-DOWNGRADE-DETECTED': ['CVE-2022-40735'],
+    # Logjam is specifically about small/precomputable primes. It describes
+    # groups 1/2/5/22 but NOT the 2048-bit RFC 5114 groups 23/24, whose problem
+    # is unpublished seeds and small subgroups. _ipsec_cves_for() drops the
+    # label for those two rather than mislabelling them.
     'WEAK-DH-GROUP-OFFERED': ['CVE-2015-4000'],
     'IKEV1-AGGRESSIVE-MODE-DETECTED': ['CVE-2002-1623'],
     'IKEV1-AGGRESSIVE-MODE-PSK-HASH-EXTRACTED': ['CVE-2002-1623'],
     'WEAK-HASH-PSK-AUTHENTICATION': ['CVE-2018-5389'],
     'WEAK-PRF-IKEV2': ['CVE-2018-5389'],
 }
+
+
+# 'udp port 500 or udp port 4500' alone misses two things on a real link:
+#   * VLAN-tagged IKE — libpcap only looks past a tag after an explicit 'vlan'
+#     keyword, and each 'vlan' shifts the offsets for what follows, so single
+#     and double tagging each need their own nesting level;
+#   * IKE behind an IPv6 extension header — 'udp port' cannot see past
+#     Hop-by-Hop/Routing/Fragment/Destination-Options, so those frames are
+#     dropped at the filter before the decoder ever sees them.
+# ip6[6] is the IPv6 Next Header byte; admitting only those four EH types keeps
+# ordinary IPv6 out, so it cannot crowd out the 20000-packet cap. The decoder
+# re-checks the port after walking the headers.
+# Module-level so a test can assert on it: built inline it was unreachable, and
+# a bite run showed narrowing it back to plain UDP escaped every tier.
+_IPSEC_IKE_BPF = ('(udp port 500 or udp port 4500 or (ip6 and '
+                  '(ip6[6] = 0 or ip6[6] = 43 or ip6[6] = 44 or ip6[6] = 60)))')
+_IPSEC_BPF = '%s or (vlan and (%s or (vlan and %s)))' % (
+    _IPSEC_IKE_BPF, _IPSEC_IKE_BPF, _IPSEC_IKE_BPF)
+
+_IPSEC_NO_LOGJAM_GROUPS = frozenset((23, 24))
+
+# The vendored replay (ipsecwatch._read_pcap_raw -> decode_ethernet) reads every frame
+# as Ethernet, and libpcap refuses the `vlan` terms above on raw IP ("no VLAN support
+# for Raw IP"), which tcpdump's error lines do not otherwise flag. So the scan takes an
+# interface with Ethernet framing only: ARPHRD 1 (wired, USB NICs, bridges, veth) and
+# 772 (loopback, which tcpdump writes as Ethernet). A raw-IP modem, PPP or GRE link is
+# refused by name instead of being reported clean with nothing decoded.
+_IPSEC_ETHER_ARPHRD = (1, 772)
+
+
+def _ipsec_iface_arphrd(iface):
+    """The interface's ARPHRD link type from sysfs, or None if unreadable."""
+    try:
+        with open(f'/sys/class/net/{iface}/type') as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _ipsec_framing_error(iface, arphrd=None):
+    """None when the interface has Ethernet framing (or its type is unreadable, so
+    tcpdump decides), else the error result for the card."""
+    if arphrd is None:
+        arphrd = _ipsec_iface_arphrd(iface)
+    if arphrd is None or arphrd in _IPSEC_ETHER_ARPHRD:
+        return None
+    return {'success': False, 'interface': iface,
+            'error': f'IPsec Watch needs an Ethernet-framed interface (wired, USB, bridge or '
+                     f'SPAN/mirror); {iface} has link type ARPHRD {arphrd}. Pick an Ethernet '
+                     f'interface.'}
+
+
+def _ipsec_cves_for(code, f):
+    """CVE labels for a finding. Mostly a dict lookup, but WEAK-DH-GROUP-OFFERED
+    is group-dependent: Logjam (CVE-2015-4000) is about small primes, so it does
+    not describe the 2048-bit RFC 5114 groups 23 and 24."""
+    cves = _IPSEC_CVES.get(code, [])
+    if code == 'WEAK-DH-GROUP-OFFERED':
+        extra = f.get('extra') or {}
+        if extra.get('dh_group_id') in _IPSEC_NO_LOGJAM_GROUPS:
+            return []
+    return cves
 
 
 def _ipsec_normalize(f):
@@ -34194,7 +34260,7 @@ def _ipsec_normalize(f):
     return {'code': code, 'name': code,
             'severity': _IPSEC_SEV_MAP.get(f.get('severity'), 'MEDIUM'),
             'klass': 'ATTACK' if code in _IPSEC_ATTACK_CODES else 'EXPOSURE',
-            'src': f.get('src') or None, 'cves': _IPSEC_CVES.get(code, []),
+            'src': f.get('src') or None, 'cves': _ipsec_cves_for(code, f),
             'detail': {'algorithm': f.get('algorithm') or None,
                        'ike_version': f.get('ike_version'),
                        'exchange': f.get('exchange') or None,
@@ -34210,6 +34276,9 @@ def do_ipsec_watch(interface=None, seconds=20, learn=True, quick=False):
     iface, iface_error = _lan_guard_iface(interface, 'IPsec Watch')
     if iface_error:
         return iface_error
+    iface_error = _ipsec_framing_error(iface)
+    if iface_error:
+        return iface_error
     seconds = _clamp_int(seconds, 20, 5, 40)
     if not _have('tcpdump'):
         return {'success': False, 'interface': iface,
@@ -34220,7 +34289,7 @@ def do_ipsec_watch(interface=None, seconds=20, learn=True, quick=False):
     os.close(fd)
     res = _run(['timeout', str(seconds), 'tcpdump', '-i', iface, '-nn', '-p',
                 '-s', '2048', '-c', '20000', '-w', pcap,
-                'udp port 500 or udp port 4500'], timeout=seconds + 8)
+                _IPSEC_BPF], timeout=seconds + 8)
     if (os.path.getsize(pcap) <= 24 and res['err'] and any(
             k in res['err'].lower() for k in ('permission', "couldn't",
                                               'no such device', 'syntax error'))):
@@ -34262,7 +34331,11 @@ def do_ipsec_watch(interface=None, seconds=20, learn=True, quick=False):
 def _ipsec_selftest():
     """Self-test the vendored IPsec/IKE detectors against crafted IKEv1 messages — no
     capture, no root. Proves SWEET32 / D(HE)at-weak-DH / weak-DH / Aggressive-Mode /
-    weak-PSK-hash detection, dual-stack parity, and a strong-proposal clean case."""
+    weak-PSK-hash detection, dual-stack parity, and a strong-proposal clean case; v2 adds
+    the RFC 5114 groups 22/23/24 (weak, no Logjam label for 23/24, excluded from the
+    downgrade rule's weak picks), the Ethernet-only interface check, and the 18-frame
+    capture matrix (IPv4, IPv6 and IPv6 behind each extension header, untagged / 802.1Q /
+    QinQ) through a real tcpdump pass with the capture filter."""
     try:
         _iw, det, par = _ipsec_import()
         import ike_forge as F
@@ -34313,6 +34386,141 @@ def _ipsec_selftest():
     check('ipsec-strong-no-sweet32', strong, 'SWEET32-VULNERABLE-CIPHER-PROPOSAL',
           present=False)
     check('ipsec-strong-no-weak-dh', strong, 'WEAK-DH-GROUP-OFFERED', present=False)
+
+    # v2: the RFC 5114 groups. All three are weak; the Logjam label stays on 22 (a
+    # 1024-bit prime) and is dropped for the 2048-bit 23 and 24.
+    labels = {}
+    for g in (22, 23, 24):
+        c = v1_codes(7, 4, 1, g)
+        check('ipsec-rfc5114-group-%d' % g, c, 'WEAK-DH-GROUP-OFFERED')
+        a = (F.v1_attr_tv(1, 7) + F.v1_attr_tv(2, 4) + F.v1_attr_tv(3, 1) + F.v1_attr_tv(4, g))
+        sa = F.v1_sa_payload([F.v1_proposal(1, 1, [F.v1_transform(1, 1, a, True)], True)], 0)
+        msg = par.parse_ike(F.build_ikev1(ISPI, RSPI, 2, 1, sa), src='192.0.2.9',
+                            dst='192.0.2.1', sport=500, dport=500, family='IPv4')
+        raw = [json.loads(f.to_json()) for f in det.IPSecWatch().analyze(msg)]
+        labels[g] = [_ipsec_normalize(f)['cves'] for f in raw
+                     if f['code'] == 'WEAK-DH-GROUP-OFFERED']
+    scenarios.append({'name': 'ipsec-logjam-label-by-group',
+                      'pass': labels == {22: [['CVE-2015-4000']], 23: [[]], 24: [[]]},
+                      'expect': '22 -> CVE-2015-4000, 23/24 -> no label', 'got': str(labels)})
+
+    # The downgrade rule: offered a strong group, the responder picks a weak one. A pick
+    # of 23 is a choice between 2048-bit groups (silent); a pick of 2 is a downgrade.
+    RSPI2 = bytes.fromhex('2222222222222222')
+
+    def v2_msg(dh_ids, response):
+        ent = [(1, 12), (2, 5)] + [(4, d) for d in dh_ids]
+        tfs = [F.v2_transform(tt, tid, i == len(ent) - 1) for i, (tt, tid) in enumerate(ent)]
+        sa = F.v2_sa_payload([F.v2_proposal(1, 1, tfs, True)], 0)
+        pkt = F.build_ikev2(ISPI, RSPI2, 34, 33, sa, flags=0x08 | (0x20 if response else 0))
+        return par.parse_ike(pkt, src='2001:db8::9', dst='2001:db8::1', sport=500,
+                             dport=500, family='IPv6')
+
+    def correlate(offer, pick):
+        w = det.IPSecWatch()
+        got = set()
+        for m in (v2_msg(offer, False), v2_msg(pick, True)):
+            got |= {json.loads(f.to_json())['code'] for f in w.analyze(m)}
+        return got
+    d23, d2 = correlate((14, 23), (23,)), correlate((19, 2), (2,))
+    scenarios.append({'name': 'ipsec-downgrade-excludes-23-24',
+                      'pass': 'DHEATER-DOWNGRADE-DETECTED' not in d23
+                      and 'WEAK-DH-GROUP-OFFERED' in d23
+                      and 'DHEATER-DOWNGRADE-DETECTED' in d2,
+                      'expect': '14+23 offered, 23 picked: no downgrade; 19+2 offered, 2 picked: '
+                                'downgrade', 'got': '%s / %s' % (sorted(d23), sorted(d2))})
+
+    # The card refuses interfaces without Ethernet framing by name.
+    fr = {a: _ipsec_framing_error('if0', arphrd=a) for a in (1, 772, 65534, 778, 512)}
+    scenarios.append({'name': 'ipsec-ethernet-framing-only',
+                      'pass': fr[1] is None and fr[772] is None
+                      and all('ARPHRD %d' % a in (fr[a] or {}).get('error', '')
+                              for a in (65534, 778, 512)),
+                      'expect': 'Ethernet / loopback taken; raw IP, GRE and PPP refused',
+                      'got': str({a: bool(v) for a, v in fr.items()})})
+
+    # The 18-frame capture matrix through a real tcpdump pass with the capture filter:
+    # IPv4, IPv6 and IPv6 behind Hop-by-Hop / Routing / Fragment / DestOpts, each
+    # untagged, 802.1Q and QinQ. Noise: plain IPv6 DNS and IPv4 TCP are dropped by the
+    # filter; an MLD-style Hop-by-Hop ICMPv6 frame passes it and the decoder drops it.
+    if _have('tcpdump'):
+        import tempfile as _tf
+        ike = v2_msg((2,), False)
+        ike_bytes = F.build_ikev2(ISPI, RSPI2, 34, 33, F.v2_sa_payload([F.v2_proposal(
+            1, 1, [F.v2_transform(1, 12, False), F.v2_transform(2, 5, False),
+                   F.v2_transform(4, 2, True)], True)], 0), flags=0x08)
+
+        def udp(payload, sport=500, dport=500):
+            return struct.pack('!HHHH', sport, dport, 8 + len(payload), 0) + payload
+
+        def ip4(payload, proto=17):
+            return (struct.pack('!BBHHHBBH', 0x45, 0, 20 + len(payload), 0, 0, 64, proto, 0)
+                    + bytes([192, 0, 2, 1]) + bytes([192, 0, 2, 2]) + payload), 0x0800
+
+        def ip6(payload, eh=None, final=17):
+            if eh is None:
+                nxt, ext = final, b''
+            elif eh == 44:
+                nxt, ext = 44, struct.pack('!BBHI', final, 0, 0, 0)
+            else:
+                nxt, ext = eh, struct.pack('!BB', final, 0) + b'\x01\x04\x00\x00\x00\x00'
+            body = ext + payload
+            return (struct.pack('!IHBB', 0x60000000, len(body), nxt, 64)
+                    + socket.inet_pton(socket.AF_INET6, '2001:db8::1')
+                    + socket.inet_pton(socket.AF_INET6, '2001:db8::2') + body), 0x86DD
+
+        def eth(l3, tags=0):
+            body, et = l3
+            out = b'\xbb' * 6 + b'\xaa' * 6
+            if tags >= 2:
+                out += struct.pack('!HH', 0x88A8, 0x00C8)
+            if tags >= 1:
+                out += struct.pack('!HH', 0x8100, 0x0064)
+            return out + struct.pack('!H', et) + body
+        u = udp(ike_bytes)
+        matrix = [eth(mk, t) for t in (0, 1, 2) for mk in (
+            ip4(u), ip6(u), ip6(u, 0), ip6(u, 43), ip6(u, 44), ip6(u, 60))]
+        noise = [eth(ip6(udp(b'\x00' * 12, 53, 53))),
+                 eth(ip4(struct.pack('!HHIIBBHHH', 40000, 443, 1, 0, 0x50, 0x02, 1024, 0, 0), 6)),
+                 eth(ip6(b'\x8f\x00' + b'\x00' * 6, 0, 58))]
+        d = _tf.mkdtemp(prefix='ipsec-st-')
+        try:
+            src, out = os.path.join(d, 'in.pcap'), os.path.join(d, 'out.pcap')
+            with open(src, 'wb') as fh:
+                fh.write(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+                for i, frm in enumerate(matrix + noise):
+                    fh.write(struct.pack('<IIII', 1000 + i, 0, len(frm), len(frm)) + frm)
+            r = _run(['tcpdump', '-nn', '-r', src, '-w', out, _IPSEC_BPF], timeout=20)
+            admitted = 0
+            try:
+                with open(out, 'rb') as fh:
+                    fh.read(24)
+                    while True:
+                        ph = fh.read(16)
+                        if len(ph) < 16:
+                            break
+                        fh.seek(struct.unpack('<IIII', ph)[2], 1)
+                        admitted += 1
+            except OSError:
+                pass
+            found = []
+            runner = _iw.IPSecWatchRunner(det.IPSecWatch(), emit=found.append)
+            try:
+                _iw._read_pcap_raw(out, runner)
+            except OSError:
+                pass
+            st = runner.stats
+            scenarios.append({
+                'name': 'ipsec-tcpdump-bpf-18-frame-matrix',
+                'pass': admitted == 19 and st.get('ike_msgs') == 18
+                and any(json.loads(x)['code'] == 'WEAK-DH-GROUP-OFFERED' for x in found),
+                'expect': '19 of 21 frames admitted (18 IKE + the Hop-by-Hop ICMPv6), '
+                          '18 IKE messages decoded',
+                'got': '%d admitted, %s IKE %s' % (admitted, st.get('ike_msgs'),
+                                                   '' if admitted else
+                                                   (r.get('err') or '').strip()[-80:])})
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
     return {'success': all(s['pass'] for s in scenarios), 'scenarios': scenarios}
 

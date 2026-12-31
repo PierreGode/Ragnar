@@ -1,0 +1,111 @@
+[Unit]
+# Ragnar ipsecwatch — dedicated passive IKE/IPsec security-posture monitor.
+# OPT-IN. The in-app "IPsec / IKE Watch" card runs the same engine on demand; this
+# unit watches one interface continuously and streams each finding as a JSON line to
+# /var/log/ragnar/ipsecwatch.jsonl, which Watchtower tails into the unified feed and
+# the Pushover path. Instanced on the interface to watch, so %i is the NIC name:
+#   sudo cp scripts/ipsecwatch@.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ipsecwatch@eth0
+#   tail -f /var/log/ragnar/ipsecwatch.jsonl      # or watch the Watchtower pane
+#   journalctl -u ipsecwatch@eth0                 # start-up, self-test and stats
+# A dot needs no escaping (ipsecwatch@bond0.42). A dash does, because systemd reads
+# "-" in an instance name as "/"; systemd-escape prints the right unit name:
+#   sudo systemctl enable --now "$(systemd-escape --template=ipsecwatch@.service eth0-uplink)"
+# If the interface goes away the unit stops; start it again once the interface is back.
+# On stop the unit also writes a JSON report of the run's findings to
+# /var/lib/ragnar/ipsecwatch-<iface>.json.
+#
+# PASSIVE ONLY: granted CAP_NET_RAW to sniff and nothing else — it never emits
+# an IKE packet. Reads UDP 500/4500 (IKE and NAT-T), dual-stack, including
+# VLAN-tagged and IPv6-extension-header frames. Watch an Ethernet-framed interface
+# (wired, USB NIC, SPAN/mirror): the decoder reads every frame as Ethernet.
+#
+# Adapted from the module author's unit (hardening and the self-test gate kept):
+#   * findings go to the Watchtower log instead of the journal: ExecStart appends the
+#     sensor's stdout to it (LogsDirectory=ragnar makes it writable). A unit-wide
+#     StandardOutput=append would also catch the self-test's summary line, so the
+#     journal keeps that, start-up messages and the run stats;
+#   * the sensor runs as python3 -I -u: isolated imports, and unbuffered so each
+#     finding line reaches the log when it is found rather than in 8 KiB blocks;
+#   * User=ragnar, like the other guard units (the author's unit runs as root): a
+#     root unit with LogsDirectory= would chown the shared /var/log/ragnar back and
+#     forth with them. Two privileged (+) steps create /var/lib/ragnar and hand it
+#     to ragnar (owner only, not recursive, mode left alone) so the report can be
+#     written at stop.
+Description=Ragnar ipsecwatch passive IKE posture monitor on %I
+Documentation=file:/home/ragnar/Ragnar/docs/nettools.md
+# Tie the sensor to the NIC it watches: if the interface goes away (optic pull,
+# admin down) stop cleanly rather than spinning on a dead socket.
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device network-online.target
+Wants=network-online.target
+# Restart rate-limiting belongs in [Unit]. systemd silently ignores StartLimit*
+# in [Service] while systemd-analyze verify still returns 0.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ragnar/Ragnar
+ExecStartPre=+/bin/mkdir -p /var/lib/ragnar
+ExecStartPre=+/bin/chown ragnar:ragnar /var/lib/ragnar
+# Gate the sensor on the detectors still being correct. --self-test is
+# self-contained (no capture, no root, no external test files) and returns
+# non-zero on any failure, so a parser regression fails the unit loudly
+# instead of leaving a sensor running that silently sees nothing.
+ExecStartPre=/usr/bin/python3 /home/ragnar/Ragnar/python/ipsecwatch/ipsecwatch.py --self-test
+# The report is written when the service stops (SIGTERM), so it is refreshed on
+# restart. Findings also stream to /var/log/ragnar/ipsecwatch.jsonl as JSON lines
+# while running.
+ExecStart=/bin/sh -c 'exec /usr/bin/python3 -I -u /home/ragnar/Ragnar/python/ipsecwatch/ipsecwatch.py \
+    --iface %I --json /var/lib/ragnar/ipsecwatch-%i.json >>/var/log/ragnar/ipsecwatch.jsonl'
+SyslogIdentifier=ipsecwatch
+Restart=on-failure
+RestartSec=5
+LogsDirectory=ragnar
+User=ragnar
+Group=ragnar
+
+# --- least privilege: sniff only ------------------------------------------
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+# AF_PACKET for the raw socket; AF_UNIX for the journal. No AF_INET/AF_INET6:
+# the sensor never opens a network socket of its own.
+RestrictAddressFamilies=AF_PACKET AF_UNIX
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/ragnar
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @obsolete @raw-io
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+# The live path is a pure-Python AF_PACKET socket — no ctypes, no dlopen, and
+# scapy is only touched on the --pcap replay path, which this unit never takes.
+# So W^X can be enforced here, unlike the libpcap-via-ctypes sensors.
+MemoryDenyWriteExecute=yes
+MemoryMax=128M
+UMask=0077
+
+# MUST NOT be set here (either would break this sensor):
+#   PrivateNetwork=yes  -> hides the very interface being watched
+#   PrivateUsers=yes    -> breaks CAP_NET_RAW in the host user namespace
+
+[Install]
+WantedBy=multi-user.target

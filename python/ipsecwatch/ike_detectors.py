@@ -34,6 +34,7 @@ from ike_constants import (
     IKEV2_PRF, IKEV2_PRF_WEAK,
     IKEV2_TRANSFORM_TYPE_ENCR, IKEV2_TRANSFORM_TYPE_PRF, IKEV2_TRANSFORM_TYPE_DH,
     DH_GROUPS, DH_GROUPS_DHEATER, DH_GROUPS_WEAK, DH_GROUPS_STRONG, DH_GROUPS_ML_KEM,
+    DH_GROUPS_SMALL_SUBGROUP,
     IKEV2_EXCH_IKE_SA_INIT,
 )
 
@@ -141,11 +142,24 @@ def detect_weak_dh(msg) -> List[Finding]:
     out = []
     for g in _collect_dh_groups(msg):
         if g in DH_GROUPS_WEAK:
+            # Groups 23/24 are weak for how they were generated, not their
+            # size: unpublished seeds and small subgroups. They are already
+            # 2048-bit, so the default ">=2048-bit MODP" advice would be
+            # meaningless for them. (Group 22 is 1024-bit, so it keeps the
+            # default text, which is correct advice there.)
+            if g in DH_GROUPS_SMALL_SUBGROUP:
+                detail = ("RFC 5114 group with small subgroups and "
+                          "unpublished generation seeds; RFC 8247 SHOULD NOT. "
+                          "Already 2048-bit, so move to group 14 or ECP-256+ "
+                          "rather than a larger RFC 5114 group")
+            else:
+                detail = ("DH group below current strength guidance "
+                          "(recommend >=2048-bit MODP or ECP-256+)")
             out.append(Finding(
                 code="WEAK-DH-GROUP-OFFERED", severity="high",
                 finding_type="detector",
                 algorithm=DH_GROUPS.get(g, f"group-{g}"),
-                detail="DH group below current strength guidance (recommend >=2048-bit MODP or ECP-256+)",
+                detail=detail,
                 extra={"dh_group_id": g}, **_base(msg)))
     return _dedup(out)
 
@@ -329,7 +343,13 @@ class DowngradeCorrelator:
         offered_strong = self._initiator_offered.get(key)
         if not offered_strong:
             return []
-        selected_weak = groups & DH_GROUPS_WEAK
+        # Groups 23/24 are weak (D3 still flags them) but they are 2048-bit.
+        # A responder picking one after a strong group was offered is a
+        # configuration choice between comparable groups, not an attacker
+        # forcing a cryptographically weaker one — so they are excluded here
+        # to keep DHEATER-DOWNGRADE-DETECTED (which sets the scan verdict to
+        # "attack") from firing on an ordinary mismatched config.
+        selected_weak = groups & (DH_GROUPS_WEAK - DH_GROUPS_SMALL_SUBGROUP)
         if selected_weak:
             # clear state; one finding per SPI pair
             self._initiator_offered.pop(key, None)

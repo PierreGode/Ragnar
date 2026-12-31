@@ -5238,7 +5238,15 @@ negotiate*. The findings:
 - **`DHEATER-WEAK-DH-GROUP-OFFERED`** (high, **CVE-2022-40735**) — **MODP-768 / MODP-1024**
   offered: DoS- and downgrade-prone (**D(HE)at**).
 - **`WEAK-DH-GROUP-OFFERED`** (high, **CVE-2015-4000** Logjam) — a DH group below current
-  guidance (MODP < 2048, ECP-192/224, 1024-bit subgroups).
+  guidance (MODP < 2048, ECP-192/224, 1024-bit subgroups), plus the **RFC 5114 groups 22, 23
+  and 24** (MODP-1024-160 / MODP-2048-224 / MODP-2048-256). Those three are flagged for how
+  they were generated rather than their size: the prime seeds were never published, and 23/24
+  contain small subgroups (RFC 8247 rates 22 **MUST NOT**, 23/24 **SHOULD NOT**; five US
+  agencies called for immediate mitigation on 2026-12-30). The Logjam CVE label is **dropped
+  for 23 and 24** — Logjam is about small primes, so it does not describe two 2048-bit groups.
+  Groups 23/24 are also excluded from the downgrade rule's weak picks: a responder choosing
+  one after a 2048-bit group was offered is a configuration choice between comparable groups,
+  not an attack.
 - **`IKEV1-AGGRESSIVE-MODE-DETECTED`** (medium, **CVE-2002-1623**) — IKEv1 **Aggressive Mode**:
   identity and the PSK hash are exposed **pre-auth**. Read from the *Exchange Type* field
   (offset 18, value 4) — NOT a flag bit; a wire-format correction the module documents.
@@ -5255,10 +5263,82 @@ negotiate*. The findings:
 
 **Dual-stack by construction:** IKE is transport-agnostic, so every proposal, algorithm and
 weakness is byte-identical over IPv4 and IPv6 — the address family is a report label, never a
-branch. The BPF is `udp port 500 or udp port 4500`; replay uses the in-app libpcap reader (no
-scapy). The engine is the vendored `python/ipsecwatch/` package, surfaced in-app.
+branch. The capture filter admits UDP 500/4500 plus IPv6 frames whose first extension header
+is Hop-by-Hop, Routing, Fragment or Destination-Options (`ip6[6]` 0/43/44/60), each repeated
+under one and two `vlan` levels so single- and double-tagged (QinQ) IKE is captured too —
+libpcap only looks past a tag after an explicit `vlan` keyword, and each one shifts the
+offsets for what follows. Ordinary IPv6 stays out, so it cannot crowd out the 20000-packet
+cap; the decoder re-checks the port after walking the headers, and skips up to two VLAN tags
+(0x8100 / 0x88A8 / 0x9100). Frames with three or more tags are not decoded. Replay uses the
+in-app libpcap reader (no scapy). The engine is the vendored `python/ipsecwatch/` package,
+surfaced in-app.
+
+**Interfaces with Ethernet framing.** The replay reads every frame as Ethernet, and libpcap
+has no `vlan` keyword on raw IP, so the card takes wired NICs, USB NICs, bridges, veths,
+SPAN/mirror ports and loopback (ARPHRD 1 and 772). An interface of another link type (a
+raw-IP LTE modem, PPP, GRE) gets an error naming its ARPHRD and asking for an Ethernet
+interface. Wi-Fi and VPN tunnels are refused before that, as on every LAN guard.
+
+**Continuous daemon.** `scripts/ipsecwatch@.service` runs the same engine on one interface
+until it is stopped, as the `ragnar` user with `CAP_NET_RAW` only. It reads every frame from
+an `AF_PACKET` socket; there is no BPF in front of it. Each finding is a JSON line in
+`/var/log/ragnar/ipsecwatch.jsonl`, which [Watchtower](watchtower.md) tails as
+`ipsecwatch`. On stop it also writes a report of the run to
+`/var/lib/ragnar/ipsecwatch-<iface>.json`. Start-up is gated on `ipsecwatch.py --self-test`
+(15 checks), so a detector regression fails the unit loudly. The unit is opt-in:
+neither the installer nor the updater touches it.
+
+```bash
+sudo cp scripts/ipsecwatch@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ipsecwatch@eth0
+tail -f /var/log/ragnar/ipsecwatch.jsonl     # or watch the Watchtower pane
+# an interface name with a dash: systemd reads "-" in an instance name as "/"
+sudo systemctl enable --now "$(systemd-escape --template=ipsecwatch@.service eth0-uplink)"
+```
+
+The unit is bound to its interface: if the interface goes away, the unit stops. Start it
+again once the interface is back.
+
+Ragnar adapted the module author's unit; the hardening and the self-test gate are kept:
+- it runs as `ragnar` like the other guard units; the author's unit runs as root.
+  Two privileged steps create `/var/lib/ragnar` and hand it to `ragnar` (owner only, not
+  recursive);
+- findings are appended to the Watchtower log, while the self-test line, start-up messages
+  and run stats stay in the journal;
+- the sensor runs as `python3 -I -u`, so each finding reaches the log as it is found.
+
+**Self-tests.** The in-app `ipsec` suite (Detector Self-Test, CLI `ipsec-selftest`) runs 16
+scenarios:
+- the original nine;
+- each RFC 5114 group flagged weak, with the Logjam label on 22 and none on 23/24;
+- the downgrade rule silent on a pick of 23 and firing on a pick of 2;
+- the Ethernet-framing check;
+- the 18-frame capture matrix. IPv4, IPv6 and IPv6 behind each of the four extension
+  headers are each sent untagged, 802.1Q-tagged and QinQ-tagged, alongside three noise
+  frames. They pass through a real `tcpdump` with the capture filter, and the scenario
+  expects 19 of the 21 frames admitted and 18 IKE messages decoded.
+
+The module ships its own checks: `python3 python/ipsecwatch/ipsecwatch.py --self-test` (15)
+and `tests/test_ipsecwatch.py` (39). `python/ipsecwatch_bite.py` is the author's mutation
+harness: it rewrites repository files in place and restores them, so run it on a copy of
+the checkout.
+
+**Limits.**
+- Only the cleartext opening of the handshake is readable: IKEv2 IKE_SA_INIT and the
+  first IKEv1 messages. Everything after them is encrypted.
+- Frames with three or more VLAN tags are not decoded.
+- IKE behind an IPv6 Authentication Header (51) is outside the capture filter and the
+  decoder.
+- In daemon mode the module keeps every finding of the run in memory for the stop
+  report, with no cap. The downgrade rule likewise remembers every IKEv2 IKE_SA_INIT
+  request that offered a strong group, and clears an entry only when a downgrade fires.
+  A busy uplink therefore grows the process toward the unit's 128 MiB limit. If it reaches that limit, systemd restarts the unit and that run's report is
+  lost; the findings already written to the log are kept.
+
 - Endpoint: `GET /api/net/ipsec-watch` `{interface, seconds}` · binary: `tcpdump`
 - CLI: `python3 network_diagnostics.py ipsec-watch [--iface I] [--seconds N] [--json]` · `ipsec-selftest`
+- Daemon: `scripts/ipsecwatch@.service` → `/var/log/ragnar/ipsecwatch.jsonl`
 
 ### FHRP Watch
 A **passive** hijack scanner for the **First Hop Redundancy Protocols** — **HSRP**
