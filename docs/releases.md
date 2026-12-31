@@ -4,6 +4,17 @@
 
 ### 2026-12-31
 
+#### fix(security): names from other people's devices are always shown as text
+*branch `fix/escape-wifi-names`*
+
+- **The problem:** some pages put a WiFi name into the page without escaping it, so a hostile name nearby could run code in the browser of whoever had Ragnar open. Found and reported by **Peter Wilfahrt** ([p-w](https://github.com/p-w), [pw.is](https://pw.is)), who fixed the WiFi analyzer's access point table and networks view in #1195. Thank you!
+- **WiFi names, everywhere else:** the "Since last scan" labels, co-channel list, heatmap access point and survey pickers, WiFi connect list and its status message, interface buttons, the wardriving map, and the standalone WiFi setup page.
+- **Other names:** Bluetooth names in the WiFi analyzer and on the wardriving map, hostnames in the host tables, and the Copy button for found passwords.
+- **One set of helpers:** `ragnar_modern.js` had five versions of `escapeHtml` and two of `_esc`; the last one won and left quotes alone. There is now one of each, and both handle quotes. `escapeAttr` now also escapes for code inside a button.
+- **Also fixed by this:** WiFi networks, files and shared items with an apostrophe, quote or backslash in the name now work with every button.
+- **Test:** `tests/test_html_escaping.py` runs the helpers on hostile names and fails if a name is put into the page unescaped again.
+- **Update recommended** for everyone who opens Ragnar's WiFi pages near networks they do not control.
+
 #### feat(ipsec): IPsec Watch v2 — RFC 5114 groups 22/23/24, VLAN and QinQ capture, a continuous daemon
 *branch `feature/ipsec-watch-v2`*
 
