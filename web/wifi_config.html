@@ -914,6 +914,15 @@
             }
         }
 
+        // Text -> HTML, safe between tags and inside a quoted attribute
+        function esc(text) {
+            return String(text ?? '').replace(/[&<>"']/g, c => (
+                { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        // A value as a JS string inside an onclick="..." attribute
+        const jsArg = (value) => esc(JSON.stringify(String(value ?? '')));
+
         // Update available networks display
         function updateAvailableNetworks() {
             const container = document.getElementById('available-networks');
@@ -935,7 +944,7 @@
                     return `
                         <div class="network-item" style="background: rgba(245, 158, 11, 0.1); border-left: 4px solid #f59e0b;">
                             <div class="network-info">
-                                <div class="network-name" style="color: #fbbf24;">${network.ssid}</div>
+                                <div class="network-name" style="color: #fbbf24;">${esc(network.ssid)}</div>
                             </div>
                         </div>
                     `;
@@ -948,9 +957,9 @@
                 return `
                     <div class="network-item">
                         <div class="network-info">
-                            <div class="network-name">${securityIcon} ${network.ssid} ${knownIcon}</div>
+                            <div class="network-name">${securityIcon} ${esc(network.ssid)} ${knownIcon}</div>
                             <div class="network-details">
-                                Security: ${network.security} | Signal: ${signalPercent}%
+                                Security: ${esc(network.security)} | Signal: ${signalPercent}%
                             </div>
                         </div>
                         <div class="signal-strength">
@@ -958,7 +967,7 @@
                                 <div class="signal-fill" style="width: ${signalPercent}%"></div>
                             </div>
                         </div>
-                        <button class="btn" onclick="showConnectModal('${network.ssid}', '${network.security}')">
+                        <button class="btn" onclick="showConnectModal(${jsArg(network.ssid)}, ${jsArg(network.security)})">
                             Connect
                         </button>
                     </div>
@@ -987,15 +996,15 @@
                 return `
                     <div class="network-item">
                         <div class="network-info">
-                            <div class="network-name">🔗 ${network.ssid}</div>
+                            <div class="network-name">🔗 ${esc(network.ssid)}</div>
                             <div class="network-details">
                                 Priority: ${network.priority} | Added: ${new Date(network.added_date).toLocaleDateString()}
                             </div>
                         </div>
-                        <button class="btn btn-secondary" onclick="connectToSavedNetwork('${network.ssid}')">
+                        <button class="btn btn-secondary" onclick="connectToSavedNetwork(${jsArg(network.ssid)})">
                             Connect
                         </button>
-                        <button class="btn btn-danger" onclick="forgetNetwork('${network.ssid}')">
+                        <button class="btn btn-danger" onclick="forgetNetwork(${jsArg(network.ssid)})">
                             Forget
                         </button>
                     </div>

@@ -145,7 +145,7 @@ function displayCredentials(data) {
         const port = CRED_SERVICE_PORTS[r.service] || '—';
         const badge = CRED_SERVICE_COLORS[r.service] || 'bg-slate-700 text-gray-300';
         const pwDisplay = r.password ? `<span class="font-mono">${escapeHtml(r.password)}</span>` : '<span class="text-gray-500 italic">none</span>';
-        const safePw = r.password ? escapeHtml(r.password).replace(/'/g, '&#39;') : '';
+        const safePw = escapeAttr(r.password);
         return `<tr class="border-b border-slate-800 hover:bg-slate-800 transition-colors">
             <td class="py-3 px-4 font-mono text-sm whitespace-nowrap">${escapeHtml(r.ip || '—')}</td>
             <td class="py-3 px-4 whitespace-nowrap"><span class="px-2 py-0.5 rounded text-xs font-semibold uppercase ${badge}">${escapeHtml(r.service)}</span></td>
@@ -699,24 +699,22 @@ function getConfigDescription(key) {
     return "No additional information available for this setting.";
 }
 
+// Text -> HTML, safe between tags and inside a quoted attribute.
 function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    if (!text) return '';
+    return String(text).replace(/[&<>"']/g, c => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// Escapes a value for safe embedding inside a single-quoted JS string
-// that lives inside an HTML attribute (e.g. onclick="fn('VALUE')").
-// escapeHtml alone does not escape single quotes.
+// Escapes a value for a single-quoted JS string inside an HTML attribute, e.g.
+// onclick="fn('VALUE')". The browser undoes HTML escaping before it runs the
+// code, so the value must be escaped for JS first. Anywhere else use escapeHtml.
 function escapeAttr(str) {
     if (str == null) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/'/g, '&#39;')
-        .replace(/"/g, '&quot;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/`/g, '&#96;');
+    return escapeHtml(String(str)
+        .replace(/[\\'"`]/g, '\\$&')
+        .replace(/\n/g, '\\n').replace(/\r/g, '\\r')
+        .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'));
 }
 
 function isValidIPv4(ip) {
@@ -2215,7 +2213,7 @@ function _wifiBtRender() {
     }
     tb.innerHTML = d.devices.map(v => {
         const k = _BT_KIND[v.kind] || { c: '#94a3b8', t: v.kind || '?' };
-        const name = v.name || '<span class="text-gray-600">(no name)</span>';
+        const name = v.name ? _esc(v.name) : '<span class="text-gray-600">(no name)</span>';
         const cls = v.major_class ? v.major_class + (v.services && v.services.length ? ` · ${v.services.join(', ')}` : '') : '—';
         const rssi = (v.rssi == null) ? '—' : `${v.rssi}`;
         const rcol = (v.rssi == null) ? '#64748b' : _wifiSignalColor(v.rssi);
@@ -2873,11 +2871,11 @@ function wifiRenderChanges() {
     const c = (_wifiState.data && _wifiState.data.changes) || {};
     const chips = [];
     (c.new_aps || []).forEach(a =>
-        chips.push(`<span class="px-2 py-1 rounded bg-emerald-600/20 text-emerald-300 border border-emerald-700/50" title="${a.bssid}">＋ new: ${a.ssid || '<hidden>'} <span class="opacity-60">${a.band}G ch${a.channel} ${a.signal}dBm</span></span>`));
+        chips.push(`<span class="px-2 py-1 rounded bg-emerald-600/20 text-emerald-300 border border-emerald-700/50" title="${a.bssid}">＋ new: ${_esc(a.ssid || '<hidden>')} <span class="opacity-60">${a.band}G ch${a.channel} ${a.signal}dBm</span></span>`));
     (c.gone_aps || []).forEach(a =>
-        chips.push(`<span class="px-2 py-1 rounded bg-slate-700/40 text-slate-400 border border-slate-600/50" title="${a.bssid}">－ gone: ${a.ssid || '<hidden>'}</span>`));
+        chips.push(`<span class="px-2 py-1 rounded bg-slate-700/40 text-slate-400 border border-slate-600/50" title="${a.bssid}">－ gone: ${_esc(a.ssid || '<hidden>')}</span>`));
     (c.weakened || []).forEach(a =>
-        chips.push(`<span class="px-2 py-1 rounded bg-amber-600/20 text-amber-300 border border-amber-700/50" title="${a.bssid} — ${a.drop}dB below its peak ${a.rssi_max}dBm">▼ weakened: ${a.ssid || '<hidden>'} <span class="opacity-60">${a.signal}dBm (−${a.drop})</span></span>`));
+        chips.push(`<span class="px-2 py-1 rounded bg-amber-600/20 text-amber-300 border border-amber-700/50" title="${a.bssid} — ${a.drop}dB below its peak ${a.rssi_max}dBm">▼ weakened: ${_esc(a.ssid || '<hidden>')} <span class="opacity-60">${a.signal}dBm (−${a.drop})</span></span>`));
     el.innerHTML = chips.length
         ? `<span class="text-gray-500 self-center mr-1">Since last scan:</span>${chips.join('')}`
         : '';
@@ -3179,7 +3177,7 @@ function wifiRender() {
     const inf = d.interference; const ip = document.getElementById('wifi-interference');
     let html = '';
     if (inf.co_channel.length) html += '<div class="mb-2"><b class="text-amber-400">Co-channel:</b><ul class="mt-1 space-y-0.5">' +
-        inf.co_channel.slice(0, 6).map(g => `<li>${g.band}GHz ch${g.channel}: ${g.count} APs sharing (${g.ssids.slice(0, 3).join(', ')})</li>`).join('') + '</ul></div>';
+        inf.co_channel.slice(0, 6).map(g => `<li>${g.band}GHz ch${g.channel}: ${g.count} APs sharing (${_esc(g.ssids.slice(0, 3).join(', '))})</li>`).join('') + '</ul></div>';
     if (inf.adjacent_overlap.length) html += `<div><b class="text-orange-400">2.4GHz overlap:</b> ${inf.adjacent_overlap.length} overlapping pair(s) — use only ch 1/6/11.</div>`;
     if (!html) html = '<span class="text-green-400">No significant co-/adjacent-channel interference.</span>';
     ip.innerHTML = html;
@@ -4901,7 +4899,7 @@ function wifiHeatmapPopulateAps() {
     const cur = sel.value;
     const aps = (_wifiState.data && _wifiState.data.aps) || [];
     sel.innerHTML = aps.length ? aps.map(a =>
-        `<option value="${a.bssid}">${(a.ssid || 'hidden')} · ${a.band}GHz ch${a.channel} · ${a.signal}dBm</option>`).join('')
+        `<option value="${a.bssid}">${_esc(a.ssid || 'hidden')} · ${a.band}GHz ch${a.channel} · ${a.signal}dBm</option>`).join('')
         : '<option value="">No APs — scan first</option>';
     if (cur && aps.some(a => a.bssid === cur)) sel.value = cur;
     else if (_wifiHm.data && _wifiHm.data.target_bssid) sel.value = _wifiHm.data.target_bssid;
@@ -5210,7 +5208,7 @@ function wifiSurveyRefresh(list) {
         const cur = sel.value;
         const surveys = (d && d.surveys) || [];
         sel.innerHTML = surveys.length
-            ? surveys.map(s => `<option value="${s.name}">${s.name} · ${s.samples} pts${s.target_ssid ? ' · ' + s.target_ssid : ''}</option>`).join('')
+            ? surveys.map(s => `<option value="${_esc(s.name)}">${_esc(s.name)} · ${s.samples} pts${s.target_ssid ? ' · ' + _esc(s.target_ssid) : ''}</option>`).join('')
             : '<option value="">— none saved —</option>';
         if (cur && surveys.some(s => s.name === cur)) sel.value = cur;
     };
@@ -13469,7 +13467,7 @@ function _rmmRenderAllow(al, names) {
         box.innerHTML = '<p class="text-xs text-gray-500">Allowlist is empty: every remote-access session is reported.</p>';
         return;
     }
-    const chip = (key, field, value, text) => `<span class="inline-flex items-center gap-1 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 mr-1 mb-1 font-mono text-[11px] break-all">${escapeHtml(text)}<button data-key="${escapeAttr(key)}" data-field="${escapeAttr(field)}" data-value="${escapeAttr(value == null ? '' : value)}" onclick="rmmAllowRemove(this)" title="Remove from the allowlist" class="text-gray-400 hover:text-red-300 px-1">×</button></span>`;
+    const chip = (key, field, value, text) => `<span class="inline-flex items-center gap-1 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 mr-1 mb-1 font-mono text-[11px] break-all">${escapeHtml(text)}<button data-key="${escapeHtml(key)}" data-field="${escapeHtml(field)}" data-value="${escapeHtml(value == null ? '' : value)}" onclick="rmmAllowRemove(this)" title="Remove from the allowlist" class="text-gray-400 hover:text-red-300 px-1">×</button></span>`;
     let html = '<p class="text-xs text-gray-400 mb-1">Allowlist — these are not reported:</p><ul class="text-xs space-y-1">';
     keys.forEach(k => {
         const spec = al[k];
@@ -13567,7 +13565,7 @@ async function runRmmWatch() {
                 const allowField = rogue ? 'servers' : 'hosts';
                 const allowTitle = rogue ? `Stop reporting ${f.tool} sessions to ${allowVal}` : `Stop reporting ${f.tool} on ${allowVal}`;
                 const allowBtn = (f.allowlist_key && allowVal)
-                    ? `<button data-key="${escapeAttr(f.allowlist_key)}" data-field="${allowField}" data-value="${escapeAttr(allowVal)}" onclick="rmmAllow(this)" title="${escapeAttr(allowTitle)}" class="bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded text-xs whitespace-nowrap">Allow</button>` : '';
+                    ? `<button data-key="${escapeHtml(f.allowlist_key)}" data-field="${allowField}" data-value="${escapeHtml(allowVal)}" onclick="rmmAllow(this)" title="${escapeHtml(allowTitle)}" class="bg-slate-700 hover:bg-slate-600 text-white px-2 py-1 rounded text-xs whitespace-nowrap">Allow</button>` : '';
                 html += `<tr class="border-t border-slate-800 align-top">
                     <td class="nd-card-head px-2 py-1 whitespace-nowrap ${rogue ? 'text-red-300' : 'text-amber-300'}" data-label="Tool">${escapeHtml(f.tool || '')} <span class="font-mono text-gray-500">${escapeHtml(f.code || '')}</span>${f.sessions > 1 ? ` <span class="text-gray-500">×${f.sessions}</span>` : ''}</td>
                     <td class="px-2 py-1 whitespace-nowrap" data-label="Where it goes">${where}</td>
@@ -15524,7 +15522,7 @@ function displayStableNetworkTable(data) {
         row.innerHTML = `
             <td class="py-3 px-4" data-host-status="${host.status}">${statusIcon}</td>
             <td class="py-3 px-4 font-mono text-sm">${host.ip}</td>
-            <td class="py-3 px-4">${host.hostname === 'Unknown' ? '<span class="text-gray-500">Unknown</span>' : host.hostname}</td>
+            <td class="py-3 px-4">${host.hostname === 'Unknown' ? '<span class="text-gray-500">Unknown</span>' : escapeHtml(host.hostname)}</td>
             <td class="py-3 px-4">${macDisplay}</td>
             <td class="py-3 px-4">${portsDisplay}</td>
             <td class="py-3 px-4">${vulnDisplay}</td>
@@ -16610,7 +16608,7 @@ function updateNetworkTableWithScanData(data) {
         row.innerHTML = `
             <td class="py-3 px-4">${statusIcon}</td>
             <td class="py-3 px-4 font-mono text-sm">${host.ip}</td>
-            <td class="py-3 px-4">${host.hostname || 'Unknown'}</td>
+            <td class="py-3 px-4">${escapeHtml(host.hostname || 'Unknown')}</td>
             <td class="py-3 px-4 font-mono text-xs">${macDisplay}</td>
             <td class="py-3 px-4">
                 <span class="text-xs px-2 py-1 bg-gray-600 rounded">Scanning...</span>
@@ -17986,12 +17984,6 @@ async function refreshVulnerabilityIntel() {
 // ============================================================================
 // CREDENTIALS AND LOOT FUNCTIONS  
 // ============================================================================
-
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
 
 async function loadConfigData() {
     try {
@@ -22289,7 +22281,7 @@ function renderWifiInterfaceSwitch(interfaces = []) {
             <div class="flex items-center justify-between gap-3">
                 <div>
                     <div class="text-sm font-semibold">${iface.name}</div>
-                    <div class="text-[11px] text-gray-300">${ssidLabel}</div>
+                    <div class="text-[11px] text-gray-300">${escapeHtml(ssidLabel)}</div>
                 </div>
                 <div class="text-right text-[11px] leading-tight text-gray-400">
                     <div>${ipLabel}</div>
@@ -22663,7 +22655,7 @@ function displayWifiNetworks(data, options = {}) {
         
         // Edit button for saved networks (pencil icon)
         const editBtn = isKnown ? `
-            <button onclick="event.stopPropagation(); openWifiConnectModal('${ssid.replace(/'/g, "\\'")}', ${isKnown}, ${isSecure}, true)"
+            <button onclick="event.stopPropagation(); openWifiConnectModal('${escapeAttr(ssid)}', ${isKnown}, ${isSecure}, true)"
                     class="p-1 text-gray-400 hover:text-blue-400 transition-colors" title="Update password">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
@@ -22673,7 +22665,7 @@ function displayWifiNetworks(data, options = {}) {
 
         // Delete button for saved networks (not the currently connected one)
         const deleteBtn = (isKnown && !isCurrent) ? `
-            <button onclick="event.stopPropagation(); forgetWifiNetwork('${ssid.replace(/'/g, "\\\\'")}')"
+            <button onclick="event.stopPropagation(); forgetWifiNetwork('${escapeAttr(ssid)}')"
                     class="p-1 text-gray-400 hover:text-red-400 transition-colors" title="Forget network">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
@@ -22683,13 +22675,13 @@ function displayWifiNetworks(data, options = {}) {
 
         return `
             <div class="bg-slate-800 rounded-lg p-3 hover:bg-slate-700 transition-colors cursor-pointer"
-                 onclick="openWifiConnectModal('${ssid.replace(/'/g, "\\'")}', ${isKnown}, ${isSecure})">
+                 onclick="openWifiConnectModal('${escapeAttr(ssid)}', ${isKnown}, ${isSecure})">
                 <div class="flex items-center justify-between">
                     <div class="flex items-center space-x-3 flex-1">
                         ${signalIcon}
                         <div class="flex-1">
                             <div class="flex items-center">
-                                <span class="font-medium">${ssid}</span>
+                                <span class="font-medium">${escapeHtml(ssid)}</span>
                                 ${badge}
                             </div>
                             <div class="text-xs text-gray-400 mt-1">
@@ -22859,7 +22851,7 @@ async function connectToWifiNetwork() {
                     <svg class="w-4 h-4 inline mr-2 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
                     </svg>
-                    Connecting to ${ssid}...
+                    Connecting to ${escapeHtml(ssid)}...
                 </div>
             `;
         }
@@ -27085,12 +27077,6 @@ function clearConsole() {
     if (out) out.innerHTML = '<div class="text-green-400">Activity log cleared</div>';
 }
 
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
-
 // ============================================================================
 // UI LANGUAGE
 // ============================================================================
@@ -29229,7 +29215,7 @@ function renderPreviewVideo(content, url, name, mime, filePath) {
     content.innerHTML = `<div class="flex items-center justify-center h-full p-2">
         <video id="preview-video-el" controls playsinline preload="metadata"
             class="max-w-full rounded bg-black" style="max-height:78vh">
-            <source src="${url}" type="${escapeAttr(mime || '')}">
+            <source src="${url}" type="${escapeHtml(mime || '')}">
             Your browser can't play this video.
         </video>
     </div>`;
@@ -30210,7 +30196,7 @@ function xferLoadUnits() {
         const rname = p => (p.viking_name || p.label || p.id) + (p.is_guest ? ' (guest)' : (p.unit_id ? ' #' + p.unit_id : ''));
         if (sel) {
             sel.innerHTML = online.length
-                ? online.map(p => `<option value="${escapeAttr(p.id)}">${escapeHtml(rname(p))}</option>`).join('')
+                ? online.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(rname(p))}</option>`).join('')
                 : '<option value="">No online units</option>';
         }
         if (chips) {
@@ -30280,7 +30266,7 @@ function loadXferInbox() {
                     <div class="min-w-0"><div class="text-sm truncate">${escapeHtml(m.name)}</div>
                         <div class="text-xs text-gray-500">${formatBytes(m.size)} · from ${escapeHtml(m.sender)}</div></div>
                     <div class="flex items-center gap-1 flex-shrink-0">
-                        <select id="dest-${escapeAttr(m.id)}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs">
+                        <select id="dest-${escapeHtml(m.id)}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs">
                             <option value="/uploads">Uploads</option>
                             <option value="/backups">Backups</option>
                             ${vaultOpt}
@@ -32048,7 +32034,7 @@ function ulfArsenalAiGenerate() {
                 if (lbl) lbl.innerHTML = '<b>AI-generated playbook</b> — review, then Save to Engagements (or Cancel):';
                 if (ew) ew.classList.remove('hidden');
                 const w = document.getElementById('ulf-arsenal-ai-wrap'); if (w) w.classList.add('hidden');
-                if (msg) { msg.style.color = '#4ade80'; msg.textContent = 'Generated “' + _esc(d.spec.name || '') + '” (' + (d.spec.steps || []).length + ' steps). Save it below.'; }
+                if (msg) { msg.style.color = '#4ade80'; msg.textContent = 'Generated “' + (d.spec.name || '') + '” (' + (d.spec.steps || []).length + ' steps). Save it below.'; }
                 if (ed) ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             } else if (d.no_ai && d.prompt) {
                 // No AI configured — fall back to the copy-paste prompt.
@@ -32603,10 +32589,6 @@ function ulfOpenRun(id) {
         if (d.status === 'running') ulfPoll();   // still live → resume polling
     }).catch(() => {});
     if (panel) panel.scrollIntoView({behavior:'smooth', block:'start'});
-}
-
-function _esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 }
 
 function ulfLoadReport() {
@@ -33882,13 +33864,6 @@ function formatTimestamp(timestamp) {
 }
 
 // HTML escape utility
-function escapeHtml(text) {
-    if (typeof text !== 'string') return text;
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
-
 // Format AI text with proper line breaks and structure
 function formatAIText(text) {
     if (!text || typeof text !== 'string') return '';
@@ -39179,7 +39154,7 @@ function applyWardrivingMapFilters() {
                 weight: 1,
                 fillOpacity: 0.85
             });
-            const ssid = n.ssid || '&lt;hidden&gt;';
+            const ssid = escapeHtml(n.ssid || '<hidden>');
             const cam = n.is_camera ? ' 📷' : '';
             marker.bindPopup(`<div style="font-family:monospace;min-width:180px;">
                 <b style="font-size:13px;">${ssid}${cam}</b><br>
@@ -39203,7 +39178,7 @@ function applyWardrivingMapFilters() {
                 radius: 6, fillColor: '#f97316', color: '#1e293b', weight: 1, fillOpacity: 0.85
             });
             marker.bindPopup(`<div style="font-family:monospace;min-width:160px;">
-                <b style="font-size:13px;">🔵 ${d.name || d.mac}</b><br>
+                <b style="font-size:13px;">🔵 ${escapeHtml(d.name || d.mac)}</b><br>
                 <span style="color:#888;">MAC:</span> ${d.mac}<br>
                 <span style="color:#888;">Type:</span> ${d.device_type || '-'}<br>
                 <span style="color:#888;">RSSI:</span> ${d.rssi} dBm<br>
@@ -41997,13 +41972,6 @@ function refreshNetworkMap() {
 }
 
 // Helper function to escape HTML
-function escapeHtml(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
-
 // ── Subnet Manager ──────────────────────────────────────────
 function toggleSubnetPanel() {
     const panel = document.getElementById('subnet-panel');
