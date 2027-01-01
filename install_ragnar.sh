@@ -830,14 +830,11 @@ install_dependencies() {
     # Update nmap scripts (may fail with SIGILL on some ARM builds)
     nmap --script-updatedb >/dev/null 2>&1 || log "WARNING" "nmap --script-updatedb failed — vulnerability scripts may be stale"
 
-    # Recon engine Python deps (TLS audit + DNS recon). Installed one at a time
-    # and never as a single pip command: they back independent features, and
-    # sslyze is the only one that can realistically fail — it pulls nassl, a
-    # compiled extension with no wheel for every Pi platform. Bundled together,
-    # a failed sslyze build also took out dnspython and tldextract, which are
-    # pure Python and ship in apt. Prefer apt for those two (no build at all),
-    # fall back to pip, and report per-package so the log says which feature is
-    # actually degraded.
+    # Recon engine Python deps (DNS recon, domain parsing). Installed one at a
+    # time and never as a single pip command: they back independent features.
+    # Prefer apt (no build at all), fall back to pip, and report per-package so
+    # the log says which feature is actually degraded. sslyze (TLS audit) comes
+    # later, with scapy and paho-mqtt: see scripts/ensure_python_packages.sh.
     log "INFO" "Installing recon engine Python dependencies..."
     _recon_missing=()
 
@@ -861,15 +858,6 @@ install_dependencies() {
         log "SUCCESS" "Installed tldextract (pip)"
     else
         _recon_missing+=("tldextract → domain parsing")
-    fi
-
-    # sslyze — TLS audit. No apt package; needs to build nassl on some platforms.
-    if python3 -c "import sslyze" 2>/dev/null; then
-        log "INFO" "sslyze already available"
-    elif pip3 install --break-system-packages sslyze >/dev/null 2>&1 && python3 -c "import sslyze" 2>/dev/null; then
-        log "SUCCESS" "Installed sslyze (pip)"
-    else
-        _recon_missing+=("sslyze → TLS audit scans")
     fi
 
     if [ ${#_recon_missing[@]} -gt 0 ]; then
@@ -1619,6 +1607,15 @@ print('SUCCESS: Set shared_config.json epd_type to $EPD_VERSION')
         log "WARNING" "Failed to install cryptography package. Authentication features may not work."
         log "WARNING" "You can install it manually later with: sudo pip3 install --break-system-packages cryptography>=41.0.0"
     }
+
+    # scapy, paho-mqtt and sslyze: whole features stop without them. The updaters
+    # run the same script, so a unit that lacks one gets it with the next update.
+    log "INFO" "Installing scapy, paho-mqtt and sslyze..."
+    if bash "$ragnar_PATH/scripts/ensure_python_packages.sh" --build; then
+        log "SUCCESS" "scapy, paho-mqtt and sslyze are ready"
+    else
+        log "WARNING" "Some Python packages did not install (listed above); the next Ragnar update tries again"
+    fi
 
     # Display drivers — install support for EVERY screen, not just the one
     # picked during install. Config → Advanced → Display in the web UI can switch to any

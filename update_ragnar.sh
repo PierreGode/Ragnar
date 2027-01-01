@@ -528,12 +528,10 @@ if ! command -v firefox >/dev/null 2>&1 && ! command -v firefox-esr >/dev/null 2
 fi
 
 echo -e "${BLUE}Step 5.3: Ensuring recon engine dependencies...${NC}"
-# sslyze (TLS audit), dnspython (DNS recon) and tldextract (domain parsing) back
-# three independent recon_engine features. They are deliberately NOT in
-# requirements.txt — sslyze pulls nassl, a compiled extension with no wheel for
-# every Pi platform, and a failure there must not abort the whole requirements
-# install. So they are ensured here, one at a time, preferring apt for the two
-# pure-Python ones. Idempotent: an importable module is left alone.
+# dnspython (DNS recon) and tldextract (domain parsing) back two independent
+# recon_engine features and are not in requirements.txt, so they are ensured
+# here, one at a time, apt first. Idempotent: an importable module is left alone.
+# sslyze (TLS audit) follows below with scapy and paho-mqtt.
 _recon_missing=()
 _ensure_recon() {   # <import name> <apt package|-> <pip package> <feature>
     python3 -c "import $1" 2>/dev/null && return 0
@@ -552,10 +550,15 @@ _ensure_recon() {   # <import name> <apt package|-> <pip package> <feature>
 }
 _ensure_recon "dns.resolver" python3-dnspython  dnspython  "DNS recon"
 _ensure_recon "tldextract"   python3-tldextract tldextract "domain parsing"
-_ensure_recon "sslyze"       -                  sslyze     "TLS audit scans"
 if [ ${#_recon_missing[@]} -gt 0 ]; then
     echo -e "  ${YELLOW}⚠${NC} Recon features unavailable: ${_recon_missing[*]}"
 fi
+
+# scapy, paho-mqtt and sslyze: installs made before 2027-01-02 can lack them, and
+# requirements.txt is not enough (sslyze is not in it, the web update skips it
+# while it is unchanged). Same list for the installer and the web update.
+bash scripts/ensure_python_packages.sh --build \
+    || echo -e "  ${YELLOW}⚠${NC} Some Python packages did not install (listed above); the next update tries again"
 
 # PyYAML: RMM Watch reads its 13 data-file tools (Quick Assist, NinjaOne, Datto RMM,
 # Kaseya VSA, Splashtop, ...) from python/rmm_vendors.yaml. Not in requirements.txt:

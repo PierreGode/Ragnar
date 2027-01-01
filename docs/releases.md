@@ -4,6 +4,14 @@
 
 ### 2027-01-01
 
+#### fix(install): fresh installs and images get scapy, paho-mqtt and sslyze
+*branch `fix/installer-python-packages`*
+
+- **What was missing.** The installer has a package list of its own, and `scapy` and `paho-mqtt` were only in `requirements.txt`. A fresh install or a flashed image lacked scapy (WiFi Defense and many network watchers) and paho-mqtt (Meshtastic over MQTT). `sslyze` (TLS audit) was in the installer but did not install on Raspberry Pi OS: pip will not replace the system's own `typing_extensions`, and then installs nothing. Found in the images built on 2027-01-01 (`os-v1.14.0`, `os-cardputer-v1.2.0`).
+- **One list for all three.** New `scripts/ensure_python_packages.sh` installs the ones that do not import and checks the import afterwards. The installer, `update_ragnar.sh` and the web update (`scripts/post_update.sh`) all run it.
+- **Existing units get them with an update.** The web update only reads `requirements.txt` when that file changed, so a unit without scapy stayed without it. To fix one by hand: `sudo bash scripts/ensure_python_packages.sh`.
+- **Tests:** `tests/test_ensure_python_packages.py`, 7, one of which fails when a package in `requirements.txt` is missing from the installer. Also run inside a copy of the published `os-cardputer-v1.2.0` image.
+
 #### feat(meshtastic): a USB GPS on Ragnar is the GPS for a USB node
 *branch `feature/mesh-usb-gps-switch`*
 

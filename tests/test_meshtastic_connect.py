@@ -212,7 +212,8 @@ def test_it_keeps_trying_until_the_board_answers(box):
     box.boards["/dev/ttyACM0"] = FakeIface(error=OSError(16, "Device or resource busy"))
     box.link._on_lost(box.last)
     assert until(lambda: (box.link.status()["reconnecting"] or {}).get("tries", 0) >= 3)
-    assert "open in another program" in box.link.status()["error"]
+    # Each try clears the error before it opens the port: look for it between tries.
+    assert until(lambda: "open in another program" in (box.link.status()["error"] or ""))
     box.boards.clear()
     assert until(lambda: box.link.status()["running"])
 
