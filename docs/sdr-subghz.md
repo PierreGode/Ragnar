@@ -312,6 +312,37 @@ qualify. The meshtastic library's own auto-detect would otherwise fall back to
   over **MQTT** (which reaches RF only via a downlink-enabled gateway). Messages
   you send show in the feed tagged `TX`; RF/serial and MQTT sources are tagged
   too.
+- **GPS for the node** — Ragnar can hand a position to the node, which then
+  uses it as its own and reports it to the mesh. Ragnar gives it to the node
+  itself (every two minutes, sooner when moving), never on air: the node
+  broadcasts it on its own schedule (`position_broadcast_secs`, smart
+  broadcast) and cut to each channel's position precision, as with the
+  Meshtastic apps. The position comes from Ragnar's GPS receiver, or from the
+  phone running the Ragnar mobile app; a receiver with a fresh fix wins.
+  - **The node on this unit** (a CardputerZero LoRa Cap or a Pi LoRa HAT, run by
+    `meshtasticd`) gets it by default. Switch it off with
+    `meshtastic_share_gps: false`.
+  - **A USB node** gets it only when you switch on
+    `meshtastic_share_gps_usb: true` (off by default), and only while the node
+    itself reports no GPS switched on and no fixed position. A node with its own
+    GPS, or with a fixed position, keeps it. To use Ragnar's fix on a board that
+    has a GPS socket but nothing fitted, set the node's GPS to *Not present* or
+    *Disabled* in its own settings.
+  - **The phone's location** has a switch of its own,
+    `meshtastic_share_phone_gps` (off by default), which the app's LoRa tab
+    turns on (`POST /api/net/mesh/phone-gps {"on": true}`). With it off, a fix
+    from the phone is never given to any node, whatever the settings above say.
+    With it on, the node on this unit and a USB node both get it, under the
+    same rules about the node's own GPS and a fixed position. The app sends
+    the phone's location while its switch is on, also with the phone locked.
+  - **A node reached over WiFi** (TCP to another device) never gets it.
+  - `GET /api/net/mesh/status` says what happens and why: `gps_share` is
+    `local` or `usb` (handing over), `off`, `own_gps`, `fixed`, `pending` (the
+    node has not sent its settings yet) or `remote`; `phone_share` is the same
+    for the phone's location and `phone_share_on` its setting; `node_gps` is
+    what the node reports (`own_gps`, `fixed` or `none`); `gps_shared` is the
+    last position handed over, with `source` `ragnar` or `phone`. The device
+    tag on the page shows it too.
 - **Own USB radio** — this does *not* contend for the RTL-SDR, so it can run
   alongside the sub-GHz sweep / ADS-B.
 - **Needs the `meshtastic` pip package** (serial) and **paho-mqtt** (MQTT) —
@@ -710,7 +741,7 @@ timestamp), **Mic-E**, messages/acks, objects, status and best-effort weather �
 | `POST /api/net/adsb/start` · `/stop` | Start / stop dump1090 (takes the dongle from the sub-GHz sweep) |
 | `POST /api/net/adsb/install` | One-click install of dump1090 (fixed package set) |
 | `…/rtl/record/{start,stop,status,list,get,delete}` | Session record & replay of the power sweep |
-| `GET  /api/net/mesh/status` · `/nodes` · `/messages` | Mesh Nodes: serial + MQTT link state + merged nodes/messages (src-tagged) |
+| `GET  /api/net/mesh/status` · `/nodes` · `/messages` | Mesh Nodes: serial + MQTT link state (with the GPS hand-over: `gps_share`, `node_gps`, `gps_shared`) + merged nodes/messages (src-tagged) |
 | `POST /api/net/mesh/start` `{port?\|host?\|conn?}` · `/stop` | Connect / disconnect the Meshtastic node. `{port:"/dev/ttyACM0"}` or `{host:"ip[:port]"}` is remembered once it connects; `{}` uses the remembered one; `{conn:"auto"}` forgets it |
 | `POST /api/net/mesh/install` · `GET` | Start installing meshtastic + paho-mqtt in the background · its progress: `running`, `stage`, `ok`, `error`, `warning`, `restart_needed` (also in `/status` as `install`) |
 | `POST /api/net/mesh/mqtt/connect` `{host?,port?,user?,password?,topic?}` · `/mqtt/disconnect` | Connect/disconnect the Meshtastic MQTT Internet feed (no node needed) |

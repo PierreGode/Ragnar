@@ -661,6 +661,16 @@
       if(msgs.length>200)msgs=msgs.slice(-200); } }
 
   function refreshConfig(){ return fetch('/api/config').then(function(r){return r.json();}).then(function(c){ DEMO_ON=!!(c&&(c.sdr_demo===true||c.sdr_demo==='true')); }).catch(function(){}); }
+  // Ragnar's GPS for the node (st.gps_share, meshtastic_node.share_mode): the
+  // node on this unit, or a USB node with no GPS of its own when opted in.
+  function gpsTag(st){
+    if(!st||!st.running) return '';
+    var m=st.gps_share;
+    if(m==='local'||m==='usb') return st.gps_shared?' · GPS from Ragnar':' · waiting for GPS fix';
+    if(m==='own_gps') return ' · own GPS';
+    if(m==='fixed') return ' · fixed position';
+    return '';
+  }
   function checkStatus(){ var seq=actSeq;
     fetch('/api/net/mesh/status').then(function(r){return r.json();}).then(function(st){
       var det=(st&&st.detect)||{}; var dt=document.getElementById('devtag');
@@ -678,7 +688,7 @@
       else if(wantNode&&!starting){ running=wantNode=false; nodeButton(); if(st.error&&!DEMO_ON) failed(st.error); }
       renderLink();
       updateSend();
-      if(det.available){ dt.className='tag '+(st.running?'live':'idle'); dt.textContent=(st.running?String((st.info&&st.info.hw_model)||'connected').replace(/_/g,' ')+' · '+(st.host||shortPort(st.port)):(st.connecting||st.reconnecting?'waiting for node':(det.usb_desc||'Meshtastic')+' ready'))+(st.running&&det.local_daemon?(st.gps_shared?' · GPS from Ragnar':' · waiting for GPS fix'):'');
+      if(det.available){ dt.className='tag '+(st.running?'live':'idle'); dt.textContent=(st.running?String((st.info&&st.info.hw_model)||'connected').replace(/_/g,' ')+' · '+(st.host||shortPort(st.port)):(st.connecting||st.reconnecting?'waiting for node':(det.usb_desc||'Meshtastic')+' ready'))+gpsTag(st);
         if(running||mqttOn||(!wantNode&&!failText)) hideVeil(); }
       else { dt.className='tag idle'; dt.textContent=det.error?'no node':'detecting…';
         if(DEMO_ON){ if(!running&&!mqttOn) synthMode(); }

@@ -553,28 +553,85 @@ def normalize_nodes(nodes, my_num=None):
 # HAT) has no GPS of its own: on the Cap the GNSS shares one UART that Ragnar
 # already reads, and two readers on one serial port corrupt both. So Ragnar
 # hands its fix to the node the way the Meshtastic phone apps do: a position
-# sent through the client link, which the node adopts as its own and includes
-# in its normal position broadcasts.
+# sent through the client link to the node itself, which adopts it as its own
+# and includes it in its normal position broadcasts. Addressed to the node, it
+# never goes on air by itself: the node reports it on its own schedule
+# (position_broadcast_secs, smart broadcast) and cut to each channel's
+# position precision. (A broadcast from the client went out at once, at full
+# precision, on every hand-over: checked with meshtasticd 2.7 in simulation.)
+#
+# A USB node gets the fix too, but only when the user asks for it
+# (meshtastic_share_gps_usb) and only when the node itself says it has no GPS
+# switched on and no fixed position: a USB node is often someone's own radio,
+# set up the way they want. A node reached over the network is never sent one.
+# The fix itself can be Ragnar's receiver or the phone running the Ragnar app.
+# The phone's location is the user's own, so it has a setting of its own,
+# off by default (meshtastic_share_phone_gps, switched from the app): with it
+# off, a phone fix is never handed to any node, whichever node it is.
 SHARE_EVERY_SECONDS = 120      # while standing still
 SHARE_MIN_GAP_SECONDS = 30     # never more often than this
 SHARE_MOVED_METRES = 50        # ... but this much movement sends sooner
 
 _position_source = None        # callable -> {'lat', 'lon', 'alt'} or None
 _share_enabled = lambda: True  # noqa: E731
+_share_usb_enabled = lambda: False  # noqa: E731
+_share_phone_enabled = lambda: False  # noqa: E731
 
 
 _position_release = None       # called when the link stops needing the GPS
 
 
-def set_position_source(source, enabled=None, release=None):
+def set_position_source(source, enabled=None, release=None, usb_enabled=None,
+                        phone_enabled=None):
     """Tell the link where Ragnar's GPS fix comes from. `source()` returns
-    {'lat', 'lon', 'alt'} or None without a fix; `enabled()` is the user's
-    setting (meshtastic_share_gps)."""
-    global _position_source, _share_enabled, _position_release
+    {'lat', 'lon', 'alt', 'phone'} or None without a fix ('phone' is true when
+    the fix is the phone's); `enabled()` is the user's setting for the node on
+    this machine (meshtastic_share_gps), `usb_enabled()` the opt-in for a USB
+    node (meshtastic_share_gps_usb), and `phone_enabled()` the opt-in for the
+    phone's location (meshtastic_share_phone_gps)."""
+    global _position_source, _share_enabled, _share_usb_enabled, _position_release
+    global _share_phone_enabled
     _position_source = source
     _position_release = release
     if enabled is not None:
         _share_enabled = enabled
+    if usb_enabled is not None:
+        _share_usb_enabled = usb_enabled
+    if phone_enabled is not None:
+        _share_phone_enabled = phone_enabled
+
+
+def _setting(fn):
+    try:
+        return bool(fn())
+    except Exception:
+        return False
+
+
+_GPS_MODE_ENABLED = 1          # Config.PositionConfig.GpsMode.ENABLED
+
+
+def node_gps_state(iface):
+    """What the connected node says about its own position, from the config it
+    sends when the link opens:
+      'fixed'   - a fixed position is set (the node ignores positions sent to it)
+      'own_gps' - its GPS is switched on
+      'none'    - its GPS is disabled or not present
+      None      - the config has not arrived (or there is no node)
+    An unset GPS mode reads as DISABLED, so firmware older than 2.3 (which has
+    only `gps_enabled`) is asked that flag too."""
+    try:
+        cfg = iface.localNode.localConfig
+        if not cfg.HasField("position"):
+            return None
+        pos = cfg.position
+        if pos.fixed_position:
+            return "fixed"
+        if pos.gps_mode == _GPS_MODE_ENABLED or getattr(pos, "gps_enabled", False):
+            return "own_gps"
+        return "none"
+    except Exception:
+        return None
 
 
 def _metres(lat1, lon1, lat2, lon2):
@@ -709,25 +766,62 @@ class MeshLink:
                     "reconnecting": dict(self._reconnecting) if self._reconnecting else None,
                     "connected_since": self._since if self._connected else None,
                     "last_packet": self._last_packet or None, "packets": self._packets,
+                    "gps_share": self.share_mode(),
+                    "phone_share": self.share_mode(phone=True),
+                    "phone_share_on": _setting(_share_phone_enabled),
+                    "node_gps": node_gps_state(self._iface) if self._connected else None,
                     "error": self._error}
 
     def _on_this_machine(self):
         host = (self._host or "").rsplit(":", 1)[0]
         return host in ("127.0.0.1", "localhost", "::1")
 
+    def share_mode(self, phone=False):
+        """Whether the connected node is handed Ragnar's GPS fix, and if not,
+        why (reads only; takes no lock). With `phone`, the same for a fix from
+        the phone, which has its own setting (meshtastic_share_phone_gps, off by
+        default) for every kind of node:
+          'local'   - the node on this machine (meshtastic_share_gps, on by default)
+          'usb'     - a USB node with no GPS of its own (meshtastic_share_gps_usb,
+                      off by default)
+          'off'     - the setting for this kind of node is off
+          'own_gps' - a USB node with its GPS switched on keeps its own
+          'fixed'   - a node with a fixed position set keeps it
+          'pending' - a USB node whose config has not arrived yet
+          'remote'  - a node reached over the network: never
+          None      - no node connected"""
+        if not (self._connected and self._iface is not None):
+            return None
+        if self._host:
+            if not self._on_this_machine():
+                return "remote"
+            if not _setting(_share_phone_enabled if phone else _share_enabled):
+                return "off"
+            return "fixed" if node_gps_state(self._iface) == "fixed" else "local"
+        if not _setting(_share_phone_enabled if phone else _share_usb_enabled):
+            return "off"
+        state = node_gps_state(self._iface)
+        if state is None:
+            return "pending"
+        return "usb" if state == "none" else state
+
     def share_position(self, now=None):
-        """Hand Ragnar's GPS fix to the node on this machine when one is due.
-        True when a position was sent."""
+        """Hand Ragnar's GPS fix to the connected node when one is due and the
+        node may have it (see share_mode). True when a position was sent."""
         now = time.time() if now is None else now
-        if not (self._connected and self._iface is not None and self._on_this_machine()):
+        ok = ("local", "usb")
+        if self.share_mode() not in ok and self.share_mode(phone=True) not in ok:
             return False
         try:
-            if _position_source is None or not _share_enabled():
+            if _position_source is None:
                 return False
             pos = _position_source()
         except Exception:
             return False
         if not pos or pos.get("lat") is None or pos.get("lon") is None:
+            return False
+        phone = bool(pos.get("phone"))
+        if self.share_mode(phone=phone) not in ok:
             return False
         lat, lon = float(pos["lat"]), float(pos["lon"])
         if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
@@ -739,12 +833,16 @@ class MeshLink:
             if age < SHARE_MIN_GAP_SECONDS or (age < SHARE_EVERY_SECONDS and moved < SHARE_MOVED_METRES):
                 return False
         alt = int(round(float(pos.get("alt") or 0)))
+        me = self._my_num
+        if me is None:
+            return False
         try:
-            self._iface.sendPosition(latitude=lat, longitude=lon, altitude=alt)
+            self._iface.sendPosition(latitude=lat, longitude=lon, altitude=alt, destinationId=me)
         except Exception as exc:
             self._error_gps = str(exc)
             return False
-        self._shared = {"lat": lat, "lon": lon, "alt": alt, "ts": now}
+        self._shared = {"lat": lat, "lon": lon, "alt": alt, "ts": now,
+                        "source": "phone" if phone else "ragnar"}
         return True
 
     def claimed_port(self):
@@ -2369,7 +2467,13 @@ def traceroute_result(dest):
 # What this unit's API can do beyond the node list and plain text, so an app
 # can tell a unit with it from an older one.
 FEATURES = ("config", "channels", "owner", "node_actions", "device_actions", "waypoints",
-            "history", "neighbors", "replies", "reactions", "delivery", "forget")
+            "history", "neighbors", "replies", "reactions", "delivery", "forget",
+            "phone_gps")
+
+
+def phone_share():
+    """The phone-location setting and what it does now (see share_mode)."""
+    return {"on": _setting(_share_phone_enabled), "phone_share": _link.share_mode(phone=True)}
 
 
 def config():

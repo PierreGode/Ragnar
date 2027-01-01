@@ -188,11 +188,19 @@ journalctl -u meshtasticd -n 40          # the daemon's own log
 - **GPS for the node.** The Meshtastic daemon cannot read the Cap's GNSS itself:
   Ragnar reads that serial port, and two readers on one port corrupt both. So
   Ragnar hands its GPS fix to the node while the **Node** link is on (every two
-  minutes, sooner when moving), and the node uses it as its own position. The
+  minutes, sooner when moving), and the node uses it as its own position,
+  broadcast on the node's own schedule and at each channel's precision. The
   device tag on the Mesh Nodes page says *GPS from Ragnar* once a fix has been
   handed over, or *waiting for GPS fix* (indoors, or just started). A node with
   a position broadcasts it to the mesh; switch the hand-over off with
   `meshtastic_share_gps: false` in the config if you do not want that.
+- **The phone's location works too, when you switch it on.** With **This
+  phone's location** on in the Ragnar mobile app's LoRa tab
+  (`meshtastic_share_phone_gps`, off by default), and the Cap's GNSS without a
+  fix of its own (indoors), the node gets the phone's position instead. The
+  same goes for a unit with a LoRa board but no GNSS at all. A GNSS with a
+  fresh fix always wins. With the switch off, the phone's location (from a
+  wardrive, say) never reaches the node.
 - The **Mesh Nodes** button only appears once a Meshtastic source is available
   (the daemon running, a USB node plugged in, or a Wi-Fi node picked on the page).
   The page also opens from the RF Waterfall page.

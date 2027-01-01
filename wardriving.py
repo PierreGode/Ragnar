@@ -2569,6 +2569,23 @@ class WardrivingEngine:
         self._standby_gps_retry = now + self.STANDBY_GPS_RETRY_SECONDS
         return None
 
+    def position_gps(self, port=None, baudrate=9600, make=None):
+        """The GPS to read a position from for something outside a session
+        (the Meshtastic node): the session's or the standby reader on `port`
+        (see standby_gps), else the phone-fed manager while the Ragnar app is
+        sending its location. Without this a unit with no receiver of its own
+        (no Cap GNSS) gave the node nothing between drives, phone or not.
+        A receiver without a fix gives way to the phone when the phone has one
+        (a receiver switched on from the Wardriving tab, no drive running,
+        while the phone's fixes land in the phone-fed manager). None when there
+        is no position source at all."""
+        gps = self.standby_gps(port, baudrate, make=make)
+        if gps is None or not gps.has_fix():
+            phone = self.current_gps()
+            if phone is not None and phone is not gps and phone.has_fix():
+                return phone
+        return gps
+
     def stop_standby_gps(self):
         mgr, self._standby_gps = self._standby_gps, None
         if mgr is not None:
@@ -2617,7 +2634,20 @@ class WardrivingEngine:
                                      accuracy_m=accuracy_m, epoch=epoch)
         if ok:
             self._phone_gps_last = time.time()
+            self._phone_source = source
         return ok
+
+    def is_phone_fix(self, gps):
+        """True when the position `gps` holds now came from the phone (the
+        Ragnar app). The phone's location is the user's own: the Meshtastic
+        node is only given it when that is switched on for it."""
+        if gps is None:
+            return False
+        try:
+            src = gps.get_status().get('source')
+        except Exception:
+            return False
+        return src is not None and src == getattr(self, '_phone_source', 'phone')
 
     def current_gps(self):
         """The GPS manager whose state describes 'now', or None: the
