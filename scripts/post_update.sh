@@ -123,6 +123,16 @@ if ! python3 -c 'import openai' 2>/dev/null; then
     pip3 install $PIP_ARGS --ignore-installed "openai>=2.0.0,<3" || fail "could not install openai (AI features show a clear message until it is)"
 fi
 
+# --- scapy, paho-mqtt, sslyze self-heal --------------------------------------
+# WiFi Defense and the network watchers, Meshtastic over MQTT, TLS audit. Installs
+# and images made before 2027-01-02 can lack them, and the deps block above only
+# runs when requirements.txt changed. Cheap no-op when all three import.
+if [ -f "$REPO/scripts/ensure_python_packages.sh" ] \
+   && ! python3 -c 'import scapy, paho.mqtt.client, sslyze' 2>/dev/null; then
+    step "scapy, paho-mqtt, sslyze"
+    bash "$REPO/scripts/ensure_python_packages.sh" || fail "some Python packages did not install (listed above)"
+fi
+
 # --- PyYAML self-heal (RMM Watch tool list) ---------------------------------
 # RMM Watch reads its 13 data-file tools (Quick Assist, NinjaOne, Datto RMM, ...)
 # from python/rmm_vendors.yaml. It is not in requirements.txt (apt's python3-yaml has

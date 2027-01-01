@@ -119,7 +119,8 @@ That line is `scripts/post_update.sh` reporting where it is. In order:
 
 | Step | What it does | Why it can be slow |
 |---|---|---|
-| `python dependencies` | `pip install -r requirements.txt` | Only runs when `requirements.txt` changed in the pull; a source build (`cryptography`, `sslyze`) takes minutes on a Pi |
+| `python dependencies` | `pip install -r requirements.txt` | Only runs when `requirements.txt` changed in the pull; a source build (`cryptography`) takes minutes on a Pi |
+| `scapy, paho-mqtt, sslyze` | `scripts/ensure_python_packages.sh` — installs the ones that are missing | Only runs on a unit that lacks one (fresh installs and images made before 2027-01-02 can) |
 | `data file templates` | `init_data_files.sh` | Fast |
 | `network tools` | `scripts/provision_network_tools.sh` — rfkill, traceroute/mtr/lldpd/arp-scan, lldpd config | Fast when everything is already installed. When something is missing it refreshes the apt index first, which is the slowest thing in an update |
 | `permissions` | exec bits and ownership | Fast |
