@@ -43232,23 +43232,33 @@ def register_network_diagnostics(app, logger=None):
         _log("net/mesh/stop")
         return jsonify(meshtastic_node.disconnect_from_page())
 
-    # The phone's location for the node: the Ragnar app's switch. POST {on}
-    # sets meshtastic_share_phone_gps; /status's phone_share says what happens.
-    @app.route('/api/net/mesh/phone-gps', methods=['POST'])
-    def net_mesh_phone_gps():
+    def _mesh_switch(name, key, state):
+        """One on/off setting of the mesh link: POST {on}, saved to the config."""
         data = request.get_json(silent=True) or {}
         if not isinstance(data.get('on'), bool):
             return jsonify({"ok": False, "error": "on must be true or false"}), 400
         on = data['on']
-        _log("net/mesh/phone-gps %s" % ("on" if on else "off"))
+        _log("net/mesh/%s %s" % (name, "on" if on else "off"))
         try:
             from init_shared import shared_data as _sd
-            _sd.config['meshtastic_share_phone_gps'] = on
+            _sd.config[key] = on
             if hasattr(_sd, 'save_config'):
                 _sd.save_config()
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)}), 500
-        return jsonify(dict(meshtastic_node.phone_share(), ok=True))
+        return jsonify(dict(state(), ok=True))
+
+    # The phone's location for the node: the Ragnar app's switch. POST {on}
+    # sets meshtastic_share_phone_gps; /status's phone_share says what happens.
+    @app.route('/api/net/mesh/phone-gps', methods=['POST'])
+    def net_mesh_phone_gps():
+        return _mesh_switch("phone-gps", 'meshtastic_share_phone_gps', meshtastic_node.phone_share)
+
+    # Ragnar's own GPS for a USB node: the switch on the Mesh Nodes page. POST
+    # {on} sets meshtastic_share_gps_usb; /status's gps_share says what happens.
+    @app.route('/api/net/mesh/usb-gps', methods=['POST'])
+    def net_mesh_usb_gps():
+        return _mesh_switch("usb-gps", 'meshtastic_share_gps_usb', meshtastic_node.usb_share)
 
     # POST starts the pip install in the background; GET (and /status's
     # "install" field) reports its progress, result and pip's error.

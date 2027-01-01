@@ -509,3 +509,245 @@ def test_the_app_switches_the_phones_location_on_and_off(monkeypatch):
     for bad in ({}, {"on": "yes"}, {"on": 1}):
         assert c.post("/api/net/mesh/phone-gps", json=bad).status_code == 400
     assert sd.saved == 2
+
+
+# ── a USB GPS for a USB node: found, opened and let go of by itself ──────────
+
+@pytest.fixture
+def ports(tmp_path, monkeypatch):
+    """USB serial ports as files: {'name': True when a GPS talks on it}."""
+    import gps_manager as gm
+    import serial_claims
+    box = types.SimpleNamespace(gps={}, names={}, heard=[], esp=set(), claims={})
+
+    def plug(name, gps=False, by_id=None):
+        path = tmp_path / name
+        path.write_text("")
+        box.gps[str(path)] = gps
+        if by_id:
+            box.names[by_id] = str(path)
+        return str(path)
+
+    box.plug = plug
+    monkeypatch.setattr(gm.glob, "glob", lambda pat: sorted(
+        str(p) for p in tmp_path.iterdir() if p.name.startswith(pat.split("/")[-1].rstrip("*"))))
+    real_listdir, real_realpath = os.listdir, os.path.realpath
+    monkeypatch.setattr(gm.os, "listdir", lambda d: list(box.names) if d == "/dev/serial/by-id"
+                        else real_listdir(d))
+    monkeypatch.setattr(gm.os.path, "realpath", lambda p, **kw: box.names.get(
+        os.path.basename(p), real_realpath(p, **kw)))
+    monkeypatch.setattr(gm, "_port_is_espressif", lambda p: p in box.esp)
+    monkeypatch.setattr(gm, "_probe_nmea", lambda p, *a: box.heard.append(p) or box.gps[p])
+    monkeypatch.setattr(gm, "_SILENT_PORTS", {})
+    monkeypatch.setattr(serial_claims, "claims", lambda exclude_owner=None: {
+        p: o for p, o in box.claims.items() if o not in (exclude_owner or ())})
+    return box
+
+
+def test_a_gps_that_names_itself_is_taken_without_listening(ports):
+    import gps_manager as gm
+    ports.plug("ttyACM0")
+    gps = ports.plug("ttyACM1", gps=True, by_id="usb-u-blox_AG_u-blox_7_GNSS_receiver-if00")
+    assert gm.find_usb_gps() == gps and ports.heard == []
+    ports.claims[gps] = "serial-console"                      # in use: not even by its name
+    assert gm.find_usb_gps() is None
+
+
+def test_another_usb_gps_is_found_by_listening_and_other_boards_are_left_alone(ports):
+    import gps_manager as gm
+    node = ports.plug("ttyUSB0")
+    esp = ports.plug("ttyACM0")
+    gps = ports.plug("ttyUSB1", gps=True, by_id="usb-1a86_USB_Serial-if00-port0")
+    ports.claims[node] = "meshtastic"                         # the node's own port
+    ports.esp.add(esp)
+    assert gm.find_usb_gps() == gps and ports.heard == [gps]
+
+
+def test_a_silent_board_is_listened_to_once_per_plug_in(ports, monkeypatch):
+    import gps_manager as gm
+    board = ports.plug("ttyUSB0")
+    assert gm.find_usb_gps() is None and gm.find_usb_gps() is None
+    assert ports.heard == [board]                             # not again and again
+    os.unlink(board)
+    (ports.plug("keep"), ports.plug("ttyUSB0"))               # plugged in again
+    os.utime(board)
+    gm._SILENT_PORTS[board] = (("another", "node"), gm._SILENT_PORTS[board][1])
+    gm.find_usb_gps()
+    assert ports.heard == [board, board]
+    monkeypatch.setattr(gm, "SILENT_PORT_SECONDS", 0)         # and after a while
+    gm.find_usb_gps()
+    assert len(ports.heard) == 3
+
+
+def test_a_port_the_cyd_bridge_keeps_is_not_opened(ports, monkeypatch):
+    import gps_manager as gm
+    import serial_claims
+    port = ports.plug("ttyUSB0", gps=True)
+    ports.claims[port] = "cyd-probe"
+    monkeypatch.setattr(serial_claims.time, "sleep", lambda s: ports.claims.pop(port, None))
+    assert gm.find_usb_gps() == port                          # handed back: listened to
+    ports.claims[port] = "cyd"                                # a screen answered there
+    assert gm.find_usb_gps() is None
+
+
+@pytest.fixture
+def dongle(engine, tmp_path):
+    path = tmp_path / "ttyACM1"
+    path.write_text("")
+    engine.searches = []
+    engine.find = lambda: engine.searches.append(1) or (str(path) if path.exists() else None)
+    engine.ask = lambda: engine.usb_standby_gps(make=Gps, find=engine.find)
+    engine.path = path
+    return engine
+
+
+def test_the_usb_gps_starts_by_itself_once(dongle):
+    gps = dongle.ask()
+    assert gps.running and gps.port == str(dongle.path)
+    assert dongle.ask() is gps and len(Gps.made) == 1 and dongle.searches == [1]
+    assert dongle._held_gps_ports() == [str(dongle.path)]
+
+
+def test_no_usb_gps_is_looked_for_again_later_not_every_tick(dongle):
+    dongle.path.unlink()
+    assert dongle.ask() is None and dongle.ask() is None and dongle.searches == [1]
+    dongle.path.write_text("")
+    dongle._standby_gps_retry = 0
+    assert dongle.ask().running
+
+
+def test_an_unplugged_gps_is_let_go_of_and_found_again(dongle):
+    first = dongle.ask()
+    dongle.path.unlink()
+    assert dongle.ask() is None
+    assert not first.running and dongle._held_gps_ports() == []   # its name is free again
+    dongle.path.write_text("")
+    dongle._standby_gps_retry = 0
+    again = dongle.ask()
+    assert again is not first and again.running
+
+
+@pytest.mark.parametrize("busy", ["_running", "_starting", "_standby_hold"])
+def test_no_second_reader_while_something_else_has_the_gps(dongle, busy):
+    setattr(dongle, busy, True)
+    assert dongle.ask() is None and Gps.made == [] and dongle.searches == []
+
+
+def test_a_drive_that_starts_during_the_search_wins(dongle):
+    def find():
+        dongle._starting = True                               # start() was called meanwhile
+        return str(dongle.path)
+    assert dongle.usb_standby_gps(make=Gps, find=find) is None and Gps.made == []
+
+
+def test_a_reader_switched_on_without_a_drive_is_used(dongle):
+    on = Gps("x")
+    on._running, Gps.made = True, []
+    dongle._gps = on
+    assert dongle.ask() is on and Gps.made == []
+    on._running = False                                       # it never found a receiver
+    assert dongle.ask().port == str(dongle.path)
+
+
+def test_the_configured_port_and_gpsd_are_respected(dongle, tmp_path, monkeypatch):
+    import gps_manager as gm
+    set_port = tmp_path / "ttyAMA0"
+    assert dongle._standby_port(str(set_port), dongle.find) is None
+    set_port.write_text("")
+    assert dongle._standby_port(str(set_port), dongle.find) == str(set_port)
+    assert dongle.searches == []
+    dongle._gpsd_configured_realpath = lambda: str(dongle.path)
+    monkeypatch.setattr(gm, "_try_gpsd", lambda: types.SimpleNamespace(close=lambda: None))
+    assert dongle._standby_port("auto", dongle.find) == "gpsd"
+    assert dongle._standby_port(str(dongle.path), dongle.find) == "gpsd"     # its own port, set by hand
+    assert dongle._standby_port(str(set_port), dongle.find) == str(set_port)   # another one
+    import serial_claims                                      # gpsd down: read the port itself
+    monkeypatch.setattr(gm, "_try_gpsd", lambda: None)
+    monkeypatch.setattr(serial_claims, "_providers", {"wardrive-gps": lambda: [str(dongle.path)]})
+    assert dongle._standby_port(str(dongle.path), dongle.find) == str(dongle.path)
+    dongle.path.unlink()                                      # gpsd has nothing plugged in
+    assert dongle._standby_port("auto", dongle.find) is None and dongle.searches == [1]
+
+
+def test_from_a_talking_usb_gps_to_the_node(engine, usb, monkeypatch):
+    """The real reader on a real (pseudo) serial port, all the way to the node."""
+    import pty
+    import threading
+    import time
+    pytest.importorskip("serial")
+    master, slave = pty.openpty()
+    stop = threading.Event()
+
+    def talk():
+        while not stop.wait(0.05):
+            for body in ("GPGGA,120000.00,5919.7580,N,01804.1160,E,1,08,1.0,31.6,M,24.0,M,,",
+                         "GPRMC,120000.00,A,5919.7580,N,01804.1160,E,0.0,0.0,010127,,,A"):
+                ck = 0
+                for ch in body:
+                    ck ^= ord(ch)
+                os.write(master, ("$%s*%02X\r\n" % (body, ck)).encode())
+
+    t = threading.Thread(target=talk, daemon=True)
+    t.start()
+    try:
+        ask = lambda: engine.position_gps(usb={"configured": os.ttyname(slave)})    # noqa: E731
+        monkeypatch.setattr(mn, "_position_source",
+                            lambda: (lambda g: g and g.get_position())(ask()))
+        end = time.time() + 10
+        while not usb.share_position() and time.time() < end:
+            time.sleep(0.05)
+        lat, lon, _alt = usb._iface.sent[0]
+        assert abs(lat - 59.3293) < 1e-4 and abs(lon - 18.0686) < 1e-4
+        assert usb.status()["gps_shared"]["source"] == "ragnar"
+    finally:
+        engine.stop_standby_gps()
+        stop.set()
+        t.join(2)
+        os.close(master)
+        os.close(slave)
+
+
+def test_the_page_switches_the_usb_gps_and_off_lets_go_of_it(usb, monkeypatch):
+    flask = pytest.importorskip("flask")
+    import network_diagnostics as nd
+    sd = types.SimpleNamespace(config={}, save_config=lambda: None)
+    released = []
+    monkeypatch.setitem(sys.modules, "init_shared", types.SimpleNamespace(shared_data=sd))
+    monkeypatch.setattr(mn, "_share_usb_enabled",
+                        lambda: bool(sd.config.get("meshtastic_share_gps_usb", False)))
+    monkeypatch.setattr(mn, "_position_release", lambda: released.append(1))
+    monkeypatch.setattr(mn, "_link", usb)
+    app = flask.Flask(__name__)
+    nd.register_network_diagnostics(app)
+    c = app.test_client()
+    assert mn.wants_usb_gps() is False
+    assert c.post("/api/net/mesh/usb-gps", json={"on": True}).get_json() == {
+        "ok": True, "on": True, "gps_share": "usb"}
+    assert mn.wants_usb_gps() is True and released == []
+    assert c.post("/api/net/mesh/usb-gps", json={"on": "yes"}).status_code == 400
+    assert c.post("/api/net/mesh/usb-gps", json={"on": False}).get_json()["gps_share"] == "off"
+    assert released == [1] and "meshtastic_share_phone_gps" not in sd.config
+
+
+def test_status_tells_the_page_about_the_receiver(usb, monkeypatch):
+    monkeypatch.setattr(mn, "_position_receiver", lambda: {"connected": True, "has_fix": False})
+    st = usb.status()
+    assert st["usb_share_on"] is True and st["gps_receiver"] == {"connected": True, "has_fix": False}
+    monkeypatch.setattr(mn, "_share_usb_enabled", lambda: False)
+    assert usb.status()["gps_receiver"] is None
+
+
+def test_a_lost_node_lets_go_of_the_gps(usb, monkeypatch):
+    released = []
+    monkeypatch.setattr(mn, "_position_release", lambda: released.append(1))
+    usb._iface.close = lambda: None
+    usb._after_lost(usb._iface, ("serial", "/dev/ttyACM0"), None, 0, False)
+    assert released == [1]
+
+
+def test_boot_autostart_and_the_web_app_share_one_engine(monkeypatch):
+    wardriving = pytest.importorskip("wardriving")
+    made = []
+    monkeypatch.setattr(wardriving, "_shared_engine", None)
+    monkeypatch.setattr(wardriving, "WardrivingEngine", lambda sd: made.append(sd) or object())
+    assert wardriving.shared_engine("sd") is wardriving.shared_engine("sd") and made == ["sd"]

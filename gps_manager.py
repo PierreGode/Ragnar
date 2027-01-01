@@ -330,6 +330,72 @@ def detect_gps_device(exclude_ports=None):
     return None
 
 
+# Ports that were listened to and said nothing a GPS says: realpath -> (device
+# node id, when). A receiver talks every second, so a silent port is another
+# board; it is left alone until it is plugged in again or this long has passed.
+_SILENT_PORTS = {}
+SILENT_PORT_SECONDS = 600
+
+
+def find_usb_gps(owner='wardrive-gps'):
+    """The USB GPS receiver plugged into this unit, or None.
+
+    For a reader that runs in the background: unlike detect_gps_device() it
+    looks at USB ports only (never a board UART), takes a port that names
+    itself a GPS first, and listens to any other port once per plug-in rather
+    than on every call. Ports another component holds (see serial_claims.py)
+    and Espressif boards are not opened. `owner` is the serial_claims name the
+    receiver will be held under."""
+    try:
+        import serial_claims
+    except Exception:
+        serial_claims = None
+    soft = tuple(getattr(serial_claims, 'SOFT_OWNERS', ()))
+    held = serial_claims.claimed(exclude_owner=(owner,) + soft) if serial_claims else set()
+    ports = []
+    for dev in sorted(glob.glob('/dev/ttyACM*') + glob.glob('/dev/ttyUSB*')):
+        real = os.path.realpath(dev)
+        if real not in held and real not in ports:
+            ports.append(real)
+
+    by_id = '/dev/serial/by-id'
+    try:
+        names = sorted(os.listdir(by_id))
+    except OSError:
+        names = []
+    for name in names:
+        real = os.path.realpath(os.path.join(by_id, name))
+        if (real in ports and any(kw in name.lower() for kw in GPS_BYID_KEYWORDS)
+                and not _port_is_espressif(real)):
+            return real
+
+    now = time.time()
+    for real in ports:
+        try:
+            st = os.stat(real)
+        except OSError:
+            continue
+        node = (st.st_ino, st.st_ctime)
+        seen = _SILENT_PORTS.get(real)
+        if seen and seen[0] == node and now - seen[1] < SILENT_PORT_SECONDS:
+            continue
+        if _port_is_espressif(real):
+            continue
+        # The CYD bridge may be listening here for a screen: it hands the port
+        # back once it is reserved.
+        if serial_claims and serial_claims.take(real, owner, wait=3.0):
+            continue
+        try:
+            if _probe_nmea(real):
+                _SILENT_PORTS.pop(real, None)
+                return real
+        finally:
+            if serial_claims:
+                serial_claims.release(real, owner)
+        _SILENT_PORTS[real] = (node, now)
+    return None
+
+
 class GPSManager:
     """Manages a GPS source (gpsd socket or direct NMEA serial), providing real-time position data."""
 

@@ -68,7 +68,7 @@
   #node-src{max-width:min(260px,100%)}
   .quiet{margin-bottom:16px;padding:10px 14px;border:1px solid rgba(245,185,66,.4);background:rgba(245,185,66,.08);border-radius:var(--radius);color:var(--ink-dim);font-size:13px;line-height:1.5}
   .quiet b{color:var(--accent)} .quiet[hidden]{display:none}
-  .bar .grp{flex-wrap:wrap;max-width:100%}
+  .bar .grp{flex-wrap:wrap;max-width:100%} .bar .grp[hidden]{display:none}
   .nodefilter{display:flex;flex-wrap:wrap;gap:7px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line-soft);background:var(--panel-2)}
   .nodeact{padding:12px 14px;border-bottom:1px solid var(--line-soft);background:rgba(123,140,210,.05)}
   .nodeact .na-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-bottom:8px}
@@ -113,6 +113,7 @@
     <div class="grp"><span class="lbl">Region</span><select class="tin" id="mqtt-region" title="Which region of the public Meshtastic MQTT feed to show"><option value="">All regions</option><option value="__custom">Custom topic…</option></select></div>
     <div class="grp"><span class="lbl">Topic</span><input class="tin" id="mqtt-topic" style="width:148px" placeholder="msh/+/2/#" title="MQTT topic filter (set by Region, or type your own)"></div>
     <div class="grp"><span class="tag idle" id="devtag">detecting…</span></div>
+    <div class="grp" id="gps-grp" hidden><button class="ctl go" id="gps-btn" aria-pressed="false" title="Give the position from Ragnar's GPS (for example a USB GPS) to this node, for a node with no GPS of its own">&#8982;&nbsp;Ragnar's GPS for this node</button></div>
     <div class="grp"><span class="tag idle" id="mqtttag">MQTT off</span></div>
   </div>
 
@@ -604,7 +605,7 @@
     running=wantNode=starting=false; failText=''; actSeq++; nodeButton();
     var done=fetch('/api/net/mesh/stop',{method:'POST'}).catch(function(){});
     if(quiet) return done;
-    updateSend(); linkSt=null; renderLink();
+    updateSend(); linkSt=null; renderLink(); renderGps(null);
     if(mqttOn){ pollLive(); }   // MQTT feed keeps running
     else { if(poll){clearInterval(poll);poll=null;} hideVeil();
       if(DEMO_ON) synthMode(); else { setMode('idle'); nodes=[]; msgs=[]; renderTable(); renderMsgs(); } }
@@ -665,12 +666,25 @@
   // node on this unit, or a USB node with no GPS of its own when opted in.
   function gpsTag(st){
     if(!st||!st.running) return '';
-    var m=st.gps_share;
-    if(m==='local'||m==='usb') return st.gps_shared?' · GPS from Ragnar':' · waiting for GPS fix';
+    var m=st.gps_share, p=st.phone_share, g=st.gps_receiver||{}, sh=st.gps_shared;
+    if((p==='local'||p==='usb')&&sh&&sh.source==='phone'&&!g.has_fix) return ' · GPS from the phone';
+    if(m==='usb') return g.has_fix?' · GPS from Ragnar':(g.connected?' · waiting for GPS fix':' · looking for a USB GPS');
+    if(m==='local') return sh?' · GPS from Ragnar':' · waiting for GPS fix';
     if(m==='own_gps') return ' · own GPS';
     if(m==='fixed') return ' · fixed position';
     return '';
   }
+  // The switch for a USB node. Shown while one is connected; a press holds
+  // until Ragnar has answered, so the 3 s status check does not flip it back.
+  var gpsBusy=false, gpsGrp=document.getElementById('gps-grp'), gpsBtn=document.getElementById('gps-btn');
+  function renderGps(st){ if(gpsBusy) return;
+    gpsGrp.hidden=!(st&&st.running&&!st.host&&typeof st.usb_share_on==='boolean');
+    if(!gpsGrp.hidden) gpsBtn.setAttribute('aria-pressed',st.usb_share_on?'true':'false'); }
+  gpsBtn.addEventListener('click',function(){ if(gpsBusy) return; gpsBusy=true; gpsBtn.disabled=true;
+    var on=gpsBtn.getAttribute('aria-pressed')!=='true';
+    fetch('/api/net/mesh/usb-gps',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:on})})
+      .then(function(r){return r.json();}).then(function(d){ if(d&&d.ok) gpsBtn.setAttribute('aria-pressed',d.on?'true':'false'); }).catch(function(){})
+      .then(function(){ gpsBusy=false; gpsBtn.disabled=false; checkStatus(); }); });
   function checkStatus(){ var seq=actSeq;
     fetch('/api/net/mesh/status').then(function(r){return r.json();}).then(function(st){
       var det=(st&&st.detect)||{}; var dt=document.getElementById('devtag');
@@ -681,7 +695,7 @@
       if(mq.connected){ mqttOn=true; mt.className='tag live'; mt.textContent='MQTT on'; mb.setAttribute('aria-pressed','true'); mb.innerHTML='&#10074;&#10074;&nbsp;MQTT'; ensurePoll(); }
       else { mt.className='tag idle'; mt.textContent=det.mqtt_available===false?'MQTT n/a':'MQTT off'; }
       if(!st||seq!==actSeq) return;      // asked before the last press of Node
-      loadSources(det); linkSt=st;
+      loadSources(det); linkSt=st; renderGps(st);
       if(st.running){ running=wantNode=true; starting=false; failText=''; nodeButton(); setMode('live'); ensurePoll(); }
       else if(st.connecting||st.reconnecting){ running=false; wantNode=true; nodeButton(); setMode('idle');
         document.getElementById('s-mode').textContent=st.reconnecting?'reconnecting':'connecting'; if(!DEMO_ON) connectingVeil(st); }
