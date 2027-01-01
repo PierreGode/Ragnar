@@ -663,17 +663,33 @@ def _metres(lat1, lon1, lat2, lon2):
 # On connect a node first hands over the packets it queued while nobody was
 # connected; they can be hours old.
 QUEUE_SECONDS = 5
+# Firmware 2.8 then replays, mixed in with live traffic and for as long as it
+# takes, the last position and telemetry of every node it knows, each dated
+# when the node last heard it and shaped like a live packet. A node's clock
+# may run a little behind Ragnar's.
+CLOCK_SLACK = 300
 
 
-def heard_at(rx_time, since, now=None):
-    """Pure: when a packet was heard, or None if that can't be known.
+def heard_when(packet, since, now=None):
+    """Pure: (when, live) for a packet from another node.
 
-    A node whose clock was never set (no phone synced it since power-up) sends
-    no time; a live packet then gets Ragnar's own."""
+    `when`: when it was heard. Ragnar's clock for a live packet; the node's
+    for one it heard before we connected; None if that can't be known (a node
+    whose clock was never set, with no phone to sync it, sends no time).
+    `live`: heard while we were connected, so it counts as heard.
+
+    Heard before we connected: anything in the first QUEUE_SECONDS, and a
+    replay. A replay carries no signal strength (rx_rssi), which a packet off
+    the air always has, and is undated or dated before we connected."""
     now = time.time() if now is None else now
-    if now - since >= QUEUE_SECONDS:
-        return now
-    return rx_time if rx_time and 1577836800 < rx_time <= now + 60 else None
+    packet = packet or {}
+    rx = packet.get("rxTime")
+    dated = rx if rx and 1577836800 < rx <= now + 60 else None
+    if now - since < QUEUE_SECONDS:
+        return dated, False
+    if not packet.get("rxRssi") and (dated is None or dated < since - CLOCK_SLACK):
+        return dated, False
+    return now, True
 
 
 def radio_settings(iface):
@@ -972,12 +988,14 @@ class MeshLink:
         self._take_local_stats(packet)
         try:
             frm = (packet or {}).get("from")
-            if frm and frm != self._my_num:
-                with self._lock:
-                    when = heard_at(packet.get("rxTime"), self._since)
-                    if when:
+            with self._lock:
+                when, live = heard_when(packet, self._since)
+                if frm and frm != self._my_num and when:
+                    # A replay can trail a live packet from the same node.
+                    if when > self._heard.get(frm, 0):
                         self._heard[frm] = when
-                        self._last_packet = max(self._last_packet, when)
+                    self._last_packet = max(self._last_packet, when)
+                    if live:
                         self._packets += 1
             dec = (packet or {}).get("decoded") or {}
             portnum = dec.get("portnum")
@@ -987,7 +1005,7 @@ class MeshLink:
                 self._store_traceroute(packet, dec)
                 return
             store = self.store()
-            heard = heard_at(packet.get("rxTime"), self._since) or time.time()
+            heard = when or time.time()
             if portnum in ("ROUTING_APP", 5):
                 store.mark_routing(packet, self._my_num)
                 return

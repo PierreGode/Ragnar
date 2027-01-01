@@ -355,6 +355,15 @@ qualify. The meshtastic library's own auto-detect would otherwise fall back to
     what the node reports (`own_gps`, `fixed` or `none`); `gps_shared` is the
     last position handed over, with `source` `ragnar` or `phone`. The device
     tag on the page shows it too.
+- **What the node heard:** `GET /api/net/mesh/status` gives `packets`, the
+  packets from other nodes heard since Ragnar connected, and `last_packet`,
+  when the node last heard one. Packets the node heard before then are not
+  counted, but do date `last_packet`:
+  - what it queued while nobody was connected, handed over in the first
+    seconds;
+  - on firmware 2.8, the last position and telemetry of every node it knows,
+    replayed after connecting. A replay has no signal strength and is dated
+    when the node heard it.
 - **Own USB radio** — this does *not* contend for the RTL-SDR, so it can run
   alongside the sub-GHz sweep / ADS-B.
 - **Needs the `meshtastic` pip package** (serial) and **paho-mqtt** (MQTT) —

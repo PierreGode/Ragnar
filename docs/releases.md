@@ -4,6 +4,16 @@
 
 ### 2027-01-01
 
+#### fix(meshtastic): packets the node heard before Ragnar connected are not counted as heard
+*branch `fix/mesh-replayed-packets`*
+
+- **Seen on a Heltec V4 just moved to firmware 2.8.4:** the node page counted 286 packets heard at every connect (572 after one reconnect), while the node had heard nothing since October. 2.8 replays, after connecting and mixed in with live traffic, the last position and telemetry of every node it knows, shaped like live packets and dated when it heard them. Ragnar counted everything in its first 5 seconds that had a date.
+- **What counts as heard now** (`packets` in `GET /api/net/mesh/status`, "Packets" in the app): only what the node hears while Ragnar is connected. A replay is told apart by its missing signal strength (`rx_rssi`, which a packet off the air always has) together with a date from before the connection, or no date. Packets the node queued while nobody was connected, handed over in the first seconds, no longer count either.
+- **Still dated:** both still set `last_packet` and each node's last heard, so "Nothing heard since …" says when the node last heard anything. A replay no longer overwrites a newer time for a node.
+- **Fixed with it:** a replay that ran past the first 5 seconds was counted as heard *now* and its position or telemetry stored as fresh. With a long node list, or over TCP, a node that hears nothing could have looked alive. It now keeps its own date.
+- **Tests:** `tests/test_meshtastic_connect.py` 44 (3 new, 2 updated): a 300-node replay after the queue, an undated replay, a live packet after a replay and a replay after a live one, packets without signal strength (MQTT, a simulator), a node clock behind Ragnar's, and a replayed position stored with its own date. Each of three ways of breaking the fix fails at least one test. Full suite 2787 passed, 3 skipped.
+- **On the real node** (Heltec V4 on 2.8.4): 286 packets (181 positions, 105 telemetry) arrived within 0.6 s of connecting, all without signal strength and dated before the connection. Ragnar counted 0 and kept `last_packet` at 16 October.
+
 #### fix(install): fresh installs and images get scapy, paho-mqtt and sslyze
 *branch `fix/installer-python-packages`*
 

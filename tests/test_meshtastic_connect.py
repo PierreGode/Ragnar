@@ -258,7 +258,7 @@ def test_last_packet_counts_other_nodes_only(box):
     link._since -= 60
     link._on_receive({"from": 1, "decoded": {"portnum": "TELEMETRY_APP"}}, box.last)
     assert link.status()["last_packet"] is None
-    link._on_receive({"from": 7, "decoded": {"portnum": "POSITION_APP"}}, box.last)
+    link._on_receive({"from": 7, "rxRssi": -96, "decoded": {"portnum": "POSITION_APP"}}, box.last)
     st = link.status()
     assert st["packets"] == 1 and time.time() - st["last_packet"] < 5
     box.last.nodes["!00000007"]["lastHeard"] = None     # what the library does without a clock
@@ -270,13 +270,71 @@ def test_last_packet_counts_other_nodes_only(box):
 
 def test_packets_queued_before_connecting_are_not_live(box):
     assert mn.start()["ok"]
-    box.link._on_receive({"from": 7, "decoded": {}}, box.last)
+    box.link._on_receive({"from": 7, "rxRssi": -96, "decoded": {}}, box.last)
     assert box.link.status()["last_packet"] is None
+    queued = time.time() - 7200
+    box.link._on_receive({"from": 7, "rxRssi": -96, "rxTime": queued, "decoded": {}}, box.last)
+    st = box.link.status()
+    assert st["last_packet"] == queued and st["packets"] == 0       # when, but not heard now
     now = 1.8e9
-    assert mn.heard_at(None, since=now - 1, now=now) is None
-    assert mn.heard_at(now - 7200, since=now - 1, now=now) == now - 7200    # it has a clock
-    assert mn.heard_at(5, since=now - 1, now=now) is None                   # seconds since power-up
-    assert mn.heard_at(None, since=now - 60, now=now) == now
+    assert mn.heard_when({}, since=now - 1, now=now) == (None, False)
+    assert mn.heard_when({"rxTime": now - 7200, "rxRssi": -96}, since=now - 1, now=now) == (now - 7200, False)
+    assert mn.heard_when({"rxTime": 5, "rxRssi": -96}, since=now - 1, now=now) == (None, False)  # seconds since power-up
+    assert mn.heard_when({"rxRssi": -96}, since=now - 60, now=now) == (now, True)               # no clock: ours
+    assert mn.heard_when({"rxTime": now - 2, "rxRssi": -96}, since=now - 60, now=now) == (now, True)
+
+
+# What firmware 2.8 replays after the handshake: the node's last position or
+# telemetry of a node it knows, dated when it last heard it, no signal strength.
+def _replay(frm, when, **decoded):
+    p = {"from": frm, "rxSnr": -10.0, "hopStart": 7, "hopLimit": 2, "decoded": decoded or {"portnum": "TELEMETRY_APP"}}
+    if when is not None:
+        p["rxTime"] = when
+    return p
+
+
+def test_a_replay_of_what_the_node_heard_before_is_not_heard_now(box):
+    assert mn.start()["ok"]
+    link = box.link
+    link._since -= 60                          # past the queue: the replay trails it
+    october = time.time() - 77 * 86400
+    for n in range(300):
+        link._on_receive(_replay(100 + n, october + n), box.last)
+    st = link.status()
+    assert st["packets"] == 0 and st["last_packet"] == october + 299
+    link._on_receive(_replay(7, None), box.last)                 # undated: nothing known
+    assert link.status()["packets"] == 0 and 7 not in link._heard
+    link._on_receive({"from": 7, "rxRssi": -101, "rxTime": time.time(), "decoded": {}}, box.last)
+    st = link.status()
+    assert st["packets"] == 1 and time.time() - st["last_packet"] < 5
+    link._on_receive(_replay(7, october), box.last)              # trails the live one
+    assert time.time() - link._heard[7] < 5 and link.status()["packets"] == 1
+
+
+def test_what_counts_as_live_after_the_queue():
+    now, since = 1.8e9, 1.8e9 - 600
+    # Off the air: a signal strength, whatever the node's clock says.
+    assert mn.heard_when({"rxRssi": -120, "rxTime": now - 86400}, since, now=now) == (now, True)
+    # No signal strength (MQTT, a simulator): live when dated since we connected.
+    assert mn.heard_when({"rxTime": now - 30}, since, now=now) == (now, True)
+    assert mn.heard_when({"rxTime": since - mn.CLOCK_SLACK + 1}, since, now=now) == (now, True)
+    # A replay: no signal strength, and dated before we connected, or not at all.
+    assert mn.heard_when({"rxTime": since - 3600}, since, now=now) == (since - 3600, False)
+    assert mn.heard_when({"rxTime": 12}, since, now=now) == (None, False)
+    assert mn.heard_when(None, since, now=now) == (None, False)
+
+
+def test_a_replayed_position_keeps_its_own_date(box, tmp_path):
+    import meshtastic_store
+    assert mn.start()["ok"]
+    link = box.link
+    link._store = meshtastic_store.MeshStore(str(tmp_path / "store.json"))
+    link._since -= 60
+    october = time.time() - 77 * 86400
+    link._on_receive(_replay(9, october, portnum="POSITION_APP",
+                             position={"latitudeI": 593293000, "longitudeI": 180686000}), box.last)
+    rows = link.store().positions["!00000009"]
+    assert rows[-1]["ts"] == october
 
 
 def test_the_board_is_named_before_and_after_connecting(box, monkeypatch):
