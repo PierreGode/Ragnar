@@ -1,7 +1,7 @@
 {
 "source": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
-"catalogVersion": "2026.12.30",
-"dateReleased": "2026-12-30T15:51:05.4745Z",
+"catalogVersion": "2026.12.31",
+"dateReleased": "2026-12-31T16:00:17.7836Z",
 "cves": [
 "CVE-2002-0367",
 "CVE-2004-0210",
@@ -1884,6 +1884,7 @@
 "CVE-2026-160616",
 "CVE-2026-160618",
 "CVE-2026-160619",
+"CVE-2026-160777",
 "CVE-2026-161211"
 ],
 "knownRansomwareCampaignUse": [

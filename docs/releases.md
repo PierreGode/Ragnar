@@ -2,6 +2,33 @@
 
 ## Releases
 
+### 2027-01-01
+
+#### fix(tls): TLS Watch v14 — QUIC ClientHellos split across Initial packets are read
+*branch `feature/tls-watch-v14`*
+
+- **Chromium's QUIC connections are seen again.** A post-quantum key share (X25519MLKEM768) pushes the ClientHello past one QUIC Initial, and Chromium cuts it into about twenty small pieces shuffled across two packets. TLS Watch read each packet on its own, so these connections produced no hello: no SNI, no JA4, no findings, and the card reported the capture as clean. Measured on a real Chromium 156 capture: main found 0 of 9 connections; this branch finds all 9, with SNI and JA4.
+- **How the pieces are rejoined:**
+  - per connection, keyed on the 4-tuple;
+  - the keys come from the first client Initial, so a client that moves to the server's connection ID keeps decrypting, while a packet keyed to another ID completes nothing;
+  - coalesced packets in one datagram are walked in turn;
+  - pieces may come in any order, duplicated or overlapping.
+- **From the author's v14 patch:** at a shared offset the longer piece is kept, and a handshake message declaring more than 64 KiB is rejected (the same bound as DTLS). The patch itself targets the author's standalone `tlswatch.py`, which Ragnar doesn't ship, so it was ported by hand into `tls_watch.py`.
+- **Beyond the patch:**
+  - a held piece that starts inside bytes that later become contiguous is joined by its tail. The author's assembler stalls on that order, which a retransmit that re-cuts the flight produces;
+  - the test helper now writes QUIC v2's Initial type bits (RFC 9369); it used v1's, which mean Retry in v2.
+- The CVE-2026-52346 SNI bounds check and the SNI name watch see the rejoined hello too.
+- **Tests:**
+  - `tls-selftest` 184 → 237 checks: assembler cases, the session builder with split, reordered, retransmitted, coalesced, Chromium-style and v2 hellos, the connection-ID cases and negative controls;
+  - new `tests/test_tls_quic_split_hello.py` (5) on the Chromium capture `tests/fixtures/quic_chromium156_pq_split.pcap`: it is read in either order, neither packet alone yields it, and reading one packet at a time (the old path) finds nothing;
+  - 16/16 mutations of the new code were caught by the self-test;
+  - a live `do_tls_watch` on loopback with Chromium connecting reported the connection with its SNI and JA4 on this branch, and nothing on main;
+  - Detector Self-Test 66 suites pass;
+  - the drop's own self-test passes 768/768, and its patch turns the v13 standalone into the v14 files exactly.
+  - full pytest 2731 passed, 3 skipped; 1 failed, `test_lazy_libs`, which fails on this box because AI is on with a key, as on main.
+- **Not covered:** a Retry followed by a split ClientHello, and server-side splits (only the client's hello is read).
+- CVE index regenerated: unchanged at 698 CVEs; the KEV catalog moved to 2026.12.31.
+
 ### 2026-12-31
 
 #### fix(security): names from other people's devices are always shown as text
