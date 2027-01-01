@@ -322,12 +322,21 @@ qualify. The meshtastic library's own auto-detect would otherwise fall back to
   - **The node on this unit** (a CardputerZero LoRa Cap or a Pi LoRa HAT, run by
     `meshtasticd`) gets it by default. Switch it off with
     `meshtastic_share_gps: false`.
-  - **A USB node** gets it only when you switch on
-    `meshtastic_share_gps_usb: true` (off by default), and only while the node
+  - **A USB node** gets it when you press **Ragnar's GPS for this node** on the
+    Mesh Nodes page (shown while a USB node is connected; off by default, also
+    `meshtastic_share_gps_usb: true` in the config), and only while the node
     itself reports no GPS switched on and no fixed position. A node with its own
     GPS, or with a fixed position, keeps it. To use Ragnar's fix on a board that
     has a GPS socket but nothing fitted, set the node's GPS to *Not present* or
     *Disabled* in its own settings.
+    With the switch on, a **USB GPS** plugged into Ragnar starts by itself,
+    between wardrives and after a restart too: Ragnar uses the port set under
+    *GPS Serial Port*, else `gpsd` when it runs the receiver, else it finds the
+    USB GPS on its own. A wardrive takes the GPS over while it runs, and the node keeps
+    getting the position. Node and GPS can both be plugged in over USB in any
+    order; unplug the GPS and Ragnar looks for it again every 30 seconds. The
+    tag next to the switch says *looking for a USB GPS*, *waiting for GPS fix*
+    or *GPS from Ragnar*.
   - **The phone's location** has a switch of its own,
     `meshtastic_share_phone_gps` (off by default), which the app's LoRa tab
     turns on (`POST /api/net/mesh/phone-gps {"on": true}`). With it off, a fix
@@ -338,7 +347,10 @@ qualify. The meshtastic library's own auto-detect would otherwise fall back to
   - **A node reached over WiFi** (TCP to another device) never gets it.
   - `GET /api/net/mesh/status` says what happens and why: `gps_share` is
     `local` or `usb` (handing over), `off`, `own_gps`, `fixed`, `pending` (the
-    node has not sent its settings yet) or `remote`; `phone_share` is the same
+    node has not sent its settings yet) or `remote`; `usb_share_on`
+    is the setting for a USB node (`POST /api/net/mesh/usb-gps {"on": true}`)
+    and `gps_receiver` says whether Ragnar's GPS is connected and has a fix;
+    `phone_share` is the same
     for the phone's location and `phone_share_on` its setting; `node_gps` is
     what the node reports (`own_gps`, `fixed` or `none`); `gps_shared` is the
     last position handed over, with `source` `ragnar` or `phone`. The device

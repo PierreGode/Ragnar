@@ -579,19 +579,22 @@ _share_phone_enabled = lambda: False  # noqa: E731
 
 
 _position_release = None       # called when the link stops needing the GPS
+_position_receiver = None      # callable -> {'connected', 'has_fix'}, for status
 
 
 def set_position_source(source, enabled=None, release=None, usb_enabled=None,
-                        phone_enabled=None):
+                        phone_enabled=None, receiver=None):
     """Tell the link where Ragnar's GPS fix comes from. `source()` returns
     {'lat', 'lon', 'alt', 'phone'} or None without a fix ('phone' is true when
     the fix is the phone's); `enabled()` is the user's setting for the node on
     this machine (meshtastic_share_gps), `usb_enabled()` the opt-in for a USB
     node (meshtastic_share_gps_usb), and `phone_enabled()` the opt-in for the
-    phone's location (meshtastic_share_phone_gps)."""
+    phone's location (meshtastic_share_phone_gps). `receiver()` says whether
+    Ragnar's own GPS is connected and has a fix, for the status only."""
     global _position_source, _share_enabled, _share_usb_enabled, _position_release
-    global _share_phone_enabled
+    global _share_phone_enabled, _position_receiver
     _position_source = source
+    _position_receiver = receiver
     _position_release = release
     if enabled is not None:
         _share_enabled = enabled
@@ -599,6 +602,22 @@ def set_position_source(source, enabled=None, release=None, usb_enabled=None,
         _share_usb_enabled = usb_enabled
     if phone_enabled is not None:
         _share_phone_enabled = phone_enabled
+
+
+def _release_position():
+    """Let go of Ragnar's GPS: nothing here needs it for now."""
+    try:
+        if _position_release is not None:
+            _position_release()
+    except Exception:
+        pass
+
+
+def _receiver_state():
+    try:
+        return dict(_position_receiver()) if _position_receiver is not None else None
+    except Exception:
+        return None
 
 
 def _setting(fn):
@@ -769,6 +788,9 @@ class MeshLink:
                     "gps_share": self.share_mode(),
                     "phone_share": self.share_mode(phone=True),
                     "phone_share_on": _setting(_share_phone_enabled),
+                    "usb_share_on": _setting(_share_usb_enabled),
+                    "gps_receiver": (_receiver_state() if self.share_mode() in ("local", "usb")
+                                     else None),
                     "node_gps": node_gps_state(self._iface) if self._connected else None,
                     "error": self._error}
 
@@ -902,6 +924,9 @@ class MeshLink:
 
     def _after_lost(self, iface, target, usb, gen, again):
         self._close(iface)
+        # No node to hand a position to. Also lets go of the GPS's port name: with
+        # both unplugged and back, the node may come up under the GPS's old one.
+        _release_position()
         if again:
             self._reconnect(target, usb, gen)
 
@@ -1867,11 +1892,7 @@ class MeshLink:
         with self._lock:
             if self._reserved == closing and not self._connecting and not self._port:
                 self._reserved = None
-        try:
-            if _position_release is not None:
-                _position_release()
-        except Exception:
-            pass
+        _release_position()
         self._store.save(force=True)
         return {"ok": True}
 
@@ -2468,7 +2489,21 @@ def traceroute_result(dest):
 # can tell a unit with it from an older one.
 FEATURES = ("config", "channels", "owner", "node_actions", "device_actions", "waypoints",
             "history", "neighbors", "replies", "reactions", "delivery", "forget",
-            "phone_gps")
+            "phone_gps", "usb_gps")
+
+
+def wants_usb_gps():
+    """True while the connected node is a USB one that takes Ragnar's GPS."""
+    return _link.share_mode() == "usb"
+
+
+def usb_share():
+    """The setting that gives Ragnar's GPS to a USB node, and what it does now
+    (see share_mode). Switched off, the GPS is let go of."""
+    on = _setting(_share_usb_enabled)
+    if not on:
+        _release_position()
+    return {"on": on, "gps_share": _link.share_mode()}
 
 
 def phone_share():

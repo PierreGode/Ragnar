@@ -4,6 +4,15 @@
 
 ### 2027-01-01
 
+#### feat(meshtastic): a USB GPS on Ragnar is the GPS for a USB node
+*branch `feature/mesh-usb-gps-switch`*
+
+- **A switch on the Mesh Nodes page: "Ragnar's GPS for this node".** For a USB Meshtastic node with no GPS of its own: Ragnar gives it the position from its GPS, for example a USB GPS dongle on another port. Shown while a USB node is connected, off by default (the setting `meshtastic_share_gps_usb`, which until now could only be changed in the config file). `POST /api/net/mesh/usb-gps {"on": true|false}`.
+- **The USB GPS starts by itself.** With the switch on, Ragnar finds and opens the USB GPS when the node is connected, also after a restart. Before, a USB GPS was only read during a wardrive or after opening the satellite view; only the CardputerZero's LoRa Cap started by itself. It looks at free USB ports only, listens once per plug-in to a board that does not name itself a GPS, and never opens the node's port or an Espressif board.
+- **One reader at a time.** A wardrive and the satellite view take the GPS over, and the node gets its position from them. An unplugged GPS, or a lost node, frees the GPS port. Boot autostart and the web app now share one wardriving engine, so neither opens a GPS the other is reading.
+- **Status:** `GET /api/net/mesh/status` adds `usb_share_on` and `gps_receiver` (`connected`, `has_fix`); `features` adds `usb_gps`. The tag on the page says *looking for a USB GPS*, *waiting for GPS fix*, *GPS from Ragnar* or *GPS from the phone*.
+- **Tests:** `tests/test_mesh_gps_share.py` 64 (18 new), one of them from NMEA on a pseudo serial port through the real reader to the node. Page checked in Chromium at desktop and phone width. Not yet tried with a real USB GPS dongle.
+
 #### feat(meshtastic): the phone's location for the node, from the app's switch
 *branch `feature/mesh-phone-location`, with `fix/mesh-phone-gps` (2026-12-24) on top of main*
 

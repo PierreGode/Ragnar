@@ -256,8 +256,8 @@ class Ragnar:
         as soon as the device shows up.
         """
         try:
-            from wardriving import WardrivingEngine
-            self._wd_engine = WardrivingEngine(self.shared_data)
+            from wardriving import shared_engine
+            self._wd_engine = shared_engine(self.shared_data)
             device_name = self.shared_data.config.get('wardriving_device_name', 'Ragnar')
             gps_port = self.shared_data.config.get('wardriving_gps_port', '') or None
             result = self._wd_engine.start(device_name=device_name, gps_port=gps_port)

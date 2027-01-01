@@ -15143,11 +15143,28 @@ def _mesh_gps_fix():
     while the Ragnar app is sending its location."""
     engine = _get_wardriving_engine()
     port, baud = _mesh_standby_port()
-    gps = engine.position_gps(port, baud)
+    usb = None
+    if port is None and meshtastic_node.wants_usb_gps():
+        # A USB node without a GPS, and the user said Ragnar's GPS is for it:
+        # read the USB GPS between drives too.
+        usb = {'configured': shared_data.config.get('wardriving_gps_port'),
+               'baudrate': shared_data.config.get('wardriving_gps_baudrate', 9600)}
+    gps = engine.position_gps(port, baud, usb=usb)
     pos = gps.get_position() if gps is not None else None
     if pos is not None:
         pos['phone'] = engine.is_phone_fix(gps)
     return pos
+
+
+def _mesh_gps_receiver():
+    """Ragnar's own receiver as the Mesh Nodes page shows it: {'connected',
+    'has_fix'}. Looks at the reader that is open; never opens one."""
+    engine = _wardriving_engine
+    gps = (engine._gps or engine._standby_gps) if engine is not None else None
+    if gps is None:
+        return {'connected': False, 'has_fix': False}
+    return {'connected': bool(gps.connected),
+            'has_fix': bool(gps.has_fix()) and not engine.is_phone_fix(gps)}
 
 
 def _mesh_gps_release():
@@ -15157,15 +15174,15 @@ def _mesh_gps_release():
 
 meshtastic_node.set_position_source(
     _mesh_gps_fix, lambda: bool(shared_data.config.get('meshtastic_share_gps', True)),
-    release=_mesh_gps_release,
+    release=_mesh_gps_release, receiver=_mesh_gps_receiver,
     usb_enabled=lambda: bool(shared_data.config.get('meshtastic_share_gps_usb', False)),
     phone_enabled=lambda: bool(shared_data.config.get('meshtastic_share_phone_gps', False)))
 
 def _get_wardriving_engine():
     global _wardriving_engine
     if _wardriving_engine is None:
-        from wardriving import WardrivingEngine
-        _wardriving_engine = WardrivingEngine(shared_data)
+        from wardriving import shared_engine
+        _wardriving_engine = shared_engine(shared_data)
     return _wardriving_engine
 
 def _disable_netdiag_for_wardriving(reason):
@@ -17995,6 +18012,17 @@ def wardriving_gps_phone():
 def _start_gps_manager(engine):
     """Create and start the wardriving engine's GPSManager (without starting
     wardriving). Returns start()'s result; the manager is left on engine._gps."""
+    # One reader per port: the standby reader (the Meshtastic node's GPS) gives
+    # the receiver up first, and uses this one from now on.
+    engine._standby_hold = True
+    try:
+        engine.stop_standby_gps()
+        return _open_gps_manager(engine)
+    finally:
+        engine._standby_hold = False
+
+
+def _open_gps_manager(engine):
     import glob as _glob
     import os
     from gps_manager import GPSManager

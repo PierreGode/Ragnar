@@ -2270,6 +2270,21 @@ class WardrivingSession:
                 pass
 
 
+_shared_engine = None
+_shared_engine_lock = threading.Lock()
+
+
+def shared_engine(shared_data):
+    """The one wardriving engine of this process, made on first use. The boot
+    autostart and the web app both take it from here: with one each, the web
+    app's could open the GPS that the boot drive was about to read."""
+    global _shared_engine
+    with _shared_engine_lock:
+        if _shared_engine is None:
+            _shared_engine = WardrivingEngine(shared_data)
+        return _shared_engine
+
+
 class WardrivingEngine:
     """Main wardriving engine that coordinates WiFi scanning and GPS."""
 
@@ -2542,6 +2557,10 @@ class WardrivingEngine:
     # It belongs to the engine so there is never a second reader on the port:
     # a session closes it before opening the GPS, and the status reports it.
     STANDBY_GPS_RETRY_SECONDS = 30
+    # Opening and closing the standby reader happens on different threads (the
+    # node link, a session start, the satellite view).
+    _standby_lock = threading.RLock()
+    _standby_hold = False       # True while something else is opening the GPS
 
     def standby_gps(self, port=None, baudrate=9600, make=None):
         """The GPS reader to use right now: the session's while one runs,
@@ -2569,7 +2588,71 @@ class WardrivingEngine:
         self._standby_gps_retry = now + self.STANDBY_GPS_RETRY_SECONDS
         return None
 
-    def position_gps(self, port=None, baudrate=9600, make=None):
+    def _gps_in_use(self):
+        """True while the GPS belongs to something other than the standby reader:
+        a session, one starting, or a reader that was switched on without one."""
+        return bool(self._running or self._starting or self._standby_hold
+                    or (self._gps is not None and getattr(self._gps, '_running', True)))
+
+    def _standby_port(self, configured=None, find=None):
+        """The port a standby reader should open for a USB GPS, or None:
+        the GPS port set for wardriving, else gpsd when it holds a receiver
+        that is plugged in, else whatever USB GPS is found."""
+        from gps_manager import _try_gpsd, find_usb_gps
+        if str(configured or 'auto').lower() == 'auto':
+            configured = None
+        pinned = self._gpsd_configured_realpath()
+        if (pinned and os.path.exists(pinned)
+                and (not configured or os.path.realpath(configured) == pinned)):
+            sock = _try_gpsd()
+            if sock:
+                sock.close()
+                return 'gpsd'
+        if configured:
+            if not os.path.exists(configured):
+                return None
+            import serial_claims
+            # Asks the CYD bridge to hand it back if it is listening there.
+            if serial_claims.take(configured, 'wardrive-gps', wait=3.0):
+                return None
+            serial_claims.release(configured, 'wardrive-gps')
+            return configured
+        return (find or find_usb_gps)()
+
+    def usb_standby_gps(self, configured=None, baudrate=9600, make=None, find=None):
+        """The GPS reader to use right now on a unit with a USB GPS: the one in
+        use, else a standby reader on the USB GPS, found and opened by itself.
+        A receiver that was unplugged is let go of (the next board to be plugged
+        in may get its port name) and looked for again. None when there is none."""
+        with self._standby_lock:
+            if self._gps_in_use():
+                return self._gps
+            gps = self._standby_gps
+            if gps is not None:
+                port = self._gpsd_configured_realpath() if gps.port == 'gpsd' else gps.port
+                if port and os.path.exists(port):
+                    return gps
+                self.stop_standby_gps()
+                self._standby_gps_retry = 0
+            if time.time() < getattr(self, '_standby_gps_retry', 0):
+                return None
+        # Listening for a GPS takes seconds: not under the lock, so a session
+        # never waits for it. open below looks again at who has the GPS.
+        try:
+            port = self._standby_port(configured, find)
+        except Exception as e:
+            logger.debug(f"USB GPS search failed: {e}")
+            port = None
+        with self._standby_lock:
+            if self._gps_in_use():
+                return self._gps
+            if not port:
+                self._standby_gps_retry = time.time() + self.STANDBY_GPS_RETRY_SECONDS
+                return None
+            self._gps = None        # a reader that never found a receiver
+            return self.standby_gps(port, baudrate, make=make)
+
+    def position_gps(self, port=None, baudrate=9600, make=None, usb=None):
         """The GPS to read a position from for something outside a session
         (the Meshtastic node): the session's or the standby reader on `port`
         (see standby_gps), else the phone-fed manager while the Ragnar app is
@@ -2578,8 +2661,12 @@ class WardrivingEngine:
         A receiver without a fix gives way to the phone when the phone has one
         (a receiver switched on from the Wardriving tab, no drive running,
         while the phone's fixes land in the phone-fed manager). None when there
-        is no position source at all."""
-        gps = self.standby_gps(port, baudrate, make=make)
+        is no position source at all.
+
+        `usb` ({'configured', 'baudrate'}) asks for the USB GPS instead of a
+        fixed `port` (see usb_standby_gps)."""
+        gps = (self.usb_standby_gps(make=make, **usb) if usb is not None
+               else self.standby_gps(port, baudrate, make=make))
         if gps is None or not gps.has_fix():
             phone = self.current_gps()
             if phone is not None and phone is not gps and phone.has_fix():
@@ -2587,7 +2674,8 @@ class WardrivingEngine:
         return gps
 
     def stop_standby_gps(self):
-        mgr, self._standby_gps = self._standby_gps, None
+        with self._standby_lock:
+            mgr, self._standby_gps = self._standby_gps, None
         if mgr is not None:
             try:
                 mgr.stop()
@@ -2666,15 +2754,16 @@ class WardrivingEngine:
         """Start a wardriving session."""
         if self._running:
             return {'error': 'Already running'}
+        # Flag the bring-up window so the display flips to wardriving mode right
+        # away (see __init__). Cleared once _running goes True, on early error
+        # returns, and auto-expires in get_status if start() raises. First, so
+        # the standby GPS reader below is not opened again behind our back.
+        self._starting = True
+        self._start_ts = time.time()
+
         # The session opens the GPS itself: one reader per port.
         self.stop_standby_gps()
         self._phone_gps = None      # the phone's next fix lands in the session reader
-
-        # Flag the bring-up window so the display flips to wardriving mode right
-        # away (see __init__). Cleared once _running goes True, on early error
-        # returns, and auto-expires in get_status if start() raises.
-        self._starting = True
-        self._start_ts = time.time()
 
         # Device name from param or config
         self.device_name = device_name or self.shared_data.config.get('wardriving_device_name', '') or ''
