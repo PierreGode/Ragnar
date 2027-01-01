@@ -16,8 +16,9 @@ Complete: raw-byte ClientHello/ServerHello parsing, JA3/JA3S and JA4/JA4_r
 client fingerprints, TLS 1.2 certificate parsing, the findings engine (legacy
 version, weak cipher, no_sni, ECH, cert expiry/self-signed/short-chain/weak-sig,
 SNI↔cert mismatch, JA4 denylist), passive QUIC Initial recovery (v1 + v2 key
-schedule, header unprotection, AEAD decrypt, CRYPTO reassembly), and live
-tcpdump capture → pcap dissection → verdict via do_tls_watch().
+schedule, header unprotection, AEAD decrypt, CRYPTO reassembly across Initial
+packets), and live tcpdump capture → pcap dissection → verdict via
+do_tls_watch().
 
 Algorithms implemented to the FoxIO JA4 technical specification (JA4 is
 BSD-3-Clause) and the original Salesforce JA3/JA3S method. Certificate parsing
@@ -1641,10 +1642,11 @@ def parse_quic_initial(pkt, keys):
     return plain, version, dcid, scid
 
 
-def reassemble_crypto(payload):
-    """Walk a decrypted Initial's frames, reassembling CRYPTO streams by offset
-    into contiguous handshake bytes. PADDING/PING/ACK are skipped."""
-    i, n, chunks = 0, len(payload), {}
+def _quic_crypto_frames(payload):
+    """Walk a decrypted Initial's frames and return its CRYPTO frames as
+    (offset, data) pairs, in the order they appear. PADDING/PING/ACK are skipped;
+    any other frame ends the walk."""
+    i, n, out = 0, len(payload), []
     while i < n:
         ftype = payload[i]; i += 1
         if ftype in (0x00, 0x01):                    # PADDING, PING
@@ -1664,15 +1666,150 @@ def reassemble_crypto(payload):
         if ftype == 0x06:                            # CRYPTO
             off, i = _quic_read_varint(payload, i)
             ln, i = _quic_read_varint(payload, i)
-            chunks[off] = payload[i:i + ln]
+            out.append((off, payload[i:i + ln]))
             i += ln
             continue
         break                                        # unknown frame: stop
+    return out
+
+
+def reassemble_crypto(payload):
+    """Reassemble ONE decrypted Initial's CRYPTO frames by offset into contiguous
+    handshake bytes from offset 0. A ClientHello split across packets needs
+    _QuicHandshakeAssembler instead (see _tls_sessions)."""
+    chunks = {}
+    for off, data in _quic_crypto_frames(payload):
+        chunks[off] = data
     out = b''
     for off in sorted(chunks):
         if off == len(out):
             out += chunks[off]
     return out
+
+
+_QUIC_HS_CAP = 65536          # bound per QUIC flow, the same as _DTLS_MAX_MESSAGE
+
+
+class _QuicHandshakeAssembler:
+    """Accumulate offset-addressed QUIC CRYPTO bytes across Initial packets and yield
+    complete (msg_type, msg_body) tuples (v14).
+
+    A ClientHello carrying a post-quantum key share (X25519MLKEM768 is ~1200 bytes on
+    its own) does not fit one Initial, so it arrives as CRYPTO frames spread over two
+    or more packets, in any order, duplicated, and overlapping. Chromium goes further
+    and cuts even a hello that would fit into many small pieces shuffled across its
+    packets. Ported from TLS Watch v14's HandshakeAssembler with its two fixes, plus
+    one more:
+      * two pieces at the same offset: the LONGER one is kept (v14). A retransmit
+        under a smaller path MTU can resend an offset with fewer bytes, and letting it
+        displace the longer piece leaves the hello one gap short forever;
+      * a message declaring more than `cap` is rejected from its first four bytes,
+        and everything buffered is released (v14), so the buffer stays bounded;
+      * a held piece that starts INSIDE bytes that have since become contiguous is
+        joined by its tail (Ragnar). A retransmit may cut the flight at different
+        boundaries (RFC 9000 13.3), so a piece at 300 followed by one covering 0..400
+        must still complete the message; v14's assembler only joins a held piece that
+        starts exactly where the contiguous bytes end, and stalls on that order.
+    """
+
+    def __init__(self, cap=_QUIC_HS_CAP):
+        self.buf = bytearray()
+        self.filled = 0          # contiguous bytes from offset 0
+        self.pending = {}        # offset -> bytes (pieces beyond `filled`)
+        self.cap = cap
+        self.overflowed = False
+
+    def add(self, offset, data):
+        if not data or self.overflowed:
+            return []
+        if offset <= self.filled:
+            if offset + len(data) > self.filled:
+                tail = data[self.filled - offset:]
+                self.buf += tail
+                self.filled += len(tail)
+                self._absorb()
+        else:
+            have = self.pending.get(offset)
+            if have is not None:
+                if len(data) > len(have):
+                    self.pending[offset] = data
+            elif sum(len(v) for v in self.pending.values()) + len(data) <= self.cap:
+                self.pending[offset] = data
+        return self._drain()
+
+    def _absorb(self):
+        """Join every held piece that now starts at or before the contiguous end."""
+        while True:
+            ready = [o for o in self.pending if o <= self.filled]
+            if not ready:
+                return
+            for o in sorted(ready):
+                d = self.pending.pop(o)
+                if o + len(d) > self.filled:
+                    tail = d[self.filled - o:]
+                    self.buf += tail
+                    self.filled += len(tail)
+
+    def _drain(self):
+        out = []
+        b = self.buf
+        i = 0
+        while len(b) - i >= 4:
+            mtype = b[i]
+            mlen = (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]
+            if mlen + 4 > self.cap:
+                self.overflowed = True
+                self.buf = bytearray()
+                self.filled = 0
+                self.pending = {}
+                return out
+            if len(b) - i < 4 + mlen:
+                break
+            out.append((mtype, bytes(b[i + 4:i + 4 + mlen])))
+            i += 4 + mlen
+        if i:
+            del self.buf[:i]
+        return out
+
+
+def _quic_long_packet(d):
+    """Read the header of the long-header packet at the start of `d` without
+    decrypting it: (type, version, dcid, packet_length), or None if it is malformed.
+    Type is 'initial', '0rtt', 'handshake', 'retry' or 'vn' (Version Negotiation);
+    the last two run to the end of the datagram. Used to walk the packets coalesced
+    into one datagram (RFC 9000 12.2)."""
+    try:
+        if len(d) < 7 or not (d[0] & 0x80):
+            return None
+        version = int.from_bytes(d[1:5], 'big')
+        if version == 0:
+            return 'vn', 0, b'', len(d)
+        i = 5
+        dl = d[i]; i += 1
+        if dl > 20:
+            return None
+        dcid = bytes(d[i:i + dl]); i += dl
+        sl = d[i]; i += 1
+        if sl > 20:
+            return None
+        i += sl
+        bits = (d[0] >> 4) & 0x03
+        if version == QUIC_V2:                       # RFC 9369 3.2 rotates the types
+            ptype = ('retry', 'initial', '0rtt', 'handshake')[bits]
+        else:
+            ptype = ('initial', '0rtt', 'handshake', 'retry')[bits]
+        if ptype == 'retry':
+            return ptype, version, dcid, len(d)
+        if ptype == 'initial':
+            tl, i = _quic_read_varint(d, i)
+            i += tl
+        ln, i = _quic_read_varint(d, i)
+        end = i + ln
+        if end > len(d) or ln == 0:
+            return None
+        return ptype, version, dcid, end
+    except IndexError:
+        return None
 
 
 def handshake_messages(buf):
@@ -1954,6 +2091,67 @@ def _dtls_sessions(udp):
     return sessions
 
 
+def _quic_sessions(udp):
+    """QUIC sessions from captured UDP datagrams [(src, sport, dst, dport, payload)]:
+    one per connection whose client Initial ClientHello was read (v14)."""
+    sessions = []
+    # QUIC (v14): the ClientHello is rejoined across Initial packets. A post-quantum
+    # key share pushes it past one Initial, and Chromium cuts it into many shuffled
+    # pieces across its packets, so reading one packet at a time saw no hello at all
+    # for those connections: no SNI, no JA4, no findings. A flow is keyed on its
+    # 4-tuple, not the connection ID. The first Initial that decrypts with client
+    # keys derived from its own destination ID names the client and fixes the keys
+    # for the flow, so a client that moves to the server's chosen ID mid-handshake
+    # keeps decrypting (RFC 9001 5.2), while a packet keyed to another ID (a new
+    # attempt) completes nothing. Packets coalesced in one datagram are walked in turn.
+    qflows = {}
+    for (src, sport, dst, dport, pay) in udp:
+        if not pay or not (pay[0] & 0x80):
+            continue                              # DTLS (top bit clear) handled below
+        qkey = tuple(sorted(((src, sport), (dst, dport))))
+        flow = qflows.get(qkey)
+        if flow is not None and (flow['done'] or flow['client'] != (src, sport)):
+            continue                              # hello already read, or the server side
+        off = 0
+        while off < len(pay) and (pay[off] & 0x80):
+            hdr = _quic_long_packet(pay[off:])
+            if hdr is None:
+                break
+            ptype, version, dcid, plen = hdr
+            pkt = pay[off:off + plen]
+            off += plen
+            if ptype != 'initial':
+                continue
+            try:
+                keys = flow['keys'] if flow else quic_initial_keys(dcid, version)[0]
+                plain = parse_quic_initial(pkt, keys)[0]
+            except Exception:
+                continue                          # not a client Initial of this flow
+            if flow is None:
+                flow = {'client': (src, sport), 'keys': keys, 'done': False,
+                        'asm': _QuicHandshakeAssembler()}
+                qflows[qkey] = flow
+            try:
+                frames = _quic_crypto_frames(plain)
+            except IndexError:
+                continue                          # truncated frame list
+            for c_off, c_data in frames:
+                for t, b in flow['asm'].add(c_off, c_data):
+                    if t != 0x01 or flow['done']:
+                        continue
+                    flow['done'] = True           # one session per QUIC connection
+                    client_q, sni_ov = _client_hello_and_overread(b)
+                    sessions.append({'proto': 'quic', 'src': src, 'sport': sport,
+                                     'dst': dst, 'dport': dport,
+                                     'client': client_q,
+                                     'server': None, 'certs': [],
+                                     'sni_overread': sni_ov,
+                                     'service': _service_for('udp', sport, dport)})
+            if flow['done']:
+                break
+    return sessions
+
+
 def parse_pcap(path):
     """Read a pcap and return a list of handshake sessions. TLS-over-TCP flows
     are reassembled per direction by sequence number; QUIC client Initials are
@@ -2045,32 +2243,7 @@ def parse_pcap(path):
                              'service': _service_for('tcp', sport, dport)})
         seen.add(key)
 
-    quic_seen = set()
-    for (src, sport, dst, dport, pay) in udp:
-        if not pay or not (pay[0] & 0x80):
-            continue                              # DTLS (top bit clear) handled below
-        qkey = (src, sport, dst, dport)
-        if qkey in quic_seen:
-            continue                              # retransmitted / coalesced Initial
-        try:
-            version = int.from_bytes(pay[1:5], 'big')
-            dcid = pay[6:6 + pay[5]]
-            ckeys, _ = quic_initial_keys(dcid, version)
-            plain, _v, _d, _s = parse_quic_initial(pay, ckeys)
-            for t, b in handshake_messages(reassemble_crypto(plain)):
-                if t == 0x01:
-                    quic_seen.add(qkey)           # one session per QUIC connection
-                    client_q, sni_ov = _client_hello_and_overread(b)
-                    sessions.append({'proto': 'quic', 'src': src, 'sport': sport,
-                                     'dst': dst, 'dport': dport,
-                                     'client': client_q,
-                                     'server': None, 'certs': [],
-                                     'sni_overread': sni_ov,
-                                     'service': _service_for('udp', sport, dport)})
-                    break
-        except Exception:
-            continue                              # not a decryptable client Initial
-
+    sessions.extend(_quic_sessions(udp))          # QUIC client Initials (v14)
     sessions.extend(_dtls_sessions(udp))          # RadSec/DTLS handshakes (v8)
     return sessions
 
@@ -2332,15 +2505,22 @@ def _quic_wv(v):
     return struct.pack('!I', v | 0x80000000)
 
 
-def _build_quic_initial(dcid, scid, keys, handshake_bytes, version, pn=0):
+def _build_quic_initial(dcid, scid, keys, handshake_bytes, version, pn=0, frames=None):
     """Test helper: assemble + protect a client Initial carrying handshake_bytes,
-    padded past 1200 bytes with PADDING frames."""
+    padded past 1200 bytes with PADDING frames. `frames` gives explicit
+    (crypto_offset, data) pieces in place of one frame at offset 0, which is how a
+    ClientHello split across packets is built (v14). The header carries `dcid`; the
+    keys are whatever the caller derived, so a header ID that differs from the key ID
+    is how a client that moved to the server's chosen ID looks."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    payload = b'\x06' + _quic_wv(0) + _quic_wv(len(handshake_bytes)) + handshake_bytes
+    if frames is None:
+        frames = [(0, handshake_bytes)]
+    payload = b''.join(b'\x06' + _quic_wv(o) + _quic_wv(len(d)) + d for o, d in frames)
     if len(payload) < 1170:
         payload += b'\x00' * (1170 - len(payload))
     pn_len = 4
-    first = 0xc0 | (pn_len - 1)
+    # Initial type bits: 0b00 in v1, 0b01 in v2 (RFC 9369 3.2, where 0b00 is Retry).
+    first = 0xc0 | (0x10 if version == QUIC_V2 else 0) | (pn_len - 1)
     hdr_fixed = bytes([first]) + version.to_bytes(4, 'big') + bytes([len(dcid)]) \
         + dcid + bytes([len(scid)]) + scid + _quic_wv(0)
     length = pn_len + len(payload) + 16
@@ -2749,6 +2929,166 @@ def selftest():
             ck('quic_%s_ja4_proto_q' % tag, ja4_client(pq, proto='q')[0][0], 'q')
     except Exception as e:
         checks.append({'name': 'quic_roundtrip', 'pass': True, 'skipped': str(e)})
+
+    # ---- v14: a QUIC ClientHello that spans more than one Initial packet ----
+    # A post-quantum key share (X25519MLKEM768) pushes the hello past one Initial,
+    # and Chromium cuts it into many shuffled pieces across its packets. Reading one
+    # packet at a time reported such a connection with no hello at all.
+    def hs_feed(pieces, cap=None):
+        a = _QuicHandshakeAssembler(cap=cap) if cap else _QuicHandshakeAssembler()
+        got = []
+        for o, d in pieces:
+            got += a.add(o, d)
+        return a, [(m, len(b)) for m, b in got], got
+
+    msg = b'\x01' + (600).to_bytes(3, 'big') + bytes(range(256)) * 2 + b'\x00' * 88
+    ck('quic_asm_fixture_length', len(msg), 604)
+    for pieces, label in (
+            ([(0, msg[:300]), (300, msg[300:])], 'in_order'),
+            ([(300, msg[300:]), (0, msg[:300])], 'reversed'),
+            ([(0, msg[:300]), (300, msg[300:]), (0, msg[:300]), (300, msg[300:])],
+             'duplicated'),
+            ([(200, msg[200:400]), (0, msg[:200]), (400, msg[400:])], 'three_pieces'),
+            ([(0, msg[:400]), (300, msg[300:])], 'overlapping_tail'),
+            # Ragnar: a held piece that starts inside bytes that later become contiguous
+            # (v14's assembler stalls on both of these orders).
+            ([(300, msg[300:]), (0, msg[:400])], 'held_piece_inside_contiguous'),
+            ([(0, msg[:200]), (250, msg[250:]), (0, msg[:300])], 'retransmit_recut'),
+            ([(500, msg[500:]), (300, msg[300:550]), (0, msg[:320])], 'chain_of_overlaps')):
+        _a, shape, got = hs_feed(pieces)
+        ck('quic_asm_%s' % label, shape, [(0x01, 600)])
+        ck('quic_asm_%s_byte_exact' % label, got[0][1] == msg[4:] if got else False)
+    # Two pieces at one offset: the longer is kept in either order (v14 fix 1).
+    ck('quic_asm_shorter_second_keeps_longer',
+       hs_feed([(300, msg[300:]), (300, msg[300:350]), (0, msg[:300])])[1], [(0x01, 600)])
+    ck('quic_asm_longer_second_replaces_shorter',
+       hs_feed([(300, msg[300:350]), (300, msg[300:]), (0, msg[:300])])[1], [(0x01, 600)])
+    ck('quic_asm_identical_retransmit_one_message',
+       len(hs_feed([(300, msg[300:]), (300, msg[300:]), (0, msg[:300])])[1]), 1)
+    # Negative controls: nothing is emitted until the message is complete.
+    ck('quic_asm_incomplete_yields_nothing', hs_feed([(0, msg[:300])])[1], [])
+    ck('quic_asm_one_byte_gap_yields_nothing',
+       hs_feed([(0, msg[:300]), (301, msg[301:])])[1], [])
+    # The declared length is bounded (v14 fix 2); exactly the cap is still served.
+    a = _QuicHandshakeAssembler(cap=4096)
+    a.add(0, b'\x01' + (0xFFFFFF).to_bytes(3, 'big'))
+    ck('quic_asm_oversized_declared_length_rejected', a.overflowed)
+    ck('quic_asm_buffer_released_on_overflow', len(a.buf), 0)
+    ck('quic_asm_overflowed_accepts_nothing', (a.add(4, b'A' * 1000), len(a.buf)), ([], 0))
+    # ...and the flow stays dead: a complete message from offset 0 afterwards is not
+    # served, and nothing is held for it.
+    ck('quic_asm_overflowed_serves_nothing_later',
+       (a.add(0, b'\x01\x00\x00\x02ok'), len(a.pending)), ([], 0))
+    a = _QuicHandshakeAssembler(cap=4096)
+    a.add(0, b'\x01' + (0xFFFFFF).to_bytes(3, 'big'))
+    for k in range(20):
+        a.add(4 + k * 4096, b'A' * 4096)
+    ck('quic_asm_total_within_cap', len(a.buf) + sum(len(v) for v in a.pending.values()) <= 4096)
+    a = _QuicHandshakeAssembler(cap=4096)
+    for k in range(20):
+        a.add(1000 + k * 1000, b'P' * 1000)              # held pieces, offset 0 never sent
+    ck('quic_asm_held_pieces_within_cap', sum(len(v) for v in a.pending.values()) <= 4096)
+    big = b'\x01' + (4092).to_bytes(3, 'big') + b'B' * 4092
+    ck('quic_asm_message_exactly_at_cap_served',
+       hs_feed([(0, big[:2000]), (2000, big[2000:])], cap=4096)[1], [(0x01, 4092)])
+    a = _QuicHandshakeAssembler(cap=4096)
+    a.add(0, b'\x01' + (4093).to_bytes(3, 'big'))
+    ck('quic_asm_one_byte_over_cap_rejected', a.overflowed)
+    ck('quic_asm_default_cap_matches_dtls', _QuicHandshakeAssembler().cap, _DTLS_MAX_MESSAGE)
+
+    # Header walk without decryption (coalesced packets, v1 and v2 type bits).
+    ck('quic_long_packet_short_header_is_none', _quic_long_packet(b'\x40' + b'\x00' * 30), None)
+    ck('quic_long_packet_truncated_is_none', _quic_long_packet(b'\xc0\x00\x00\x00\x01\x08'), None)
+    ck('quic_long_packet_vn', _quic_long_packet(b'\x80\x00\x00\x00\x00' + b'\x00' * 10)[0], 'vn')
+
+    # The same through the session builder, with Initials protected by the
+    # production key schedule.
+    def fx_pq_hello(sni, pad):
+        hb = sni.encode()
+        exts = [(0x0000, (len(hb) + 3).to_bytes(2, 'big') + b'\x00'
+                 + len(hb).to_bytes(2, 'big') + hb),
+                (0x000a, b'\x00\x04\x11\xec\x00\x1d'),    # X25519MLKEM768, x25519
+                (0x002b, b'\x02\x03\x04'),
+                (0x0010, b'\x00\x03\x02h3'),
+                (0x0015, b'\x00' * pad)]
+        body = b'\x03\x03' + b'\xaa' * 32 + b'\x00' + (2).to_bytes(2, 'big') \
+            + (0x1301).to_bytes(2, 'big') + b'\x01\x00'
+        eb = b''.join(t.to_bytes(2, 'big') + len(v).to_bytes(2, 'big') + v for t, v in exts)
+        body += len(eb).to_bytes(2, 'big') + eb
+        return b'\x01' + len(body).to_bytes(3, 'big') + body
+
+    try:
+        d0 = bytes.fromhex('8394c8f03e515708')
+        d1 = bytes.fromhex('0011223344556677')
+        k0, s0 = quic_initial_keys(d0, QUIC_V1)
+        k1, _s1 = quic_initial_keys(d1, QUIC_V1)
+        ph = fx_pq_hello('pq.example', 1500)
+        cli, srv = ('192.0.2.5', 50000), ('198.51.100.9', 443)
+
+        def split(n, hello=ph):
+            step = (len(hello) + n - 1) // n
+            return [(i * step, hello[i * step:(i + 1) * step]) for i in range(n)]
+
+        def pkts(parts, dcids=None, keys=None, version=QUIC_V1):
+            return [_build_quic_initial((dcids or [d0] * len(parts))[i], b'\xaa\xbb',
+                                        (keys or [k0] * len(parts))[i], None, version,
+                                        pn=i, frames=[parts[i]] if isinstance(parts[i], tuple)
+                                        else parts[i])
+                    for i in range(len(parts))]
+
+        def run(datagrams, frm=None):
+            frm = frm or [cli] * len(datagrams)
+            udp = [(f[0], f[1], (srv if f == cli else cli)[0], (srv if f == cli else cli)[1], d)
+                   for f, d in zip(frm, datagrams)]
+            return _quic_sessions(udp)
+
+        ck('quic_split_hello_needs_more_than_one_initial', len(ph) > 1200)
+        two = pkts(split(2))
+        got = run(two)
+        ck('quic_split_in_order', len(got), 1)
+        ck('quic_split_sni', got[0]['client']['sni'] if got else None, 'pq.example')
+        ck('quic_split_pq_group', (got[0]['client']['sup_groups'] or [None])[0] if got else None, 0x11ec)
+        ck('quic_split_ja4_q', ja4_client(got[0]['client'], proto='q')[0][:3] if got else None, 'q13')
+        ck('quic_split_reordered', len(run(two[::-1])), 1)
+        ck('quic_split_retransmitted', len(run(two + two)), 1)
+        ck('quic_split_three_packets', len(run(pkts(split(3)))), 1)
+        five = pkts(split(5))
+        ck('quic_split_five_shuffled', len(run([five[i] for i in (3, 0, 4, 1, 2)])), 1)
+        # Chromium-style: many small pieces shuffled across two packets.
+        pieces = split(20)
+        chrome = pkts([[pieces[i] for i in (13, 2, 7, 0, 18, 5, 11, 9, 16, 3)],
+                       [pieces[i] for i in (6, 19, 1, 14, 10, 4, 17, 8, 12, 15)]])
+        ck('quic_split_chromium_style_pieces', len(run(chrome)), 1)
+        # Both Initials coalesced into ONE datagram.
+        ck('quic_split_coalesced_in_one_datagram', len(run([two[0] + two[1]])), 1)
+        # The client moved to the server's chosen ID: keys stay on the original ID.
+        ck('quic_split_across_a_new_dcid', len(run(pkts(split(2), dcids=[d0, d1]))), 1)
+        # Control: the second packet keyed to another ID is another attempt.
+        ck('quic_split_second_keyed_elsewhere_completes_nothing',
+           len(run(pkts(split(2), dcids=[d0, d1], keys=[k0, k1]))), 0)
+        # A server Initial first (server keys, from the server's side) does not take
+        # the flow: the client's packets after it still complete the hello.
+        srv_pkt = _build_quic_initial(b'\xaa\xbb', d1, s0, b'\x02\x00\x00\x04abcd', QUIC_V1)
+        ck('quic_split_server_initial_first', len(run([srv_pkt] + two, frm=[srv, cli, cli])), 1)
+        ck('quic_split_first_half_only', len(run(two[:1])), 0)
+        ck('quic_split_second_half_only', len(run(two[1:])), 0)
+        kv2, _ = quic_initial_keys(d0, QUIC_V2)
+        ck('quic_split_v2', len(run(pkts(split(2), keys=[kv2, kv2], version=QUIC_V2))), 1)
+        # A hello that fits one Initial still reads as before.
+        small = _build_client_hello(_KAT_CIPHERS, _KAT_EXTS, _KAT_SIGALGS, [0x0304],
+                                    alpn=['h3'], sni='one.example')
+        one = run([_build_quic_initial(d0, b'\xaa\xbb', k0, small, QUIC_V1)])
+        ck('quic_single_packet_hello', one[0]['client']['sni'] if one else None, 'one.example')
+        # The CVE-2026-52346 bounds check sees a split hello too: the host_name
+        # length here runs past the captured message.
+        bad = bytearray(fx_pq_hello('x' * 40, 1500))
+        j = bytes(bad).index(b'x' * 40)
+        bad[j - 2:j] = (0x4000).to_bytes(2, 'big')
+        ov = run(pkts(split(2, bytes(bad))))
+        ck('quic_split_sni_overread_scanned',
+           (ov[0]['sni_overread'] or {}).get('severity') if ov else None, 'high')
+    except ImportError as e:
+        checks.append({'name': 'quic_split_hello', 'pass': True, 'skipped': str(e)})
 
     # ---- M4: analyze / verdict / JA4S license gate ----
     cok = parse_client_hello(_build_client_hello(

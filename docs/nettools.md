@@ -3306,6 +3306,34 @@ the client's Destination Connection ID plus a public constant salt (RFC 9001
 active operation. The client Initial's CRYPTO stream is reassembled into the
 ClientHello and fingerprinted with proto `q`.
 
+**A ClientHello across several Initials *(v14)*.** A post-quantum key share
+(X25519MLKEM768, about 1200 bytes on its own) pushes the ClientHello past one
+Initial, so it arrives as CRYPTO frames spread over two or more packets. Chromium
+goes further and cuts its hello into about twenty small pieces shuffled across
+them. Before v14 each packet was read on its own, so none of these connections
+produced a hello: no SNI, no JA4, no findings, and the card reported the capture
+as clean. Chromium 156's QUIC connections were all missed this way. The pieces are
+now rejoined per connection:
+- a connection is keyed on its address/port 4-tuple, not its connection ID;
+- the first client Initial fixes the keys (derived from its destination ID), so a
+  client that moves to the server's chosen ID mid-handshake keeps decrypting
+  (RFC 9001 §5.2), while a packet keyed to another ID (a new attempt) completes
+  nothing;
+- packets coalesced in one datagram are walked in turn;
+- pieces may arrive in any order, duplicated or overlapping. When two pieces share
+  an offset the longer one is kept, and a held piece that starts inside bytes that
+  later become contiguous is joined by its tail;
+- a handshake message declaring more than 64 KiB is rejected from its first four
+  bytes, the same bound as DTLS, so one connection cannot grow the buffer.
+
+The CVE-2026-52346 SNI bounds check and the SNI name watch see the rejoined hello
+too. Validated on a real Chromium 156 capture (two 1250-byte Initials, the
+ClientHello offering X25519MLKEM768): it is read in either order, neither packet
+alone yields it, and a live `do_tls_watch` capture on loopback reports the
+connection with its SNI and JA4 where main reported nothing. The capture is
+`tests/fixtures/quic_chromium156_pq_split.pcap`. Not covered: a Retry followed by
+a split ClientHello, and server-side splits (only the client's hello is read).
+
 **DTLS / RadSec *(new in v8)*.** DTLS handshakes on the DTLS port (UDP/2083,
 RadSec over DTLS, RFC 7360) are decoded from their cleartext `DTLSPlaintext`
 records: handshake fragments are reassembled per `message_seq` (out-of-order,
@@ -3383,7 +3411,10 @@ python3 tls_watch.py --selftest                  # the module's own KAT harness
 (`t13d1516h2_8daaf6152771_e5627efa2ab1`), JA3S to `771,49200,`, the QUIC key
 schedule to RFC 9001 (v1) and RFC 9369 (v2), and — with [Scapy](https://scapy.net)
 installed — crafts a TLS-1.2 SNI-mismatch session and a QUIC Initial into a pcap
-and classifies them end to end.
+and classifies them end to end. Since v14 it also drives the QUIC reassembly
+directly and through the session builder: split, reordered, retransmitted,
+overlapping, coalesced, Chromium-style and QUIC v2 hellos, the connection-ID cases,
+the 64 KiB bound, and negative controls that must yield no hello.
 
 - Endpoint: `GET /api/net/tls-watch` `{interface, seconds, no_quic}` · Python:
   `scapy` (dissection), `cryptography` (X.509 + QUIC AEAD) · binary: `tcpdump`
