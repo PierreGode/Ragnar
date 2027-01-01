@@ -454,6 +454,55 @@ USB board or meshtasticd comes up late. **Disconnect** turns this off. The wish
 is kept in `data/meshtastic_autostart.json`, and `GET /api/net/mesh/status`
 reports it as `autostart`.
 
+### Updating the node's firmware
+
+Ragnar can update the firmware of an ESP32 node on its USB port (Heltec V3 and
+V4, T-Beam, Station G2 and the other ESP32 boards), and put the previous
+firmware back (`meshtastic_firmware.py`). The companion app shows it on LoRa →
+Node → Firmware.
+
+- **Which release.** The newest Meshtastic release on GitHub that is not an
+  alpha, a draft or revoked, checked every 6 hours. Its warnings (the notes'
+  `> [!WARNING]`, `CAUTION` and `IMPORTANT` blocks) are shown before the update.
+  The board's own build comes from the node (`pio_env`), the file from that
+  release's manifest for the build.
+- **What it refuses.** A board that is not an ESP32 (nRF52 and RP2040 boards
+  update by copying a file onto them), the node on the unit (meshtasticd) or
+  one reached over the network, a node a drive is using, a firmware that does
+  not fit the board's app partition, a release whose partition table differs
+  from the board's (that takes a full install, which erases it), and a chip
+  other than the one the build is for. Each is said in words.
+- **What it does.** Downloads the file, checks its size and MD5 against the
+  manifest, installs `esptool` if missing, saves the settings and keys as YAML
+  (as `meshtastic --export-config`), takes the USB port, checks the chip and
+  reads the partition table, backs up the whole flash, writes the new app at
+  its partition's offset with esptool's hash check, connects the node again
+  and checks the version. It then says what changed: settings that differ,
+  and the node number when the new firmware gives the node a new one (2.8
+  does). About 3–5 minutes, most of it the backup.
+- **The USB port.** Before it stops the link, the updater reserves the port
+  in `serial_claims`, so no Ragnar probe opens it in the gap, and waits until
+  no process holds it (it reads `/proc/*/fd`). If one does not let go within
+  15 s it names the process and writes nothing.
+- **Backups** are kept per board in `data/meshtastic_firmware/backups/<mac>/`:
+  the flash image, the YAML and a `meta.json` (firmware, chip, size, SHA-256,
+  the USB identity, a fingerprint of the region, preset and channels). The two
+  newest per board are kept. They hold the node's private key: folders 0700,
+  files 0600. Nothing is sent anywhere.
+- **Putting it back.** `POST /api/net/mesh/firmware/restore` writes the
+  newest backup of the board that is plugged in (the MAC and flash size must
+  match) back from address 0, settings and keys included. It works without a
+  link, after a failed update too.
+- **API.** `GET /api/net/mesh/firmware` (`?refresh=1` checks GitHub now): the
+  node, the newest release with its warnings, whether it can be installed and
+  why not, the running or last job (`stages`, `stage`, `progress`, `error`,
+  `notes`) and the backup a restore would use. `POST
+  /api/net/mesh/firmware/update` `{version, confirm: true}` and `POST
+  /api/net/mesh/firmware/restore` `{confirm: true}` start one; only one runs
+  at a time, and a refusal is HTTP 409 with the reason. While one runs, `GET
+  /api/net/mesh/status` has `firmware_job`, so a page can say the node is
+  away on purpose.
+
 ## ADS-B radar (1090 MHz aircraft)
 
 The RTL-SDR's other classic trick: at **1090 MHz** it hears the ADS-B position

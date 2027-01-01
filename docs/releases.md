@@ -2,6 +2,27 @@
 
 ## Releases
 
+### 2027-01-02
+
+#### feat(meshtastic): update the firmware of an ESP32 node on the USB port, and put it back
+*branch `feature/mesh-firmware-update`*
+
+- **What it does.** `GET /api/net/mesh/firmware` says what the node runs, the newest Meshtastic release (not an alpha, a draft or revoked) and its own warnings, and whether Ragnar can install it on this board, or why not. `POST /api/net/mesh/firmware/update` backs up the node's settings and keys (YAML) and its whole flash, writes the new firmware over USB with esptool, connects the node again and checks the version. `POST /api/net/mesh/firmware/restore` writes the backup back. The app shows it on LoRa → Node → Firmware. New `meshtastic_firmware.py`; docs in `docs/sdr-subghz.md` ("Updating the node's firmware").
+- **Safe by refusing.** Only ESP32 boards on the USB port, not a drive's node, not meshtasticd and not a node over the network. The file must match the release manifest's size and MD5 and fit the board's app partition. The board's partition table must equal the release's, since another table needs a full install that erases the node. The chip esptool reports must be the one the build is for. The write must pass esptool's hash check. A restore goes only onto the board it came from (MAC and flash size).
+- **The port fix.** On 2027-01-01 a Ragnar probe opened the node's port in the seconds after Disconnect, and the flash could not start. The updater now reserves the port in `serial_claims` before it stops the link, and waits until no process holds it (`/proc/*/fd`). If one does not let go in 15 s, it names the process and writes nothing.
+- **Backups** in `data/meshtastic_firmware/backups/<mac>/`: the flash image, the YAML and `meta.json`, the two newest per board, folders 0700 and files 0600, since they hold the node's private key. While a job runs, `GET /api/net/mesh/status` has `firmware_job`, so the LoRa tab says the node is away on purpose. `features` gets `firmware`.
+- **On the real node** (Heltec V4.3, `heltec-v4`, USB 303A:1001), run with this branch's code while the service was stopped:
+  - Restore of the 2.7.26 image taken on 2027-01-01, from 2.8.4: 1 minute. The node came back on 2.7.26 as !a35b3de8.
+  - Update to 2.8.4.f14ced3: 2 min 40 s, of which the 16 MB backup took 2 min 14 s and the write 13 s. The node came back on 2.8.4 as !8412d5ed, with region, preset and channels unchanged.
+  - The new backup matched the 2.7.26 image in the bootloader, the partition table and app0. It differed only in one 4 KB block each of `nvs` and `spiffs`, which the node wrote while it ran.
+- **Tests:** `tests/test_meshtastic_firmware.py`, 34 with parameters, using the real 2.8.4 manifest, the node's real partition table and the release notes' head, and a stand-in esptool with a 16 MB flash. They cover:
+  - the whole update: order of reserve, stop and write; backup permissions; the YAML has the key;
+  - a bad download, a held port, a different partition table, another chip;
+  - a failed write that offers the restore, and a wrong version afterwards;
+  - one job at a time; restore onto the same board only; a damaged backup; restore without a link; pruning; the endpoints.
+- **Mutation check:** each of nine safety checks, removed in turn, fails at least one test: MD5, reserve first, layout, chip, restore MAC, backup SHA-256, port holders, version check, folder permissions.
+- **Full suite:** 2820 passed, 3 skipped, 1 failed. The failure is `test_cardputer_camera.py::test_camera_screen_shows_the_live_picture_and_the_state`, which also passes on its own and fails now and then, on main too.
+
 ### 2027-01-01
 
 #### fix(meshtastic): packets the node heard before Ragnar connected are not counted as heard
