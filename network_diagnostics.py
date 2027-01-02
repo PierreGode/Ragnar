@@ -43269,6 +43269,28 @@ def register_network_diagnostics(app, logger=None):
         _log("net/mesh/install")
         return jsonify(meshtastic_node.install_start())
 
+    # Firmware for the node on the USB port (ESP32 boards): check, update, restore.
+    @app.route('/api/net/mesh/firmware', methods=['GET'])
+    def net_mesh_firmware():
+        import meshtastic_firmware
+        return jsonify(meshtastic_firmware.status(refresh=request.args.get('refresh') == '1'))
+
+    @app.route('/api/net/mesh/firmware/update', methods=['POST'])
+    def net_mesh_firmware_update():
+        import meshtastic_firmware
+        data = request.get_json(silent=True) or {}
+        _log(f"net/mesh/firmware/update version={data.get('version')}")
+        res = meshtastic_firmware.start_update(version=data.get('version'), confirm=data.get('confirm') is True)
+        return jsonify(res), (200 if res.get('ok') else 409)
+
+    @app.route('/api/net/mesh/firmware/restore', methods=['POST'])
+    def net_mesh_firmware_restore():
+        import meshtastic_firmware
+        data = request.get_json(silent=True) or {}
+        _log("net/mesh/firmware/restore")
+        res = meshtastic_firmware.start_restore(confirm=data.get('confirm') is True)
+        return jsonify(res), (200 if res.get('ok') else 409)
+
     # Meshtastic MQTT (Internet bridge) — independent of the USB node, so it can
     # run with no device at all (like APRS-IS for APRS).
     @app.route('/api/net/mesh/mqtt/connect', methods=['POST'])

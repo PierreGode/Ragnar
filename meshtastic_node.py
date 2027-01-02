@@ -789,8 +789,14 @@ class MeshLink:
         return self._store
 
     def status(self):
+        # A firmware update takes the node off the link for minutes: say so, so
+        # no one reads it as a lost node. (The updater imports this module.)
+        fw = sys.modules.get("meshtastic_firmware")
+        job = fw.job_status() if fw else None
+        updating = ({"action": job.get("action"), "message": job.get("message"), "to": job.get("to")}
+                    if job and job.get("state") == "running" else None)
         with self._lock:
-            return {"running": self._connected,
+            return {"running": self._connected, "firmware_job": updating,
                     "nodes": len(self._nodes),
                     "messages": len(self._store.messages),
                     "my_num": self._my_num,
@@ -887,6 +893,54 @@ class MeshLink:
         """Serial port this link holds or has reserved (for serial_claims)."""
         with self._lock:
             return self._port or self._reserved
+
+    def firmware_identity(self):
+        """What a firmware update needs to know about the connected node, or None."""
+        with self._lock:
+            if not self._connected:
+                return None
+            return {"firmware": self._info.get("firmware"), "pio_env": self._info.get("pio_env"),
+                    "hw_model": self._info.get("hw_model"), "region": self._info.get("region"),
+                    "preset": self._info.get("preset"), "port": self._port, "host": self._host,
+                    "usb": dict(self._usb) if self._usb else None, "owner": self._owner,
+                    "my_num": self._my_num}
+
+    def export_settings(self):  # pragma: no cover - hardware path
+        """The node's settings and keys as the Meshtastic CLI's --export-config
+        YAML, or None."""
+        with self._lock:
+            iface = self._iface if self._connected else None
+        if iface is None:
+            return None
+        try:
+            from meshtastic.__main__ import export_config
+            return export_config(iface)
+        except Exception:
+            return None
+
+    def settings_fingerprint(self):  # pragma: no cover - hardware path
+        """Region, preset, LNA and channels (keys hashed), to compare before and
+        after a firmware update. None when not connected."""
+        with self._lock:
+            iface = self._iface if self._connected else None
+        if iface is None:
+            return None
+        try:
+            import hashlib
+            lora = iface.localNode.localConfig.lora
+            f = lora.DESCRIPTOR.fields_by_name
+            chans = []
+            for ch in iface.localNode.channels or []:
+                role = ch.DESCRIPTOR.fields_by_name["role"].enum_type.values_by_number[ch.role].name
+                if role == "DISABLED":
+                    continue
+                chans.append([ch.index, role, ch.settings.name,
+                              hashlib.sha256(bytes(ch.settings.psk)).hexdigest()[:12]])
+            return {"region": f["region"].enum_type.values_by_number[lora.region].name,
+                    "preset": f["modem_preset"].enum_type.values_by_number[lora.modem_preset].name,
+                    "use_preset": bool(lora.use_preset), "channels": chans}
+        except Exception:
+            return None
 
     def target(self):
         with self._lock:
@@ -1221,7 +1275,9 @@ class MeshLink:
         my_num, info = None, {}
         try:
             my_num = getattr(getattr(iface, "myInfo", None), "my_node_num", None)
-            info = {"firmware": getattr(getattr(iface, "metadata", None), "firmware_version", None)}
+            info = {"firmware": getattr(getattr(iface, "metadata", None), "firmware_version", None),
+                    # The build it runs (e.g. heltec-v4): what a firmware update must match.
+                    "pio_env": getattr(getattr(iface, "myInfo", None), "pio_env", None) or None}
             info.update(radio_settings(iface))
             mine = next((n for n in (iface.nodes or {}).values() if n.get("num") == my_num), {})
             info["hw_model"] = (mine.get("user") or {}).get("hwModel")
@@ -2507,7 +2563,7 @@ def traceroute_result(dest):
 # can tell a unit with it from an older one.
 FEATURES = ("config", "channels", "owner", "node_actions", "device_actions", "waypoints",
             "history", "neighbors", "replies", "reactions", "delivery", "forget",
-            "phone_gps", "usb_gps")
+            "phone_gps", "usb_gps", "firmware")
 
 
 def wants_usb_gps():
