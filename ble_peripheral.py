@@ -26,6 +26,7 @@ Standalone use
     python3 ble_peripheral.py run          # register + advertise until Ctrl-C
     python3 ble_peripheral.py selftest     # register, verify, unregister
     python3 ble_peripheral.py info         # print the payloads, no Bluetooth
+    python3 ble_peripheral.py bluez-setup  # BlueZ settings iPhones need (root)
 """
 
 from __future__ import annotations
@@ -1408,6 +1409,152 @@ def _cli_selftest(base_dir: str) -> int:
     return 0 if ok else 1
 
 
+# ---- BlueZ settings ------------------------------------------------------------------
+#
+# BlueZ's default ReverseServiceDiscovery = true makes it browse the GATT services
+# of a phone that connects to us (the peripheral). An iPhone (seen on iOS 27.3.1)
+# then drops the Bluetooth link every few seconds and will not reconnect after the
+# app closes. With it off BlueZ leaves the phone's services alone; a connection
+# this box starts itself still gets its GATT client (BlueZ src/device.c,
+# gatt_client_init skips only when we are not the initiator). docs/bluetooth.md.
+
+BLUEZ_MAIN_CONF = '/etc/bluetooth/main.conf'
+BLUEZ_CONF_OPTOUT = '/etc/ragnar/bluez_conf.disabled'
+_RSD_KEY = 'ReverseServiceDiscovery'
+_RSD_LINE = 'ReverseServiceDiscovery = false'
+_RSD_NOTE = ('# Set by Ragnar (docs/bluetooth.md): with reverse discovery on, an '
+             'iPhone drops the Bluetooth link every few seconds.')
+_SECTION_RE = re.compile(r'^\s*\[([^\]]*)\]\s*$')
+_RSD_RE = re.compile(r'^\s*' + _RSD_KEY + r'\s*=\s*(.*?)\s*$')
+_RSD_COMMENTED_RE = re.compile(r'^\s*#\s*' + _RSD_KEY + r'\s*=')
+
+
+def _general_span(lines: list[str]) -> Optional[tuple[int, int]]:
+    """(index of the [General] header, index just past its last line), or None."""
+    start = None
+    for i, line in enumerate(lines):
+        m = _SECTION_RE.match(line)
+        if not m:
+            continue
+        if start is not None:
+            return start, i
+        if m.group(1).strip() == 'General':
+            start = i
+    return (start, len(lines)) if start is not None else None
+
+
+def reverse_discovery_setting(text: str) -> str:
+    """The ReverseServiceDiscovery value BlueZ reads from main.conf text:
+    the last one set in [General], else BlueZ's default 'true'. Lowercase."""
+    lines = text.splitlines()
+    span = _general_span(lines)
+    value = 'true'
+    if span:
+        for line in lines[span[0] + 1:span[1]]:
+            m = _RSD_RE.match(line)
+            if m:
+                value = m.group(1).lower()
+    return value
+
+
+def reverse_discovery_off(text: str) -> tuple[str, bool]:
+    """main.conf text with ReverseServiceDiscovery = false in [General], and
+    whether that changed anything. Other sections and lines stay as they are."""
+    if reverse_discovery_setting(text) == 'false':
+        return text, False
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+    span = _general_span([ln.rstrip('\r\n') for ln in lines])
+    block = [_RSD_NOTE + '\n', _RSD_LINE + '\n']
+    if span is None:
+        # No [General]: a key before any group is not valid, so add the group.
+        rest = ['\n'] + lines if lines else []
+        return ''.join(['[General]\n'] + block + rest), True
+    start, end = span
+    found = False
+    for i in range(start + 1, end):
+        if _RSD_RE.match(lines[i]):
+            lines[i] = _RSD_LINE + '\n'
+            found = True
+    if not found:
+        at = start + 1
+        for i in range(start + 1, end):
+            if _RSD_COMMENTED_RE.match(lines[i]):
+                at = i + 1   # right under BlueZ's own commented default
+                break
+        lines[at:at] = block
+    return ''.join(lines), True
+
+
+def _restart_bluetooth() -> str:
+    """Restart bluetoothd if it runs. What happened, for the log."""
+    try:
+        active = subprocess.run(['systemctl', 'is-active', '--quiet', 'bluetooth'],
+                                timeout=10, check=False).returncode == 0
+        if not active:
+            return 'bluetooth is not running; the setting applies when it starts'
+        r = subprocess.run(['systemctl', 'restart', 'bluetooth'], capture_output=True,
+                           text=True, timeout=30, check=False)
+        return ('bluetooth restarted' if r.returncode == 0
+                else f'bluetooth restart failed: {(r.stderr or r.stdout).strip()[:200]}')
+    except Exception as exc:
+        return f'bluetooth restart failed: {exc}'
+
+
+def bluez_setup(conf: str = None, restart: bool = False) -> tuple[int, str]:
+    """Make main.conf iPhone-safe (ReverseServiceDiscovery = false). Keeps the
+    first original as <conf>.ragnar-bak. Restarts bluetoothd only when asked and
+    only when the file changed; Ragnar's own Bluetooth service does not survive
+    a bluetoothd restart, so callers restart Ragnar after. (exit code, message)."""
+    conf = conf or BLUEZ_MAIN_CONF
+    if os.path.exists(BLUEZ_CONF_OPTOUT):
+        return 0, f'skipped: {BLUEZ_CONF_OPTOUT} exists'
+    if not os.path.isdir(os.path.dirname(conf)):
+        return 0, f'skipped: no {os.path.dirname(conf)} (BlueZ not installed)'
+    try:
+        with open(conf, encoding='utf-8', errors='surrogateescape') as f:
+            text = f.read()
+        existed = True
+    except FileNotFoundError:
+        text, existed = '', False
+    except OSError as exc:
+        return 1, f'cannot read {conf}: {exc}'
+    new, changed = reverse_discovery_off(text)
+    if not changed:
+        return 0, f'{conf}: ReverseServiceDiscovery is already false'
+    try:
+        mode = os.stat(conf).st_mode & 0o7777 if existed else 0o644
+        backup = conf + '.ragnar-bak'
+        if existed and not os.path.exists(backup):
+            with open(backup, 'w', encoding='utf-8', errors='surrogateescape') as f:
+                f.write(text)
+            os.chmod(backup, mode)
+        tmp = conf + '.ragnar-tmp'
+        with open(tmp, 'w', encoding='utf-8', errors='surrogateescape') as f:
+            f.write(new)
+        os.chmod(tmp, mode)
+        os.replace(tmp, conf)
+    except OSError as exc:
+        return 1, f'cannot write {conf}: {exc}'
+    msg = f'{conf}: set {_RSD_LINE}'
+    if restart:
+        msg += '; ' + _restart_bluetooth()
+    else:
+        msg += '; it applies when bluetooth restarts'
+    return 0, msg
+
+
+def _cli_bluez_setup(argv: list[str]) -> int:
+    conf = None
+    if '--conf' in argv:
+        i = argv.index('--conf')
+        conf = argv[i + 1] if i + 1 < len(argv) else None
+    code, msg = bluez_setup(conf, restart='--restart' in argv)
+    print(msg)
+    return code
+
+
 def _cli_doctor(base_dir: str) -> int:
     """Check every prerequisite and actually try to advertise, printing a
     pass/fail checklist. This is the 'why do I get nothing?' tool."""
@@ -1448,6 +1595,15 @@ def _cli_doctor(base_dir: str) -> int:
     # 2. BlueZ present.
     check('bluetoothctl present', bool(_run(['which', 'bluetoothctl']).strip()),
           'sudo apt install -y bluez')
+    try:
+        with open(BLUEZ_MAIN_CONF, encoding='utf-8', errors='replace') as f:
+            rsd = reverse_discovery_setting(f.read())
+    except OSError:
+        rsd = 'true'
+    warn('BlueZ leaves a connecting phone alone (ReverseServiceDiscovery = false)',
+         rsd == 'false',
+         'an iPhone drops the link every few seconds: sudo python3 ble_peripheral.py '
+         'bluez-setup --restart, then sudo systemctl restart ragnar')
 
     # 3. Controllers.
     controllers = list_controllers()
@@ -1617,6 +1773,8 @@ def main(argv=None) -> int:
         return _cli_selftest(base_dir)
     if cmd == 'doctor':
         return _cli_doctor(base_dir)
+    if cmd == 'bluez-setup':
+        return _cli_bluez_setup(argv[1:])
     print(__doc__)
     return 2
 

@@ -175,7 +175,28 @@ sudo python3 ble_peripheral.py doctor   # why isn't it advertising?
 python3 ble_peripheral.py info          # print the payloads, no Bluetooth
 python3 ble_peripheral.py selftest      # register with BlueZ, verify, unregister
 python3 ble_peripheral.py run           # advertise until Ctrl-C
+sudo python3 ble_peripheral.py bluez-setup --restart   # the BlueZ setting iPhones need
 ```
+
+**An iPhone drops the link every few seconds, and will not reconnect after the
+app closes.** BlueZ's default `ReverseServiceDiscovery = true` makes it browse
+the services of a phone that connects to the box. With an iPhone (seen on iOS
+27.3.1) the link then comes and goes every few seconds, answers are
+intermittent, and after the app closes it will not connect again. Ragnar sets
+`ReverseServiceDiscovery = false` under `[General]` in `/etc/bluetooth/main.conf`
+on install and on every update (web and terminal), keeping the first original
+as `main.conf.ragnar-bak`. With it off, BlueZ leaves a connecting phone's
+services alone. Connections the box starts itself still get their GATT client:
+BlueZ skips it only when the other side started the connection. `doctor` warns
+when the setting is missing. To set it by hand:
+
+```bash
+sudo python3 ble_peripheral.py bluez-setup --restart   # restarts bluetooth only if it changed
+sudo systemctl restart ragnar                          # Ragnar's Bluetooth service does not survive a bluetooth restart
+```
+
+To keep your own `main.conf`, create `/etc/ragnar/bluez_conf.disabled`; the
+updates then leave the file alone.
 
 **The switch does not take right after an update.** The update restarts Ragnar
 only when dependencies and network tools are installed, which can take 15–20

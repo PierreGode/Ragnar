@@ -1103,6 +1103,16 @@ if [ -f "$ragnar_PATH/scripts/hg_hat_setup.sh" ]; then
     bash "$ragnar_PATH/scripts/hg_hat_setup.sh" || true
 fi
 
+echo -e "${BLUE}Step 6.93: Bluetooth settings for iPhones...${NC}"
+# ReverseServiceDiscovery = false in /etc/bluetooth/main.conf: with BlueZ's
+# default an iPhone drops the Bluetooth link every few seconds
+# (docs/bluetooth.md). Ragnar is stopped here, so bluetoothd can restart (only
+# if the file changed) before Ragnar starts again. Idempotent; keeps the first
+# original as main.conf.ragnar-bak. Opt out: /etc/ragnar/bluez_conf.disabled.
+if [ -f "$ragnar_PATH/ble_peripheral.py" ]; then
+    python3 "$ragnar_PATH/ble_peripheral.py" bluez-setup --restart || true
+fi
+
 echo -e "${BLUE}Step 6.95: Checking Ragnar Mesh prerequisites...${NC}"
 # Mesh setup must run on the update path too, not only at install: most users
 # only ever update, so an installer-only change never reaches the units that

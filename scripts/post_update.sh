@@ -245,6 +245,22 @@ if id ragnar >/dev/null 2>&1; then
     chown -R ragnar:ragnar "$REPO" 2>/dev/null || true
 fi
 
+# --- Bluetooth settings for iPhones -----------------------------------------
+# ReverseServiceDiscovery = false in /etc/bluetooth/main.conf: with BlueZ's
+# default an iPhone drops the Bluetooth link every few seconds
+# (docs/bluetooth.md). bluetoothd restarts only when the file changed, and only
+# when Ragnar restarts right after: Ragnar's Bluetooth service does not survive
+# a bluetoothd restart. Mirrors update_ragnar.sh Step 6.93. Opt out:
+# /etc/ragnar/bluez_conf.disabled.
+if [ -f "$REPO/ble_peripheral.py" ]; then
+    step "Bluetooth settings"
+    if [ "$DO_RESTART" = "1" ]; then
+        python3 "$REPO/ble_peripheral.py" bluez-setup --restart || fail "ble_peripheral.py bluez-setup reported errors"
+    else
+        python3 "$REPO/ble_peripheral.py" bluez-setup || fail "ble_peripheral.py bluez-setup reported errors"
+    fi
+fi
+
 # --- restart ----------------------------------------------------------------
 if [ "$DO_RESTART" = "1" ]; then
     step "restart"
