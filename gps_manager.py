@@ -623,6 +623,15 @@ class GPSManager:
             self.first_fix_time = time.time()
         return True
 
+    def _external_fix_active(self):
+        """True while a phone/companion position is the current, fresh fix.
+
+        A local receiver that is attached but still searching keeps sending
+        "no fix"; that must not erase a good position from elsewhere. A real
+        local fix still takes over at once.
+        """
+        return bool(self._external_source) and self.has_fix()
+
     @property
     def ttff_seconds(self):
         """Seconds from reader start to first fix, or None if still searching."""
@@ -1079,7 +1088,7 @@ class GPSManager:
                 self.last_update = now
                 self._record_position(now)
                 self._external_source = None
-            else:
+            elif not self._external_fix_active():
                 self.fix_quality = 0
             self.last_sentence = now
         if mode >= 2 and obj.get('time'):
@@ -1303,14 +1312,18 @@ class GPSManager:
         if m:
             lat = _nmea_to_decimal(m.group('lat'), m.group('lat_dir'))
             lon = _nmea_to_decimal(m.group('lon'), m.group('lon_dir'))
+            try:
+                fix_quality = int(m.group('fix'))
+            except (ValueError, TypeError):
+                fix_quality = 0
             with self._lock:
+                if fix_quality <= 0 and self._external_fix_active():
+                    self.last_sentence = now
+                    return
                 if lat is not None and lon is not None:
                     self.latitude = lat
                     self.longitude = lon
-                try:
-                    self.fix_quality = int(m.group('fix'))
-                except (ValueError, TypeError):
-                    self.fix_quality = 0
+                self.fix_quality = fix_quality
                 try:
                     self.satellites = int(m.group('sats'))
                 except (ValueError, TypeError):
