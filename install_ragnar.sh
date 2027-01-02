@@ -3242,6 +3242,13 @@ except:
         bash "$ragnar_PATH/scripts/hg_hat_setup.sh" || true
     fi
 
+    # Bluetooth: ReverseServiceDiscovery = false in /etc/bluetooth/main.conf, or
+    # an iPhone drops the Bluetooth link every few seconds (docs/bluetooth.md).
+    # No bluetoothd restart here; the reboot below applies it.
+    if [ -f "$ragnar_PATH/ble_peripheral.py" ]; then
+        python3 "$ragnar_PATH/ble_peripheral.py" bluez-setup || true
+    fi
+
     log "SUCCESS" "ragnar installation completed!"
     log "INFO" "Please reboot your system to apply all changes."
     if [ "$SPLASH_STATE" = "yes" ] && [ -z "$SPLASH_DRY_RUN" ]; then

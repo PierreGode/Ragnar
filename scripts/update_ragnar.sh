@@ -364,6 +364,15 @@ LLDPEOF
     echo -e "  ${GREEN}✓${NC} lldpd configured for switch discovery"
 fi
 
+echo -e "${BLUE}Step 6.93: Bluetooth settings for iPhones...${NC}"
+# ReverseServiceDiscovery = false in /etc/bluetooth/main.conf: with BlueZ's
+# default an iPhone drops the Bluetooth link every few seconds
+# (docs/bluetooth.md). Ragnar is stopped here, so bluetoothd can restart (only
+# if the file changed) first. Opt out: /etc/ragnar/bluez_conf.disabled.
+if [ -f "$ragnar_PATH/ble_peripheral.py" ]; then
+    python3 "$ragnar_PATH/ble_peripheral.py" bluez-setup --restart || true
+fi
+
 echo -e "${BLUE}Step 7: Starting ragnar service...${NC}"
 systemctl start ragnar.service
 

@@ -4,6 +4,14 @@
 
 ### 2027-01-02
 
+#### fix(bluetooth): iPhones no longer drop the Bluetooth link every few seconds
+*branch `fix/ble-ios-reverse-discovery`*
+
+- **The problem.** With BlueZ's default `ReverseServiceDiscovery = true`, BlueZ browses the services of a phone that connects to the box. An iPhone (seen on iOS 27.3.1) then dropped the Bluetooth link every few seconds, answers were intermittent, and after the app closed it would not reconnect. Setting `ReverseServiceDiscovery = false` under `[General]` in `/etc/bluetooth/main.conf` and restarting bluetooth and Ragnar fixed it: no drops since, a steady green link in the app, faster answers.
+- **Now done by Ragnar.** `python3 ble_peripheral.py bluez-setup [--restart]` sets it, idempotently, keeping the first original as `main.conf.ragnar-bak`. The installer runs it, and so do the web update (`post_update.sh`) and both terminal updaters (`update_ragnar.sh` Step 6.93, `scripts/update_ragnar.sh`). They restart bluetooth only when the file changed, right before Ragnar restarts, because Ragnar's Bluetooth service does not survive a bluetooth restart. Opt out: `/etc/ragnar/bluez_conf.disabled`.
+- Connections the box starts itself keep their GATT client: BlueZ 5.82 skips it only when the other side started the connection (`src/device.c`, `gatt_client_init`).
+- `ble_peripheral.py doctor` warns when the setting is missing. Docs in `docs/bluetooth.md` (CLI / troubleshooting).
+
 #### feat(glance): a small summary and a read-only token for the phone's widgets
 *branch `feature/glance`*
 
