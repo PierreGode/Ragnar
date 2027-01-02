@@ -43213,6 +43213,20 @@ def register_network_diagnostics(app, logger=None):
     def net_mesh_neighbors():
         return jsonify(meshtastic_node.neighbors())
 
+    @app.route('/api/net/mesh/live', methods=['GET'])
+    def net_mesh_live():
+        # The live map: packets heard (and sent) after record `after` (or from
+        # time `since` on), with who passed each on.
+        return jsonify(meshtastic_node.live(request.args.get('after'), request.args.get('since')))
+
+    @app.route('/api/net/mesh/routes', methods=['GET'])
+    def net_mesh_routes():
+        return jsonify(meshtastic_node.routes())
+
+    @app.route('/api/net/mesh/tracks', methods=['GET'])
+    def net_mesh_tracks():
+        return jsonify(meshtastic_node.tracks(request.args.get('since')))
+
     @app.route('/api/net/mesh/forget', methods=['POST'])
     def net_mesh_forget():
         data = request.get_json(silent=True) or {}

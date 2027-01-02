@@ -4,6 +4,20 @@
 
 ### 2027-01-02
 
+#### feat(meshtastic): a live feed of each packet and the node that passed it on, routes kept, trails
+*branch `feature/mesh-live-routes`*
+
+- **Live packets.** `GET /api/net/mesh/live?after=<seq>` (or `?since=` for the first read) lists what the node heard while Ragnar was connected, and what this unit sent: the newest 500 from the last 6 hours, in memory. Each has a `seq` cursor, `kind` (text, position, telemetry, node info, traceroute, neighbors, waypoint, routing, encrypted…), hops, SNR, RSSI, MQTT or not. Replayed packets are left out, as for the packet count.
+- **Who passed it on.** Firmware 2.6 and later put the last byte of the relaying node's number in each packet. Ragnar names the relay when one node in the list fits, or one direct neighbour among several. When more fit, it gives `relay_candidates`, best first (direct, then heard last). A relay heard before it was in the node list is looked up again at each read.
+- **Hops.** The library learns a node's hops only when it connects, so a node heard later had none, or old ones. The node list now takes the hops of each node's last live packet.
+- **Routes kept.** A finished traceroute is stored (300 at most), so it survives a restart. `GET /api/net/mesh/routes` returns the last one to each node. `/traceroute/result` falls back to it.
+- **Trails.** `GET /api/net/mesh/tracks?since=` returns each node's stored positions, for the nodes with two or more.
+- `features` gets `live`, `routes` and `tracks`. The app's LoRa map draws them (Ragnarmobile branch `lora-filters-routes`). Docs in `docs/sdr-subghz.md` ("The live map").
+- **Fixed with it:** `meshtastic_firmware.py` (#1207) was committed 644. `post_update.sh` makes every top-level `.py` executable, so on a unit git saw a local change, and a later update that touches the file could fail to pull. It is now committed 755. `test_file_modes.py` fails on main for this; #1207 missed it.
+- **On a simulated mesh** (six meshtasticd 2.7.26 nodes in Docker, packets passed between them along set links): packets from a node two hops away came in with the right relay, one hop and direct ones too. Traceroutes to five nodes were kept and listed, one with a different way back (out through one relay, back through another).
+- **Tests:** `tests/test_meshtastic_live.py`, 16: relay resolution (one fit, a direct one preferred, two direct or two far ones left open, no byte), kinds, live only, the `seq` cursor and `since`, age and limit, a sent message, a relay named later, hops from live packets, a traceroute across a restart, routes merged and pruned, tracks, the endpoints. Each of five ways of breaking it fails at least one test.
+- **Full suite:** 2836 passed, 3 skipped, none failed (the 16th live test came after that run; it passes).
+
 #### feat(meshtastic): update the firmware of an ESP32 node on the USB port, and put it back
 *branch `feature/mesh-firmware-update`*
 

@@ -454,6 +454,35 @@ USB board or meshtasticd comes up late. **Disconnect** turns this off. The wish
 is kept in `data/meshtastic_autostart.json`, and `GET /api/net/mesh/status`
 reports it as `autostart`.
 
+### The live map: each packet and its way, routes, trails
+
+- **Live packets** — `GET /api/net/mesh/live?after=<seq>` (or `?since=<unix
+  time>` for the first read) lists the packets the node heard while Ragnar was
+  connected, the newest 500 from the last 6 hours, kept in memory only. Each has
+  `seq` (a counter: the next read asks for what came `after` it), `ts`, `from`,
+  `to`, `kind` (`text`, `position`, `telemetry`, `nodeinfo`, `traceroute`,
+  `neighbors`, `waypoint`, `routing`, `encrypted`…), `hops`, `snr`, `rssi`,
+  `via_mqtt`, and the node that passed it on last. Messages this unit sends are
+  in the feed too, with `sent: true`. Replayed packets (see above) are not.
+- **Who passed it on** — firmware 2.6 and later put the last byte of the
+  relaying node's number in each packet (`relay_byte`). Ragnar looks it up in
+  the node list: `relay` when one node fits (or one direct neighbour among
+  several), `relay_candidates` when more do, and the sender itself when the
+  packet came straight. A relay heard before it was in the node list is looked
+  up again at each read.
+- **Hops** — the library learns how many hops away each node is only when it
+  connects. The node list now takes the hops of each node's last live packet.
+- **Routes** — a finished traceroute is kept in `data/meshtastic_store.json`
+  (300 at most), so it survives a restart. `GET /api/net/mesh/routes` returns
+  the last one to each node, `GET /api/net/mesh/traceroute/result?id=` falls
+  back to it.
+- **Trails** — `GET /api/net/mesh/tracks?since=` returns, for each node with at
+  least two stored positions, `[ts, lat, lon]` oldest first.
+
+`features` in `/status` gets `live`, `routes` and `tracks`. The app's LoRa map
+uses them: a pulse on the sender of each packet and a dot along its way, the
+traceroutes, the trails, distance rings, and filters shared with the node list.
+
 ### Updating the node's firmware
 
 Ragnar can update the firmware of an ESP32 node on its USB port (Heltec V3 and
@@ -818,6 +847,9 @@ timestamp), **Mic-E**, messages/acks, objects, status and best-effort weather �
 | `POST /api/net/mesh/send` `{text,to?,channel?,via?}` | Send a mesh text message via the node (LoRa) or MQTT (`via`=auto\|serial\|mqtt) |
 | `POST /api/net/mesh/traceroute` `{id,hop_limit?}` | Start a Meshtastic traceroute to a node (needs a USB node; runs async) |
 | `GET  /api/net/mesh/traceroute/result?id=` | Latest traceroute result for a node id — forward hop chain with per-link SNR |
+| `GET  /api/net/mesh/live?after=\|since=` | Packets heard live and sent, newest 500 from the last 6 h: kind, hops, SNR, RSSI and the node that passed each on (`seq` cursor) |
+| `GET  /api/net/mesh/routes` | The last traceroute to each node, kept across restarts |
+| `GET  /api/net/mesh/tracks?since=` | Each moving node's stored positions, `[ts, lat, lon]` oldest first |
 | `GET  /api/net/pager/status` · `/messages?since=` | Pager decode state (`mode`, `demods`, `invert`, `qcii_available`) + decoded POCSAG/FLEX/QCII messages |
 | `POST /api/net/pager/start` `{freq_hz, mode?, demods?, invert?}` · `/stop` · `/install` | Start/stop pager decode (`mode`=`pocsag_flex`\|`qcii`; `demods`=subset of POCSAG512/1200/2400/FLEX; `invert`=flip bitstream); install multimon-ng |
 | `GET  /api/net/vor/status` | VOR decode state + latest `fix` (radial/lock/quality) |
