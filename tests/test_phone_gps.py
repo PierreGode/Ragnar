@@ -70,6 +70,51 @@ def test_local_receiver_with_a_fresh_fix_wins():
     assert m.latitude == 59.3294
 
 
+GGA_NO_FIX = '$GNGGA,120000.00,,,,,0,00,99.99,,,,,,*00'
+GGA_FIX = '$GNGGA,120001.00,1000.0000,N,02000.0000,E,1,08,0.9,5.0,M,0.0,M,,*00'
+
+
+def test_searching_nmea_receiver_does_not_erase_the_phone_fix():
+    m = _mgr()
+    m._serial = object()
+    assert m.update_external_fix(59.3293, 18.0686, source='phone', accuracy_m=20)
+    stamp = m.last_update
+    for _ in range(3):
+        m._parse_nmea(GGA_NO_FIX)
+    assert m.has_fix() and m.get_status()['source'] == 'phone'
+    assert (m.latitude, m.longitude) == (59.3293, 18.0686)
+    assert m.last_update == stamp        # "no fix" must not keep it alive either
+    # The phone stops sending: its position goes stale and the receiver is back.
+    m.last_update -= 11
+    m._parse_nmea(GGA_NO_FIX)
+    assert not m.has_fix() and m.get_status()['source'] != 'phone'
+
+
+def test_real_nmea_fix_takes_over_from_the_phone():
+    m = _mgr()
+    m._serial = object()
+    m.update_external_fix(59.3293, 18.0686, source='phone')
+    m._parse_nmea(GGA_FIX)
+    assert m.has_fix() and m.get_status()['source'] != 'phone'
+    assert (m.latitude, m.longitude) == (10.0, 20.0)
+    # It loses its own fix again: that is reported, and the phone is accepted.
+    m._parse_nmea(GGA_NO_FIX)
+    assert not m.has_fix()
+    assert m.update_external_fix(59.3293, 18.0686, source='phone')
+
+
+def test_searching_gpsd_receiver_does_not_erase_the_phone_fix():
+    m = _mgr()
+    m._gpsd_sock = object()
+    m.update_external_fix(59.3293, 18.0686, source='phone')
+    m._parse_tpv({'class': 'TPV', 'mode': 1})
+    assert m.has_fix() and m.get_status()['source'] == 'phone'
+    m._parse_tpv({'class': 'TPV', 'mode': 3, 'lat': 10.0, 'lon': 20.0})
+    assert m.get_status()['source'] != 'phone' and m.latitude == 10.0
+    m._parse_tpv({'class': 'TPV', 'mode': 1})
+    assert not m.has_fix()
+
+
 def test_accuracy_is_only_reported_for_an_external_source():
     m = _mgr()
     m.update_external_fix(59.3293, 18.0686, source='phone', accuracy_m=7)
