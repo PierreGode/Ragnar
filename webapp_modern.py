@@ -63,6 +63,7 @@ import distro_cve
 import netquery
 from ups_hat import battery_source
 import cyd_node
+import glance
 import cyd_serial_bridge
 import cyd_sensor
 import cyd_waterfall
@@ -999,6 +1000,14 @@ def check_authentication():
         token_push = request.method == 'POST' and path == '/api/mesh/files/push'
         if token_push and _valid_share_token():
             return
+
+    # Phone glance role. The app's widgets and background check run outside
+    # its login session, so they present a glance token (one the operator's
+    # logged-in app asked for, POST /api/glance/token). It grants exactly one
+    # read: GET /api/glance, the small summary. Fail-closed like the CYD role.
+    if (request.method == 'GET' and path == '/api/glance'
+            and _glance_tokens.valid(request.headers.get('X-Ragnar-Glance', ''))):
+        return
 
     # CYD hybrid-node role. A device carrying a valid CYD device token (one this
     # unit's operator generated and pasted into the firmware) may reach ONLY the
@@ -2969,6 +2978,104 @@ def watchtower_status():
         'summary': summary,
         'alerts': alerts,
     })
+
+
+# ---- glance: the phone's widgets and background check -------------------------------
+
+_glance_tokens = glance.TokenStore(os.path.join(shared_data.datadir, 'glance_tokens.json'))
+
+
+def _glance_payload():
+    """Build GET /api/glance from what the unit already holds. Each section is
+    read on its own; one that fails is left out (glance.safe)."""
+    now = time.time()
+    cfg = shared_data.config
+
+    def unit():
+        return {
+            'name': _mesh_viking_name(),
+            'status': safe_str(shared_data.ragnarstatustext),
+            'says': safe_str(shared_data.ragnarsays),
+            'level': safe_int(shared_data.levelnbr),
+            'automation': bool(is_orchestrator_running()),
+            'network': safe_str(getattr(shared_data, 'current_wifi_ssid', '') or ''),
+        }
+
+    def stats():
+        return {
+            'hosts': safe_int(shared_data.targetnbr),
+            'ports': safe_int(shared_data.portnbr),
+            'vulns': safe_int(shared_data.vulnnbr),
+            'creds': safe_int(shared_data.crednbr),
+            'files': safe_int(shared_data.datanbr),
+        }
+
+    def alerts():
+        with _watchtower_lock:
+            wt = _wt_get()
+            recent = [dict(a, raw=None) for a in wt.recent(limit=60, min_severity='medium')]
+            summary = dict(_wt_summary)
+            if 'by_severity' not in summary:
+                summary = wt.summary()
+        return glance.alerts_section(recent, summary)
+
+    def mesh():
+        st = meshtastic_node.status()
+        if not (st.get('running') or st.get('autostart')):
+            return None
+        nodes = meshtastic_node.nodes(limit=400).get('nodes', [])
+        msgs = meshtastic_node.messages(since=now - glance.MESSAGE_WINDOW, source='rf').get('messages', [])
+        return glance.mesh_section(st, nodes, msgs, now, wanted=bool(st.get('autostart')))
+
+    def drive():
+        if not cfg.get('wardriving_enabled', False):
+            return None
+        st = _get_wardriving_engine().get_status()
+        return {'running': bool(st.get('running')),
+                'wifi': safe_int(st.get('total_networks')),
+                'bluetooth': safe_int(st.get('bluetooth_count'))}
+
+    def power():
+        import power_budget
+        return power_budget.summary()
+
+    m = glance.safe(mesh)
+    warnings = glance.warnings_section(
+        power=glance.safe(power),
+        disk_percent=glance.safe(glance.disk_percent, '/'),
+        memory_percent=glance.safe(glance.memory_percent),
+        temp_c=glance.cpu_temp_c(),
+        mesh=m, now=now)
+    return glance.build(now=now, unit=glance.safe(unit), stats=glance.safe(stats),
+                        alerts=glance.safe(alerts), warnings=warnings, mesh=m,
+                        drive=glance.safe(drive))
+
+
+@app.route('/api/glance', methods=['GET'])
+def glance_get():
+    """The small summary for the phone's widgets and background check."""
+    resp = jsonify(_glance_payload())
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@app.route('/api/glance/token', methods=['POST'])
+def glance_token_issue():
+    """A new glance token, shown once. Needs the operator's session (or no login)."""
+    data = request.get_json(silent=True) or {}
+    tid, token = _glance_tokens.issue(data.get('label') or 'Phone')
+    return jsonify({'success': True, 'id': tid, 'token': token})
+
+
+@app.route('/api/glance/tokens', methods=['GET'])
+def glance_tokens_list():
+    return jsonify({'success': True, 'tokens': _glance_tokens.list()})
+
+
+@app.route('/api/glance/token/revoke', methods=['POST'])
+def glance_token_revoke():
+    data = request.get_json(silent=True) or {}
+    return jsonify({'success': _glance_tokens.revoke(str(data.get('id') or ''))})
 
 
 @app.route('/api/net/watchtower/clear', methods=['POST'])
