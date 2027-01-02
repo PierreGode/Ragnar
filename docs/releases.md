@@ -4,6 +4,13 @@
 
 ### 2027-01-02
 
+#### feat(glance): a small summary and a read-only token for the phone's widgets
+*branch `feature/glance`*
+
+- **`GET /api/glance`**: the unit in 1–3 KB. Name and status, the counters (hosts, ports, vulns, creds, files), Watchtower's counts and newest 6 alerts of medium or worse, what is wrong with the unit itself (power, disk, memory, temperature, the LoRa node's battery and link), the LoRa node (battery, channel use, nodes heard in the last hour, and the newest 30 text messages received in 48 hours, each with the app's conversation key), and the wardrive. A section that fails is left out.
+- **Glance tokens.** `POST /api/glance/token` (with a login, or none set up) gives a token that opens `GET /api/glance` and nothing else, through the `X-Ragnar-Glance` header. Only its SHA-256 is kept (`data/glance_tokens.json`, 0600), at most 10. `GET /api/glance/tokens` lists them, `POST /api/glance/token/revoke` ends one.
+- For the iPhone app's Home Screen, Lock Screen and Today View widgets, Control Center controls, and its background check that posts new alerts and LoRa messages as notifications (Ragnarmobile branch `ios-widgets`). Docs in `docs/glance.md`.
+
 #### feat(meshtastic): a live feed of each packet and the node that passed it on, routes kept, trails
 *branch `feature/mesh-live-routes`*
 
