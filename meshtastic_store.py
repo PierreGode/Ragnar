@@ -29,6 +29,7 @@ MAX_TELEMETRY = 300         # telemetry points per node
 MAX_POSITIONS = 200         # positions per node
 MAX_HISTORY_NODES = 300     # nodes with telemetry / position history
 MAX_WAYPOINTS = 200
+MAX_ROUTES = 300            # last traceroute per node
 SAVE_EVERY = 15.0
 MIN_TRACK_METRES = 15       # a position this close to the last one is not a new point
 
@@ -146,6 +147,7 @@ class MeshStore:
         self.positions = {}      # node id -> [{ts, lat, lon, ...}]
         self.waypoints = {}      # waypoint id (str) -> {...}
         self.neighbors = {}      # node id -> {ts, neighbors: [{id, snr}]}
+        self.routes = {}         # node id -> its last traceroute (as get_traceroute)
         self.loaded = False
 
     # ---- persistence --------------------------------------------------
@@ -168,6 +170,8 @@ class MeshStore:
             self.positions = {k: v for k, v in (data.get("positions") or {}).items() if isinstance(v, list)}
             self.waypoints = {k: v for k, v in (data.get("waypoints") or {}).items() if isinstance(v, dict)}
             self.neighbors = {k: v for k, v in (data.get("neighbors") or {}).items() if isinstance(v, dict)}
+            self.routes = {k: v for k, v in (data.get("routes") or {}).items()
+                           if isinstance(v, dict) and isinstance(v.get("route"), list)}
         return True
 
     def save(self, force=False):
@@ -180,7 +184,7 @@ class MeshStore:
                 return False
             data = {"version": 1, "messages": self.messages, "telemetry": self.telemetry,
                     "positions": self.positions, "waypoints": self.waypoints,
-                    "neighbors": self.neighbors}
+                    "neighbors": self.neighbors, "routes": self.routes}
             text = json.dumps(data, separators=(",", ":"), default=str)
             self._dirty = False
             self._saved_at = now
@@ -201,7 +205,7 @@ class MeshStore:
             if what in ("all", "messages"):
                 self.messages = []
             if what in ("all", "history"):
-                self.telemetry, self.positions, self.neighbors = {}, {}, {}
+                self.telemetry, self.positions, self.neighbors, self.routes = {}, {}, {}, {}
             if what in ("all", "waypoints"):
                 self.waypoints = {}
             self._dirty = True
@@ -446,6 +450,45 @@ class MeshStore:
     def neighbor_map(self):
         with self._lock:
             return {k: dict(v) for k, v in self.neighbors.items()}
+
+    # ---- routes and tracks, for the map --------------------------------
+
+    def add_route(self, nid, result):
+        """Keep a node's last traceroute (only one with a route), the newest
+        MAX_ROUTES nodes."""
+        nid = node_id(nid)
+        if not nid or not isinstance(result, dict) or not isinstance(result.get("route"), list):
+            return
+        keep = {k: result[k] for k in ("target", "target_name", "route", "route_back", "hops", "ts")
+                if k in result}
+        with self._lock:
+            self.routes[nid] = keep
+            if len(self.routes) > MAX_ROUTES:
+                old = sorted(self.routes, key=lambda k: self.routes[k].get("ts") or 0)
+                for k in old[:len(self.routes) - MAX_ROUTES]:
+                    del self.routes[k]
+            self._dirty = True
+
+    def route(self, nid):
+        with self._lock:
+            r = self.routes.get(node_id(nid))
+            return dict(r) if r else None
+
+    def route_map(self):
+        with self._lock:
+            return {k: dict(v) for k, v in self.routes.items()}
+
+    def tracks(self, since=None, min_points=2):
+        """Every node that moved: {id: [[ts, lat, lon], ...]}, oldest first,
+        only points from `since` on (all when None)."""
+        out = {}
+        with self._lock:
+            for nid, rows in self.positions.items():
+                pts = [[r.get("ts"), r["lat"], r["lon"]] for r in rows
+                       if since is None or (r.get("ts") or 0) >= since]
+                if len(pts) >= min_points:
+                    out[nid] = pts
+        return out
 
     def latest(self):
         """Last telemetry point and position per node, merged into node lists."""

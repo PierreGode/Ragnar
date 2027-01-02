@@ -32,6 +32,7 @@ CLI
     python3 meshtastic_node.py selftest
 """
 
+import collections
 import glob
 import importlib
 import json
@@ -725,6 +726,83 @@ def clip_text(text, limit=MAX_TEXT_BYTES):
     return text if len(b) <= limit else b[:limit].decode("utf-8", "ignore")
 
 
+# ---- what the node hears, live, for the map ---------------------------------
+
+LIVE_KEEP = 500            # heard packets kept for the live map
+LIVE_MAX_AGE = 6 * 3600    # and none older than this
+
+_KINDS = {
+    "TEXT_MESSAGE_APP": "text", 1: "text", "POSITION_APP": "position", 3: "position",
+    "NODEINFO_APP": "nodeinfo", 4: "nodeinfo", "ROUTING_APP": "routing", 5: "routing",
+    "ADMIN_APP": "admin", 6: "admin", "WAYPOINT_APP": "waypoint", 8: "waypoint",
+    "PAXCOUNTER_APP": "paxcounter", 34: "paxcounter", "STORE_FORWARD_APP": "store_forward", 65: "store_forward",
+    "RANGE_TEST_APP": "range_test", 66: "range_test", "TELEMETRY_APP": "telemetry", 67: "telemetry",
+    "TRACEROUTE_APP": "traceroute", 70: "traceroute", "NEIGHBORINFO_APP": "neighbors", 71: "neighbors",
+    "MAP_REPORT_APP": "map_report", 73: "map_report",
+}
+
+
+def packet_kind(packet):
+    """What a packet carries, in one word; 'encrypted' for one on a channel
+    the node has no key for."""
+    dec = packet.get("decoded")
+    if not isinstance(dec, dict) or not dec:
+        return "encrypted"
+    return _KINDS.get(dec.get("portnum"), "other")
+
+
+def resolve_relay(relay, sender, hops, nodes, my_num=None):
+    """Which node handed a packet to ours. Firmware 2.6+ puts the last byte
+    of the relaying node's number in ``relayNode``; a byte fits many nodes, so
+    the ones ours hears directly count first, then the one heard last.
+
+    Returns (id it surely is, or None; every id it could be, best first)."""
+    if not isinstance(relay, int) or isinstance(relay, bool) or not 0 < relay <= 0xFF:
+        return None, []
+    if isinstance(sender, int) and (sender & 0xFF) == relay and hops in (0, None):
+        return meshtastic_store.node_id(sender), []
+    cands = [n for n in nodes or []
+             if isinstance(n.get("num"), int) and n["num"] not in (my_num, sender)
+             and (n["num"] & 0xFF) == relay and n.get("id")]
+    cands.sort(key=lambda n: (n.get("hops") != 0, -(n.get("last_heard") or 0)))
+    ids = [n["id"] for n in cands][:4]
+    direct = [n for n in cands if n.get("hops") == 0]
+    if len(cands) == 1 or len(direct) == 1:
+        return ids[0], ids
+    return None, ids
+
+
+def _id_num(nid):
+    """'!cc00000b' -> 0xcc00000b."""
+    try:
+        return int(nid[1:], 16) if isinstance(nid, str) and nid.startswith("!") else None
+    except ValueError:
+        return None
+
+
+def live_record(packet, when, my_num=None, nodes=()):
+    """A heard packet as the live map shows it: who, what, how far, and who
+    passed it on."""
+    frm = packet.get("from")
+    hops = meshtastic_store.hops_of(packet)
+    relay_byte = packet.get("relayNode")
+    relay, cands = resolve_relay(relay_byte, frm, hops, nodes, my_num)
+    if hops == 0 and relay is None and isinstance(frm, int):
+        relay = meshtastic_store.node_id(frm)         # heard straight from the sender
+    to = packet.get("toId") or packet.get("to")
+    rec = {"ts": round(float(when), 3), "id": packet.get("id"),
+           "from": meshtastic_store.node_id(packet.get("fromId") or frm),
+           "to": "^all" if meshtastic_store.is_broadcast(to) else meshtastic_store.node_id(to),
+           "kind": packet_kind(packet), "hops": hops, "hop_start": packet.get("hopStart"),
+           "relay": relay, "snr": packet.get("rxSnr"), "rssi": packet.get("rxRssi"),
+           "channel": packet.get("channel") or 0, "via_mqtt": bool(packet.get("viaMqtt"))}
+    if cands and not relay:
+        rec["relay_candidates"] = cands
+    if isinstance(relay_byte, int) and relay_byte:
+        rec["relay_byte"] = relay_byte
+    return rec
+
+
 def send_text_packet(iface, text, dest=None, channel=0, reply_id=None, emoji=False):
     """Send one text packet with an ack asked for -> the sent MeshPacket.
 
@@ -769,6 +847,9 @@ class MeshLink:
         self._local_stats = {}   # latest LocalStats telemetry from our own node
         self._local_stats_ts = 0.0
         self._traceroutes = {}   # dest node id -> latest traceroute result
+        self._live = collections.deque(maxlen=LIVE_KEEP)   # heard packets, for the live map
+        self._live_seq = 0       # each live record's number: the map asks for what came after
+        self._hops_heard = {}    # node num -> hops its last live packet took
         self._conn_lock = threading.Lock()   # one connection attempt at a time
         self._gen = 0            # bumped by every start/stop; older attempts give up
         self._pending = None     # interface still being opened (stop() aborts it)
@@ -1051,6 +1132,10 @@ class MeshLink:
                     self._last_packet = max(self._last_packet, when)
                     if live:
                         self._packets += 1
+                        rec = live_record(packet, when, self._my_num, self._nodes)
+                        self._log_live(rec)
+                        if rec["hops"] is not None:
+                            self._hops_heard[frm] = rec["hops"]
             dec = (packet or {}).get("decoded") or {}
             portnum = dec.get("portnum")
             # A traceroute reply ("see the jumps"): the responder is the node we
@@ -1105,6 +1190,9 @@ class MeshLink:
                     seen = self._heard.get(n.get("num"))
                     if seen and seen > (n.get("last_heard") or 0):
                         n["last_heard"] = int(seen)
+                    # The library learns hops only at connect; a live packet says it now.
+                    if n.get("num") in self._hops_heard:
+                        n["hops"] = self._hops_heard[n["num"]]
                 self._nodes = nn
         except Exception as exc:
             with self._lock:
@@ -1413,6 +1501,10 @@ class MeshLink:
             return {"ok": False, "error": "send failed: %s" % exc}
         pid = getattr(pkt, "id", None)
         rec = self.store().add_outbound(pid, text, dest, ch, rid, bool(emoji), me=self._my_id())
+        with self._lock:
+            self._log_live({"ts": round(time.time(), 3), "id": pid, "from": self._my_id(),
+                            "to": rec["to"], "kind": "text", "sent": True, "hops": 0,
+                            "relay": None, "channel": ch, "via_mqtt": False})
         return {"ok": True, "via": "serial", "to": rec["to"], "channel": ch,
                 "id": rec["id"], "stored": True, "message": rec}
 
@@ -1483,6 +1575,7 @@ class MeshLink:
                 result["route_back"] = back
             with self._lock:
                 self._traceroutes[target_id] = result
+            self.store().add_route(target_id, result)      # kept across restarts, for the map
         except Exception:
             pass
 
@@ -1526,7 +1619,57 @@ class MeshLink:
     def get_traceroute(self, dest):
         with self._lock:
             res = self._traceroutes.get(dest)
-            return dict(res) if res else {"ok": False, "none": True}
+            if res:
+                return dict(res)
+        kept = self.store().route(dest)         # from before a restart
+        if kept:
+            kept.update(ok=True, inflight=False)
+            return kept
+        return {"ok": False, "none": True}
+
+    def _log_live(self, rec):
+        """Call with the lock held."""
+        self._live_seq += 1
+        rec["seq"] = self._live_seq
+        self._live.append(rec)
+
+    def live_packets(self, after=None, since=None, limit=200):
+        """What the node heard (and sent), oldest first: after record number
+        ``after`` (what a poll asks for next), or from time ``since`` on (a first
+        look back). ``seq`` in the answer is the number to ask after next time."""
+        now = time.time()
+
+        def _f(v, default):
+            try:
+                return float(v) if v not in (None, "") else default
+            except (TypeError, ValueError):
+                return default
+
+        after, since = _f(after, 0.0), _f(since, 0.0)
+        with self._lock:
+            rows = [dict(r) for r in self._live
+                    if r["seq"] > after and r["ts"] >= since and now - r["ts"] < LIVE_MAX_AGE]
+            running, seq = self._connected, self._live_seq
+            # A relay heard before it was in the node list: try again now.
+            for r in rows:
+                if r.get("relay") is None and r.get("relay_byte") and not r.get("sent"):
+                    relay, cands = resolve_relay(r["relay_byte"], _id_num(r.get("from")), r.get("hops"),
+                                                 self._nodes, self._my_num)
+                    r["relay"] = relay
+                    if cands and not relay:
+                        r["relay_candidates"] = cands
+                    else:
+                        r.pop("relay_candidates", None)
+        return {"packets": rows[-limit:], "now": now, "seq": seq, "running": running}
+
+    def routes(self):
+        """Every node's last traceroute: kept ones, and this run's newer ones."""
+        out = self.store().route_map()
+        with self._lock:
+            for nid, r in self._traceroutes.items():
+                if r.get("route") and (r.get("ts") or 0) >= (out.get(nid, {}).get("ts") or 0):
+                    out[nid] = {k: r[k] for k in ("target", "target_name", "route", "route_back", "hops", "ts") if k in r}
+        return {"routes": out}
 
     # ---- the node's settings, channels and owner --------------------------
     # The phone apps do all of this over Bluetooth to a node in reach. Here it
@@ -2563,7 +2706,7 @@ def traceroute_result(dest):
 # can tell a unit with it from an older one.
 FEATURES = ("config", "channels", "owner", "node_actions", "device_actions", "waypoints",
             "history", "neighbors", "replies", "reactions", "delivery", "forget",
-            "phone_gps", "usb_gps", "firmware")
+            "phone_gps", "usb_gps", "firmware", "live", "routes", "tracks")
 
 
 def wants_usb_gps():
@@ -2651,6 +2794,26 @@ def delete_waypoint(wid, channel=0):
 
 def neighbors():
     return {"neighbors": _link.store().neighbor_map()}
+
+
+def live(after=None, since=None):
+    """Packets the node heard (and sent) after record ``after``, or from time
+    ``since`` on: the live map."""
+    return _link.live_packets(after=after, since=since)
+
+
+def routes():
+    """Every node's last traceroute, kept across restarts."""
+    return _link.routes()
+
+
+def tracks(since=None):
+    """Every node that moved, as Ragnar kept its positions."""
+    try:
+        since = float(since) if since not in (None, "") else None
+    except (TypeError, ValueError):
+        since = None
+    return {"tracks": _link.store().tracks(since)}
 
 
 def forget(peer=None, channel=None, what=None):
